@@ -771,7 +771,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
         RunTransition::ChangeSeat(SeatingChange::Add {
             role: lead,
             member: coordinator.clone(),
-            binding: coordinator_binding,
+            binding: coordinator_binding.clone(),
         }),
         RunTransition::ChangeSeat(SeatingChange::Add {
             role: worker.clone(),
@@ -911,7 +911,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
             RunTransition::ChangeSeat(SeatingChange::Transfer {
                 role: worker,
                 outgoing: member,
-                successor: replacement_member,
+                successor: replacement_member.clone(),
                 binding: replacement.clone(),
                 tasks: vec![],
             }),
@@ -984,6 +984,76 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
             .unwrap()
             .is_empty()
     );
+
+    let coordinator_query = MemberEntryQuery {
+        binding: &coordinator_binding,
+        ..query
+    };
+    let coordinator_seats = storage
+        .with_member_entry(coordinator_query, (origin, digest), Ok)
+        .await
+        .unwrap();
+    let [coordinator_placement] = coordinator_seats.as_slice() else {
+        panic!("expected one coordinator placement");
+    };
+    let rebound = SeatBinding {
+        pane_id: "rebound-pane".into(),
+        session_id: "rebound-session".into(),
+        ..replacement.clone()
+    };
+    storage
+        .rebind_member(
+            crate::MemberRebind {
+                run: &run,
+                member: &replacement_member,
+                previous_placement: "placement-transfer-1",
+                destination: &rebound,
+                binding_revision: "rebound-revision",
+                command_id: "placement-rebind",
+                occurred_at: 2,
+            },
+            crate::RebindAuthority::Coordinator {
+                placement: coordinator_placement,
+                admission: Some(MemberWriteAdmission {
+                    query: coordinator_query,
+                    credential: (origin, digest),
+                    consume: &|placements| {
+                        placements
+                            .contains(coordinator_placement)
+                            .then_some(())
+                            .ok_or(LedgerError::SeatBindingChanged)
+                    },
+                    confirm_live: &|| Ok(()),
+                    commit_gate: None,
+                    record_outcome: &|_| {},
+                }),
+            },
+            async |_| Ok(((), Ok(()))),
+        )
+        .await
+        .unwrap();
+
+    for (binding, expected) in [
+        (&replacement, None),
+        (&rebound, Some("member-rebind:placement-rebind")),
+    ] {
+        let previous = generated_seat_view(storage, binding, false, false).await;
+        let current = storage
+            .with_member_entry(
+                MemberEntryQuery {
+                    binding,
+                    team: None,
+                    ..query
+                },
+                (origin, digest),
+                Ok,
+            )
+            .await
+            .unwrap();
+        assert_eq!(current, previous);
+        assert_eq!(current.len(), usize::from(expected.is_some()));
+        assert_eq!(current.first().map(|seat| seat.event_id.as_str()), expected);
+    }
 }
 
 async fn append_placement_history(
