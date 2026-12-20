@@ -157,6 +157,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | cli | Compare time to the first populated Picker overlay | In progress | The paired timing plan is registered before the isolated overlay runs. | [Record](../cli/picker-overlay-opening.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
