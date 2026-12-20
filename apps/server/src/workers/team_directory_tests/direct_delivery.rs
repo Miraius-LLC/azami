@@ -507,6 +507,58 @@ async fn direct_delivery(url: &str) {
     assert_eq!(adopted.pane_id, "run:legacy");
     assert_eq!(adopted.window_id.as_deref(), Some("legacy-window"));
     assert_eq!(adopted.message.message_id, legacy_message);
+
+    // Exercise actual issuance and the Outcome RPC in one connection. Keeping
+    // the Ledger's seat at the original window also verifies that the stale
+    // outcome is dropped before reaching the writer.
+    let mut reoffered = adopted.clone();
+    reoffered.window_id = Some("reassigned-window".into());
+    fixture
+        .transport
+        .connections
+        .send_direct("node", "unrelated", reoffered);
+    let reassigned = next(&mut unrelated).await;
+    assert_eq!(reassigned.delivery_id, adopted.delivery_id);
+    assert_eq!(reassigned.window_id.as_deref(), Some("reassigned-window"));
+    report(
+        "unrelated",
+        &adopted.delivery_id,
+        "legacy-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let waiting = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("run:legacy"))
+        .await
+        .unwrap();
+    assert!(
+        waiting
+            .iter()
+            .any(|item| item.delivery_id == adopted.delivery_id)
+    );
+    assert!(
+        !report(
+            "unrelated",
+            &adopted.delivery_id,
+            "never-offered",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .status()
+        .is_success()
+    );
+
+    let independent_message = send("run:c", "Other windows still receive Messages").await;
+    assert_eq!(
+        next(&mut unrelated).await.message.message_id,
+        independent_message
+    );
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {

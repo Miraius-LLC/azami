@@ -9,10 +9,13 @@ pub(super) struct DirectSubscription {
     dispatch: Arc<tokio::sync::Mutex<()>>,
 }
 
+#[derive(Default)]
 struct DirectOffer {
     pane: String,
     window_id: Option<String>,
     handed_off: Option<bool>,
+    retry_ready: bool,
+    superseded_windows: HashSet<String>,
 }
 
 #[derive(Eq, PartialEq)]
@@ -104,9 +107,11 @@ impl WorkerConnections {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
-            direct
-                .offered
-                .retain(|_, offer| !(offer.handed_off == Some(false) && offer.pane == pane));
+            for offer in direct.offered.values_mut() {
+                if offer.handed_off == Some(false) && offer.pane == pane {
+                    offer.retry_ready = true;
+                }
+            }
         }
     }
 
@@ -115,7 +120,9 @@ impl WorkerConnections {
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && let Some(direct) = &mut connection.direct
             && direct.offered.get(&offer.delivery_id).is_none_or(|prior| {
-                (prior.pane != offer.pane_id || prior.window_id != offer.window_id)
+                (prior.retry_ready
+                    || prior.pane != offer.pane_id
+                    || prior.window_id != offer.window_id)
                     && prior.handed_off != Some(true)
             })
         {
@@ -123,32 +130,45 @@ impl WorkerConnections {
             let pane = offer.pane_id.clone();
             let window_id = offer.window_id.clone();
             if direct.sender.send(offer).is_ok() {
-                direct.offered.insert(
-                    delivery_id,
-                    DirectOffer {
-                        pane,
-                        window_id,
-                        handed_off: None,
-                    },
-                );
+                let current = direct.offered.entry(delivery_id).or_default();
+                if current.window_id != window_id
+                    && let Some(previous) = current.window_id.take()
+                {
+                    current.superseded_windows.insert(previous);
+                }
+                current.pane = pane;
+                current.window_id = window_id;
+                current.handed_off = None;
+                current.retry_ready = false;
             }
         }
     }
 
-    pub(in crate::workers) fn require_direct_offer(
+    /// True for the live offer, false for a window previously offered on this connection.
+    pub(in crate::workers) fn is_current_direct_offer(
         &self,
         node: &str,
         generation: &str,
         delivery: &str,
         window: &str,
-    ) -> Result<(), ConnectError> {
-        current(&mut self.nodes(), node, generation)?
+    ) -> Result<bool, ConnectError> {
+        let mut nodes = self.nodes();
+        let offer = current(&mut nodes, node, generation)?
             .direct
             .as_ref()
             .and_then(|direct| direct.offered.get(delivery))
-            .filter(|offer| offer.window_id.as_deref() == Some(window))
-            .map(|_| ())
-            .ok_or_else(|| ConnectError::failed_precondition("direct_delivery_offer_unavailable"))
+            .ok_or_else(|| {
+                ConnectError::failed_precondition("direct_delivery_offer_unavailable")
+            })?;
+        if offer.window_id.as_deref() == Some(window) {
+            return Ok(true);
+        }
+        if offer.superseded_windows.contains(window) {
+            return Ok(false);
+        }
+        Err(ConnectError::failed_precondition(
+            "direct_delivery_offer_unavailable",
+        ))
     }
 
     pub(in crate::workers) fn finish_direct_offer(
@@ -181,6 +201,7 @@ impl WorkerConnections {
         {
             direct.offered.retain(|id, offer| {
                 offer.handed_off != Some(true)
+                    || !offer.superseded_windows.is_empty()
                     || pane.is_some_and(|pane| pane != offer.pane)
                     || waiting.contains(id.as_str())
             });
