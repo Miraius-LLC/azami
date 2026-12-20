@@ -3272,16 +3272,16 @@ async fn append_command_with_admission(
                 )
             {
                 // Only reuse history inside this writer, before it appends any Events.
-                let explicit_team =
-                    admission.query.team.is_some() && admission.query.team_name.is_none();
                 let placements = Box::pin(member_entry::read_member_placements_inspecting(
                     &mut transaction.0,
                     admission.query,
                     admission.credential,
                     false,
-                    |team, rows, _, _| {
-                        if team.id() == run && !explicit_team {
-                            admitted_history = Some((Box::new(team), rows.to_vec()));
+                    |team, history, _, _| {
+                        if team.id() == run
+                            && let member_entry::PlacementHistory::Streamed(rows) = history
+                        {
+                            admitted_history = Some((Box::new(team), std::mem::take(rows)));
                         }
                     },
                 ))

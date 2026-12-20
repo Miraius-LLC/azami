@@ -8,7 +8,7 @@ use azami_formation::{
 
 #[tokio::test]
 #[ignore = "structural trial uses a disposable long-history Ledger"]
-async fn sqlite_incremental_writer_trial() {
+async fn incremental_writer_trial_sqlite() {
     let dir = tempfile::tempdir().unwrap();
     Box::pin(trial(&format!(
         "sqlite://{}?mode=rwc",
@@ -19,7 +19,7 @@ async fn sqlite_incremental_writer_trial() {
 
 #[tokio::test]
 #[ignore = "structural trial requires an empty disposable PostgreSQL database"]
-async fn postgres_incremental_writer_trial() {
+async fn incremental_writer_trial_postgres() {
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
     Box::pin(trial(&url)).await;
 }
@@ -60,6 +60,33 @@ async fn measure<T>(label: &str, operation: impl Future<Output = T>) -> T {
     result
 }
 
+pub(super) async fn fill_history(
+    storage: &Storage,
+    team: &RunId,
+    total: usize,
+    filler_prefix: &str,
+) {
+    let existing = storage.read_run_events(team).await.unwrap().len();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    const FILL: &str = "WITH RECURSIVE ordinal(n) AS (
+            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $2
+        )
+        INSERT INTO azami_ledger_events (event_id, run_id, event_type, schema_version, occurred_at, transition)
+        SELECT $3 || n, $1, 'message_recorded', 1, 5,
+               '{\"message_recorded\":{\"by\":\"worker\"}}' FROM ordinal";
+    assert_eq!(
+        execute!(&mut tx, |conn| sqlx::query(FILL)
+            .bind(&team.0)
+            .bind(i32::try_from(total - existing).unwrap())
+            .bind(filler_prefix)
+            .execute(conn))
+        .unwrap(),
+        u64::try_from(total - existing).unwrap()
+    );
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(storage.read_run_events(team).await.unwrap().len(), total);
+}
+
 async fn trial(url: &str) {
     let seed = Storage::connect(url).await.unwrap();
     seed.migrate(MigrationMode::Explicit).await.unwrap();
@@ -67,24 +94,7 @@ async fn trial(url: &str) {
     worker(&seed, "writer-node", 1).await;
     let [lead, member] = seed_team(&seed, "run:writer-trial", "owner", "writer-node", 1).await;
     let team = lead.team();
-    let existing = seed.read_run_events(&team).await.unwrap().len();
-    let mut tx = seed.begin_ledger_write().await.unwrap();
-    const FILL: &str = "WITH RECURSIVE ordinal(n) AS (
-            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $2
-        )
-        INSERT INTO azami_ledger_events (event_id, run_id, event_type, schema_version, occurred_at, transition)
-        SELECT 'writer-fill-' || n, $1, 'message_recorded', 1, 5,
-               '{\"message_recorded\":{\"by\":\"worker\"}}' FROM ordinal";
-    assert_eq!(
-        execute!(&mut tx, |conn| sqlx::query(FILL)
-            .bind(&team.0)
-            .bind(i32::try_from(40_000 - existing).unwrap())
-            .execute(conn))
-        .unwrap(),
-        u64::try_from(40_000 - existing).unwrap()
-    );
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(seed.read_run_events(&team).await.unwrap().len(), 40_000);
+    fill_history(&seed, &team, 40_000, "writer-fill-").await;
 
     let storage = Storage::connect(url).await.unwrap();
     let body = "Writer trial message";
