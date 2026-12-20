@@ -4096,13 +4096,14 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             .await
             .unwrap()
     );
+    let bind_id = format!("worker-bind:{}:old-generation:1", prior.0);
     let bind = NewLedgerEvent {
-        event_id: "reconnect-fixture-bind".into(),
+        event_id: bind_id.clone(),
         occurred_at: 5,
         source_at: None,
         actor: LedgerActor::default(),
         node_id: Some(node.into()),
-        command_id: Some("reconnect-fixture-bind".into()),
+        command_id: Some(bind_id),
         causation_id: Some(prior.0.clone()),
         event: RunEvent {
             run: team.clone(),
