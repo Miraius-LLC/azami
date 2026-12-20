@@ -883,18 +883,13 @@ pub mod native_input {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(ObservationUnavailable)?;
-        // Leave most of the configured window for the first observation and
-        // still allow one brief recheck even if that observation times out.
-        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
-        let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
-        let first_deadline = deadline - retry_reserve;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let agent = if let Some(peer) = peer_pid {
             use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
 
             let id = evidence.session_id.clone();
             let caller = until(
-                first_deadline,
+                deadline,
                 tokio::task::spawn_blocking(move || receipt_hook_caller(peer, &id)),
             )
             .await
@@ -914,6 +909,12 @@ pub mod native_input {
             let _ = peer_pid;
             None
         };
+        // Split the time left after caller classification between the observation
+        // and one recheck without extending the original deadline.
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now().into_std());
+        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(remaining / 2);
+        let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
+        let first_deadline = deadline - retry_reserve;
         use azami_plugin::worker::ReceiptSessionMatch;
         let observed = || async {
             let observed = host
@@ -6026,6 +6027,47 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     .is_ok()
             );
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn hook_receipt_waits_for_classification_into_the_observation_retry_window() {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .max_blocking_threads(1)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (release, blocked) = tokio::sync::oneshot::channel::<()>();
+                    let blocker = tokio::task::spawn_blocking(move || blocked.blocking_recv());
+                    let host = Host {
+                        agent: "codex",
+                        socket: None,
+                        changes: AtomicUsize::new(0),
+                        replace_after_selection: false,
+                        failed_lookups: 0,
+                        lookup_delay: Duration::ZERO,
+                    };
+                    let receipt = validate_hook_receipt_from_peer(
+                        Some(&host),
+                        observed_receipt(),
+                        Duration::from_millis(500),
+                        Some(1),
+                    );
+                    tokio::pin!(receipt);
+                    assert!(futures_util::poll!(&mut receipt).is_pending());
+                    tokio::time::advance(Duration::from_millis(300)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        futures_util::poll!(&mut receipt).is_pending(),
+                        "the first observation deadline must not discard caller classification"
+                    );
+                    release.send(()).unwrap();
+                    assert!(receipt.await.is_ok());
+                    assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+                    blocker.await.unwrap().unwrap();
+                });
         }
 
         #[tokio::test]
