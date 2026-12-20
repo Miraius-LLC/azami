@@ -116,7 +116,7 @@ pub async fn task_offer_fixture_url() -> String {
     .await
 }
 
-async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
+pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
     use sqlx::Connection as _;
 
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
