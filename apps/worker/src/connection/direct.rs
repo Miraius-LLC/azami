@@ -794,6 +794,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // Keep the retry timer deterministic without advancing the RPC deadline.
+        tokio::time::resume();
         deliveries.advance(&send).await.unwrap();
         assert!(deliveries.offers.is_empty());
         let requests = server.await.unwrap();
