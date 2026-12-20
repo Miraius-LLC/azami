@@ -18,6 +18,16 @@ status = "Stopped"
 reason = "The second FIFO slot did not open within 600 seconds of the first acquisition. Both tickets were released before any workload ran."
 revisit_when = "Acquire both FIFO slots within the registered limit and compare 12 four-send waves per route distribution on PostgreSQL 19, matching CLI outcomes and writer wait to durable Message Events."
 anchor = "follow-up-on-four-team-sends"
+
+[[trials]]
+date = "2026-12-20"
+topic = "storage"
+trial_kind = "diagnosis"
+title = "Resume the four-peer Message comparison"
+status = "On hold"
+reason = "The resumed comparison recorded all 96 Messages. A heavier tail appeared across four peer Teams, but the fixture did not reproduce the reported unknown outcome."
+revisit_when = "Use retained live Server and PostgreSQL timing to identify the incident phase, or repeat the paired four-send fixture with a documented production-like Team history and the same durable-outcome checks."
+anchor = "resumed-four-team-measurement"
 +++
 
 # Concurrent Message write deadlines
@@ -344,3 +354,73 @@ deadline outcomes, including known IDs matched to durable history,
 and compare CLI and writer wait percentiles between the two arms.
 The reported first-line truncation still directly supports placing
 the known Command ID on the first stderr line.
+
+## Resumed four-team measurement
+
+### Conditions
+
+The coordinator cleared the database broker hold on 2026-12-20. The
+retry reused the preregistered fixture-owned PostgreSQL 19.0 instance
+design inside its own Linux network namespace on the same KVM development
+VM. It acquired the first FIFO slot after 381 seconds and the second
+53 seconds later. The host queue showed both slots held by the trial
+before the workload started. The two wrappers exited 0, and the runner
+verified that the disposable cluster stopped and was removed. No other
+FIFO workload ran during the trial. The VM was still available to
+off-queue work.
+
+The 1-, 5- and 15-minute host load averages were 22.32, 24.88 and 21.59
+at runner start (14:49:27 JST), and 18.24, 23.53 and 21.26 at measurement
+end (14:50:02 JST). One-minute load at the start of the measured waves
+ranged from 17.83 to 21.58. The CLI, Server and Worker retained baseline
+revision `7969851f`. The CLI digest matches the baseline above. The
+follow-up fixture SHA-256 is
+`00d68c2bb7cf642bd326630a476a342314b77bee2b4b1f360507e54befe4c803`.
+The four destination Teams had distinct coordinator Member IDs and
+shared a single synthetic recipient pane. Neither production history
+nor separate recipient hosts were represented.
+
+### Results
+
+Both warm-up waves succeeded and are excluded. All 24 measured waves
+completed. Each of the 96 CLI receipts identified the intended Team
+and matched one durable Message Event. There were no duplicate IDs,
+extra Message Events, deadline failures, or unknown outcomes.
+
+| Four simultaneous sends | Success | CLI min–max | CLI p50 / p95 / p99 | Advisory acquisition p50 / p95 / p99 |
+| --- | ---: | ---: | ---: | ---: |
+| One peer Team, 12 waves | 48/48 | 110.2–364.4 ms | 233.1 / 342.8 / 364.4 ms | 36.1 / 102.1 / 126.0 ms |
+| Four peer Teams, 12 waves | 48/48 | 150.9–572.4 ms | 266.8 / 522.5 / 572.4 ms | 46.2 / 169.8 / 337.1 ms |
+
+The advisory times cover 96 writer transactions per arm. Percentiles
+are descriptive and use nearest rank. Per-wave CLI medians ranged from
+166.0 to 309.7 ms in the one-peer arm and from 195.5 to 498.2 ms in the
+four-peer arm. Eight of 12 pairs had a higher median with four peers.
+The paired difference (four peers minus one) had a median of +35.0 ms
+and a range of −59.9 to +279.6 ms. The four-peer arm included a 290.8 ms
+COMMIT in round 9. These data do not establish that spreading the
+destinations caused the tail or identify the cause of the COMMIT delay.
+No baseline-versus-patch comparison ran.
+
+The restricted `four-peer-resumed.sha256` manifest SHA-256 is
+`506c7fd021fdb90086f7f9de78853e7269cc458386f052d662feee8b5e160269`.
+It covers the queue records, CLI outputs, raw PostgreSQL log and
+measurement scripts. The `summary.json` SHA-256 is
+`03349b7bdd8fca6ed15ac68c3f852a6cf24c83a564270d66727d27878ffa03a1`.
+Authorized readers can request the originals from the project
+maintainers by record link and manifest checksum.
+
+### Decision and revisit conditions
+
+**On hold.** The four-peer route completed at this sample size and
+fixture load. The reported unknown outcome remains unreproduced.
+Timing and the observed tail depend on the measured environment.
+The user's first-line-only incident supports the existing proposal
+to place a known Command ID immediately after the first-line error
+code. There is no measured effect or adoption decision for a product
+change. Reopen with timestamped live Server and PostgreSQL evidence,
+or repeat the 12 paired four-send waves on disposable PostgreSQL 19
+with a documented production-like Team history. Match every CLI
+outcome to the durable ledger where its ID is available and compare
+the Prepare, Execute and writer wait tails against ordinary pair
+variation.
