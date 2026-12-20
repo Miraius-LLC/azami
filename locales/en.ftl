@@ -683,9 +683,9 @@ cli-command-task-close = Accept the result and close an explicit Task.
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
-    From a coordinator seat, azami task wait -p waits for Reports from all open Tasks, including Tasks added while you wait. Add --team if you have multiple eligible seats.
-    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. A new conversation with a new seat binding starts from the beginning. After restarting Codex, use --after=0 to replay even if the same seat binding is restored. Name Task IDs to watch a subset. Without -p, wait returns Results only.
-    The same Report can appear in task wait and in your conversation through automatic delivery, so review it once and close the Task once if appropriate.
+    If Reports arrive in your conversation, end your turn while waiting. Use azami task wait -p from a coordinator seat without direct delivery, or to wait in a script. It includes Tasks added while waiting. Add --team if needed.
+    Name Task IDs to narrow the wait. Without -p, wait returns Results only. Repeat to resume when Azami can verify the last Report for the same seat and filter. Use --after=0 to replay after a restart that restores the seat.
+    Use task read to reread Reports or check uncertain delivery.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =
@@ -711,7 +711,7 @@ cli-root-long =
 
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
-      Questions/blockers use progress. task wait defaults to Results; add --progress.
+      Use progress for questions and blockers.
       task read reads report bodies. task list --json shows scope and acceptance. Use task list --all for cancellations.
     Work missing?
       Check task list → member show → team show for unread work and the seat.
