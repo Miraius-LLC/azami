@@ -41,4 +41,33 @@ mod tests {
             assert_eq!(catalog.render("cli-about", &[]).unwrap(), expected);
         }
     }
+
+    #[test]
+    fn renders_owned_console_prompt_and_draft_controls_in_each_language() {
+        for (language, enter, cancel) in [
+            (
+                Language::English,
+                "Enter to type a command",
+                "Ctrl+C to cancel prompt",
+            ),
+            (
+                Language::Japanese,
+                "Enter でコマンド入力",
+                "Ctrl+C で送信待ちを取消",
+            ),
+        ] {
+            let catalog = product_catalog(language).unwrap();
+            let waiting = catalog
+                .render("cli-owned-console-prompt-waiting", &[])
+                .unwrap();
+            assert!(waiting.contains(enter));
+            assert!(waiting.contains(cancel));
+            assert!(
+                !catalog
+                    .render("cli-owned-console-draft-kept", &[])
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 }

@@ -803,9 +803,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
 
 #[tokio::test]
 async fn canceled_assignment_rejects_input_and_replacement_offers() {
-    use azami_formation::{
-        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
-    };
+    use azami_formation::{DeliveryId, DeliveryInputBinding, TransitionError};
 
     let f = Fixture::new().await;
     let origin = "https://fixture.invalid";
@@ -841,11 +839,11 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("fixture-native-session".into()),
             },
-            native_session_id: Some("fixture-native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -1457,8 +1455,7 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: legacy.clone(),
-            native_session_id: None,
+            evidence: azami_formation::DeliveryBindEvidence::native(legacy.clone(), None),
         },
     );
     bind.node_id = Some("node".into());
@@ -1468,7 +1465,10 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
     assert!(matches!(
         stored.last().unwrap().entry.event.transition,
         RunTransition::BindDeliverySession {
-            native_session_id: None,
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
+                native_session_id: None,
+                ..
+            },
             ..
         }
     ));
@@ -1506,6 +1506,7 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
                 source: DeliveryReceiptSource::AgentHook,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: Some(legacy),
         },
     );
@@ -1540,7 +1541,7 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
 
 #[tokio::test]
 async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
-    use azami_formation::{DeliveryHookEvidence, DeliveryId};
+    use azami_formation::DeliveryId;
 
     let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
     f.storage
@@ -1555,11 +1556,11 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: DeliveryId("delivery:assign".into()),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -1593,8 +1594,8 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
 #[tokio::test]
 async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_evidence() {
     use azami_formation::{
-        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
-        DeliveryReceiptSource, DeliveryReceiptStage,
+        DeliveryDeferralReason, DeliveryId, DeliveryReceiptRecord, DeliveryReceiptSource,
+        DeliveryReceiptStage,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1612,11 +1613,11 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -1634,6 +1635,7 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
                 source: DeliveryReceiptSource::Worker,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: None,
         },
     );
@@ -1699,9 +1701,7 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
 
 #[tokio::test]
 async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
-    use azami_formation::{
-        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
-    };
+    use azami_formation::{DeliveryId, DeliveryInputBinding, TransitionError};
 
     let f = Fixture::new().await;
     let assigned = f
@@ -1718,11 +1718,11 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -1809,8 +1809,8 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
 #[tokio::test]
 async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     use azami_formation::{
-        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, DeliveryReceiptRecord,
-        DeliveryReceiptSource, DeliveryReceiptStage, TransitionError,
+        DeliveryId, DeliveryInputBinding, DeliveryReceiptRecord, DeliveryReceiptSource,
+        DeliveryReceiptStage, TransitionError,
     };
 
     let f = Fixture::new().await;
@@ -1828,11 +1828,11 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -1910,6 +1910,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
                 source: DeliveryReceiptSource::Worker,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: None,
         },
     );
@@ -2660,7 +2661,7 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
 
 #[tokio::test]
 async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
-    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
+    use azami_formation::{DeliveryId, DeliveryInputBinding};
     let f = Fixture::new().await;
     f.storage
         .append_bound_member_command(&f.create_task(), &f.lead_binding)
@@ -2780,11 +2781,11 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: f.worker_binding.session_id.clone(),
                 token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some("node".into());
@@ -3176,9 +3177,7 @@ async fn postgres_close_after_result_preserves_delivery_evidence() {
 }
 
 async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
-    use azami_formation::{
-        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
-    };
+    use azami_formation::{DeliveryId, DeliveryInputBinding, TransitionError};
 
     let task = TaskId("assignment".into());
     let delivery = DeliveryId("delivery:assign".into());
@@ -3262,11 +3261,11 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
             LedgerActor::default(),
             RunTransition::BindDeliverySession {
                 delivery: delivery.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                     session_id: f.worker_binding.session_id.clone(),
                     token_digest: [7; 32],
+                    native_session_id: Some("native".into()),
                 },
-                native_session_id: Some("native".into()),
             },
         );
         bind.node_id = Some(f.worker_binding.node_id.clone());

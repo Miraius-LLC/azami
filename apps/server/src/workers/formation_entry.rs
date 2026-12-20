@@ -5,6 +5,7 @@ use std::{
 };
 
 use azami_formation::SeatBinding;
+use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::{azami::v1::PrepareFormationEntryRequest, formation_entry::Route};
 use azami_storage::{MemberPlacement, MemberTaskSelection, RecordedMemberCommand};
 use secrecy::SecretString;
@@ -175,7 +176,7 @@ pub(super) struct PreparedEntry {
 
 impl PreparedEntry {
     fn is_owned(&self) -> bool {
-        self.binding.session_id.starts_with("owned:")
+        !ExternalSession::classify(&self.binding.session_id).is_native()
     }
 
     fn same_scope(&self, current: &Self) -> bool {
@@ -451,6 +452,11 @@ impl WorkerTransport {
     ) -> Result<Option<(String, String)>, ConnectError> {
         use crate::observations::PaneView;
 
+        if self.connections.stock_codex_retired()
+            && azami_storage::is_stock_codex_session(&binding.session_id)
+        {
+            return Err(super::stock_codex_rejected());
+        }
         self.connections
             .with_active_projection(&binding.node_id, |generation, projection| match projection
                 .pane(&binding.pane_id)
@@ -459,6 +465,9 @@ impl WorkerTransport {
                     let Some(session) = &pane.observation.session else {
                         return Ok(None);
                     };
+                    if self.connections.stock_codex_retired() && session.is_stock_codex() {
+                        return Err(super::stock_codex_rejected());
+                    }
                     if session.session_id != binding.session_id {
                         return Err(super::member_binding_rejected());
                     }
@@ -484,14 +493,24 @@ impl WorkerTransport {
     pub(super) async fn prepare_formation_scope(
         &self,
         ctx: &RequestContext,
-        request: PrepareFormationEntryRequest,
+        mut request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
+        let placement_only =
+            request.version == azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+        if placement_only {
+            if request.owned_actor.as_option().is_none() {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            request.version = 1;
+        }
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        if request.session_id.starts_with("owned:")
+        if !ExternalSession::classify(&request.session_id).is_native()
             || request.owned_actor.as_option().is_some()
             || !request.owned_generation.is_empty()
         {
-            return self.prepare_owned_scope(ctx, request, scope).await;
+            return self
+                .prepare_owned_scope(ctx, request, scope, placement_only)
+                .await;
         }
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
@@ -824,6 +843,7 @@ impl WorkerTransport {
         ctx: &RequestContext,
         request: PrepareFormationEntryRequest,
         mut scope: RequestedEntry,
+        placement_only: bool,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let Some(actor) = request.owned_actor.into_option() else {
             return Err(EntryError::Rejected.rpc_error());
@@ -841,6 +861,7 @@ impl WorkerTransport {
             || request.team_name.is_some()
             || request.operator_message
             || scope.reconcile_only
+            || (placement_only && scope.route != Route::TaskList)
         {
             return Err(EntryError::Rejected.rpc_error());
         }
@@ -872,7 +893,11 @@ impl WorkerTransport {
                     infer_task: false,
                 },
                 (origin, &digest),
-                placement_access(scope.route),
+                if placement_only {
+                    MemberEntryAccess::ReadSnapshot
+                } else {
+                    placement_access(scope.route)
+                },
                 false,
                 |_, _| true,
                 |placements, _, _| {
@@ -887,6 +912,17 @@ impl WorkerTransport {
                         .owned_revision(&binding)
                         .filter(|(generation, _)| generation == &request.owned_generation)
                         .ok_or(LedgerError::SeatBindingChanged)?;
+                    if placement_only {
+                        return Ok(Ok(Response::new(PrepareFormationEntryResponse {
+                            version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                            actors: vec![formation_entry_actor(placement)],
+                            ..Default::default()
+                        })
+                        .with_header(
+                            header::CACHE_CONTROL,
+                            HeaderValue::from_static("no-store"),
+                        )));
+                    }
                     scope.team = Some(placement.seat.run.0.clone());
                     Ok(self.prepare_observed_scope(
                         scope,
@@ -911,20 +947,7 @@ impl WorkerTransport {
         binding: &SeatBinding,
         observation: (String, String),
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        let actors = placements
-            .iter()
-            .map(|placement| FormationEntryActor {
-                team_id: placement.seat.run.0.clone(),
-                team_name: placement
-                    .seat
-                    .team_name
-                    .as_ref()
-                    .map(|name| name.as_str().to_owned()),
-                member_id: placement.seat.member.0.clone(),
-                placement_event_id: placement.event_id.clone(),
-                ..Default::default()
-            })
-            .collect();
+        let actors = placements.iter().map(formation_entry_actor).collect();
         let (proof, issuer) = {
             let mut preparations = self
                 .formation_preparations
@@ -967,6 +990,20 @@ impl WorkerTransport {
                 ..Default::default()
             },
         )
+    }
+}
+
+fn formation_entry_actor(placement: &MemberPlacement) -> FormationEntryActor {
+    FormationEntryActor {
+        team_id: placement.seat.run.0.clone(),
+        team_name: placement
+            .seat
+            .team_name
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
+        member_id: placement.seat.member.0.clone(),
+        placement_event_id: placement.event_id.clone(),
+        ..Default::default()
     }
 }
 

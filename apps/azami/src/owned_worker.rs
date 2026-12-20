@@ -15,6 +15,8 @@ use azami_plugin_herdr::HerdrWorkerHost;
 use azami_plugin_herdr::windows_owned::WindowsOwnedHost as HerdrWorkerHost;
 use serde::Deserialize;
 #[cfg(unix)]
+use serde::Serialize;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -25,6 +27,324 @@ use tokio::{
 
 const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+// A submitted attempt can still return correlated turn evidence after its permit expires.
+#[cfg(unix)]
+const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum OwnedDeliveryRequest {
+    Ready {
+        task_id: String,
+    },
+    Submit {
+        admission_event_id: String,
+        task_id: String,
+        expires: Duration,
+    },
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum OwnedDeliveryReply {
+    Ready { idle: bool },
+    Outcome { outcome: OwnedDeliveryOutcome },
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum OwnedDeliveryOutcome {
+    NotSubmitted,
+    Ignored,
+    Unknown,
+    TurnStarted { turn_id: String },
+}
+
+#[cfg(unix)]
+type OwnedDestination = (String, String, String);
+
+#[cfg(unix)]
+type DeliveryCheck = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+
+#[cfg(unix)]
+struct LocalOffer {
+    team_id: String,
+    member_id: String,
+    request: LocalDeliveryRequest,
+}
+
+#[cfg(unix)]
+enum LocalDeliveryRequest {
+    Ready {
+        task_id: String,
+        reply: oneshot::Sender<bool>,
+    },
+    Submit {
+        delivery_id: String,
+        bind_event_id: String,
+        admission_event_id: String,
+        task_id: String,
+        expires: Duration,
+        reply: oneshot::Sender<azami_worker::OwnedTaskSubmission>,
+    },
+}
+
+#[cfg(unix)]
+pub(super) struct OwnedTaskRelay {
+    receipt_socket: PathBuf,
+    owners: Mutex<HashMap<OwnedDestination, tokio::sync::mpsc::Sender<LocalOffer>>>,
+}
+
+#[cfg(unix)]
+impl OwnedTaskRelay {
+    pub(super) fn new(receipt_socket: PathBuf) -> Self {
+        Self {
+            receipt_socket,
+            owners: Mutex::default(),
+        }
+    }
+
+    pub(super) async fn deliver(
+        &self,
+        worker: &azami_client::ConnectedWorker,
+        gate: &azami_worker::DeliveryInputGate,
+        offer: azami_client::Delivery,
+    ) -> Result<(), azami_client::ClientError> {
+        let sender = self
+            .owners
+            .lock()
+            .unwrap()
+            .get(&(
+                offer.pane_id.clone(),
+                offer.expected_session_id.clone(),
+                worker.generation().to_owned(),
+            ))
+            .cloned();
+        let probe = sender.clone();
+        azami_worker::handle_owned_task_offer(
+            worker,
+            gate,
+            offer,
+            async |offer| {
+                let Some(sender) = probe else { return false };
+                let (reply, receive) = oneshot::channel();
+                if sender
+                    .try_send(LocalOffer {
+                        request: LocalDeliveryRequest::Ready {
+                            task_id: offer.assignment_id.clone(),
+                            reply,
+                        },
+                        team_id: offer.run_id.clone(),
+                        member_id: offer.member_id.clone(),
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                receive.await.unwrap_or(false)
+            },
+            async |offer, bind, permit| {
+                let Some(sender) = sender else {
+                    return azami_worker::OwnedTaskSubmission::NotSubmitted;
+                };
+                let (reply, receive) = oneshot::channel();
+                if sender
+                    .try_send(LocalOffer {
+                        request: LocalDeliveryRequest::Submit {
+                            admission_event_id: permit.admission_event_id().to_owned(),
+                            task_id: offer.assignment_id.clone(),
+                            expires: permit.suspend_deadline(),
+                            delivery_id: offer.delivery_id.clone(),
+                            bind_event_id: bind,
+                            reply,
+                        },
+                        team_id: offer.run_id.clone(),
+                        member_id: offer.member_id.clone(),
+                    })
+                    .is_err()
+                {
+                    return azami_worker::OwnedTaskSubmission::NotSubmitted;
+                }
+                receive
+                    .await
+                    .unwrap_or(azami_worker::OwnedTaskSubmission::Retained)
+            },
+        )
+        .await
+    }
+
+    async fn serve(
+        &self,
+        mut stream: Stream,
+        pane: &str,
+        session: &str,
+        generation: &str,
+        automatic: bool,
+        allowed: impl Fn(String, String) -> DeliveryCheck + Send,
+    ) {
+        if !automatic {
+            let _ = stream.read_u8().await;
+            return;
+        }
+        let key = (pane.to_owned(), session.to_owned(), generation.to_owned());
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        {
+            let mut owners = self.owners.lock().unwrap();
+            if owners.contains_key(&key) {
+                return;
+            }
+            owners.insert(key.clone(), sender);
+        }
+        let _registration = core::mem::DropGuard::new(key, |key| {
+            self.owners.lock().unwrap().remove(&key);
+        });
+        loop {
+            let offer = tokio::select! {
+                biased;
+                _ = stream.read_u8() => return,
+                offer = receiver.recv() => offer,
+            };
+            let Some(offer) = offer else { return };
+            match offer.request {
+                LocalDeliveryRequest::Ready { task_id, reply } => {
+                    if !allowed(offer.team_id, offer.member_id).await {
+                        let _ = reply.send(false);
+                        continue;
+                    }
+                    let Ok(OwnedDeliveryReply::Ready { idle }) = exchange_delivery_frame(
+                        &mut stream,
+                        &OwnedDeliveryRequest::Ready { task_id },
+                        FRAME_TIMEOUT,
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let _ = reply.send(idle);
+                }
+                LocalDeliveryRequest::Submit {
+                    delivery_id,
+                    bind_event_id,
+                    admission_event_id,
+                    task_id,
+                    expires,
+                    mut reply,
+                } => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    if !allowed(offer.team_id, offer.member_id).await {
+                        let _ = reply.send(azami_worker::OwnedTaskSubmission::NotSubmitted);
+                        continue;
+                    }
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let request = OwnedDeliveryRequest::Submit {
+                        admission_event_id: admission_event_id.clone(),
+                        task_id,
+                        expires,
+                    };
+                    let response = tokio::select! {
+                        biased;
+                        () = reply.closed() => return,
+                        response = exchange_delivery_frame(
+                            &mut stream, &request, OWNED_SUBMISSION_REPLY_TIMEOUT,
+                        ) => response,
+                    };
+                    let Ok(OwnedDeliveryReply::Outcome { outcome }) = response else {
+                        return;
+                    };
+                    if matches!(outcome, OwnedDeliveryOutcome::NotSubmitted) {
+                        let _ = reply.send(azami_worker::OwnedTaskSubmission::NotSubmitted);
+                        continue;
+                    }
+                    if let OwnedDeliveryOutcome::TurnStarted { turn_id } = outcome {
+                        use azami_client as wire;
+                        let request = wire::RecordDeliveryReceiptRequest {
+                            command_id: wire::owned_delivery_receipt_command_id(&delivery_id),
+                            require_input_admission: true,
+                            receipt: wire::DeliveryReceipt {
+                                delivery_id,
+                                stage: wire::ReceiptStage::TurnStarted.into(),
+                                source: wire::ReceiptSource::OwnedProvider.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            owned_evidence: wire::OwnedDeliveryEvidence {
+                                session_id: session.into(),
+                                bind_event_id,
+                                admission_event_id,
+                                admission_generation: generation.into(),
+                                turn_id,
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        };
+                        let saved = azami_worker::hook_receipts::forward_owned_receipt(
+                            &self.receipt_socket,
+                            &request,
+                        )
+                        .await
+                        .is_ok();
+                        if !matches!(
+                            timeout(FRAME_TIMEOUT, stream.write_u8(u8::from(saved))).await,
+                            Ok(Ok(()))
+                        ) {
+                            return;
+                        }
+                    }
+                    let _ = reply.send(azami_worker::OwnedTaskSubmission::Retained);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn exchange_delivery_frame(
+    stream: &mut Stream,
+    request: &OwnedDeliveryRequest,
+    budget: Duration,
+) -> io::Result<OwnedDeliveryReply> {
+    timeout(budget, async {
+        write_delivery_frame(stream, request).await?;
+        read_delivery_frame(stream).await
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(unix)]
+pub(super) async fn write_delivery_frame(
+    socket: &mut Stream,
+    value: &impl Serialize,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let length = u16::try_from(bytes.len())
+        .ok()
+        .filter(|size| *size <= FRAME_LIMIT)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    socket.write_u16(length).await?;
+    socket.write_all(&bytes).await
+}
+
+#[cfg(unix)]
+pub(super) async fn read_delivery_frame<T: serde::de::DeserializeOwned>(
+    socket: &mut Stream,
+) -> io::Result<T> {
+    let length = socket.read_u16().await?;
+    if length == 0 || length > FRAME_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = vec![0; usize::from(length)];
+    socket.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 type Key = [u8; 32];
 type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<Stream>>>>;
@@ -44,6 +364,8 @@ enum Hello {
         team: String,
         #[serde(default)]
         member: String,
+        #[serde(default)]
+        task_delivery_supported: bool,
     },
     Tool {
         key: Key,
@@ -62,10 +384,11 @@ pub(super) fn start_dispatch(
     host: Arc<HerdrWorkerHost>,
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+    deliveries: Arc<OwnedTaskRelay>,
 ) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     host.enable_owned_observations(executable).ok()?;
-    Some(dispatch(listener, host, worker, generation))
+    Some(dispatch(listener, host, worker, generation, deliveries))
 }
 
 #[cfg(windows)]
@@ -89,6 +412,7 @@ fn dispatch(
     host: Arc<HerdrWorkerHost>,
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+    #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
 ) -> JoinSet<()> {
     let mut relay = JoinSet::new();
     relay.spawn(async move {
@@ -102,7 +426,14 @@ fn dispatch(
                         let host = Arc::clone(&host);
                         let worker = worker.clone();
                         let generation = generation.clone();
-                        connections.spawn(async move { let _ = attach(stream, &pending, &host, worker, generation).await; });
+                        #[cfg(unix)]
+                        let deliveries = Arc::clone(&deliveries);
+                        connections.spawn(async move {
+                            let _ = attach(stream, &pending, &host, worker, generation,
+                                #[cfg(unix)]
+                                deliveries,
+                            ).await;
+                        });
                     }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -142,6 +473,7 @@ async fn attach(
     host: &HerdrWorkerHost,
     worker: azami_client::Client,
     mut generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+    #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
 ) -> io::Result<()> {
     #[cfg(windows)]
     host.verify_azami(&stream)?;
@@ -149,6 +481,10 @@ async fn attach(
     match hello {
         Hello::Probe => {
             let epoch = owned_epoch(&generation).ok_or(io::ErrorKind::NotConnected)?;
+            let task_delivery = cfg!(unix)
+                && generation.borrow().as_ref().is_some_and(|current| {
+                    current.generation() == epoch && current.supports_owned_task_delivery()
+                });
             timeout(FRAME_TIMEOUT, async {
                 stream.write_u8(1).await?;
                 stream
@@ -159,7 +495,12 @@ async fn attach(
                             .map_err(|_| io::ErrorKind::InvalidData)?,
                     )
                     .await?;
-                stream.write_all(epoch.as_bytes()).await
+                stream.write_all(epoch.as_bytes()).await?;
+                // Older owners read just the epoch and close the probe.
+                if task_delivery {
+                    stream.write_u8(1).await?;
+                }
+                Ok(())
             })
             .await?
         }
@@ -172,6 +513,7 @@ async fn attach(
             epoch,
             team,
             member,
+            task_delivery_supported,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -208,6 +550,19 @@ async fn attach(
             }
             drop(reservation);
             let pane = TargetId(pane);
+            let launch = azami_plugin::worker::OwnedLaunch {
+                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                id,
+                connection_generation: epoch.as_str().into(),
+                task_delivery_supported: cfg!(unix)
+                    && task_delivery_supported
+                    && generation
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|worker| worker.supports_owned_task_delivery()),
+            };
+            #[cfg(unix)]
+            let automatic = launch.task_delivery_supported;
             let revoke = async {
                 let _ = generation
                     .wait_for(|connected| {
@@ -216,11 +571,6 @@ async fn attach(
                             .is_none_or(|current| current.generation() != epoch)
                     })
                     .await;
-            };
-            let launch = azami_plugin::worker::OwnedLaunch {
-                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
-                id,
-                connection_generation: epoch.as_str().into(),
             };
             let track = host.track_owned_codex(
                 &pane,
@@ -231,12 +581,39 @@ async fn attach(
                 {
                     let pane = pane.clone();
                     let epoch = epoch.clone();
-                    async move |stream, live, verifier| {
+                    #[cfg(unix)]
+                    let dispatch = async move |owner, stream, live, verifier| {
+                        let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
+                        let seat = Arc::new(crate::owned_mcp::OwnedSeat::verified(
+                            worker,
+                            pane.0.clone(),
+                            session.clone(),
+                            epoch.clone(),
+                            azami_client::formation_entry::FormationEntryActor {
+                                team_id: team,
+                                member_id: member,
+                                ..Default::default()
+                            },
+                            (live, verifier, automatic),
+                        ));
+                        let delivery_seat = Arc::clone(&seat);
+                        tokio::select! {
+                            () = deliveries.serve(owner, &pane.0, &session, &epoch, automatic,
+                                move |team, member| {
+                                    let seat = Arc::clone(&delivery_seat);
+                                    Box::pin(async move { seat.allows_delivery(&team, &member).await })
+                                },
+                            ) => {}
+                            _ = crate::owned_mcp::serve_seat(stream, &seat) => {}
+                        }
+                    };
+                    #[cfg(windows)]
+                    let dispatch = async move |stream, live, verifier| {
                         let _ = crate::owned_mcp::serve_verified(
                             stream,
                             worker,
                             pane.0,
-                            format!("owned:codex:{}", hex::encode(id)),
+                            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id)),
                             epoch,
                             azami_client::formation_entry::FormationEntryActor {
                                 team_id: team,
@@ -246,7 +623,8 @@ async fn attach(
                             (live, verifier),
                         )
                         .await;
-                    }
+                    };
+                    dispatch
                 },
             );
             tokio::select! {
@@ -276,4 +654,196 @@ fn owned_epoch(
         .as_ref()
         .filter(|worker| worker.supports_observations() && worker.supports_owned_observations())
         .map(|worker| worker.generation().to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use azami_worker::{
+        hook_receipts::{Listener, ReceiptStore},
+        receipt_host::{ReceiptChild, ReceiptHost},
+    };
+
+    #[tokio::test]
+    async fn owned_relay_acknowledges_only_after_the_existing_spool_accepts_evidence() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let receipt_path = root.path().join("hooks/receipt.sock");
+        let listener = Listener::bind(&receipt_path).unwrap();
+        let origin = "http://127.0.0.1:7420";
+        let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+        store.select_node("node").unwrap();
+        let spool = ReceiptHost::new(store).unwrap();
+        let child = ReceiptChild {
+            origin: origin.into(),
+            node: "node".into(),
+            instance: "fixture".into(),
+            generation: "generation".into(),
+        };
+        spool
+            .attach_with_pid(child.clone(), Some(std::process::id()))
+            .unwrap();
+        let relay = OwnedTaskRelay::new(receipt_path);
+        let (mut owner, worker) = tokio::net::UnixStream::pair().unwrap();
+        let launch = "owned:codex:0123456789abcdef0123456789abcdef";
+        let key: OwnedDestination = ("pane".into(), launch.into(), "generation".into());
+        let foreground = std::sync::atomic::AtomicBool::new(true);
+        let drive = async {
+            let sender = loop {
+                if let Some(sender) = relay.owners.lock().unwrap().get(&key).cloned() {
+                    break sender;
+                }
+                tokio::task::yield_now().await;
+            };
+            let submit = |team: &str| {
+                let (reply, outcome) = oneshot::channel();
+                assert!(
+                    sender
+                        .try_send(LocalOffer {
+                            request: LocalDeliveryRequest::Submit {
+                                admission_event_id: "unforwarded".into(),
+                                task_id: "task:unforwarded".into(),
+                                expires: Duration::from_secs(1),
+                                delivery_id: "delivery:unforwarded".into(),
+                                bind_event_id: "original-bind".into(),
+                                reply,
+                            },
+                            team_id: team.into(),
+                            member_id: "member".into(),
+                        })
+                        .is_ok()
+                );
+                outcome
+            };
+            assert!(matches!(
+                submit("run:unrelated").await.unwrap(),
+                azami_worker::OwnedTaskSubmission::NotSubmitted
+            ));
+            assert!(
+                timeout(Duration::from_millis(20), owner.read_u8())
+                    .await
+                    .is_err()
+            );
+            assert!(spool.claim(&child).unwrap().is_none());
+
+            let (reply, received) = oneshot::channel();
+            assert!(
+                sender
+                    .try_send(LocalOffer {
+                        request: LocalDeliveryRequest::Ready {
+                            task_id: "task:unforwarded".into(),
+                            reply,
+                        },
+                        team_id: "run:fixture".into(),
+                        member_id: "member".into(),
+                    })
+                    .is_ok()
+            );
+            assert!(matches!(
+                read_delivery_frame::<OwnedDeliveryRequest>(&mut owner)
+                    .await
+                    .unwrap(),
+                OwnedDeliveryRequest::Ready { .. }
+            ));
+            write_delivery_frame(&mut owner, &OwnedDeliveryReply::Ready { idle: true })
+                .await
+                .unwrap();
+            assert!(received.await.unwrap());
+            foreground.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert!(matches!(
+                submit("run:fixture").await.unwrap(),
+                azami_worker::OwnedTaskSubmission::NotSubmitted
+            ));
+            assert!(
+                timeout(Duration::from_millis(20), owner.read_u8())
+                    .await
+                    .is_err()
+            );
+            assert!(spool.claim(&child).unwrap().is_none());
+
+            foreground.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (reply, outcome) = oneshot::channel();
+            assert!(
+                sender
+                    .try_send(LocalOffer {
+                        request: LocalDeliveryRequest::Submit {
+                            admission_event_id: "original-admission".into(),
+                            task_id: "task:owned".into(),
+                            expires: Duration::from_secs(1),
+                            delivery_id: "delivery:owned".into(),
+                            bind_event_id: "original-bind".into(),
+                            reply,
+                        },
+                        team_id: "run:fixture".into(),
+                        member_id: "member".into(),
+                    })
+                    .is_ok()
+            );
+            assert!(matches!(
+                read_delivery_frame::<OwnedDeliveryRequest>(&mut owner).await.unwrap(),
+                OwnedDeliveryRequest::Submit { admission_event_id, task_id, .. }
+                    if admission_event_id == "original-admission" && task_id == "task:owned"
+            ));
+            write_delivery_frame(
+                &mut owner,
+                &OwnedDeliveryReply::Outcome {
+                    outcome: OwnedDeliveryOutcome::TurnStarted {
+                        turn_id: "original-turn".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            // The existing listener accepts and saves the evidence before the owner sees ACK.
+            assert!(
+                timeout(Duration::from_millis(20), owner.read_u8())
+                    .await
+                    .is_err()
+            );
+            spool.receive(&listener, None, FRAME_TIMEOUT).await.unwrap();
+            assert_eq!(owner.read_u8().await.unwrap(), 1);
+            assert!(matches!(
+                outcome.await.unwrap(),
+                azami_worker::OwnedTaskSubmission::Retained
+            ));
+            assert!(
+                spool
+                    .claim_supported(&child, true, false)
+                    .unwrap()
+                    .is_none()
+            );
+            let claim = spool.claim(&child).unwrap().unwrap();
+            assert_eq!(
+                claim.request().command_id,
+                "owned-turn-started:delivery:owned"
+            );
+            let evidence = claim.request().owned_evidence.as_option().unwrap();
+            assert_eq!(evidence.session_id, launch);
+            assert_eq!(evidence.bind_event_id, "original-bind");
+            assert_eq!(evidence.admission_event_id, "original-admission");
+            assert_eq!(evidence.admission_generation, "generation");
+            assert_eq!(evidence.turn_id, "original-turn");
+            drop(owner);
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                relay.serve(
+                    worker,
+                    "pane",
+                    launch,
+                    "generation",
+                    true,
+                    |team, member| {
+                        Box::pin(std::future::ready(
+                            team == "run:fixture"
+                                && member == "member"
+                                && foreground.load(std::sync::atomic::Ordering::SeqCst),
+                        ))
+                    }
+                ),
+                drive
+            );
+        })
+        .await
+        .unwrap();
+    }
 }

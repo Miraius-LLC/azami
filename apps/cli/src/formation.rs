@@ -407,6 +407,7 @@ impl<'a> From<&'a DeliveryReceipt> for ReceiptOutput<'a> {
                 Some(ReceiptSource::Server) => "server",
                 Some(ReceiptSource::Worker) => "worker",
                 Some(ReceiptSource::AgentHook) => "agent_hook",
+                Some(ReceiptSource::OwnedProvider) => "owned_provider",
                 Some(ReceiptSource::Unspecified) => "unspecified",
                 None => "unknown",
             },
@@ -631,6 +632,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                 route_code: match details.route.as_known() {
                     Some(DeliveryNativeRoute::SessionQueue) => "session_queue",
                     Some(DeliveryNativeRoute::SessionSocket) => "session_socket",
+                    Some(DeliveryNativeRoute::OwnedCodex) => "owned_codex",
                     Some(DeliveryNativeRoute::Unspecified) => "unspecified",
                     None => "unknown",
                 },

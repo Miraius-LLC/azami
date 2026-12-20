@@ -4399,7 +4399,7 @@ mod worker_connection {
                     label: Some(label.into()),
                     session: session
                         .map(|session| ObservedSession {
-                            session_id: format!(r#"["fixture","codex","{session}"]"#),
+                            session_id: format!(r#"["fixture","fixture-agent","{session}"]"#),
                             ..Default::default()
                         })
                         .into(),
@@ -4461,7 +4461,7 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"lead-session"}}]}}}"#
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
@@ -5898,7 +5898,7 @@ mod worker_connection {
         const NATIVE_ID: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
 
         fn session(name: &str) -> azami_plugin::SessionId {
-            azami_plugin::SessionId(format!(r#"["fixture","codex","{name}-session"]"#))
+            azami_plugin::SessionId(format!(r#"["fixture","fixture-agent","{name}-session"]"#))
         }
 
         fn identity() -> azami_plugin::worker::NativeSessionIdentity {
@@ -6121,7 +6121,7 @@ mod worker_connection {
                     pane_id: format!("{name}-pane"),
                     label: Some(name.into()),
                     session: ObservedSession {
-                        session_id: format!(r#"["fixture","codex","{name}-session"]"#),
+                        session_id: format!(r#"["fixture","fixture-agent","{name}-session"]"#),
                         ..Default::default()
                     }
                     .into(),
@@ -6195,10 +6195,10 @@ mod worker_connection {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
-                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"codex\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"fixture-agent\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-d-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"fixture-agent","kind":"id","value":"work-d-session"}}]}}}"#
                     };
                     let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
                         response.replace("lead-session", "replacement-session")
@@ -8096,7 +8096,7 @@ mod worker_connection {
             let mut observed: Vec<ObservedPane> = panes();
             if replacement {
                 observed[0].session.as_option_mut().unwrap().session_id =
-                    r#"["fixture","codex","replacement-session"]"#.into();
+                    r#"["fixture","fixture-agent","replacement-session"]"#.into();
             }
             worker
                 .report_observations(
@@ -8297,7 +8297,7 @@ mod worker_connection {
             run_id: run.into(),
             member_id: "leader".into(),
             pane_id: "lead-pane".into(),
-            session_id: r#"["fixture","codex","lead-session"]"#.into(),
+            session_id: r#"["fixture","fixture-agent","lead-session"]"#.into(),
             ..Default::default()
         };
         let preparation = exchange
@@ -9762,7 +9762,7 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(report.status.success(), "{report:?}");
-        let session = r#"["fixture","codex","review-session"]"#;
+        let session = r#"["fixture","fixture-agent","review-session"]"#;
         use sha2::{Digest as _, Sha256};
         let reference = "a1b2c3d4";
         let reference_digest = Sha256::digest(reference).to_vec();

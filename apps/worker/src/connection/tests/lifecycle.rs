@@ -15,6 +15,7 @@ enum Reply {
         succeeds: bool,
     },
     Deny,
+    OwnedCutoverRefusal(&'static str),
 }
 
 async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
@@ -37,6 +38,13 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                     "503 Unavailable",
                     "application/json",
                     br#"{"code":"unavailable"}"#.to_vec(),
+                )),
+                Reply::OwnedCutoverRefusal(message) => replies.push((
+                    "HandshakeService/Handshake",
+                    "400 Bad Request",
+                    "application/json",
+                    format!(r#"{{"code":"failed_precondition","message":"{message}"}}"#)
+                        .into_bytes(),
                 )),
                 Reply::Deny => replies.push((
                     "HandshakeService/Handshake",
@@ -186,6 +194,43 @@ fn immediate_timing() -> WorkerTiming {
     timing.reconnect_initial_delay = Duration::ZERO;
     timing.reconnect_max_delay = Duration::ZERO;
     timing
+}
+
+#[tokio::test]
+async fn owned_cutover_waits_for_old_workers_and_exits_on_upgrade_required() {
+    let (client, server) = fixture(vec![
+        Reply::OwnedCutoverRefusal("worker_owned_codex_activation_blocked"),
+        Reply::OwnedCutoverRefusal("worker_owned_codex_upgrade_required"),
+    ])
+    .await;
+    let events = Mutex::new(Vec::new());
+    let (diagnostic, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+    let run = run_connection_with_worker_and_receipts_observed(
+        &client,
+        immediate_timing(),
+        None,
+        (pending(), |event| events.lock().unwrap().push(event)),
+        async |_, _, _| panic!("activation refusals must not permit Delivery"),
+        async || pending().await,
+    );
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::diagnostics::with_sink(move |_, line| diagnostic.send(line).unwrap(), run),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, Err(ClientError::ProtocolIncompatible));
+    assert_eq!(
+        *events.lock().unwrap(),
+        [WorkerLifecycle::InitialWaiting, WorkerLifecycle::Failed]
+    );
+    let line = diagnostics.try_recv().unwrap();
+    assert!(
+        line.contains("worker_owned_codex_activation_blocked"),
+        "{line}"
+    );
+    assert!(line.contains("Stop the older Workers"), "{line}");
+    server.await.unwrap();
 }
 
 #[tokio::test]

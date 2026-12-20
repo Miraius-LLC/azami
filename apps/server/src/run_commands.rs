@@ -27,6 +27,7 @@ use azami_protocol::azami::v1::{
     StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
     WorkerCreateSource, seating_change::Action,
 };
+use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
 use azami_storage::{LedgerError, SeatingAdmission};
 use connectrpc::{
@@ -1070,7 +1071,7 @@ async fn apply_seating_plan(
     if plan
         .targets
         .iter()
-        .any(|(binding, _)| binding.session_id.starts_with("owned:"))
+        .any(|(binding, _)| !ExternalSession::classify(&binding.session_id).is_native())
     {
         let current = lifecycle
             .load_run(&run)
@@ -1238,7 +1239,7 @@ fn check_owned_coordinator(
         } => Some((destination, binding)),
         SeatingChange::Vacate { .. } => None,
     }) {
-        if role == coordinator && binding.session_id.starts_with("owned:") {
+        if role == coordinator && !ExternalSession::classify(&binding.session_id).is_native() {
             return Err(ConnectError::failed_precondition(
                 "target_session_ineligible",
             ));

@@ -593,6 +593,8 @@ pub struct OwnedLaunch {
     pub id: [u8; 16],
     /// The Worker connection under which the launch was verified.
     pub connection_generation: std::sync::Arc<str>,
+    /// Whether the verified owner negotiated the local Task Delivery exchange.
+    pub task_delivery_supported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -8,6 +8,8 @@
 pub mod code_enrollment;
 mod compatibility;
 mod ledger;
+
+pub use ledger::is_stock_codex_session;
 #[cfg(test)]
 mod legacy_migration_fixture;
 #[cfg(test)]
@@ -19,6 +21,7 @@ mod sqlite;
 pub mod test_fixtures;
 mod workers;
 
+pub use ledger::DeliveryRouteCheck;
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
@@ -26,7 +29,9 @@ pub use ledger::member_entry::{
     RecordedMemberCommand, placement_event_id,
 };
 pub use ledger::messages;
-pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};
+pub use ledger::rebind::{
+    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindReferenceTarget,
+};
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;

@@ -368,6 +368,8 @@ async fn run_connection_inner(
 enum ConnectionEvent {
     #[serde(rename = "worker_connection_lost")]
     Lost { reason: &'static str },
+    #[serde(rename = "worker_owned_codex_activation_blocked")]
+    OwnedCodexActivationBlocked { guidance: &'static str },
     #[serde(rename = "worker_reconnect_attempt")]
     Attempt { attempt: u64, backoff_ms: u128 },
     #[serde(rename = "worker_reconnected")]
@@ -384,7 +386,9 @@ fn log_connection_event(event: ConnectionEvent) {
     }
 
     let priority = match event {
-        ConnectionEvent::Lost { .. } => Priority::Cause,
+        ConnectionEvent::Lost { .. } | ConnectionEvent::OwnedCodexActivationBlocked { .. } => {
+            Priority::Cause
+        }
         ConnectionEvent::Recovered { .. } => Priority::Important,
         ConnectionEvent::Attempt { .. } => Priority::Routine,
     };
@@ -429,6 +433,7 @@ async fn run_connections(
     tokio::pin!(shutdown);
     let mut connected_once = false;
     let mut initial_wait_notified = false;
+    let mut activation_blocked = false;
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
@@ -484,6 +489,16 @@ async fn run_connections(
             () = &mut shutdown => return Ok(()),
             result = attempt => result,
         };
+        let waiting_for_legacy_workers = matches!(
+            connected,
+            Err(ClientError::WorkerOwnedCodexActivationBlocked)
+        );
+        if waiting_for_legacy_workers && !activation_blocked {
+            log_connection_event(ConnectionEvent::OwnedCodexActivationBlocked {
+                guidance: "Stop the older Workers connected to this Server. This Worker will retry automatically.",
+            });
+        }
+        activation_blocked = waiting_for_legacy_workers;
         let failure = match connected {
             Ok((worker, subscription)) => {
                 if subscription.is_some() {
@@ -1258,6 +1273,12 @@ async fn receive_negotiated_offer(
 ) -> Result<Option<Delivery>, ClientError> {
     while let Some(offer) = receive_compatible_offer(subscription).await? {
         let required = match (offer.action.as_known(), offer.purpose.as_known()) {
+            (_, _)
+                if offer.owned_binding_revision.is_some()
+                    && !worker.supports_owned_task_delivery() =>
+            {
+                "owned Task Delivery"
+            }
             (Some(DeliveryAction::CheckRecovery), _) if !worker.supports_delivery_recovery() => {
                 "Delivery recovery"
             }
