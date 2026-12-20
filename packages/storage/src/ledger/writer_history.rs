@@ -8,7 +8,7 @@ tokio::task_local! {
     pub(in crate::ledger) static TEST_EVENT_COPIES: std::cell::Cell<(u64, u64)>;
 }
 
-const MAX_WEIGHT: usize = 256 * 1024 * 1024;
+const MAX_WEIGHT: usize = 512 * 1024 * 1024;
 const COMPACT_CHUNKS: usize = 32;
 const SMALL_CHUNK: usize = 32;
 
@@ -507,10 +507,10 @@ mod tests {
     #[test]
     fn the_weight_budget_preserves_the_most_expensive_prefix() {
         let cache = WriterHistories::default();
-        for (id, weight) in [("large", 192), ("medium", 48), ("small", 36)] {
+        for (id, weight) in [("large", 384), ("medium", 96), ("small", 72)] {
             cache.remember(Arc::new(history(id, weight * 1024 * 1024, false)));
         }
-        assert_eq!(cache.retained_weight(), (2, 240 * 1024 * 1024));
+        assert_eq!(cache.retained_weight(), (2, 480 * 1024 * 1024));
         assert!(cache.prefix(&RunId("large".into()), i64::MAX).is_some());
         assert!(cache.prefix(&RunId("small".into()), i64::MAX).is_none());
     }
@@ -519,13 +519,13 @@ mod tests {
     fn the_weight_budget_evicts_ended_teams_first() {
         let cache = WriterHistories::default();
         for (id, weight, ended) in [
-            ("closed", 192, true),
-            ("medium", 48, false),
-            ("small", 36, false),
+            ("closed", 384, true),
+            ("medium", 96, false),
+            ("small", 72, false),
         ] {
             cache.remember(Arc::new(history(id, weight * 1024 * 1024, ended)));
         }
-        assert_eq!(cache.retained_weight(), (2, 84 * 1024 * 1024));
+        assert_eq!(cache.retained_weight(), (2, 168 * 1024 * 1024));
         assert!(cache.prefix(&RunId("closed".into()), i64::MAX).is_none());
         assert!(cache.prefix(&RunId("medium".into()), i64::MAX).is_some());
         assert!(cache.prefix(&RunId("small".into()), i64::MAX).is_some());

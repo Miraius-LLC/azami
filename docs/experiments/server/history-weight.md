@@ -152,22 +152,28 @@ columns charged by `event_weight`. Applying the Linux 768-byte
 Event slot and twice the encoded text gives the following admission
 weights. This replaces the assumed deployment text average above.
 
-| Snapshot scope | Teams | Events | Encoded bytes | Admission weight, MiB | Budget remaining, MiB |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| All Teams | 29 | 93,479 | 67,188,683 | 196.62 | 59.38 |
-| Active Teams only | 9 | 87,401 | 62,737,614 | 183.68 | 72.32 |
+| Snapshot scope | Teams | Events | Encoded bytes | Admission weight, MiB | Remaining at 256 MiB | Remaining at 512 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All Teams | 29 | 93,479 | 67,188,683 | 196.62 | 59.38 | 315.38 |
+| Active Teams only | 9 | 87,401 | 62,737,614 | 183.68 | 72.32 | 328.32 |
 
-With all 29 Teams retained, the budget has 62,266,218 bytes left.
-At the observed average charge of 2,205.51 bytes per Event, that fits
-approximately 28,232 additional Events (121,711 total). With only
-active Teams retained, it fits approximately 34,414 additional
-Events at the active-Team average. Ended Teams are evicted first
-once the budget is exceeded. An individual Event with more encoded
-text consumes more budget. At 9,000 Events per day and the observed
-average charge, the all-Team headroom represents about 3.1 days
-of growth if all those Events stay in the working set. These are
-cache-admission projections. Deployed RSS and read latency are
-unmeasured by this snapshot.
+The original 256 MiB budget has 62,266,218 bytes left for all 29
+Teams, or around 28,232 Events at the observed average charge of
+2,205.51 bytes. At 9,000 Events per day, that is about 3.1 days
+of growth if all those Events remain in the working set.
+
+The follow-up increases the admission budget to 512 MiB. This
+snapshot then has 330,701,674 bytes of all-Team headroom, or about
+149,943 additional Events (243,422 total) at the same average
+charge. That is about 16.7 days at 9,000 Events per day or 4.1 days
+at 36,680 Events per day under the same assumption. Ended Teams
+are evicted first once the budget is exceeded. Events with more
+encoded text consume the headroom sooner.
+
+These are cache-admission projections. The deployment has a 2 GiB
+allocation. Server memory was reported at about 535 MiB before
+this follow-up. The size of the admission budget does not
+measure deployed RSS or read latency after increasing it.
 
 ### Originals
 
@@ -193,17 +199,26 @@ CI before rerunning the full command. The final macOS run of
 filtered by the default run) and all 72 PostgreSQL tests, along
 with Clippy and workspace doc tests. Exit code was zero.
 
+At 512 MiB, restoring the old weight in the regression made the
+retained-weight assertion fail at 399,017,648 bytes. The assertion
+uses the fixture's known synthetic text and one Event slot per row,
+with an allowance below 1 MiB for setup Events. The selected weight
+passed that regression, including both zero-decode warm rounds, and
+the existing cache-policy tests and storage Clippy also passed. The
+full macOS rerun of `cargo xtask check --postgres` at 512 MiB passed
+1,444 regular tests and all 72 PostgreSQL tests, along with workspace
+Clippy and doc tests. Exit code was zero.
+
 ## Decision
 
-Recommend the calibrated weight with the existing 256 MiB budget,
-keeping the experiment decision on hold until integration. Keep
-the exact decoded Event slots, retained history and projection, and
-the existing eviction order. Avoid the measured surplus in charged
-weight that forces full replays. A warning records the first active
-Team eviction per Server process, without Team identity or payload.
-There is no warning for intentionally evicting ended Teams alone.
-Increasing the cache budget and allocating more for other Server
-reads remain outside this change.
+Recommend the calibrated weight and the temporary 512 MiB admission
+budget, keeping the experiment decision on hold until integration.
+The larger budget allows for growth while the history lifecycle work
+is pending. The exact decoded Event slots, retained projection, and
+eviction order still apply. A warning records the first active Team
+eviction per Server process, without Team identity or payload. The
+workspace's existing logging does not provide a reusable timed
+suppression mechanism.
 
 ## Revisit conditions
 
