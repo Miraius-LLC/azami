@@ -4681,7 +4681,13 @@ async fn sqlite_prepared_write_replays_history_once() {
 #[tokio::test]
 #[ignore = "replay count fixture requires a dedicated disposable database"]
 async fn postgres_prepared_write_replays_history_once() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let fixture = "AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL";
+    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
+        fixture
+    } else {
+        "AZAMI_TEST_POSTGRES_URL"
+    })
+    .unwrap();
     Box::pin(prepared_write_replays_history_once(
         Storage::connect(&url).await.unwrap(),
         true,
@@ -5373,7 +5379,13 @@ async fn sqlite_idle_message_notice_replays() {
 #[tokio::test]
 #[ignore = "structural trial uses a dedicated disposable PostgreSQL database"]
 async fn postgres_idle_message_notice_replays() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let fixture = "AZAMI_TEST_POSTGRES_NOTICE_REPLAY_URL";
+    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
+        fixture
+    } else {
+        "AZAMI_TEST_POSTGRES_URL"
+    })
+    .unwrap();
     Box::pin(idle_message_notice_replays(&url)).await;
 }
 
