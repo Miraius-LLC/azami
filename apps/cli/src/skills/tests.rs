@@ -996,3 +996,159 @@ fn cross_device_error_explains_supported_alternative() {
             .contains("different filesystem")
     );
 }
+
+const DECLARED_NAME: &str = "azami-fixture-supplement";
+const DECLARED_MARKDOWN: &str = "# Fixture supplement\n";
+const DECLARED_POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
+
+fn declared(plugin: &'static str) -> Bundle {
+    Bundle::declared(plugin, DECLARED_NAME, DECLARED_MARKDOWN, DECLARED_POLICY).unwrap()
+}
+
+fn apply_declared(
+    context: &Context,
+    command: SkillsCommand,
+    bundle: &Bundle,
+) -> Result<Vec<storage::Entry>, SkillsError> {
+    context.run_bundles(command, std::slice::from_ref(bundle), |_, _, _| {})
+}
+
+#[test]
+fn declared_bundle_installs_and_uninstalls_without_joining_the_core_inventory() {
+    let (_temp, context) = fixture();
+    let bundle = declared("fixture");
+    let install = SkillsCommand::Install { agent: None };
+    let installed = apply_declared(&context, install, &bundle).unwrap();
+    assert_eq!(installed.len(), 2);
+    for entry in installed {
+        assert_eq!(entry.skill, DECLARED_NAME);
+        assert_eq!(entry.state, "current");
+        assert_eq!(
+            fs::read_to_string(entry.path.join("SKILL.md")).unwrap(),
+            DECLARED_MARKDOWN,
+        );
+        assert_eq!(
+            fs::read_to_string(entry.path.join("agents/openai.yaml")).unwrap(),
+            DECLARED_POLICY,
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(entry.path.join(".azami-owned.json")).unwrap())
+                .unwrap();
+        assert_eq!(record["plugin"], "fixture");
+    }
+    let core = context.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    assert_eq!(core.len(), 4);
+    assert!(core.iter().all(|entry| entry.skill != DECLARED_NAME));
+    let mut help = Vec::new();
+    execute_to(
+        SkillsCommand::Show { role: None },
+        true,
+        Language::English,
+        &mut help,
+        false,
+    )
+    .unwrap();
+    assert!(
+        !String::from_utf8(help)
+            .unwrap()
+            .contains(DECLARED_MARKDOWN.trim())
+    );
+    assert!(
+        !include_str!("../../assets/skill-revisions.txt")
+            .lines()
+            .any(|line| line.starts_with(DECLARED_NAME))
+    );
+    context
+        .run(SkillsCommand::Uninstall { agent: None }, |_, _, _| {})
+        .unwrap();
+    let removed =
+        apply_declared(&context, SkillsCommand::Uninstall { agent: None }, &bundle).unwrap();
+    assert_eq!(removed.len(), 2);
+    for entry in removed {
+        assert_eq!(entry.state, "absent");
+        assert!(!entry.path.exists());
+        assert_eq!(entry.retained_paths.len(), 1);
+        assert_eq!(
+            fs::read_to_string(entry.retained_paths[0].join("previous/SKILL.md")).unwrap(),
+            DECLARED_MARKDOWN,
+        );
+    }
+}
+
+#[test]
+fn declared_bundle_preserves_local_edits_and_respects_codex_preferences() {
+    let (_temp, context) = fixture();
+    let bundle = declared("fixture");
+    let config = context.codex_home.join("config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        format!("[[skills.config]]\nname = '{DECLARED_NAME}'\nenabled = false\n"),
+    )
+    .unwrap();
+    let installed =
+        apply_declared(&context, SkillsCommand::Install { agent: None }, &bundle).unwrap();
+    assert_eq!(installed.len(), 1);
+    let entry = &installed[0];
+    assert_eq!(entry.agent, Agent::Claude);
+    let edited = entry.path.join("SKILL.md");
+    fs::write(&edited, "Local additions").unwrap();
+    for command in [
+        SkillsCommand::Install { agent: None },
+        SkillsCommand::Uninstall { agent: None },
+    ] {
+        assert!(matches!(
+            apply_declared(&context, command, &bundle),
+            Err(SkillsError::Conflict(_))
+        ));
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "Local additions");
+    }
+}
+
+#[test]
+fn declared_bundle_rejects_collisions_and_retries_after_the_conflict_is_resolved() {
+    assert!(matches!(
+        Bundle::declared(
+            "fixture",
+            BUNDLES[0].name,
+            DECLARED_MARKDOWN,
+            DECLARED_POLICY
+        ),
+        Err(SkillsError::Duplicate(_))
+    ));
+    assert!(matches!(
+        Bundle::declared("fixture", "../other", DECLARED_MARKDOWN, DECLARED_POLICY),
+        Err(SkillsError::Layout(_))
+    ));
+    let (_temp, context) = fixture();
+    let first = declared("fixture");
+    let second = declared("other");
+    let install = || SkillsCommand::Install {
+        agent: Some(Agent::Codex),
+    };
+    let uninstall = || SkillsCommand::Uninstall { agent: None };
+    let initial = apply_declared(&context, install(), &first).unwrap();
+    assert!(matches!(
+        apply_declared(&context, install(), &second),
+        Err(SkillsError::Conflict(_))
+    ));
+    assert!(
+        apply_declared(&context, uninstall(), &second)
+            .unwrap()
+            .is_empty()
+    );
+    let path = &initial[0].path;
+    assert!(path.join("SKILL.md").exists());
+    apply_declared(&context, uninstall(), &first).unwrap();
+
+    let first_install = apply_declared(&context, install(), &second).unwrap();
+    assert!(first_install[0].retained_paths.is_empty());
+    let retry = apply_declared(&context, install(), &second).unwrap();
+    assert_eq!(
+        retry[0].installed_revision,
+        first_install[0].installed_revision
+    );
+    assert_eq!(retry[0].retained_paths, first_install[0].retained_paths);
+    apply_declared(&context, uninstall(), &second).unwrap();
+    assert!(!path.exists());
+}

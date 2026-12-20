@@ -60,18 +60,22 @@ pub enum SkillsCommand {
     },
 }
 
-pub(super) struct Bundle {
+/// An installable skill. Plugin contributions carry a separate owner.
+pub struct Bundle {
+    plugin: Option<&'static str>,
     name: &'static str,
     markdown: &'static str,
     policy: &'static str,
 }
 const BUNDLES: [Bundle; 2] = [
     Bundle {
+        plugin: None,
         name: "azami-coordinator",
         markdown: include_str!("../assets/skills/azami-coordinator/SKILL.md"),
         policy: include_str!("../assets/skills/azami-coordinator/agents/openai.yaml"),
     },
     Bundle {
+        plugin: None,
         name: "azami-member",
         markdown: include_str!("../assets/skills/azami-member/SKILL.md"),
         policy: include_str!("../assets/skills/azami-member/agents/openai.yaml"),
@@ -84,6 +88,71 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 impl Bundle {
+    /// Prepare a contribution using the registered plugin identifier as its owner.
+    ///
+    /// # Errors
+    /// Returns an error for invalid identifiers or a bundled role skill name.
+    pub fn declared(
+        plugin: &'static str,
+        name: &'static str,
+        markdown: &'static str,
+        policy: &'static str,
+    ) -> Result<Self, SkillsError> {
+        for identifier in [plugin, name] {
+            if identifier.is_empty()
+                || !identifier
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            {
+                return Err(SkillsError::Layout(identifier.into()));
+            }
+        }
+        if BUNDLES.iter().any(|bundle| bundle.name == name) {
+            return Err(SkillsError::Duplicate(name.into()));
+        }
+        Ok(Self {
+            plugin: Some(plugin),
+            name,
+            markdown,
+            policy,
+        })
+    }
+
+    /// Install this contribution for a selected agent or detected agents.
+    ///
+    /// # Errors
+    /// Returns the existing installer error if the contribution cannot be installed.
+    pub fn install(&self, agent: Option<Agent>) -> Result<(), SkillsError> {
+        storage::Context::environment(agent)?
+            .run_bundles(
+                SkillsCommand::Install { agent },
+                std::slice::from_ref(self),
+                |_, _, _| {},
+            )
+            .map(|_| ())
+    }
+
+    /// Remove unchanged installations of this contribution.
+    ///
+    /// # Errors
+    /// Returns the existing installer error if an owned destination cannot be removed.
+    pub fn uninstall(&self) -> Result<(), SkillsError> {
+        storage::Context::environment(None)?
+            .run_bundles(
+                SkillsCommand::Uninstall { agent: None },
+                std::slice::from_ref(self),
+                |_, _, _| {},
+            )
+            .map(|_| ())
+    }
+
+    fn backup_prefix(&self, agent: Agent) -> String {
+        match self.plugin {
+            Some(plugin) => format!("{}.{}.{}.", agent.name(), plugin, self.name),
+            None => format!("{}-{}-", agent.name(), self.name),
+        }
+    }
+
     fn files(&self) -> [(&'static str, &'static str); 2] {
         [
             ("SKILL.md", self.markdown),
