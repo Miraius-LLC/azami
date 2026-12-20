@@ -261,19 +261,15 @@ pub(super) async fn read_member_placements_inspecting(
 }
 
 pub(super) enum PlacementHistory<'a> {
-    Snapshot([&'a [LedgerEvent]; 2]),
     Streamed(&'a mut Vec<LedgerEvent>),
-    Cached(&'a [LedgerEvent]),
+    Cached(HistoryEvents<'a>),
 }
 
 impl PlacementHistory<'_> {
     fn placement_event_id(&self, member: &MemberId) -> Option<&str> {
         match self {
-            Self::Snapshot([prefix, suffix]) => {
-                placement_event_id(suffix, member).or_else(|| placement_event_id(prefix, member))
-            }
             Self::Streamed(rows) => placement_event_id(rows, member),
-            Self::Cached(rows) => placement_event_id(rows, member),
+            Self::Cached(rows) => placement_event_id_in(*rows, member),
         }
     }
 }
@@ -397,7 +393,7 @@ async fn read_placements(
         for (team, through) in teams {
             cache
                 .read_snapshot(transaction, &RunId(team), Some(through), |run, rows| {
-                    project(run.clone(), PlacementHistory::Snapshot(rows))
+                    project(run.clone(), PlacementHistory::Cached(rows))
                 })
                 .await?;
         }
@@ -407,10 +403,10 @@ async fn read_placements(
         && query.team_name.is_none()
     {
         let history = transaction.current_writer_history(team).await?;
-        if let Some(run) = &history.run
+        if let Some(run) = history.run.as_deref()
             && !(active_only && run.is_ended())
         {
-            project(run.clone(), PlacementHistory::Cached(&history.rows))?;
+            project(run.clone(), PlacementHistory::Cached(history.events()))?;
         }
     } else {
         let visit = |history: &mut Vec<LedgerEvent>| {
@@ -485,6 +481,13 @@ async fn directory_snapshots(
 /// Find the latest Event that placed a Member. Callers resolve current
 /// occupancy separately through the validated Run replay.
 pub fn placement_event_id<'a>(history: &'a [LedgerEvent], member: &MemberId) -> Option<&'a str> {
+    placement_event_id_in(HistoryEvents::from_slice(history), member)
+}
+
+pub(super) fn placement_event_id_in<'a>(
+    history: HistoryEvents<'a>,
+    member: &MemberId,
+) -> Option<&'a str> {
     history.iter().rev().find_map(|row| {
         let placed = match &row.entry.event.transition {
             RunTransition::ChangeSeat(
@@ -623,22 +626,20 @@ async fn checked_member_read_history(
         .map_err(|_| LedgerError::SeatBindingChanged)?;
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
-    check_member_read_placement(&projection, [&rows, &[]], scope)?;
+    check_member_read_placement(&projection, HistoryEvents::from_slice(&rows), scope)?;
     Ok((projection, rows))
 }
 
 fn check_member_read_placement(
     projection: &Run,
-    [prefix, suffix]: [&[LedgerEvent]; 2],
+    rows: HistoryEvents<'_>,
     scope: MemberReadScope<'_>,
 ) -> Result<(), LedgerError> {
     let seat = &scope.placement.seat;
     if projection.is_ended() != scope.placement.ended
         || projection.occupant(&seat.role) != Some(&seat.member)
         || projection.seat_binding(&seat.member) != Some(scope.binding)
-        || placement_event_id(suffix, &seat.member)
-            .or_else(|| placement_event_id(prefix, &seat.member))
-            != Some(scope.placement.event_id.as_str())
+        || placement_event_id_in(rows, &seat.member) != Some(scope.placement.event_id.as_str())
     {
         return Err(LedgerError::SeatBindingChanged);
     }
@@ -669,7 +670,7 @@ impl Storage {
         &self,
         id: &RunId,
         scope: MemberReadScope<'_>,
-        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> T + Send,
+        inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {

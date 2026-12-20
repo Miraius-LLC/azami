@@ -8,17 +8,9 @@ tokio::task_local! {
     pub(in crate::ledger) static TEST_EVENT_COPIES: std::cell::Cell<(u64, u64)>;
 }
 
-#[cfg(test)]
-fn record_shared_copy(history: &Arc<TeamHistory>) {
-    if Arc::strong_count(history) > 1 {
-        let _ = TEST_EVENT_COPIES.try_with(|sample| {
-            let (copies, events) = sample.get();
-            sample.set((copies + 1, events));
-        });
-    }
-}
-
 const MAX_WEIGHT: usize = 256 * 1024 * 1024;
+const COMPACT_CHUNKS: usize = 32;
+const SMALL_CHUNK: usize = 32;
 
 /// Recent committed histories, scoped to a single Storage instance.
 #[derive(Clone, Default)]
@@ -35,7 +27,7 @@ impl WriterHistories {
     }
 
     fn remember(&self, history: Arc<TeamHistory>) {
-        let Some(id) = history.run.as_ref().map(Run::id) else {
+        let Some(id) = history.run.as_deref().map(Run::id) else {
             return;
         };
         if history.weight > MAX_WEIGHT {
@@ -55,12 +47,14 @@ impl WriterHistories {
         let mut weight = history.weight + entries.iter().map(|entry| entry.weight).sum::<usize>();
         entries.push_front(history);
         while weight > MAX_WEIGHT {
-            // Rebuilding a larger history costs more. Break ties by dropping the oldest.
-            let victim = entries
-                .iter()
-                .enumerate()
-                .rev()
-                .min_by_key(|(_, entry)| entry.weight);
+            // Evict ended Teams first, then preserve costlier active histories.
+            // Break ties by dropping the oldest.
+            let victim = entries.iter().enumerate().rev().min_by_key(|(_, entry)| {
+                (
+                    !entry.run.as_deref().is_some_and(Run::is_ended),
+                    entry.weight,
+                )
+            });
             let Some((index, entry)) = victim else { break };
             weight -= entry.weight;
             discarded.extend(entries.remove(index));
@@ -82,10 +76,45 @@ impl WriterHistories {
     }
 }
 
+/// Ordered Event slices borrowed from a single validated Ledger snapshot.
+#[derive(Clone, Copy)]
+pub struct HistoryEvents<'a> {
+    chunks: &'a [Arc<Vec<LedgerEvent>>],
+    tail: &'a [LedgerEvent],
+}
+
+impl<'a> HistoryEvents<'a> {
+    pub(super) fn from_slice(rows: &'a [LedgerEvent]) -> Self {
+        Self {
+            chunks: &[],
+            tail: rows,
+        }
+    }
+
+    fn slices(self) -> impl DoubleEndedIterator<Item = &'a [LedgerEvent]> {
+        self.chunks
+            .iter()
+            .map(|chunk| chunk.as_slice())
+            .chain(std::iter::once(self.tail))
+    }
+
+    /// Iterate in Ledger order, or reverse the iterator to find the latest Event.
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a LedgerEvent> {
+        self.slices().flatten()
+    }
+
+    /// Iterate Events after a previously read position.
+    pub fn after(self, sequence: i64) -> impl Iterator<Item = &'a LedgerEvent> {
+        self.slices()
+            .filter(move |rows| rows.last().is_some_and(|row| row.sequence > sequence))
+            .flat_map(move |rows| &rows[rows.partition_point(|row| row.sequence <= sequence)..])
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct TeamHistory {
-    pub(super) run: Option<Run>,
-    pub(super) rows: Vec<LedgerEvent>,
+    pub(super) run: Option<Arc<Run>>,
+    chunks: Vec<Arc<Vec<LedgerEvent>>>,
     weight: usize,
 }
 
@@ -95,11 +124,44 @@ impl TeamHistory {
     }
 
     pub(super) fn projection(&self) -> Result<&Run, LedgerError> {
-        self.run.as_ref().ok_or(LedgerError::InvalidEvent)
+        self.run.as_deref().ok_or(LedgerError::InvalidEvent)
+    }
+
+    pub(super) fn events(&self) -> HistoryEvents<'_> {
+        self.with_suffix(&[])
+    }
+
+    fn with_suffix<'a>(&'a self, suffix: &'a [LedgerEvent]) -> HistoryEvents<'a> {
+        HistoryEvents {
+            chunks: &self.chunks,
+            tail: suffix,
+        }
     }
 
     fn sequence(&self) -> i64 {
-        self.rows.last().map_or(i64::MIN, |row| row.sequence)
+        self.chunks
+            .last()
+            .and_then(|chunk| chunk.last())
+            .map_or(i64::MIN, |row| row.sequence)
+    }
+
+    fn compact_tail(&mut self) {
+        let Some(start) = self.chunks.len().checked_sub(COMPACT_CHUNKS) else {
+            return;
+        };
+        if self.chunks[start..]
+            .iter()
+            .any(|chunk| chunk.len() > SMALL_CHUNK)
+        {
+            return;
+        }
+        // Leave the large initial prefix untouched. The caller has released
+        // the writer fence before compacting this bounded tail.
+        let mut rows = Vec::new();
+        for chunk in self.chunks.drain(start..) {
+            rows.append(&mut Arc::unwrap_or_clone(chunk));
+        }
+        self.chunks.push(Arc::new(rows));
     }
 }
 
@@ -140,7 +202,7 @@ impl WriterHistories {
         transaction: &mut LedgerTransaction,
         id: &RunId,
         through: Option<i64>,
-        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> Result<T, LedgerError> + Send,
+        inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
         if let Some(sequence) = self.prefix_sequence(id, last) {
@@ -170,12 +232,12 @@ impl WriterHistories {
             if let Some(prefix) = self.prefix_at(id, sequence) {
                 let run = prefix.projection()?;
                 if suffix.is_empty() {
-                    return inspect(run, [&prefix.rows, &[]]);
+                    return inspect(run, prefix.events());
                 }
                 let mut run = run.clone();
                 run.replay_suffix(&formation_events(&suffix))
                     .map_err(|_| LedgerError::InvalidEvent)?;
-                return inspect(&run, [&prefix.rows, &suffix]);
+                return inspect(&run, prefix.with_suffix(&suffix));
             }
         }
 
@@ -189,17 +251,17 @@ impl WriterHistories {
     fn inspect_complete_snapshot<T>(
         &self,
         rows: Vec<EventRow>,
-        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> Result<T, LedgerError>,
+        inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<T, LedgerError>,
     ) -> Result<T, LedgerError> {
         let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
         let rows = decode_history(rows)?;
         #[cfg(test)]
         member_discovery_tests::directory_trial::count_rows(rows.len());
         let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
-        let result = inspect(&run, [&rows, &[]]);
+        let result = inspect(&run, HistoryEvents::from_slice(&rows));
         self.remember(Arc::new(TeamHistory {
-            run: Some(run),
-            rows,
+            run: Some(Arc::new(run)),
+            chunks: vec![Arc::new(rows)],
             weight,
         }));
         result
@@ -213,78 +275,36 @@ fn formation_events(rows: &[LedgerEvent]) -> Vec<RunEvent> {
 struct PendingHistory {
     id: RunId,
     history: Arc<TeamHistory>,
-    committed: CommittedPrefix,
-}
-
-enum CommittedPrefix {
-    Empty,
-    Unchanged,
-    Extended {
-        run: Box<Run>,
-        rows: usize,
-        weight: usize,
-    },
+    committed: Option<Arc<TeamHistory>>,
 }
 
 impl PendingHistory {
     fn extend(&mut self, rows: Vec<LedgerEvent>, weight: usize) -> Result<(), LedgerError> {
-        #[cfg(test)]
-        record_shared_copy(&self.history);
+        // Clone only the chunk handles and projection handle when the old
+        // snapshot still has readers. Its decoded Events remain shared.
         let history = Arc::make_mut(&mut self.history);
-        if matches!(self.committed, CommittedPrefix::Unchanged)
-            && let Some(run) = &history.run
-        {
-            // Keep the old projection and row boundary without copying the history.
-            self.committed = CommittedPrefix::Extended {
-                run: Box::new(run.clone()),
-                rows: history.rows.len(),
-                weight: history.weight,
-            };
-        }
-        let events = rows
-            .iter()
-            .map(|row| row.entry.event.clone())
-            .collect::<Vec<_>>();
+        let events = formation_events(&rows);
         #[cfg(test)]
         messages::tests::record_replay(rows.len());
         if let Some(run) = &mut history.run {
-            run.replay_suffix(&events)
+            Arc::make_mut(run)
+                .replay_suffix(&events)
                 .map_err(|_| LedgerError::InvalidEvent)?;
         } else {
-            history.run = Some(Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?);
+            history.run = Some(Arc::new(
+                Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?,
+            ));
         }
         history.weight = history.weight.saturating_add(weight);
-        history.rows.extend(rows);
+        history.chunks.push(Arc::new(rows));
         #[cfg(test)]
-        if history.rows.len() >= 40_000 && std::env::var_os("AZAMI_EXPECT_WRITER_SUFFIX").is_some()
-        {
-            println!(
-                "writer_cache rows={} weight_bytes={}",
-                history.rows.len(),
-                history.weight
-            );
-        }
-        Ok(())
-    }
-
-    fn committed(mut self) -> Option<Arc<TeamHistory>> {
-        match self.committed {
-            CommittedPrefix::Empty => return None,
-            CommittedPrefix::Unchanged => {}
-            CommittedPrefix::Extended { run, rows, weight } => {
-                #[cfg(test)]
-                record_shared_copy(&self.history);
-                let history = Arc::make_mut(&mut self.history);
-                history.run = Some(*run);
-                history.rows.truncate(rows);
-                // Release excess capacity if a large canceled suffix forced the vector to grow.
-                if history.rows.capacity() > rows.saturating_mul(2) {
-                    history.rows.shrink_to_fit();
-                }
-                history.weight = weight;
+        if std::env::var_os("AZAMI_EXPECT_WRITER_SUFFIX").is_some() {
+            let rows = history.events().iter().count();
+            if rows >= 40_000 {
+                println!("writer_cache rows={rows} weight_bytes={}", history.weight);
             }
         }
-        Some(self.history)
+        Ok(())
     }
 }
 
@@ -303,17 +323,14 @@ impl WriterHistory {
             .is_some_and(|pending| &pending.id == id)
         {
             self.restore();
-            let (history, committed) = match self.cache.take(id) {
-                Some(history) => (history, CommittedPrefix::Unchanged),
-                None => (
-                    Arc::new(TeamHistory {
-                        run: None,
-                        rows: Vec::new(),
-                        weight: 0,
-                    }),
-                    CommittedPrefix::Empty,
-                ),
-            };
+            let committed = self.cache.take(id);
+            let history = committed.clone().unwrap_or_else(|| {
+                Arc::new(TeamHistory {
+                    run: None,
+                    chunks: Vec::new(),
+                    weight: 0,
+                })
+            });
             self.pending = Some(PendingHistory {
                 id: id.clone(),
                 history,
@@ -328,16 +345,25 @@ impl WriterHistory {
     }
 
     fn restore(&mut self) {
-        if let Some(history) = self.pending.take().and_then(PendingHistory::committed) {
+        if let Some(history) = self.pending.take().and_then(|pending| pending.committed) {
             self.cache.remember(history);
         }
     }
 
     pub(super) fn publish(mut self) {
-        if let Some(pending) = self.pending.take() {
-            if pending.history.weight <= MAX_WEIGHT {
-                self.cache.remember(pending.history);
-            } else if let Some(prefix) = pending.committed() {
+        if let Some(PendingHistory {
+            mut history,
+            committed,
+            ..
+        }) = self.pending.take()
+        {
+            if history.weight <= MAX_WEIGHT {
+                drop(committed);
+                if let Some(history) = Arc::get_mut(&mut history) {
+                    history.compact_tail();
+                }
+                self.cache.remember(history);
+            } else if let Some(prefix) = committed {
                 self.cache.remember(prefix);
             }
         }
@@ -441,28 +467,101 @@ fn event_weight(row: &EventRow) -> usize {
 mod tests {
     use super::*;
 
+    fn history(id: &str, weight: usize, ended: bool) -> TeamHistory {
+        let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let RunTransition::Start(start) = v1::decode(first).unwrap() else {
+            panic!("fixture starts a Team");
+        };
+        let id = RunId(id.into());
+        let mut run = Run::start(id.clone(), start).unwrap();
+        if ended {
+            run.apply(&RunEvent {
+                run: id,
+                transition: RunTransition::End,
+            })
+            .unwrap();
+        }
+        TeamHistory {
+            run: Some(Arc::new(run)),
+            chunks: Vec::new(),
+            weight,
+        }
+    }
+
     #[test]
     fn the_weight_budget_preserves_the_most_expensive_prefix() {
         let cache = WriterHistories::default();
-        let add = |id: &str, weight| {
-            let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
-                .lines()
-                .next()
-                .unwrap();
-            let RunTransition::Start(start) = v1::decode(first).unwrap() else {
-                panic!("fixture starts a Team");
-            };
-            cache.remember(Arc::new(TeamHistory {
-                run: Some(Run::start(RunId(id.into()), start).unwrap()),
-                rows: Vec::new(),
-                weight,
-            }));
-        };
-        add("large", 192 * 1024 * 1024);
-        add("medium", 48 * 1024 * 1024);
-        add("small", 36 * 1024 * 1024);
+        for (id, weight) in [("large", 192), ("medium", 48), ("small", 36)] {
+            cache.remember(Arc::new(history(id, weight * 1024 * 1024, false)));
+        }
         assert_eq!(cache.retained_weight(), (2, 240 * 1024 * 1024));
         assert!(cache.take(&RunId("large".into())).is_some());
         assert!(cache.take(&RunId("small".into())).is_none());
+    }
+
+    #[test]
+    fn the_weight_budget_evicts_ended_teams_first() {
+        let cache = WriterHistories::default();
+        for (id, weight, ended) in [
+            ("closed", 192, true),
+            ("medium", 48, false),
+            ("small", 36, false),
+        ] {
+            cache.remember(Arc::new(history(id, weight * 1024 * 1024, ended)));
+        }
+        assert_eq!(cache.retained_weight(), (2, 84 * 1024 * 1024));
+        assert!(cache.take(&RunId("closed".into())).is_none());
+        assert!(cache.take(&RunId("medium".into())).is_some());
+        assert!(cache.take(&RunId("small".into())).is_some());
+    }
+
+    #[test]
+    fn compaction_leaves_retained_readers_and_the_large_prefix_intact() {
+        let mut history = history("team", 0, false);
+        let row = |sequence| LedgerEvent {
+            sequence,
+            schema_version: 1,
+            entry: NewLedgerEvent {
+                event_id: format!("event-{sequence}"),
+                occurred_at: 0,
+                source_at: None,
+                node_id: None,
+                actor: LedgerActor::default(),
+                command_id: None,
+                causation_id: None,
+                event: RunEvent {
+                    run: RunId("team".into()),
+                    transition: RunTransition::RecordMessage {
+                        by: MemberId("worker".into()),
+                    },
+                },
+            },
+            seating_actor: None,
+            report_body_digest: None,
+            seating_intent_digest: None,
+        };
+        let prefix = Arc::new((1..=40).map(row).collect::<Vec<_>>());
+        history.chunks.push(prefix.clone());
+        let last = 40 + i64::try_from(COMPACT_CHUNKS).unwrap();
+        for sequence in 41..=last {
+            history.chunks.push(Arc::new(vec![row(sequence)]));
+        }
+        let reader = history.clone();
+        history.compact_tail();
+        assert_eq!(history.chunks.len(), 2);
+        assert!(Arc::ptr_eq(&prefix, &history.chunks[0]));
+        assert_eq!(history.sequence(), last);
+        assert!(history.events().iter().eq(reader.events().iter()));
+        assert_eq!(
+            history
+                .events()
+                .after(40)
+                .map(|row| row.sequence)
+                .collect::<Vec<_>>(),
+            (41..=last).collect::<Vec<_>>()
+        );
     }
 }

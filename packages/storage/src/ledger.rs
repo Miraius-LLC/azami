@@ -49,6 +49,7 @@ pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
 pub(crate) mod writer_history;
+use writer_history::HistoryEvents;
 
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -1824,7 +1825,7 @@ impl Storage {
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
             ).await?;
-            let bind_matches = active_delivery_bind(&history.rows, delivery).is_some_and(|bind| {
+            let bind_matches = active_delivery_bind(history.events(), delivery).is_some_and(|bind| {
                 bind.event_id == bind_event_id
                     && bind.node_id.as_deref() == Some(node)
                     && matches!(&bind.event.transition,
@@ -1876,7 +1877,7 @@ impl Storage {
                 },
             };
             let mut projection = history.projection()?.clone();
-            managed_restart::reject_held_delivery(&mut transaction, &projection, &history.rows, delivery, holds).await?;
+            managed_restart::reject_held_delivery(&mut transaction, &projection, history.events(), delivery, holds).await?;
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -2321,7 +2322,7 @@ async fn register_delivery_reference(
 }
 
 fn active_delivery_bind<'a>(
-    rows: &'a [LedgerEvent],
+    rows: HistoryEvents<'a>,
     delivery: &DeliveryId,
 ) -> Option<&'a NewLedgerEvent> {
     rows.iter().rev()
@@ -2334,7 +2335,7 @@ fn active_delivery_bind<'a>(
 
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     entry: &NewLedgerEvent,
     require_input_admission: bool,
 ) -> Result<(), LedgerError> {
@@ -3439,7 +3440,7 @@ async fn require_placement_event(
     expected: &str,
 ) -> Result<(), LedgerError> {
     let history = transaction.0.current_writer_history(run).await?;
-    if member_entry::placement_event_id(&history.rows, member) != Some(expected) {
+    if member_entry::placement_event_id_in(history.events(), member) != Some(expected) {
         return Err(LedgerError::SeatBindingChanged);
     }
     Ok(())
@@ -3541,7 +3542,7 @@ async fn append_in_transaction(
         managed_restart::reject_held_delivery(
             transaction,
             &projection,
-            &history.rows,
+            history.events(),
             delivery,
             holds,
         )
@@ -3950,13 +3951,13 @@ async fn project_command(
     let admitted_rows;
     let (rows, projection) = if let Some((projection, rows)) = admitted_history {
         admitted_rows = rows;
-        (admitted_rows.as_slice(), Some(*projection))
+        (HistoryEvents::from_slice(&admitted_rows), Some(*projection))
     } else {
         cached = match transaction.0.previously_read_writer_history(run) {
             Some(cached) => cached,
             None => transaction.0.current_writer_history(run).await?,
         };
-        (cached.rows.as_slice(), cached.run.clone())
+        (cached.events(), cached.run.as_deref().cloned())
     };
     if matches!(
         first.event.transition,

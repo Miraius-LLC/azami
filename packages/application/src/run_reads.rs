@@ -6,7 +6,7 @@ use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
     Report, Run, RunId, RunTransition, SeatingChange, TaskId,
 };
-use azami_storage::{LedgerError, LedgerEvent, MemberReadScope};
+use azami_storage::{HistoryEvents, LedgerError, LedgerEvent, MemberReadScope};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -784,7 +784,7 @@ impl RunLifecycle {
     fn wait_report_pages(
         principal: &RunPrincipal,
         run: &Run,
-        rows: [&[LedgerEvent]; 2],
+        rows: HistoryEvents<'_>,
         visits: &[(TaskId, Option<i64>)],
     ) -> Vec<Result<TaskReportPage, WaitReportItemError>> {
         let mut pages = Vec::with_capacity(visits.len());
@@ -810,10 +810,7 @@ impl RunLifecycle {
         let Some(first) = positions.values().map(|(after, _)| *after).min() else {
             return pages;
         };
-        for row in rows
-            .into_iter()
-            .flat_map(|rows| rows[rows.partition_point(|row| row.sequence <= first)..].iter())
-        {
+        for row in rows.after(first) {
             if let RunTransition::RecordReport { task, report } = &row.entry.event.transition
                 && let Some(&(after, index)) = positions.get(task)
                 && row.sequence > after
@@ -911,7 +908,7 @@ impl RunLifecycle {
 
     fn open_wait_snapshot(
         run: &Run,
-        [prefix, suffix]: [&[LedgerEvent]; 2],
+        rows: HistoryEvents<'_>,
         after: i64,
         progress: bool,
         checkpoint: Option<(i64, &[u8])>,
@@ -925,30 +922,29 @@ impl RunLifecycle {
         if !snapshot.has_open_tasks {
             return snapshot;
         }
-        let rows = || prefix.iter().chain(suffix);
         let after = checkpoint.map_or(after, |(sequence, proof)| {
-            open_wait_history(rows(), sequence, placement, progress)
+            open_wait_history(rows.iter(), sequence, placement, progress)
                 .filter(|expected| expected.as_slice() == proof)
                 .map_or(0, |_| sequence)
         });
-        let Some((row, task, report)) = [prefix, suffix]
-            .into_iter()
-            .flat_map(|rows| rows[rows.partition_point(|row| row.sequence <= after)..].iter())
-            .find_map(|row| match &row.entry.event.transition {
-                RunTransition::RecordReport { task, report }
-                    if (progress || report.kind == azami_formation::ReportKind::Result)
-                        && run.task(task).is_some_and(|state| !state.is_closed()) =>
-                {
-                    Some((row, task, report))
-                }
-                _ => None,
-            })
+        let Some((row, task, report)) =
+            rows.after(after)
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::RecordReport { task, report }
+                        if (progress || report.kind == azami_formation::ReportKind::Result)
+                            && run.task(task).is_some_and(|state| !state.is_closed()) =>
+                    {
+                        Some((row, task, report))
+                    }
+                    _ => None,
+                })
         else {
             return snapshot;
         };
-        snapshot.history_proof =
-            checkpoint.and_then(|_| open_wait_history(rows(), row.sequence, placement, progress));
-        let predecessor = rows()
+        snapshot.history_proof = checkpoint
+            .and_then(|_| open_wait_history(rows.iter(), row.sequence, placement, progress));
+        let predecessor = rows
+            .iter()
             .rev()
             .find_map(|earlier| match &earlier.entry.event.transition {
                 RunTransition::RecordReport { task: previous, .. }

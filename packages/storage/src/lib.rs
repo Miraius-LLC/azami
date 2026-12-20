@@ -28,6 +28,7 @@ pub use ledger::messages;
 pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
+pub use ledger::writer_history::HistoryEvents;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,

@@ -351,11 +351,8 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         confirm_live: &|| Ok(()),
         proof_access: None,
     };
-    let inspect = |run: &Run, [prefix, suffix]: [&[LedgerEvent]; 2]| {
-        (
-            run.is_ended(),
-            prefix.iter().chain(suffix).cloned().collect::<Vec<_>>(),
-        )
+    let inspect = |run: &Run, rows: HistoryEvents<'_>| {
+        (run.is_ended(), rows.iter().cloned().collect::<Vec<_>>())
     };
     let before = storage.read_run_events(&team).await.unwrap();
     let (cold, _, cold_rows) =

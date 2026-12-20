@@ -317,6 +317,19 @@ async fn trial(url: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_progress_keeps_shared_wait_events() {
+    let dir = tempfile::tempdir().unwrap();
+    shared_history_overlap(
+        &format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("shared.sqlite").display()
+        ),
+        16,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "structural trial uses a disposable long-history Ledger"]
 async fn shared_history_overlap_sqlite() {
     let dir = tempfile::tempdir().unwrap();
@@ -428,8 +441,8 @@ async fn shared_history_overlap(url: &str, total: usize) {
     let (before, metric) = storage
         .with_member_wait_history(&team, scope, |run, rows| {
             assert!(run.task(&task).is_some());
-            let address = rows[0][0].entry.event_id.as_ptr() as usize;
-            assert_eq!(rows.into_iter().flatten().count(), total + 1);
+            let address = rows.iter().next().unwrap().entry.event_id.as_ptr() as usize;
+            assert_eq!(rows.iter().count(), total + 1);
             let metric = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(async {
                     TEST_EVENT_COPIES
@@ -459,7 +472,7 @@ async fn shared_history_overlap(url: &str, total: usize) {
                 })
             });
             assert_eq!(
-                rows.into_iter().flatten().count(),
+                rows.iter().count(),
                 total + 1,
                 "the reader kept its original snapshot"
             );
@@ -481,10 +494,10 @@ async fn shared_history_overlap(url: &str, total: usize) {
         .with_member_wait_history(&team, scope, |run, rows| {
             assert_eq!(run, &expected);
             assert_eq!(
-                rows.into_iter().flatten().collect::<Vec<_>>(),
+                rows.iter().collect::<Vec<_>>(),
                 events.iter().collect::<Vec<_>>()
             );
-            rows[0][0].entry.event_id.as_ptr() as usize
+            rows.iter().next().unwrap().entry.event_id.as_ptr() as usize
         })
         .await
         .unwrap();
@@ -494,5 +507,10 @@ async fn shared_history_overlap(url: &str, total: usize) {
         hold.as_micros(),
         before == after
     );
-    assert_eq!(rows, 1);
+    assert_eq!((statements, rows), (1, 1));
+    assert_eq!((copies, copied_events), (0, 0));
+    assert_eq!(
+        before, after,
+        "the committed prefix reuses the reader’s Events"
+    );
 }
