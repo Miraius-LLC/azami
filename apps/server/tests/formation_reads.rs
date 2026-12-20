@@ -249,6 +249,11 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             run_id: "run".into(),
             message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
                 member_ids: vec!["member".into()],
+                recipients: vec![azami_protocol::azami::v1::MessageRecipient {
+                    member_id: "member".into(),
+                    role_id: "lead".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             })
             .into(),

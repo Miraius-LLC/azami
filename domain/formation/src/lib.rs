@@ -36,6 +36,26 @@ pub struct FormationId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemberId(pub String);
 
+/// Select an exact Member ID, falling back to one unambiguous Role ID.
+#[must_use]
+pub fn select_member<'a, T>(
+    selector: &str,
+    seats: impl IntoIterator<Item = (&'a str, &'a str, T)>,
+) -> Option<T> {
+    let mut roles = 0;
+    let mut candidate = None;
+    for (member, role, value) in seats {
+        if member == selector {
+            return Some(value);
+        }
+        if role == selector {
+            roles += 1;
+            candidate = Some(value);
+        }
+    }
+    candidate.filter(|_| roles == 1)
+}
+
 /// Whether a new Member ID would conflict with a built-in selector.
 #[must_use]
 pub fn is_reserved_member_id(value: &str) -> bool {

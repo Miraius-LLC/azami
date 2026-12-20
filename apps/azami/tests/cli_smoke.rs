@@ -6959,7 +6959,11 @@ mod worker_connection {
             assert_eq!(
                 output,
                 serde_json::json!({
-                    "result": {"contexts": [{"team_id": run, "message_recipient_ids": ["leader"]}]}
+                    "result": {"contexts": [{
+                        "team_id": run,
+                        "message_recipient_ids": ["leader"],
+                        "message_recipients": [{"member_id": "leader", "role_id": "lead", "window_label": "lead"}]
+                    }]}
                 })
             );
             let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &args, None)
@@ -6968,7 +6972,7 @@ mod worker_connection {
             assert!(terminal.status.success(), "{terminal:?}");
             assert_eq!(
                 String::from_utf8(terminal.stdout).unwrap(),
-                format!("メッセージの宛先に使える Member ID | {run}\nleader\n")
+                format!("メッセージの宛先（Member | 役 | 窓） | {run}\nleader | lead | lead\n")
             );
             let foreign = invoke(
                 "review-pane",
@@ -8434,7 +8438,7 @@ mod worker_connection {
                         "--team",
                         "member-cli",
                         "--member",
-                        "reviewer",
+                        if keep_active { "review" } else { "reviewer" },
                         "--summary",
                         "Inspect the fixture",
                         "--acceptance",

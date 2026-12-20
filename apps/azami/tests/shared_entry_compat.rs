@@ -1714,7 +1714,14 @@ async fn check_seated_lists(database: Option<&str>) {
             }
             "member" => assert_eq!(
                 value["result"]["contexts"][0],
-                serde_json::json!({"team_id":TEAM,"message_recipient_ids":["leader","reviewer"]})
+                serde_json::json!({
+                    "team_id":TEAM,
+                    "message_recipient_ids":["leader","reviewer"],
+                    "message_recipients":[
+                        {"member_id":"leader","role_id":"lead","window_label":null},
+                        {"member_id":"reviewer","role_id":"review","window_label":null}
+                    ]
+                })
             ),
             "pane" => {
                 let context = &value["result"]["contexts"][0];
@@ -1947,6 +1954,310 @@ async fn check_seated_lists(database: Option<&str>) {
             .unwrap()
     );
     denied("Worker revoked", proofs, "client_authentication_failed").await;
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn message_recipient_roles_stay_within_the_acting_team() {
+    if let Some(baseline) = std::env::var_os("AZAMI_TEST_ROLE_BASELINE") {
+        inspect_message_recipient_baseline(Path::new(&baseline)).await;
+    }
+    check_recipient_roles(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_message_recipient_roles_stay_within_the_acting_team() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_CLI_URL").unwrap();
+    check_recipient_roles(Some(&url)).await;
+}
+
+async fn check_recipient_roles(database: Option<&str>) {
+    let binary = Path::new(CURRENT);
+    if let Some(url) = database {
+        // Exercise recipient routing after initialization, as for the SQLite fixture.
+        azami_storage::Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .expect("fixture Ledger migration");
+    }
+    let fixture = Fixture::start_with_reader_lifetime(binary, false, database, true, None).await;
+    let herdr = start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "named-session");
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let directory = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(
+        directory["result"]["contexts"][0]["message_recipients"][1],
+        serde_json::json!({"member_id":"reviewer","role_id":"review","window_label":"duplicate"}),
+    );
+    for (pane, role, member) in [
+        (PANE, "review", "reviewer"),
+        (REVIEW_PANE, "lead", "leader"),
+    ] {
+        for selector in [role, member] {
+            let value = successful_member(
+                &fixture,
+                binary,
+                pane,
+                &["message", "write", "--team", TEAM, "member", selector],
+                Some("A private message routed to the selected seat."),
+            )
+            .await;
+            assert_eq!(value["result"]["recipient_team_id"], TEAM, "{value}");
+            assert_eq!(value["result"]["recipient_member_id"], member, "{value}");
+        }
+    }
+    for (language, heading) in [("en", "Available recipients"), ("ja", "選べる宛先")] {
+        let input = fixture.directory.path().join("missing-role-body");
+        std::fs::write(&input, "This must not be recorded.").unwrap();
+        let output = fixture_command(fixture.directory.path(), binary)
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", REVIEW_PANE)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .args([
+                "--lang",
+                language,
+                "message",
+                "write",
+                "--team",
+                TEAM,
+                "member",
+                "missing-role",
+            ])
+            .stdin(std::fs::File::open(input).unwrap())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        let text = std::str::from_utf8(&output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(5), "{text}");
+        assert!(
+            text.contains(heading) && text.contains("leader | lead"),
+            "{text}"
+        );
+        assert!(!text.contains("reviewer | review"), "{text}");
+    }
+    let (status, error) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &[
+                "message",
+                "write",
+                "--team",
+                "run:another-team",
+                "member",
+                "lead",
+            ],
+            Some("This must not cross the Team boundary."),
+            false,
+        )
+        .await;
+    assert!(
+        !status.success() && !error.to_string().contains("leader | lead"),
+        "{error}"
+    );
+
+    let member = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "show", "--team", TEAM, "review"],
+        None,
+    )
+    .await;
+    assert_eq!(
+        member["result"]["contexts"][0]["result"]["member_overview"]["members"][0]["member_id"],
+        "reviewer"
+    );
+    let (status, _) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["member", "show", "--team", TEAM, "lead"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success());
+    let task_args = [
+        "task",
+        "create",
+        "--member",
+        "review",
+        "--summary",
+        "Assign by Role",
+        "--acceptance",
+        "Finish the fixture task",
+        "--command-id",
+        "role-recipient-task",
+    ];
+    let scoped = [task_args.as_slice(), &["--team", TEAM]].concat();
+    let (status, _) = fixture
+        .invoke_from(binary, REVIEW_PANE, &scoped, None, false)
+        .await;
+    assert!(!status.success());
+    let task = successful_member(&fixture, binary, PANE, &scoped, None).await;
+    assert_eq!(task["result"]["task_id"], "task:role-recipient-task");
+    let received = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert!(
+        received["result"]
+            .to_string()
+            .contains("task:role-recipient-task"),
+        "{received}"
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "cancel",
+            "task:role-recipient-task",
+            "--team",
+            TEAM,
+            "--reason",
+            "Verify the original Command ID after vacancy",
+            "--command-id",
+            "cancel-role-recipient-task",
+        ],
+        None,
+    )
+    .await;
+
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", "reviewer", "--team", TEAM],
+        None,
+    )
+    .await;
+    let (status, error) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--team", TEAM, "member", "review"],
+            Some("This must not be sent to a vacant Role."),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{error}");
+    assert_eq!(error["code"], "message_destination_unavailable", "{error}");
+    assert!(!error.to_string().contains("reviewer | review"), "{error}");
+    let recovered = successful_member(&fixture, binary, PANE, &task_args, None).await;
+    assert_eq!(recovered["result"]["task_id"], task["result"]["task_id"]);
+    let retried = successful_member(&fixture, binary, PANE, &scoped, None).await;
+    assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
+    let store = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    assert_eq!(history(&store).await.iter().filter(|row| matches!(
+        &row.entry.event.transition,
+        azami_formation::RunTransition::IssueTask { task, .. } if task.id.0 == "task:role-recipient-task" && task.member.0 == "reviewer"
+    )).count(), 1);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+async fn inspect_message_recipient_baseline(binary: &Path) {
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    for (pane, role, member) in [
+        (PANE, "review", "reviewer"),
+        (REVIEW_PANE, "lead", "leader"),
+    ] {
+        let list = successful_member(
+            &fixture,
+            binary,
+            pane,
+            &["member", "list", "--team", TEAM],
+            None,
+        )
+        .await;
+        let list = &list["result"]["contexts"][0];
+        assert!(
+            list["message_recipient_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&member.into())
+        );
+        assert!(list.get("message_recipients").is_none(), "{list}");
+        for target in [role, member] {
+            let (message, receipt) = fixture
+                .invoke_from(
+                    binary,
+                    pane,
+                    &["message", "write", "--team", TEAM, "member", target],
+                    Some("Isolated baseline Message."),
+                    false,
+                )
+                .await;
+            let (show, show_json) = fixture
+                .invoke_from(
+                    binary,
+                    pane,
+                    &["member", "show", "--team", TEAM, target],
+                    None,
+                    false,
+                )
+                .await;
+            let (task, task_json) = fixture
+                .invoke_from(
+                    binary,
+                    pane,
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        TEAM,
+                        "--member",
+                        target,
+                        "--summary",
+                        "Isolated baseline Task",
+                        "--acceptance",
+                        "Check recipient selection",
+                    ],
+                    None,
+                    false,
+                )
+                .await;
+            println!(
+                "baseline {pane} {target}: message={} {:?}, show={} {:?}, task={} {:?}",
+                message.success(),
+                receipt["code"],
+                show.success(),
+                show_json["code"],
+                task.success(),
+                task_json["code"]
+            );
+            assert_eq!(message.success(), target == member, "{receipt}");
+            assert_eq!(
+                show.success(),
+                pane == PANE && target == member,
+                "{show_json}"
+            );
+            assert_eq!(
+                task.success(),
+                pane == PANE && target == member,
+                "{task_json}"
+            );
+        }
+    }
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

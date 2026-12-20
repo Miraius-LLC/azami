@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet, hash_map::Entry},
+};
 
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
@@ -3903,8 +3906,6 @@ async fn append_in_transaction(
         }
         _ => entries,
     };
-    let first = &entries[0];
-
     if entries.iter().any(|entry| {
         let recorded_member = match actor {
             Some(SeatingActor::Member { member, .. }) => Some(member.0.as_str()),
@@ -3940,13 +3941,13 @@ async fn append_in_transaction(
     }
 
     let reserve_delivery = write.take_delivery_reservation();
+    let mut projected_entries = Cow::Borrowed(entries);
     let mut projection = match (entries, bind_projection) {
         ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
         _ => {
             project_command(
                 transaction,
-                entries,
-                first,
+                &mut projected_entries,
                 write,
                 reserve_delivery.is_some(),
                 admitted_history,
@@ -3954,6 +3955,8 @@ async fn append_in_transaction(
             .await?
         }
     };
+    let entries = projected_entries.as_ref();
+    let first = &entries[0];
     for entry in entries {
         if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &entry.event.transition {
             let destination = projection.delivery_destination(delivery).ok_or(
@@ -4222,13 +4225,12 @@ fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, Le
 
 async fn project_command(
     transaction: &mut LedgerWriteTx,
-    entries: &[NewLedgerEvent],
-    first: &NewLedgerEvent,
+    entries: &mut Cow<'_, [NewLedgerEvent]>,
     write: CommandWrite<'_>,
     task_delivery: bool,
     admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
 ) -> Result<Run, LedgerError> {
-    let run = &first.event.run;
+    let run = &entries[0].event.run;
     let cached;
     let admitted_rows;
     let (rows, projection) = if let Some((projection, rows)) = admitted_history {
@@ -4241,6 +4243,26 @@ async fn project_command(
         };
         (cached.events(), cached.run.as_deref().cloned())
     };
+    if task_delivery && let RunTransition::IssueTask { by, task } = &entries[0].event.transition {
+        let current = projection.as_ref().ok_or(LedgerError::InvalidEvent)?;
+        if current.occupant(&current.start_facts().definition.coordinator) != Some(by) {
+            return Err(LedgerError::RunActorRequired);
+        }
+        let member =
+            current
+                .select_seated_member(&task.member.0)
+                .ok_or(LedgerError::DeliveryTransition(
+                    TransitionError::MemberNotSeated,
+                ))?;
+        // Resolve against the same writer snapshot used to apply the command.
+        if member != &task.member
+            && let RunTransition::IssueTask { task, .. } = &mut entries.to_mut()[0].event.transition
+        {
+            task.member = member.clone();
+        }
+    }
+    let first = &entries[0];
+    let run = &first.event.run;
     if matches!(
         first.event.transition,
         RunTransition::RecordDeliveryReceipt { .. }
@@ -4343,18 +4365,6 @@ async fn project_command(
                     .is_some_and(|state| state.task().member == report.by)
             {
                 return Err(LedgerError::RunActorRequired);
-            }
-            if task_delivery && let RunTransition::IssueTask { by, task } = &first.event.transition
-            {
-                if projection.occupant(&projection.start_facts().definition.coordinator) != Some(by)
-                {
-                    return Err(LedgerError::RunActorRequired);
-                }
-                if projection.seat_binding(&task.member).is_none() {
-                    return Err(LedgerError::DeliveryTransition(
-                        TransitionError::MemberNotSeated,
-                    ));
-                }
             }
             while let (Some(check), RunTransition::CloseTask { task, by }) =
                 (close_lease, &first.event.transition)
@@ -4779,6 +4789,16 @@ async fn replay_result(
         ) && requested.id.0 == format!("task:{command}")
         {
             requested.id = original.id.clone();
+            if requested.member != original.member {
+                let original_seats =
+                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
+                if original_seats.select_seated_member(&requested.member.0)
+                    != Some(&original.member)
+                {
+                    return Err(LedgerError::CommandConflict);
+                }
+                requested.member = original.member.clone();
+            }
         }
         if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);

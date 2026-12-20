@@ -446,6 +446,81 @@ async fn seed_team(
     seed_team_with_name(storage, id, owner, node, worker_id, None).await
 }
 
+#[tokio::test]
+async fn exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
+    check_role_selector("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_STORAGE_URL").unwrap();
+    check_role_selector(&url).await;
+}
+
+async fn check_role_selector(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "role-node", 7).await;
+    let team = RunId("run:recipient-roles".into());
+    let seats = [
+        ("coordinator", "lead"),
+        ("reviewer", "worker"),
+        ("worker", "qa"),
+    ]
+    .map(|(member, role)| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: team.clone(),
+                member: MemberId(member.into()),
+                role: RoleId(role.into()),
+                team_name: None,
+            },
+            event_id: format!("recipient-roles-{member}"),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            node_id: "role-node".into(),
+            pane_id: member.into(),
+            session_id: member.into(),
+            window_id: None,
+        },
+        digest: [71; 32],
+    });
+    seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    let [lead, reviewer, worker_member] = &seats;
+    let exact = send(
+        &storage,
+        lead,
+        MessageRoute::OwnMember(MemberId("worker".into())),
+        "The exact Member ID wins.",
+    )
+    .await;
+    assert_eq!(exact.recipient.member, worker_member.placement.seat.member);
+
+    let route = MessageRoute::OwnMember(MemberId("qa".into()));
+    let pending = existing_prepare(&storage, lead, route.clone(), "The prepared Role moved.").await;
+    assert_eq!(
+        pending.recipient.member,
+        worker_member.placement.seat.member
+    );
+    swap(&storage, worker_member, reviewer, "recipient-roles-move").await;
+    assert_eq!(
+        storage
+            .submit_message(
+                lead.scope(),
+                &pending.command_id,
+                "The prepared Role moved."
+            )
+            .await,
+        Err(MessageError::DestinationChanged),
+    );
+    let fresh = send(&storage, lead, route, "A fresh send uses the new occupant.").await;
+    assert_eq!(fresh.recipient.member, reviewer.placement.seat.member);
+}
+
 async fn seed_team_with_name(
     storage: &Storage,
     id: &str,
@@ -4634,6 +4709,7 @@ async fn rebind_writer_order(storage: &Storage) {
                     query,
                     (ORIGIN, &lead.digest),
                     "delayed-rebind",
+                    None,
                     |record| {
                         assert!(matches!(
                             record,
