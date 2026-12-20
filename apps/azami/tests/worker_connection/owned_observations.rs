@@ -8,7 +8,8 @@ use std::{
 };
 
 use azami_client::{
-    ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget, StartRunRequest,
+    ApplySeatingPlanRequest, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget,
+    SeatingChange, StartRunRequest,
 };
 use azami_formation::RunId;
 use azami_plugin::{
@@ -474,6 +475,13 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         assert_eq!(seat(&updated, &native_id, "review").target, original);
         assert_eq!(updated.panes.len(), 2);
 
+        let team = operator
+            .start_run(start(
+                "adapter-gap",
+                vec![seat(&updated, legacy_id, "lead")],
+            ))
+            .await
+            .unwrap();
         changes.send(Err(ContinuityLost::Gap)).unwrap();
         changes
             .send(Ok(ObservationChange::PaneUpdated(pane(
@@ -509,24 +517,33 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             target: original.clone(),
             ..seat(&independent_only, &native_id, "review")
         };
-        let seated_during_gap = operator
-            .start_run(start("adapter-gap", vec![original_review]))
+        let scoped_view = ReadPickerViewRequest {
+            run_id: Some(team.run_id.clone()),
+            ..Default::default()
+        };
+        let seating = operator
+            .read_picker_view(scoped_view.clone())
             .await
             .unwrap();
-        let storage = azami_storage::Storage::open_ledger(
-            &fixture.database_url,
-            azami_storage::MigrationMode::Explicit,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            storage
-                .read_run_events(&RunId(seated_during_gap.run_id))
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
+        operator
+            .apply_seating_plan(ApplySeatingPlanRequest {
+                command_id: "seat-during-adapter-gap".into(),
+                run_id: team.run_id,
+                seating_plan_revision: seating.seating.seating_plan_revision.clone(),
+                changes: vec![SeatingChange {
+                    action: original_review.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let seated_during_gap = operator.read_picker_view(scoped_view).await.unwrap();
+        assert!(seated_during_gap.seating.seats.iter().any(|seat| {
+            seat.role_id == "review"
+                && seat.pane_id == native_id
+                && seat.session_id == native_session
+        }));
 
         let (changes, updates) = mpsc::unbounded_channel();
         snapshots
