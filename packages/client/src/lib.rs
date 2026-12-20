@@ -51,7 +51,8 @@ use azami_protocol::azami::v1::{
     report_observations_response,
 };
 pub use azami_protocol::azami::v1::{
-    ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
+    ClaimContinuationSeatRequest, ContinuationBinding, ReconnectMemberSeatRequest,
+    claim_continuation_seat_request, reconnect_member_seat_request, reconnect_member_seat_response,
 };
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
@@ -1163,6 +1164,30 @@ impl ConnectedWorker {
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map(|response| response.into_owned())
         .map_err(worker_rpc_error)
+    }
+
+    /// Send a single explicit reconnect or read-only reconciliation request.
+    pub async fn reconnect_member_seat(
+        &self,
+        mut request: azami_protocol::azami::v1::ReconnectMemberSeatRequest,
+    ) -> Result<azami_protocol::azami::v1::ReconnectMemberSeatResponse, ClientError> {
+        request.connection_generation.clone_from(&self.generation);
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(
+            deadline,
+            self.client
+                .reconnect_member_seat_with_options(request, call_options(&self.bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(|error| {
+            if error.code == ErrorCode::Unimplemented {
+                ClientError::ProtocolIncompatible
+            } else {
+                worker_rpc_error(error)
+            }
+        })
     }
 
     /// Whether both peers support durable Delivery receipts.

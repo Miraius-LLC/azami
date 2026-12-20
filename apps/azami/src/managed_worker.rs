@@ -21,9 +21,13 @@ use azami_plugin::WorkerHost;
 use azami_worker::{
     continuation::{ContinuationIngress, VerifiedContinuationUse},
     diagnostics::{Priority, emit, inherit_sink},
+    hook_receipts::LocalHookReport,
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
     managed_connection::{AdmissionProgress, GenerationReady, ManagedConnection, Retirement},
     receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
+    reconnect::{
+        REQUEST_BUDGET, Reply as ReconnectReply, VerifiedReconnect, reply as reconnect_reply,
+    },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
@@ -49,9 +53,10 @@ const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
 const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
-const CHILD_VERSION: u32 = 3;
-// Version 4 was used by a development-only reconnect protocol. Version 5
-// belongs to its replacement. Neither version carries owned Receipt evidence.
+const CONTINUATION_CHILD_VERSION: u32 = 3;
+// Version 4 keyed reconnect replies by Command ID. Skip that version when
+// negotiating so mixed builds cannot use its reconnect framing.
+const CHILD_VERSION: u32 = 5;
 const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
@@ -71,13 +76,14 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         None => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
-        Some(value) if value == "3" => Ok(CHILD_VERSION),
+        Some(value) if value == "3" => Ok(CONTINUATION_CHILD_VERSION),
+        Some(value) if value == "5" => Ok(CHILD_VERSION),
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
 
-const FRAME_LIMIT: usize = 32 * 1024;
+const FRAME_LIMIT: usize = 128 * 1024;
 const START_BUDGET: Duration = Duration::from_secs(12);
 const DRAIN_BUDGET: Duration = Duration::from_secs(26);
 const EXIT_BUDGET: Duration = Duration::from_secs(8);
@@ -149,6 +155,10 @@ enum ToChild {
         receipt: ReceiptPayload,
     },
     Continuation(Box<VerifiedContinuationUse>),
+    Reconnect {
+        attempt: u64,
+        evidence: Box<VerifiedReconnect>,
+    },
     Stop,
 }
 
@@ -178,6 +188,11 @@ enum FromChild {
         outcome: RetirementOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
         refusal: Option<WorkerRetirementReason>,
+    },
+    Reconnected {
+        attempt: u64,
+        generation: String,
+        reply: ReconnectReply,
     },
     Receipt {
         attempt: u64,
@@ -676,7 +691,10 @@ pub(crate) struct HostPlan {
     pub working_directory: PathBuf,
 }
 
+type ReconnectReplies = std::collections::BTreeMap<(String, u64), oneshot::Sender<ReconnectReply>>;
+
 struct DeliveryChild {
+    reconnects: Arc<Mutex<ReconnectReplies>>,
     process: Child,
     protocol_version: u32,
     // The selected executable can be replaced by its package manager. The
@@ -705,18 +723,19 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     if fingerprint(&executable)? != selected {
         return Err(Error::TargetChanged);
     }
-    let mut accepted = None;
+    let mut supported = None;
     for offered in [
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
+        CONTINUATION_CHILD_VERSION,
         LATE_RECEIPT_CHILD_VERSION,
     ] {
         if let Some(version) = probe_child_version(&executable, offered).await? {
-            accepted = Some(version);
+            supported = Some(version);
             break;
         }
     }
-    let protocol_version = accepted.ok_or(Error::ChildProtocolMismatch)?;
+    let protocol_version = supported.ok_or(Error::ChildProtocolMismatch)?;
     Ok(PinnedImage {
         protocol_version,
         directory,
@@ -746,6 +765,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     Ok([
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
+        CONTINUATION_CHILD_VERSION,
         LATE_RECEIPT_CHILD_VERSION,
         LEGACY_CHILD_VERSION,
     ]
@@ -754,6 +774,34 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
         passed.success() && output == format!("azami-managed-worker:{version}\n").as_bytes()
     })
     .filter(|version| *version <= offered))
+}
+
+fn host_child_link(
+    stream: UnixStream,
+    observed: AdmissionStatus,
+    incoming_reconnects: Arc<Mutex<ReconnectReplies>>,
+) -> Link<FromChild> {
+    Link::new_filtered(stream, move |message| match message {
+        FromChild::Admission { progress } => {
+            observed.observe(progress);
+            None
+        }
+        FromChild::Reconnected {
+            attempt,
+            generation,
+            reply,
+        } => {
+            if let Some(waiting) = incoming_reconnects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&(generation, attempt))
+            {
+                let _ = waiting.send(reply);
+            }
+            None
+        }
+        message => Some(message),
+    })
 }
 
 async fn spawn_child(
@@ -806,18 +854,14 @@ async fn spawn_child(
     };
     let admission = AdmissionStatus::new();
     let observed = admission.clone();
+    let reconnects = Arc::<Mutex<ReconnectReplies>>::default();
+    let incoming_reconnects = Arc::clone(&reconnects);
     Ok(DeliveryChild {
+        reconnects,
         process,
         protocol_version: image.protocol_version,
         _image: image.directory,
-        link: Link::new_filtered(stream, move |message| {
-            if let FromChild::Admission { progress } = message {
-                observed.observe(progress);
-                None
-            } else {
-                Some(message)
-            }
-        }),
+        link: host_child_link(stream, observed, incoming_reconnects),
         identity: None,
         opened: false,
         admission,
@@ -917,6 +961,11 @@ impl DeliveryChild {
     }
 
     fn detach(&mut self, receipts: &ReceiptHost) {
+        self.reconnects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+
         self.opened = false;
         if let Some(identity) = self.identity.take() {
             receipts.detach(&identity);
@@ -1383,6 +1432,11 @@ fn parse_host_origin(origin: &str) -> Result<String, Error> {
     azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)
 }
 
+enum LocalSeatRequest {
+    Continuation(VerifiedContinuationUse),
+    Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
+}
+
 pub(crate) async fn run_host(
     plan: HostPlan,
     receipt_path: &Path,
@@ -1406,7 +1460,7 @@ pub(crate) async fn run_host(
             async move { serve_control(&installer, &installs, &status, &intake_fault).await },
         )
     };
-    let (uses, mut continuation_uses) = mpsc::channel::<VerifiedContinuationUse>(8);
+    let (uses, mut continuation_uses) = mpsc::channel::<LocalSeatRequest>(8);
     let observation_task = provider.clone().map(|provider| {
         tokio::spawn(async move {
             loop {
@@ -1428,8 +1482,8 @@ pub(crate) async fn run_host(
                         &listener,
                         provider.as_deref(),
                         Duration::from_millis(600),
-                        |report, peer, child| {
-                            if let Some(provider) = provider.clone() {
+                        |report, peer, child| match (report, provider.clone()) {
+                            (LocalHookReport::Use(report), Some(provider)) => {
                                 let uses = uses.clone();
                                 continuation.receive(
                                     report,
@@ -1437,10 +1491,46 @@ pub(crate) async fn run_host(
                                     provider,
                                     child.generation,
                                     move |evidence| async move {
-                                        let _ = uses.try_send(evidence);
+                                        let _ =
+                                            uses.try_send(LocalSeatRequest::Continuation(evidence));
                                     },
                                 );
                             }
+                            (LocalHookReport::Reconnect(request), Some(provider)) => {
+                                let uses = uses.clone();
+                                tokio::spawn(async move {
+                                    let result = match VerifiedReconnect::capture(
+                                        request,
+                                        &peer,
+                                        provider.as_ref(),
+                                        child.generation,
+                                    )
+                                    .await
+                                    {
+                                        Ok(proof) => {
+                                            let (send, receive) = oneshot::channel();
+                                            if uses
+                                                .try_send(LocalSeatRequest::Reconnect(proof, send))
+                                                .is_ok()
+                                            {
+                                                timeout(REQUEST_BUDGET, receive)
+                                                    .await
+                                                    .ok()
+                                                    .and_then(Result::ok)
+                                                    .unwrap_or(ReconnectReply::CannotConfirm)
+                                            } else {
+                                                ReconnectReply::WorkerUnavailable
+                                            }
+                                        }
+                                        Err(result) => result,
+                                    };
+                                    reconnect_reply(peer, result).await;
+                                });
+                            }
+                            (LocalHookReport::Reconnect(_), None) => {
+                                tokio::spawn(reconnect_reply(peer, ReconnectReply::Unsupported));
+                            }
+                            _ => {}
                         },
                     )
                     .await
@@ -1529,7 +1619,7 @@ async fn serve_control(
 
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
-    continuation_uses: &mut mpsc::Receiver<VerifiedContinuationUse>,
+    continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let plan = activation.plan;
@@ -1553,11 +1643,12 @@ async fn supervise_host(
 
 async fn serve_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
-    continuation_uses: &mut mpsc::Receiver<VerifiedContinuationUse>,
+    continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let mut recovery = None;
+    let mut reconnect_attempt = 0_u64;
     if let Some(child) = child.as_ref() {
         activation
             .status
@@ -1630,14 +1721,45 @@ async fn serve_host(
                     }
                 }
             }
-            Some(evidence) = continuation_uses.recv() => {
-                if let Some(current) = child.as_mut()
-                    && current.protocol_version >= CHILD_VERSION
-                    && current.opened
-                    && current.committing.is_none()
-                    && current.identity.as_ref().is_some_and(|identity| identity.generation == evidence.generation)
-                {
-                    current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+            Some(request) = continuation_uses.recv() => {
+                let generation = match &request {
+                    LocalSeatRequest::Continuation(evidence) => &evidence.generation,
+                    LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
+                };
+                let current = child.as_mut().filter(|current| {
+                    current.opened && current.committing.is_none()
+                        && current.identity.as_ref().is_some_and(|identity| &identity.generation == generation)
+                });
+                match (request, current) {
+                    (LocalSeatRequest::Continuation(evidence), Some(current))
+                        if current.protocol_version >= CONTINUATION_CHILD_VERSION =>
+                    {
+                        current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+                    }
+                    (LocalSeatRequest::Reconnect(evidence, reply), Some(current))
+                        if current.protocol_version >= CHILD_VERSION =>
+                    {
+                        reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
+                        let attempt = reconnect_attempt;
+                        let key = (evidence.generation.clone(), attempt);
+                        {
+                            let mut reconnects = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            reconnects.retain(|_, waiting| !waiting.is_closed());
+                            reconnects.insert(key.clone(), reply);
+                        }
+                        if current.link.send(&ToChild::Reconnect { attempt, evidence: Box::new(evidence) }).await.is_err() {
+                            current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                        }
+                    }
+                    (LocalSeatRequest::Reconnect(_, reply), current) => {
+                        let result = if current.is_some() {
+                            ReconnectReply::Unsupported
+                        } else {
+                            ReconnectReply::WorkerUnavailable
+                        };
+                        let _ = reply.send(result);
+                    }
+                    _ => {}
                 }
             }
             _ = tick.tick() => {
@@ -1845,7 +1967,11 @@ async fn child_bridge(
                 worker = None;
                 pending_open = Some((connection, open, opened));
             }
-            _ = uses.join_next(), if !uses.is_empty() => {},
+            result = uses.join_next(), if !uses.is_empty() => {
+                if let Some(Ok(Some((generation, attempt, reply)))) = result {
+                    link.send(&FromChild::Reconnected { generation, attempt, reply }).await?;
+                }
+            },
             command = link.incoming.recv() => match command {
                 Some(ToChild::Receipt { attempt, generation, receipt }) => {
                     let request = receipt.into_request();
@@ -1868,13 +1994,34 @@ async fn child_bridge(
                     link.send(&FromChild::Receipt { attempt, generation, command, settlement }).await?;
                 }
                 Some(ToChild::Continuation(evidence)) => {
-                    if version >= CHILD_VERSION
+                    if version >= CONTINUATION_CHILD_VERSION
                         && uses.len() < 8
                         && let Some(connection) = worker.as_ref().filter(|c| c.generation() == evidence.generation)
                     {
                         let connection = connection.clone();
                         let provider = Arc::clone(&provider);
-                        uses.spawn(async move { evidence.submit(&connection, provider.as_ref()).await });
+                        uses.spawn(async move {
+                            evidence.submit(&connection, provider.as_ref()).await;
+                            None
+                        });
+                    }
+                }
+                Some(ToChild::Reconnect { attempt, evidence }) => {
+                    let generation = evidence.generation.clone();
+                    if version >= CHILD_VERSION
+                        && uses.len() < 8
+                        && let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation)
+                    {
+                        let connection = connection.clone();
+                        let provider = Arc::clone(&provider);
+                        uses.spawn(async move {
+                            let reply = evidence.submit(&connection, provider.as_ref()).await;
+                            Some((generation, attempt, reply))
+                        });
+                    } else {
+                        link.send(&FromChild::Reconnected {
+                            generation, attempt, reply: ReconnectReply::WorkerUnavailable,
+                        }).await?;
                     }
                 }
                 Some(ToChild::Prepare { transition, generation }) => {

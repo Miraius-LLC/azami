@@ -55,6 +55,9 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
 - [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
 - [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.
+- [ ] Restore a seat after a same-pane Claude restart. Close when the
+  replacement conversation can [recover a coordinator or Member seat](openspec/changes/reconnect-member-seat/tasks.md)
+  with one command and without Operator credentials.
 
 ## Later releases
 

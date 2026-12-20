@@ -195,16 +195,19 @@ impl Fixture {
             generation: "old-generation".into(),
         };
         self.receipts.attach(identity.clone()).unwrap();
+        let reconnects = Arc::default();
+        let admission = AdmissionStatus::new();
         (
             DeliveryChild {
+                reconnects: Arc::clone(&reconnects),
                 process,
                 protocol_version: CHILD_VERSION,
                 _image: tempfile::tempdir_in(&self.plan.state).unwrap(),
-                link: Link::new(local),
+                link: host_child_link(local, admission.clone(), reconnects),
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
-                admission: AdmissionStatus::new(),
+                admission,
                 fingerprint: "previous-build".into(),
                 committing: None,
             },
@@ -402,28 +405,36 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         child_version(Some("2".as_ref())).unwrap(),
         LATE_RECEIPT_CHILD_VERSION
     );
-    assert_eq!(child_version(Some("3".as_ref())).unwrap(), CHILD_VERSION);
-    for reserved in ["4", "5"] {
-        assert!(matches!(
-            child_version(Some(reserved.as_ref())),
-            Err(Error::ChildProtocolMismatch)
-        ));
-    }
-    assert_eq!(child_version(Some("6".as_ref())).unwrap(), 6);
+    assert_eq!(
+        child_version(Some("3".as_ref())).unwrap(),
+        CONTINUATION_CHILD_VERSION
+    );
+    assert_eq!(child_version(Some("5".as_ref())).unwrap(), CHILD_VERSION);
+    assert!(matches!(
+        child_version(Some("4".as_ref())),
+        Err(Error::ChildProtocolMismatch)
+    ));
+    assert_eq!(
+        child_version(Some("6".as_ref())).unwrap(),
+        OWNED_RECEIPT_CHILD_VERSION
+    );
 }
 
 #[tokio::test]
-async fn managed_host_ignores_the_retired_v4_probe_and_falls_back_to_v3() {
+async fn host_falls_back_to_v3_for_a_v4_child_without_attempt_numbers() {
     let fixture = Fixture::new();
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(candidate, format!(
-        "#!/bin/sh\ncase \"$AZAMI_MANAGED_WORKER_CHILD_PROTOCOL\" in\n  {CHILD_VERSION}) version={CHILD_VERSION} ;;\n  *) version=4 ;;\nesac\nprintf 'azami-managed-worker:%s\\n' \"$version\"\n"
-    )).unwrap();
-    let image = pin_image(&fixture.plan, &fingerprint(candidate).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(image.protocol_version, CHILD_VERSION);
+    std::fs::write(
+        candidate,
+        format!(
+            "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  4|3) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    let target = fingerprint(candidate).unwrap();
+    let image = pin_image(&fixture.plan, &target).await.unwrap();
+    assert_eq!(image.protocol_version, CONTINUATION_CHILD_VERSION);
 }
 
 #[tokio::test]
@@ -823,4 +834,79 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
+    let fixture = Fixture::new();
+    let (initial, mut peer) = fixture.child();
+    let mut child = Some(initial);
+    let (keep_installs_open, mut installs) = mpsc::channel(1);
+    let (calls, mut incoming) = mpsc::channel(1);
+    let activation = fixture.activation();
+    let supervise = serve_host(&mut installs, &mut incoming, &mut child, &activation);
+    let caller = async {
+        let _keep_installs_open = keep_installs_open;
+        let proof = |lookup| {
+            serde_json::from_value(serde_json::json!({
+                "command": "same-command", "generation": "old-generation",
+                "team": null, "lookup": lookup, "pane": "test-pane",
+                "binding": "test-binding", "native_session": "test-session",
+                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+            }))
+            .unwrap()
+        };
+        let (tx, write_wait) = oneshot::channel();
+        assert!(
+            calls
+                .send(LocalSeatRequest::Reconnect(proof(false), tx))
+                .await
+                .is_ok()
+        );
+        let write: serde_json::Value = recv(&mut peer).await.unwrap();
+        // The first CLI stopped waiting after its budget expired.
+        drop(write_wait);
+        let (tx, lookup_wait) = oneshot::channel();
+        assert!(
+            calls
+                .send(LocalSeatRequest::Reconnect(proof(true), tx))
+                .await
+                .is_ok()
+        );
+        let lookup: serde_json::Value = recv(&mut peer).await.unwrap();
+
+        let response = |request: &serde_json::Value, result: ReconnectReply| {
+            let evidence = request.get("evidence").unwrap_or(request);
+            let mut frame = serde_json::json!({
+                "kind": "reconnected", "generation": evidence["generation"], "reply": result,
+            });
+            assert_eq!(request["kind"], "reconnect");
+            assert_eq!(evidence["command"], "same-command");
+            if let Some(attempt) = request.get("attempt") {
+                frame["attempt"] = attempt.clone();
+            } else {
+                frame["command"] = evidence["command"].clone();
+            }
+            frame
+        };
+        let late = ReconnectReply::Moved {
+            team: "run:original".into(),
+            member: "original".into(),
+        };
+        send(&mut peer, &response(&write, late)).await.unwrap();
+        send(&mut peer, &response(&lookup, ReconnectReply::NoPlacement))
+            .await
+            .unwrap();
+        assert!(
+            matches!(lookup_wait.await.unwrap(), ReconnectReply::NoPlacement),
+            "the lookup must receive its own reply"
+        );
+        fixture.stop.send_replace(true);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(supervise, caller)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
 }

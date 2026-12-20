@@ -35,7 +35,7 @@ pub use ledger::{
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
 };
-pub use ledger::{continuation, managed_restart};
+pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
 pub use workers::WorkerRegistryError;

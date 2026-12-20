@@ -100,6 +100,28 @@ reconciliation. If the seat needs recovery, the coordinator can
 The owning Operator can
 [restore the coordinator's seat](#restore-the-coordinators-seat).
 
+## Reconnect after Claude exits in the same pane
+
+From the new foreground Claude Code conversation on macOS or Linux, run:
+
+```sh
+azami member reconnect
+```
+
+This can restore a coordinator or Member when the enrolled Worker observed
+the old Claude in the same live Herdr pane and can verify its exit. If
+multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
+pane for unrelated work. A later Claude in the same pane can inherit the
+seat, including its retained Messages and coordinator authority.
+
+If the command gives an uncertain result, use
+`azami member reconnect --command-id COMMAND-ID` to inspect the original
+write. If the local listener closes without a reply, update the Worker
+and restart its managed service before inspecting the original Command
+ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
+read the Team's open Tasks. For lost Worker history, unsupported providers,
+or a changed Herdr instance, follow the authorized recovery steps below.
+
 ## Restore a Member's seat
 
 After a session changes or a machine restarts, start the replacement agent on
