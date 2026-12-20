@@ -232,6 +232,23 @@ struct ApiAdmission {
     active: Arc<RwLock<()>>,
 }
 
+#[derive(Clone, Default)]
+struct AdmittedRequest {
+    _active: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
+    _slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+}
+
+fn hold_delivery_slot(
+    context: connectrpc::RequestContext,
+    slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+) -> connectrpc::RequestContext {
+    let mut extensions = context.extensions().clone();
+    let mut admission = extensions.remove::<AdmittedRequest>().unwrap_or_default();
+    admission._slot = slot;
+    extensions.insert(admission);
+    context.with_extensions(extensions)
+}
+
 fn api_router(
     workers: Arc<workers::WorkerTransport>,
     hashes: TokenHashes,
@@ -280,7 +297,7 @@ fn api_unavailable() -> Response {
 
 async fn admit_api(
     State(admission): State<ApiAdmission>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     use azami_protocol::azami::v1 as wire;
@@ -295,13 +312,16 @@ async fn admit_api(
         wire::WORKER_SERVICE_REPORT_DELIVERY_RECOVERY_SPEC.procedure,
     ]
     .contains(&procedure);
-    let _admitted = if worker_maintenance {
+    let admitted = if worker_maintenance {
         None
     } else {
-        let Ok(guard) = admission.active.try_read() else {
+        let Ok(guard) = admission.active.try_read_owned() else {
             return api_unavailable();
         };
-        Some(guard)
+        Some(AdmittedRequest {
+            _active: Some(Arc::new(guard)),
+            _slot: None,
+        })
     };
     let phase = *admission.phase.borrow();
     if !admission.reader.is_current()
@@ -322,6 +342,9 @@ async fn admit_api(
         command_entry,
         worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
     );
+    if let Some(active) = &admitted {
+        request.extensions_mut().insert(active.clone());
+    }
     next.run(request).instrument(span).await
 }
 
@@ -395,29 +418,6 @@ pub(crate) async fn run_delivery_write<T: Send + 'static>(
             tracing::error!(%error, "Delivery write task did not complete");
             connectrpc::ConnectError::internal("delivery_write_interrupted")
         })?
-}
-
-// Recover the wake from durable evidence while preserving the request's
-// original diagnostic. A missing or unreadable record cannot wake anything.
-pub(crate) async fn committed_delivery_write<T>(
-    result: Result<T, connectrpc::ConnectError>,
-    confirm: impl AsyncFnOnce() -> Option<T>,
-) -> Result<(T, Option<connectrpc::ConnectError>), connectrpc::ConnectError> {
-    match result {
-        Ok(value) => Ok((value, None)),
-        Err(error)
-            if error.message.as_deref().is_some_and(|message| {
-                message == azami_storage::LedgerError::CommitUnknown.code()
-                    || message == "message_commit_unknown"
-            }) =>
-        {
-            let Some(value) = confirm().await else {
-                return Err(error);
-            };
-            Ok((value, Some(error)))
-        }
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(test)]

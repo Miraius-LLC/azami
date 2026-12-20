@@ -1745,11 +1745,30 @@ async fn direct_delivery(url: &str, failures: bool) {
         .transport
         .storage
         .lose_next_prepared_commit_acknowledgement();
+    let transport = &fixture.transport;
+    let retry = transport.direct_dispatch.seat_retry_gate.lock().await;
+    transport
+        .direct_dispatch
+        .fail_seat
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let body = "The commit acknowledgement is lost before waking delivery";
     let (command, lost) = submit("run:b", body).await;
     let diagnostic: serde_json::Value =
         serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
     assert_eq!(diagnostic["message"], "message_commit_unknown");
+    assert!(
+        transport
+            .direct_dispatch
+            .pending_recipients
+            .lock()
+            .unwrap()
+            .contains(&(RunId("run:b".into()), MemberId("leader".into()),))
+    );
+    transport
+        .direct_dispatch
+        .fail_seat
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    drop(retry);
     let delivery = format!("delivery:message:{command}");
     let offered = next_for(&mut final_worker, &delivery).await;
     assert_eq!(offered.delivery_id, delivery);
@@ -1810,7 +1829,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::{ReportKind, SubmitReportRequest};
 
-    let fixture = Fixture::with_database(url).await;
+    let mut fixture = Fixture::with_database(url).await;
     let transport = &fixture.transport;
     let team = RunId("reports".into());
     let operator = SeatingActor::Operator {
@@ -1909,7 +1928,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 sequence: 1,
                 connection_generation: "reports".into(),
                 report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    snapshot,
+                    snapshot.clone(),
                 ))),
                 ..Default::default()
             })
@@ -1923,38 +1942,34 @@ async fn report_handover_with_locked_dispatch(url: &str) {
 
     let body = "Committed without waiting for dispatch.\nReport continuation";
     let command = "blocked-dispatch-report";
-    let intent = Intent::TaskWrite {
-        task: Some(&task.0),
-        kind: ReportKind::Progress,
-        body: body.as_bytes(),
-    };
-    let prepared = fixture
-        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-        .body(
-            encode_proto(&PrepareFormationEntryRequest {
-                version: 1,
-                route: i32::from(intent.route() as u8).into(),
-                team_id: team.0.clone(),
-                pane_id: author.pane_id.clone(),
-                session_id: author.session_id.clone(),
-                target_ids: vec![task.0.clone()],
-                command_id: command.into(),
-                payload_digest: intent.payload_digest().to_vec(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
-    let (_, gate) = transport.connections.direct_gate("node").unwrap();
-    let dispatch = gate.lock().await;
-
-    tokio::time::timeout(
-        Duration::from_secs(2),
+    let submit = async |command: &str, body: &str| {
+        let intent = Intent::TaskWrite {
+            task: Some(&task.0),
+            kind: ReportKind::Progress,
+            body: body.as_bytes(),
+        };
+        let prepared = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: author.pane_id.clone(),
+                    session_id: author.session_id.clone(),
+                    target_ids: vec![task.0.clone()],
+                    command_id: command.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
         fixture
             .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
             .header(FORMATION_PREPARATION_HEADER, proof)
@@ -1962,7 +1977,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 encode_proto(&ExecuteFormationEntryRequest {
                     command: Some(Command::WriteTask(Box::new(SubmitReportRequest {
                         command_id: command.into(),
-                        assignment_id: task.0,
+                        assignment_id: task.0.clone(),
                         kind: ReportKind::Progress.into(),
                         body: body.into(),
                         ..Default::default()
@@ -1971,13 +1986,22 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 })
                 .unwrap(),
             )
-            .send(),
-    )
-    .await
-    .expect("report reply must not wait for the locked dispatcher")
-    .unwrap()
-    .error_for_status()
-    .unwrap();
+            .send()
+            .await
+    };
+    let (_, gate) = transport.connections.direct_gate("node").unwrap();
+    let dispatch = gate.lock().await;
+
+    tokio::time::timeout(Duration::from_secs(2), submit(command, body))
+        .await
+        .expect("report reply must not wait for the locked dispatcher")
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(
+        fixture.active.try_write().is_err(),
+        "the Report reply must leave its wake in the existing drain"
+    );
     let waiting = transport
         .storage
         .waiting_direct_messages("node", Some("lead"))
@@ -2074,4 +2098,74 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert_eq!(notice.recipient_member, "successor");
     assert_eq!(notice.excerpt, "Committed without waiting for dispatch.");
     assert_eq!(notice.reason, reason);
+
+    // Reaching the deadline is allowed even while a detached wake owns the
+    // read side. The replacement's first observation must find the durable row.
+    let dispatch = gate.lock().await;
+    let body = "Recovered after the old Server's drain deadline";
+    let command = "report-after-drain-deadline";
+    submit(command, body)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(fixture.active.try_write().is_err());
+    crate::quiesce_api(
+        &fixture.phase,
+        &fixture.active,
+        tokio::time::Instant::now(),
+        std::future::pending(),
+        std::future::pending(),
+    )
+    .await;
+    assert!(*fixture.phase.borrow() == crate::ServerPhase::Draining);
+    fixture.server.abort();
+    assert!((&mut fixture.server).await.unwrap_err().is_cancelled());
+    drop(subscription);
+    drop(dispatch);
+
+    let replacement = Arc::new(WorkerTransport::new(
+        Arc::clone(&transport.storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    replacement.connections.connect(
+        "node",
+        "replacement",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut subscription = replacement
+        .connections
+        .subscribe("node", "replacement")
+        .unwrap();
+    let address = fixture.origin.strip_prefix("http://").unwrap();
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let router = replacement.router(false);
+    fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                sequence: 1,
+                connection_generation: "replacement".into(),
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    snapshot,
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let offered = next_for(&mut subscription, &format!("delivery:report:{command}")).await;
+    assert_eq!(offered.pane_id, "successor");
+    assert!(offered.message.body.ends_with(body));
 }

@@ -101,6 +101,8 @@ pub enum MessageError {
     Storage,
     #[error("the Message commit could not be confirmed")]
     CommitUnknown,
+    #[error("the Message commit could not be confirmed")]
+    DeliveryCommitUnknown(Vec<MessageEndpoint>),
 }
 
 impl From<LedgerError> for MessageError {
@@ -1126,24 +1128,35 @@ impl Storage {
             }
         }
         .await;
-        self.finish_message_submission(tx, result).await
+        self.finish_message_submission(tx, result, |receipt| vec![receipt.receipt.recipient])
+            .await
     }
 
     async fn finish_message_submission<T>(
         &self,
         tx: LedgerWriteTx,
         result: Result<Result<T, MessageError>, MessageError>,
+        recipients: impl FnOnce(T) -> Vec<MessageEndpoint>,
     ) -> Result<T, MessageError> {
-        let result = finish(tx, result, true).await?;
+        let receipt = match result {
+            Ok(Ok(receipt)) => receipt,
+            other => return finish(tx, other, true).await?,
+        };
+        let completion = finish(tx, Ok(()), true).await;
         #[cfg(feature = "test-fixtures")]
-        if result.is_ok()
+        let completion = if completion.is_ok()
             && self
                 .lose_prepared_commit_ack
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
         {
-            return Err(MessageError::CommitUnknown);
+            Err(MessageError::CommitUnknown)
+        } else {
+            completion
+        };
+        match completion {
+            Ok(()) => Ok(receipt),
+            Err(_) => Err(MessageError::DeliveryCommitUnknown(recipients(receipt))),
         }
-        result
     }
 
     /// Inspect the current outcome without submitting a Message.
@@ -1175,37 +1188,6 @@ impl Storage {
             (scope.confirm_live)(&actor)?;
         }
         Ok(outcome)
-    }
-
-    /// Read the exact committed Message or announcement for internal dispatch.
-    ///
-    /// # Errors
-    /// Returns a storage or decoding error. This does not settle a preparation
-    /// or authorize a caller to read the Message.
-    pub async fn committed_message_for_dispatch(
-        &self,
-        command: &str,
-    ) -> Result<Option<MessageOutcome>, MessageError> {
-        let mut tx = self.begin_ledger_read().await?;
-        let result = async {
-            let Some(row) = recorded(&mut tx.0, command).await? else {
-                return Ok(None);
-            };
-            if row.announcement != 0 {
-                return announcements::committed_announcement(&mut tx.0, row).await;
-            }
-            let intent = decode_intent(&row.intent)?;
-            let notice = message_notices::state(&mut tx.0, command).await?;
-            Ok(Some(MessageOutcome::Recorded(receipt(
-                command,
-                row.accepted_ms,
-                intent,
-                notice,
-            ))))
-        }
-        .await;
-        tx.0.complete(result.is_ok()).await?;
-        result
     }
 
     /// Seal a definitively rejected preparation after checking its original source.

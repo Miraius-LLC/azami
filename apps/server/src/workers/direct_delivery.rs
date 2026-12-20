@@ -357,8 +357,17 @@ impl WorkerTransport {
     }
 
     pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
+        self.wake_admitted_direct(recipient, None);
+    }
+
+    pub(crate) fn wake_admitted_direct(
+        &self,
+        recipient: MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) {
         let dispatcher = self.direct_dispatcher();
         tokio::spawn(async move {
+            let _admission = admission;
             dispatcher.push_to(&recipient).await;
         });
     }

@@ -225,8 +225,9 @@ pub(super) enum EntryError {
 
 pub(super) struct FormationPreparations {
     capacity: usize,
+    write_slots: Arc<tokio::sync::Semaphore>,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], PendingEntry<Proof>>,
+    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Arc<tokio::sync::OwnedSemaphorePermit>)>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
@@ -257,6 +258,9 @@ impl FormationPreparations {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            write_slots: Arc::new(tokio::sync::Semaphore::new(
+                capacity.min(tokio::sync::Semaphore::MAX_PERMITS),
+            )),
             issuer: super::random_identifier()
                 .ok()
                 .and_then(|id| HeaderValue::from_str(&id).ok()),
@@ -280,10 +284,9 @@ impl FormationPreparations {
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
-        self.proofs.retain(|_, pending| now < pending.expires_at);
-        if self.proofs.len() >= self.capacity {
-            return Err(EntryError::Unavailable);
-        }
+        self.proofs
+            .retain(|_, (pending, _)| now < pending.expires_at);
+        let slot = self.write_slot()?;
         let mut randomness = [0; 32];
         getrandom::fill(&mut randomness).map_err(|_| EntryError::Unavailable)?;
         let token = hex::encode(randomness);
@@ -293,8 +296,31 @@ impl FormationPreparations {
         let Entry::Vacant(entry) = self.proofs.entry(token_digest(&token)) else {
             return Err(EntryError::Unavailable);
         };
-        entry.insert(PendingEntry { scope, expires_at });
+        entry.insert((PendingEntry { scope, expires_at }, Arc::new(slot)));
         Ok(SecretString::from(token))
+    }
+
+    fn write_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, EntryError> {
+        Arc::clone(&self.write_slots)
+            .try_acquire_owned()
+            .map_err(|_| EntryError::Unavailable)
+    }
+
+    fn start_delivery(
+        &self,
+        token: &str,
+        now: Instant,
+    ) -> Result<Option<Arc<tokio::sync::OwnedSemaphorePermit>>, EntryError> {
+        let Some((pending, slot)) = self.proofs.get(&token_digest(token)) else {
+            return Ok(None);
+        };
+        if now >= pending.expires_at {
+            return Ok(None);
+        }
+        if Arc::strong_count(slot) > 1 {
+            return Err(EntryError::Rejected);
+        }
+        Ok(Some(Arc::clone(slot)))
     }
 
     fn open_reader(
@@ -322,7 +348,7 @@ impl FormationPreparations {
     }
 
     pub(super) fn inspect(&self, token: &str, now: Instant) -> Option<PreparedEntry> {
-        let pending = self.proofs.get(&token_digest(token))?;
+        let (pending, _) = self.proofs.get(&token_digest(token))?;
         let Proof::Member(scope) = &pending.scope else {
             return None;
         };
@@ -351,7 +377,7 @@ impl FormationPreparations {
         let Entry::Occupied(entry) = self.proofs.entry(token_digest(token)) else {
             return Err(EntryError::Rejected);
         };
-        let prepared = entry.get();
+        let (prepared, _) = entry.get();
         if now >= prepared.expires_at || !matches(&prepared.scope) {
             return Err(EntryError::Rejected);
         }
@@ -1338,6 +1364,20 @@ impl WorkerTransport {
             .await
     }
 
+    pub(crate) fn legacy_delivery_slot(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
+        let mut preparations = self
+            .formation_preparations
+            .lock()
+            .expect("Formation preparation mutex");
+        let now = Instant::now();
+        preparations
+            .proofs
+            .retain(|_, (pending, _)| now < pending.expires_at);
+        preparations.write_slot().map_err(|error| error.rpc_error())
+    }
+
     pub(super) async fn execute_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
@@ -1352,11 +1392,24 @@ impl WorkerTransport {
                     | WireCommand::WriteTask(_)
             )
         ) && let Some(transport) = ctx.extensions().get::<Arc<Self>>().cloned()
+            && let Some(token) = ctx
+                .header(FORMATION_PREPARATION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .filter(|token| looks_like_formation_proof(token))
         {
-            return crate::run_delivery_write(async move {
-                transport.execute_entry(ctx, request).await
-            })
-            .await;
+            let slot = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex")
+                .start_delivery(token, Instant::now())
+                .map_err(|_| self.formation_proof_rejection())?;
+            if let Some(slot) = slot {
+                let ctx = crate::hold_delivery_slot(ctx, Some(slot));
+                return crate::run_delivery_write(async move {
+                    transport.execute_entry(ctx, request).await
+                })
+                .await;
+            }
         }
         self.execute_entry(ctx, request).await
     }
@@ -1404,7 +1457,7 @@ impl WorkerTransport {
             preparations
                 .proofs
                 .get(&token_digest(token))
-                .and_then(|stored| {
+                .and_then(|(stored, _)| {
                     let Proof::Operator(scope) = &stored.scope else {
                         return None;
                     };
@@ -1449,16 +1502,16 @@ impl WorkerTransport {
         let Some(pending) = pending else {
             return Err(self.reject_formation_proof(origin, &digest).await);
         };
-        let dispatcher = ctx.extensions().get::<Arc<Self>>();
+        let extensions = ctx.extensions();
         let result = if RequestedEntry::spends_write_proof_on_refusal(pending.request.route) {
-            self.execute_single_use_write(command, &pending, token, origin, &digest, dispatcher)
+            self.execute_single_use_write(command, &pending, token, origin, &digest, extensions)
                 .await?
         } else {
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             match pending.request.route {
                 Route::TaskCreate | Route::TaskWrite => {
                     self.execute_prepared_write(
-                        command, &pending, token, origin, &digest, dispatcher,
+                        command, &pending, token, origin, &digest, extensions,
                     )
                     .await?
                 }
@@ -1488,11 +1541,11 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
-        dispatcher: Option<&Arc<Self>>,
+        extensions: &axum::http::Extensions,
     ) -> Result<WireResult, ConnectError> {
         let result = match command {
             Some(command) => {
-                self.execute_prepared_write(command, pending, token, origin, digest, dispatcher)
+                self.execute_prepared_write(command, pending, token, origin, digest, extensions)
                     .await
             }
             None => Err(EntryError::InvalidScope.rpc_error()),
@@ -1544,7 +1597,7 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
-        dispatcher: Option<&Arc<Self>>,
+        extensions: &axum::http::Extensions,
     ) -> Result<WireResult, ConnectError> {
         use crate::run_commands::{
             cancel_task_with_authority, close_task_with_authority, create_task_with_authority,
@@ -1790,7 +1843,7 @@ impl WorkerTransport {
                     *request,
                     Some(admission),
                     &self.connections,
-                    dispatcher.map(Arc::as_ref),
+                    extensions,
                 )
                 .await?;
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
@@ -3682,7 +3735,17 @@ mod tests {
             issuer.issue(scope.clone(), now, lifetime),
             Err(EntryError::Unavailable)
         ));
+        let running = issuer
+            .start_delivery(token.expose_secret(), now)
+            .unwrap()
+            .unwrap();
+        assert!(issuer.start_delivery(token.expose_secret(), now).is_err());
         issuer.consume(token.expose_secret(), &scope, now).unwrap();
+        assert!(matches!(
+            issuer.issue(scope.clone(), now, lifetime),
+            Err(EntryError::Unavailable)
+        ));
+        drop(running);
         issuer.issue(scope.clone(), now, lifetime).unwrap();
         assert!(
             issuer

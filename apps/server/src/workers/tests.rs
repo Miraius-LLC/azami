@@ -5255,7 +5255,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         FormationDefinition, Report, ReportId, ReportKind, RunStart, SeatBinding, SeatingActor,
         SeatingChange, Task, TaskId,
     };
-    use azami_protocol::azami::v1::{ObservationSnapshot, ObservedSession};
     use azami_storage::{MemberEntryQuery, MemberWriteAdmission, MemberWriteOutcome};
 
     storage
@@ -5291,50 +5290,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
-    transport.connections.connect(
-        &binding.node_id,
-        "generation",
-        WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
-            azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
-        ],
-    );
-    let mut deliveries = transport
-        .connections
-        .subscribe(&binding.node_id, "generation")
-        .unwrap();
-    transport
-        .connections
-        .report_observations(
-            &binding.node_id,
-            ReportObservationsRequest {
-                connection_generation: "generation".into(),
-                sequence: 1,
-                report: Some(
-                    ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: binding.pane_id.clone(),
-                            window_id: Some("commit-recovery-window".into()),
-                            session: ObservedSession {
-                                session_id: binding.session_id.clone(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    }
-                    .into(),
-                ),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let expected = discovery_revision(&transport.connections, &binding).unwrap();
+    let mut deliveries = connect_commit_recovery_fixture(&transport, &binding, "generation");
     let run = RunId("run:fixture".into());
     let role = RoleId("lead".into());
     let member = MemberId("fixture-member".into());
@@ -5391,7 +5347,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     verify_shared_commit_recovery(
-        &transport.storage,
+        &transport,
         origin,
         worker_token,
         &binding,
@@ -5401,6 +5357,8 @@ async fn prepared_write_and_revocation(storage: Storage) {
     )
     .await;
     server.abort();
+    let _subscription = connect_commit_recovery_fixture(&transport, &binding, "generation");
+    let expected = discovery_revision(&transport.connections, &binding).unwrap();
 
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -5520,8 +5478,60 @@ async fn prepared_write_and_revocation(storage: Storage) {
     }));
 }
 
+fn connect_commit_recovery_fixture(
+    transport: &WorkerTransport,
+    binding: &SeatBinding,
+    generation: &str,
+) -> ServiceStream<Delivery> {
+    use azami_protocol::azami::v1::{ObservationSnapshot, ObservedSession};
+    transport.connections.connect(
+        &binding.node_id,
+        generation,
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+        ],
+    );
+    let deliveries = transport
+        .connections
+        .subscribe(&binding.node_id, generation)
+        .unwrap();
+    transport
+        .connections
+        .report_observations(
+            &binding.node_id,
+            ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence: 1,
+                report: Some(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: binding.pane_id.clone(),
+                            window_id: Some("commit-recovery-window".into()),
+                            session: ObservedSession {
+                                session_id: binding.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    deliveries
+}
+
 async fn verify_shared_commit_recovery(
-    storage: &Storage,
+    transport: &WorkerTransport,
     origin: &str,
     worker_token: &str,
     binding: &SeatBinding,
@@ -5538,6 +5548,7 @@ async fn verify_shared_commit_recovery(
         formation_entry::Intent,
     };
 
+    let storage = &transport.storage;
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(3))
@@ -5666,49 +5677,55 @@ async fn verify_shared_commit_recovery(
         editable_paths: &[],
         acceptance: &acceptance,
     };
-    let proof = post("PrepareFormationEntry")
-        .body(
-            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
-                version: 1,
-                route: i32::from(intent.route() as u8).into(),
-                team_id: run.0.clone(),
-                pane_id: binding.pane_id.clone(),
-                session_id: binding.session_id.clone(),
-                command_id: command_id.into(),
-                target_ids: vec![recipient.into()],
-                payload_digest: intent.payload_digest().to_vec(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    storage.lose_next_prepared_commit_acknowledgement();
-    let lost = post("ExecuteFormationEntry")
-        .header(
-            FORMATION_PREPARATION_HEADER,
-            proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
-        )
-        .body(
-            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
-                command: Some(Command::from(CreateAssignmentRequest {
-                    run_id: run.0.clone(),
+    let prepare_task = async || {
+        post("PrepareFormationEntry")
+            .body(
+                connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
                     command_id: command_id.into(),
-                    member_id: recipient.into(),
-                    summary: summary.into(),
-                    acceptance_criteria: acceptance,
+                    target_ids: vec![recipient.into()],
+                    payload_digest: intent.payload_digest().to_vec(),
                     ..Default::default()
-                })),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+    };
+    let execute_task = async |proof: reqwest::Response| {
+        post("ExecuteFormationEntry")
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::from(CreateAssignmentRequest {
+                        run_id: run.0.clone(),
+                        command_id: command_id.into(),
+                        member_id: recipient.into(),
+                        summary: summary.into(),
+                        acceptance_criteria: acceptance.clone(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let proof = prepare_task().await;
+    storage.lose_next_prepared_commit_acknowledgement();
+    let lost = execute_task(proof).await;
     let diagnostic: serde_json::Value =
         serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
     assert_eq!(diagnostic["message"], LedgerError::CommitUnknown.code());
@@ -5719,6 +5736,30 @@ async fn verify_shared_commit_recovery(
         .unwrap();
     assert_eq!(offer.delivery_id, format!("delivery:{command_id}"));
     assert_eq!(offer.message.body, summary);
+
+    let generation = "replacement-generation";
+    let mut replacement = connect_commit_recovery_fixture(transport, binding, generation);
+    let proof = prepare_task().await;
+    storage.lose_next_prepared_commit_acknowledgement();
+    let response = execute_task(proof).await.error_for_status().unwrap();
+    use azami_protocol::azami::v1::{ExecuteFormationEntryResponse, TaskCreateDeliveryStatus};
+    let reply: ExecuteFormationEntryResponse =
+        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+    assert!(matches!(reply.result, Some(
+        azami_protocol::azami::v1::execute_formation_entry_response::Result::CreatedTask(task)
+    ) if task.delivery_status.as_known() == Some(TaskCreateDeliveryStatus::ReofferUnconfirmed)));
+    let reoffer = tokio::time::timeout(Duration::from_secs(2), replacement.next())
+        .await
+        .expect("the ambiguous reoffer must reach this exact subscription")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reoffer.delivery_id, offer.delivery_id);
+    assert_eq!(reoffer.message.body, summary);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), replacement.next())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

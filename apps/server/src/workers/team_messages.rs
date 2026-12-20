@@ -136,8 +136,7 @@ impl WorkerTransport {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                self.finish_message_delivery(&request.command_id, receipt)
-                    .await?
+                self.finish_message_delivery(receipt).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -195,8 +194,7 @@ impl WorkerTransport {
                     )
                     .await
                     .map(MessageOutcome::Announcement);
-                self.finish_message_delivery(&request.command_id, receipt)
-                    .await?
+                self.finish_message_delivery(receipt).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -321,27 +319,28 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 impl WorkerTransport {
     async fn finish_message_delivery(
         &self,
-        command: &str,
         receipt: Result<MessageOutcome, MessageError>,
     ) -> Result<WireResult, ConnectError> {
-        let (receipt, commit_error) =
-            crate::committed_delivery_write(receipt.map_err(message_error), async || {
-                self.storage
-                    .committed_message_for_dispatch(command)
-                    .await
-                    .ok()
-                    .flatten()
-            })
-            .await?;
-        let response = match receipt {
+        let receipt = match receipt {
+            Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                futures_util::future::join_all(
+                    recipients
+                        .iter()
+                        .map(|recipient| self.push_direct_to(recipient)),
+                )
+                .await;
+                return Err(message_error(MessageError::CommitUnknown));
+            }
+            other => other.map_err(message_error)?,
+        };
+        Ok(match receipt {
             MessageOutcome::Recorded(receipt) => {
                 self.push_direct_to(&receipt.receipt.recipient).await;
                 WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
             }
             MessageOutcome::Announcement(receipt) => self.push_announcement(receipt).await,
             other => return self.wire_outcome(other),
-        };
-        commit_error.map_or(Ok(response), Err)
+        })
     }
 
     async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
@@ -564,6 +563,8 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
         MessageError::Capacity => ConnectError::resource_exhausted("message_capacity_exhausted"),
         MessageError::Storage => registry_unavailable(),
-        MessageError::CommitUnknown => ConnectError::failed_precondition("message_commit_unknown"),
+        MessageError::CommitUnknown | MessageError::DeliveryCommitUnknown(_) => {
+            ConnectError::failed_precondition("message_commit_unknown")
+        }
     }
 }

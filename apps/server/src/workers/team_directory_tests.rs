@@ -18,7 +18,8 @@ struct Fixture {
     origin: String,
     http: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
-    _reader: azami_storage::LedgerReaderLease,
+    phase: watch::Sender<crate::ServerPhase>,
+    active: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Drop for Fixture {
@@ -45,7 +46,7 @@ impl Fixture {
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
             .unwrap();
-        let reader = storage.register_ledger_reader().await.unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         storage
@@ -75,19 +76,18 @@ impl Fixture {
             WorkerResources::default(),
             vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
         );
-        let router = Arc::clone(&transport)
-            .router(false)
-            .merge(crate::authenticated_api(
-                crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
-                hashes,
-            ))
-            .merge(crate::run_commands::router(
-                Arc::clone(&transport.lifecycle),
-                Arc::clone(&transport.connections),
-                hashes,
-                None,
-            ))
-            .layer(axum::Extension(Arc::clone(&transport)));
+        let (phase, view) = watch::channel(crate::ServerPhase::Ready);
+        let active = Arc::new(tokio::sync::RwLock::new(()));
+        let router = crate::api_router(
+            Arc::clone(&transport),
+            hashes,
+            false,
+            crate::ApiAdmission {
+                reader,
+                phase: view,
+                active: Arc::clone(&active),
+            },
+        );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             transport,
@@ -98,7 +98,8 @@ impl Fixture {
                 .build()
                 .unwrap(),
             server,
-            _reader: reader,
+            phase,
+            active,
         }
     }
 

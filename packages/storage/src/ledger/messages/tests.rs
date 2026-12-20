@@ -2588,22 +2588,6 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
     };
 
     let direct = announce(false).await;
-    let Some(MessageOutcome::Announcement(recovered)) = storage
-        .committed_message_for_dispatch(&direct.command_id)
-        .await
-        .unwrap()
-    else {
-        panic!("the committed announcement must be available for dispatch");
-    };
-    assert_eq!(recovered.command_id, direct.command_id);
-    assert_eq!(recovered.recipients, direct.recipients);
-    assert!(
-        storage
-            .committed_message_for_dispatch("unrecorded-announcement")
-            .await
-            .unwrap()
-            .is_none()
-    );
     let waiting = storage.waiting_direct_messages(NODE, None).await.unwrap();
     assert_eq!(
         waiting.len(),
