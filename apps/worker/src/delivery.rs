@@ -3337,6 +3337,77 @@ printf '%s\n' '{"id":2,"result":{}}'
             assert_eq!(request["params"]["input"][0]["text"], text);
         }
 
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude-code",
+                socket: Some(NativeSocket {
+                    path: socket,
+                    process_id: std::process::id(),
+                    #[cfg(target_os = "macos")]
+                    process_generation: std::num::NonZeroU64::new(1).unwrap(),
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude-code".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
+            let read = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                stream.read_to_end(&mut bytes).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            };
+            let (outcome, payload) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    try_direct_input(
+                        &host,
+                        &agents,
+                        "direct-claude",
+                        &target,
+                        text,
+                        Instant::now() + Duration::from_secs(5),
+                        |session, route| {
+                            assert_eq!(session, SESSION);
+                            assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
+                            true
+                        },
+                    ),
+                    read,
+                )
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                DirectInput::Native(
+                    azami_client::DirectDeliveryRoute::SessionSocket,
+                    SubmissionOutcome::ConfirmedHandoff(_)
+                )
+            ));
+            assert_eq!(payload["session_id"], SESSION);
+            assert_eq!(
+                payload["message"]["content"],
+                format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
+            );
+        }
+
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
 
         fn bind_ack() -> Response {

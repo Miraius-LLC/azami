@@ -449,6 +449,7 @@ async fn run_connections(
         ..WorkerHandshake::default()
     };
 
+    let direct_windows = Arc::new(direct::DirectWindows::default());
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
@@ -564,7 +565,7 @@ async fn run_connections(
                     shutdown.as_mut(),
                     &mut renewed,
                     (&mut deliver, receipts, control.as_mut()),
-                    (observation_reports, &observe),
+                    (observation_reports, &observe, direct_windows.clone()),
                 )
                 .await;
                 if renewed {
@@ -642,7 +643,11 @@ async fn serve_connection(
         &HookReceiptQueue,
         Option<&mut ManagedConnection>,
     ),
-    (reports, observe): (Option<&mut ObservationReports>, &impl Fn(WorkerLifecycle)),
+    (reports, observe, direct_windows): (
+        Option<&mut ObservationReports>,
+        &impl Fn(WorkerLifecycle),
+        Arc<direct::DirectWindows>,
+    ),
 ) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
@@ -663,7 +668,7 @@ async fn serve_connection(
     };
     let managed = control.is_some();
     let direct_input = reports.as_deref().map(ObservationReports::direct_input);
-    let submit_direct = |offer: Delivery, retrying, started| {
+    let submit_direct = |offer: Delivery, retrying, tracking| {
         let input = direct_input.clone();
         let worker = worker.clone();
         async move {
@@ -674,13 +679,12 @@ async fn serve_connection(
                     .map(|(host, agents)| (host.as_ref(), agents.as_ref())),
                 offer,
                 retrying,
-                started,
+                tracking,
             )
             .await
         }
     };
-    let mut direct_deliveries = DirectDeliveries::default();
-    let direct_windows = direct_deliveries.windows();
+    let mut direct_deliveries = DirectDeliveries::with_windows(direct_windows.clone());
     let report = async {
         match reports {
             Some(reports) => {
@@ -1284,7 +1288,7 @@ async fn receive_for_delivery<
     worker: &ConnectedWorker,
     subscription: &mut DeliverySubscription,
     direct: &mut DirectDeliveries,
-    submit_direct: &impl Fn(Delivery, bool, Arc<azami_client::DirectStart>) -> F,
+    submit_direct: &impl Fn(Delivery, bool, direct::DirectTracking) -> F,
 ) -> Result<Option<Delivery>, ClientError> {
     loop {
         tokio::select! {

@@ -56,8 +56,9 @@ pub(super) async fn submit(
     input: Option<(&dyn WorkerHost, &AgentCatalog)>,
     offer: Delivery,
     retrying: bool,
-    started: Arc<DirectStart>,
+    tracking: DirectTracking,
 ) -> Result<AttemptOutcome, ClientError> {
+    let started = tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
     } else {
@@ -88,10 +89,12 @@ pub(super) async fn submit(
             | DirectFailure::AgentUnavailable
             | DirectFailure::NativeUnavailable
             | DirectFailure::NativeDeadline
-            | DirectFailure::NativeRefused
-            | DirectFailure::NativeUnconfirmed,
+            | DirectFailure::NativeRefused,
         ) => AttemptOutcome::Retry,
-        Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
+        Err(DirectFailure::NativeUnconfirmed | DirectFailure::Uncertain) => {
+            tracking.window.remember_uncertain(&offer.delivery_id);
+            AttemptOutcome::Uncertain
+        }
         _ => AttemptOutcome::Complete,
     };
     emit(
@@ -245,6 +248,18 @@ struct DirectWindow {
     uncertain: Mutex<HashSet<String>>,
 }
 
+impl DirectWindow {
+    fn remember_uncertain(&self, delivery_id: &str) {
+        self.uncertain.lock().unwrap().insert(delivery_id.into());
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DirectTracking {
+    started: Arc<DirectStart>,
+    window: Arc<DirectWindow>,
+}
+
 impl DirectWindows {
     pub(super) fn observe(&self, observation: &ObservationPayload) {
         match observation {
@@ -301,14 +316,22 @@ pub(super) struct DirectDeliveries {
 }
 
 impl DirectDeliveries {
-    pub(super) fn windows(&self) -> Arc<DirectWindows> {
+    pub(super) fn with_windows(windows: Arc<DirectWindows>) -> Self {
+        Self {
+            windows,
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn windows(&self) -> Arc<DirectWindows> {
         self.windows.clone()
     }
 
     pub(super) fn push<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         offer: Delivery,
-        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
         let window = self.windows.window(&offer.pane_id);
         if window
@@ -343,7 +366,7 @@ impl DirectDeliveries {
         F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static,
     >(
         &mut self,
-        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) -> Result<(), ClientError> {
         let Some(event) = self.events.join_next().await else {
             return pending().await;
@@ -371,10 +394,7 @@ impl DirectDeliveries {
                         AttemptOutcome::Uncertain => {
                             attempt
                                 .window
-                                .uncertain
-                                .lock()
-                                .unwrap()
-                                .insert(attempt.offer.delivery_id.clone());
+                                .remember_uncertain(&attempt.offer.delivery_id);
                             self.offers.remove(&attempt.offer.delivery_id);
                         }
                     }
@@ -401,7 +421,7 @@ impl DirectDeliveries {
     fn enqueue<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         attempt: Attempt,
-        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
         match self.waiting.entry(attempt.offer.pane_id.clone()) {
             Entry::Occupied(mut entry) => entry.get_mut().push_back(attempt),
@@ -415,7 +435,7 @@ impl DirectDeliveries {
     fn take_next<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         target: &str,
-        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
         while let Some(attempt) = self.waiting.get_mut(target).and_then(VecDeque::pop_front) {
             if self.is_current(&attempt) {
@@ -432,12 +452,15 @@ impl DirectDeliveries {
     fn start<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         attempt: Attempt,
-        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
         let delivery = submit(
             attempt.offer.clone(),
             attempt.retry_delay.is_some(),
-            attempt.started.clone(),
+            DirectTracking {
+                started: attempt.started.clone(),
+                window: attempt.window.clone(),
+            },
         );
         self.events
             .spawn(async move { Event::Attempted(attempt, delivery.await) });
@@ -528,7 +551,7 @@ mod tests {
             Some((&Terminal, &AgentCatalog::bundled().unwrap())),
             offer,
             false,
-            Arc::default(),
+            DirectTracking::default(),
         )
         .await
         .unwrap();
@@ -623,7 +646,10 @@ mod tests {
                 ..Default::default()
             },
             true,
-            started,
+            DirectTracking {
+                started,
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -768,7 +794,7 @@ mod tests {
                 ))
                 .unwrap();
                 let native = if failed {
-                    SubmissionOutcome::Uncertain
+                    SubmissionOutcome::Unavailable
                 } else {
                     SubmissionOutcome::ConfirmedHandoff(azami_plugin::HandoffEvidence {
                         receipt_id: None,
@@ -784,7 +810,7 @@ mod tests {
                 )
                 .await;
                 Ok(match outcome {
-                    Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::Retry,
+                    Err(DirectFailure::NativeUnavailable) => AttemptOutcome::Retry,
                     Ok(()) => AttemptOutcome::Complete,
                     other => panic!("unexpected native outcome: {other:?}"),
                 })
@@ -877,8 +903,11 @@ mod tests {
         };
         deliveries.push(offer.clone(), &submit);
         deliveries.advance(&submit).await.unwrap();
-        deliveries.push(offer, &submit);
+        let windows = deliveries.windows();
+        drop(deliveries);
+        let mut reconnected = DirectDeliveries::with_windows(windows);
+        reconnected.push(offer, &submit);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(deliveries.events.is_empty());
+        assert!(reconnected.events.is_empty());
     }
 }
