@@ -124,7 +124,7 @@ mod tests {
         let partial = for_server(
             "en",
             FormationNoticeCopy::Member {
-                team: "invalid name",
+                team: "invalid;name",
                 role: &valid_role,
                 coordinator: &invalid_coordinator,
             },
@@ -136,5 +136,32 @@ mod tests {
                 "azami: You joined a team. Your role is {valid_role}. Wait for work from the coordinator. No reply needed."
             ),
         );
+    }
+
+    #[test]
+    fn welcome_keeps_safe_labels_for_either_delivery_route() {
+        let expected = [
+            (
+                "en",
+                "azami: You joined Team example. Your role is 確認 review_linux. Your coordinator is Lead.v2. Wait for work from the coordinator. No reply needed.",
+            ),
+            (
+                "ja",
+                "azami: チーム「example」に入りました。あなたは 確認 review_linux です。司令塔は Lead.v2 です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。",
+            ),
+        ];
+        for (language, body) in expected {
+            let actual = for_server(
+                language,
+                FormationNoticeCopy::Member {
+                    team: "example",
+                    role: "確認 review_linux",
+                    coordinator: "Lead.v2",
+                },
+            )
+            .unwrap();
+            assert_eq!(actual, body);
+            assert!(formation::is_terminal_member_notice(&actual));
+        }
     }
 }

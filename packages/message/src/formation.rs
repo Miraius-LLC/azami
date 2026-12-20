@@ -123,11 +123,11 @@ pub fn is_terminal_member_notice(body: &str) -> bool {
 }
 
 fn terminal_label(value: &str) -> Option<&str> {
-    (!value.is_empty()
+    (!value.trim().is_empty()
         && value.len() <= 63
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        && value.chars().all(|character| {
+            !shell_special(character) && (!character.is_whitespace() || character == ' ')
+        }))
     .then_some(value)
 }
 
