@@ -27,6 +27,52 @@ const WRITE_HELP: &str = "azami message write --help";
 #[cfg(any(test, unix))]
 const READ_HELP: &str = "azami message read --help";
 
+pub(super) fn window_task_notice(
+    tag: Option<&str>,
+    team: &azami_formation::RunId,
+    member: &azami_formation::MemberId,
+    tasks: &[&azami_formation::TaskId],
+) -> Option<String> {
+    use azami_i18n::MessageValue;
+
+    const KEY: &str = "formation-notice-member-window-missing";
+    let language = tag.and_then(Language::from_locale).unwrap_or_default();
+    let command = format!(
+        "azami member rebind --team {} {}",
+        azami_cli::quote_shell_word(&team.0),
+        azami_cli::quote_shell_word(&member.0),
+    );
+    let count = tasks.len().to_string();
+    let remaining = tasks.len().saturating_sub(5);
+    let listed = tasks
+        .iter()
+        .take(5)
+        .map(|task| task.0.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if remaining == 0 {
+        String::new()
+    } else {
+        azami_cli::team_messages::render(
+            language,
+            "formation-notice-member-window-missing-more",
+            &[("remaining", MessageValue::Text(&remaining.to_string()))],
+        )
+    };
+    let body = azami_cli::team_messages::render(
+        language,
+        KEY,
+        &[
+            ("member", MessageValue::Text(&member.0)),
+            ("count", MessageValue::Text(&count)),
+            ("tasks", MessageValue::Text(&listed)),
+            ("more", MessageValue::Text(&more)),
+            ("command", MessageValue::Text(&command)),
+        ],
+    );
+    (body != KEY).then_some(body)
+}
+
 pub(super) async fn run(
     command: MessageCommand,
     json: bool,
@@ -1059,6 +1105,46 @@ mod tests {
         write_sent(&mut output, &page, false, Language::Japanese).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("一覧では未確認"));
+    }
+
+    #[test]
+    fn lost_window_notice_uses_the_team_language_and_recovery_command() {
+        let team = azami_formation::RunId("run:fixture".into());
+        let member = azami_formation::MemberId("reader".into());
+        let task = azami_formation::TaskId("task:review".into());
+        for (tag, expected) in [
+            (None, "The seated window for reader could not be found"),
+            (Some("ja-JP"), "reader の席の窓が見つかりません"),
+        ] {
+            let body = window_task_notice(tag, &team, &member, &[&task]).unwrap();
+            assert_eq!(body.lines().count(), 1);
+            assert!(body.contains(expected));
+            assert!(body.contains("task:review"));
+            assert!(body.ends_with("azami member rebind --team 'run:fixture' 'reader'"));
+        }
+    }
+
+    #[test]
+    fn lost_window_notice_lists_only_the_first_five_tasks() {
+        let team = azami_formation::RunId("run:fixture".into());
+        let member = azami_formation::MemberId("reader".into());
+        let tasks = (1000..1600)
+            .map(|number| azami_formation::TaskId(format!("task:fixture-with-long-id-{number}")))
+            .collect::<Vec<_>>();
+        let tasks = tasks.iter().collect::<Vec<_>>();
+        for (tag, total, remaining) in [
+            ("en", "Remaining Tasks (600)", "and 595 more"),
+            ("ja", "残っている Task 600 件", "ほか 595 件"),
+        ] {
+            let body = window_task_notice(Some(tag), &team, &member, &tasks).unwrap();
+            assert!(body.contains(total));
+            assert!(body.contains(remaining));
+            for task in &tasks[..5] {
+                assert!(body.contains(&task.0));
+            }
+            assert!(!body.contains(&tasks[5].0));
+            assert!(body.len() < MESSAGE_BODY_LIMIT);
+        }
     }
 
     #[cfg(unix)]

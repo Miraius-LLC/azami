@@ -565,6 +565,11 @@ pub struct ObservationSubscription {
 
 /// Updates ordered within a single subscription.
 pub trait ObservationUpdates: Send {
+    /// The last change completed a coherent refresh that changed pane or window identities.
+    fn window_layout_changed(&self) -> bool {
+        false
+    }
+
     /// Whether the last reported session at this pane only supports existing placement.
     fn continuity_only(&self, _target: &TargetId) -> bool {
         false

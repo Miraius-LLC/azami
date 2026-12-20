@@ -17,7 +17,7 @@ pub use workers::WorkerConnections;
 /// Render a Report header from the Team language, Team, Task, author and kind.
 pub type ReportHeaderRenderer = fn(&str, &str, &str, &str, formation::ReportKind) -> Option<String>;
 
-pub use config::{Config, ListenerConfigError};
+pub use config::{Config, ListenerConfigError, WindowTaskNoticeRenderer};
 pub use run_commands::{FormationNoticeCopy, FormationNoticeRenderer, FormationNoticeSeat};
 
 use std::io;
@@ -779,6 +779,7 @@ async fn serve_inner(
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_formation_notice_renderer(config.formation_notice_renderer)
         .with_report_header(config.report_header)
+        .with_window_task_notice_renderer(config.window_task_notice_renderer)
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));

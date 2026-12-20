@@ -409,7 +409,7 @@ impl Storage {
         .await
     }
 
-    /// Record an announcement and a direct delivery row for every recipient.
+    /// Record an announcement for each recipient and deliver it once per window.
     ///
     /// # Errors
     /// Returns authority, validation or commit failures.
@@ -553,14 +553,14 @@ async fn write(
         {
             return Err(MessageError::DestinationChanged);
         }
-        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1))
-            || !direct::has_window(tx, &pinned.endpoint).await?;
-        seats.push((seat.0, seat.1, legacy_route));
+        let window = direct::window(tx, &pinned.endpoint).await?;
+        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1)) || window.is_none();
+        seats.push((seat.0, seat.1, window, legacy_route));
     }
-    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _)| seat)).await?;
+    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _, _)| seat)).await?;
     if seats
         .iter()
-        .any(|(_, seat, _)| !registered.contains(&seat.node_id))
+        .any(|(_, seat, _, _)| !registered.contains(&seat.node_id))
     {
         return Err(MessageError::DestinationChanged);
     }
@@ -580,8 +580,9 @@ async fn write(
     }
     let encoded = encode(&intent)?;
     let mut notified_bindings = HashSet::new();
+    let mut notified_windows = HashSet::new();
     let mut recipients = Vec::with_capacity(seats.len());
-    for ((placement, binding, legacy_route), (index, command)) in seats.into_iter().zip(
+    for ((placement, binding, window, legacy_route), (index, command)) in seats.into_iter().zip(
         std::iter::once(id)
             .chain(intent.children.iter().map(String::as_str))
             .enumerate(),
@@ -640,6 +641,18 @@ async fn write(
             },
         )
         .await?;
+        // Keep each inbox entry. Only the first recipient in the existing
+        // audience order gets a delivery, including the legacy fallback row.
+        let shared_binding = !notified_bindings.insert(binding.clone());
+        let shared_window = window
+            .is_some_and(|window| !notified_windows.insert((binding.node_id.clone(), window)));
+        if shared_binding || shared_window {
+            recipients.push(AnnouncementRecipient {
+                endpoint,
+                notice: MessageNotice::State("not_registered"),
+            });
+            continue;
+        }
         let direct_notice = if legacy.is_some() {
             Some(direct::register(tx, sequence, command, &endpoint).await?)
         } else {
@@ -647,8 +660,6 @@ async fn write(
         };
         let notice = if !legacy_route {
             direct_notice.expect("the direct route recorded a row")
-        } else if !notified_bindings.insert(binding.clone()) {
-            MessageNotice::State("not_registered")
         } else {
             message_notices::register(
                 tx,

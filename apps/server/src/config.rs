@@ -58,6 +58,7 @@ pub struct Config {
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
     pub(crate) report_header: Option<crate::ReportHeaderRenderer>,
+    pub(crate) window_task_notice_renderer: Option<WindowTaskNoticeRenderer>,
 }
 
 impl Config {
@@ -67,6 +68,14 @@ impl Config {
         self
     }
 }
+
+/// Render a same-Team notice in the product's communication catalog.
+pub type WindowTaskNoticeRenderer = fn(
+    Option<&str>,
+    &azami_formation::RunId,
+    &azami_formation::MemberId,
+    &[&azami_formation::TaskId],
+) -> Option<String>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("Could not generate the enrollment code key")]
@@ -126,6 +135,13 @@ impl Config {
     /// Connect the product's localized text renderer at the assembly boundary.
     pub fn set_formation_notice_renderer(&mut self, renderer: crate::FormationNoticeRenderer) {
         self.formation_notice_renderer = Some(renderer);
+    }
+
+    /// Supply localized text for confirmed losses of seated windows.
+    #[must_use]
+    pub fn with_window_task_notice_renderer(mut self, render: WindowTaskNoticeRenderer) -> Self {
+        self.window_task_notice_renderer = Some(render);
+        self
     }
 
     /// Read layered TOML, then apply environment and explicit listener overrides.
@@ -281,6 +297,7 @@ impl Config {
             formation_entry_capacity: file.formation_entry_capacity,
             report_header: None,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
+            window_task_notice_renderer: None,
             delivery_input_timing: DeliveryInputTiming::resolve(
                 file.delivery_input_lease_ms,
                 file.delivery_input_grace_ms,

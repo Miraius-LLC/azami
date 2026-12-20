@@ -296,6 +296,16 @@ impl ObservationReports {
                 }
             }
         };
+        if matches!(
+            &payload,
+            ObservationPayload::PaneUpdated(_) | ObservationPayload::PaneRemoved(_)
+        ) && self
+            .observations
+            .as_ref()
+            .is_some_and(WorkerObservations::window_layout_changed)
+        {
+            self.snapshot = Some(SnapshotSource::CurrentView);
+        }
         self.sequence = sequence;
         Ok(ObservationReport {
             connection_generation: Arc::clone(&self.connection_generation),
@@ -412,6 +422,67 @@ mod tests {
             initial: ObservationSnapshot { panes },
             updates: Box::new(Updates(changes.into_iter().collect())),
         }
+    }
+
+    #[tokio::test]
+    async fn sends_a_snapshot_after_both_deltas_of_a_window_move() {
+        struct Layout(VecDeque<ObservationChange>);
+
+        impl ObservationUpdates for Layout {
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                Box::pin(ready(Ok(self
+                    .0
+                    .pop_front()
+                    .expect("unexpected update read"))))
+            }
+
+            fn window_layout_changed(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+
+        let mut original = pane("original", "codex");
+        original.window_id = Some("same-window".into());
+        let moved = PaneObservation {
+            target: TargetId("moved".into()),
+            ..original.clone()
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![original],
+                },
+                updates: Box::new(Layout(VecDeque::from([
+                    ObservationChange::PaneUpdated(moved),
+                    ObservationChange::PaneRemoved(TargetId("original".into())),
+                ]))),
+            },
+        ]))));
+        let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+        let active = ActiveHost { host, observations };
+        let (_, mut reports) = active.into_observation_reports(
+            "generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(_)
+        ));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(_)
+        ));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneRemoved(_)
+        ));
+        let ObservationPayload::Snapshot(panes) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("the completed layout must follow the deltas");
+        };
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].pane_id, "moved");
+        assert_eq!(panes[0].window_id.as_deref(), Some("same-window"));
     }
 
     #[tokio::test]

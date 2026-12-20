@@ -1279,7 +1279,7 @@ async fn report_responds_while_the_direct_dispatch_gate_is_held() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let url = azami_storage::test_fixtures::direct_report_fixture_url().await;
     report_handover_with_locked_dispatch(&url).await;
 }
 

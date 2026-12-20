@@ -423,13 +423,6 @@ async fn shared_history_overlap(url: &str, total: usize) {
             },
         )
     };
-    seed.append_prepared_member_report(
-        &report("overlap-peer"),
-        "Peer progress",
-        admission(&member, &team),
-    )
-    .await
-    .unwrap();
     let measured = report("overlap-writer");
     let scope = MemberReadScope {
         placement: &lead.placement,
@@ -442,9 +435,19 @@ async fn shared_history_overlap(url: &str, total: usize) {
         .with_member_wait_history(&team, scope, |run, rows| {
             assert!(run.task(&task).is_some());
             let address = rows.iter().next().unwrap().entry.event_id.as_ptr() as usize;
-            assert_eq!(rows.iter().count(), total + 1);
+            assert_eq!(rows.iter().count(), total);
             let metric = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(async {
+                    // Commit from a separate Storage after pinning the wait snapshot,
+                    // so the measured writer must load exactly one unseen Event.
+                    seed.append_prepared_member_report(
+                        &report("overlap-peer"),
+                        "Peer progress",
+                        admission(&member, &team),
+                    )
+                    .await
+                    .unwrap();
+
                     TEST_EVENT_COPIES
                         .scope(
                             std::cell::Cell::new((0_u64, 0_u64)),
@@ -473,7 +476,7 @@ async fn shared_history_overlap(url: &str, total: usize) {
             });
             assert_eq!(
                 rows.iter().count(),
-                total + 1,
+                total,
                 "the reader kept its original snapshot"
             );
             (address, metric)

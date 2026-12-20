@@ -4,6 +4,7 @@ worker-task-delivery =
     Task { $task }{ $scope }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $task_list } --json
+    合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -1366,3 +1367,6 @@ cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
 
 direct-report-progress = Task { $task } | { $member } | 途中経過
 direct-report-result = Task { $task } | { $member } | 結果 | { $close }
+
+formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
+formation-notice-member-window-missing-more = 、ほか { $remaining } 件

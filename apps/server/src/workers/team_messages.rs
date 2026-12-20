@@ -335,6 +335,9 @@ impl WorkerTransport {
             receipt
                 .recipients
                 .iter()
+                .filter(|recipient| {
+                    !matches!(recipient.notice, MessageNotice::State("not_registered"))
+                })
                 .map(|recipient| self.push_direct_to(&recipient.endpoint)),
         )
         .await;
@@ -418,7 +421,8 @@ impl WorkerTransport {
                         member_id: recipient.endpoint.member.0,
                         notice_state,
                         notice_reason,
-                        delivery_stage: Some(self.delivery_stage(&recipient.notice, code).into()),
+                        delivery_stage: (code != "not_registered")
+                            .then(|| self.delivery_stage(&recipient.notice, code).into()),
                         ..Default::default()
                     }
                 })

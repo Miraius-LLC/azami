@@ -6193,7 +6193,8 @@ mod worker_connection {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
                 ("task create", 18, 2),
-                ("task write", 12, 2),
+                // Recording the Report also inserts its direct delivery in the same transaction.
+                ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
                 ("task list", 7, 2),
@@ -8228,15 +8229,30 @@ mod worker_connection {
                 .unwrap();
                 assert!(closed.status.success(), "{closed:?}");
             }
+            async fn next_task_offer(
+                offers: &mut azami_client::DeliverySubscription,
+                expected: &str,
+            ) -> azami_protocol::azami::v1::Delivery {
+                timeout(Duration::from_secs(2), async {
+                    loop {
+                        let offer = offers.receive().await.unwrap().unwrap();
+                        if offer.purpose.as_known()
+                            == Some(azami_protocol::azami::v1::DeliveryPurpose::TeamMessage)
+                        {
+                            continue;
+                        }
+                        assert_eq!(offer.delivery_id, expected);
+                        return offer;
+                    }
+                })
+                .await
+                .expect("the Worker receives the expected Task offer")
+            }
+
             let mut offers = worker.subscribe_deliveries().await.unwrap();
             if keep_active {
                 verify_create_reconciliation().await;
-                let offer = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(offer.delivery_id, "delivery:with-delivery");
+                next_task_offer(&mut offers, "delivery:with-delivery").await;
             }
             // Obtain the same collector installed on this test's dispatcher.
             let sql = tracing::dispatcher::get_default(|dispatcher| {
@@ -8264,12 +8280,7 @@ mod worker_connection {
                 .await
                 .unwrap();
                 assert!(created.status.success(), "{created:?}");
-                let offer = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(offer.delivery_id, "delivery:continuation-task");
+                next_task_offer(&mut offers, "delivery:continuation-task").await;
                 let recovered = invoke(
                     "lead-pane",
                     &[
@@ -8383,12 +8394,7 @@ mod worker_connection {
                     .await
                     .unwrap();
                     assert!(created.status.success(), "{created:?}");
-                    let offer = timeout(Duration::from_secs(2), offers.receive())
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(offer.delivery_id, format!("delivery:{command}"));
+                    next_task_offer(&mut offers, &format!("delivery:{command}")).await;
                 }
                 let result = invoke(
                     "review-pane",
@@ -8518,12 +8524,7 @@ mod worker_connection {
                 );
                 eprintln!("fixture outcome {name}: successful, marker={expected}");
                 if name == "task create" {
-                    let offer = timeout(Duration::from_secs(2), offers.receive())
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(offer.delivery_id, "delivery:count-task");
+                    let offer = next_task_offer(&mut offers, "delivery:count-task").await;
                     let ledger = azami_storage::Storage::connect(&fixture.database_url)
                         .await
                         .unwrap();
@@ -9063,7 +9064,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Task task:assign-fixture · {}/reviewer\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json",
+            "Task task:assign-fixture · {}/reviewer\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json\nWhen waiting for a reply or signal, end your turn without sleeping or polling.",
             run.trim_start_matches("run:")
         );
         let expected_delivery = format!(
@@ -12073,34 +12074,44 @@ mod worker_connection {
             net::{UnixListener, UnixStream},
         };
 
-        async fn reply(socket: &mut UnixStream, method: &str, response: &str) {
-            let mut line = String::new();
-            BufReader::new(&mut *socket)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            assert!(line.contains(method), "{line}");
+        async fn accept_request(listener: &UnixListener, method: &str) -> UnixStream {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                let read = BufReader::new(&mut socket)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                if read == 0 {
+                    // Implicit discovery probes the default path before opening an RPC.
+                    continue;
+                }
+                assert!(line.contains(method), "{line}");
+                return socket;
+            }
+        }
+
+        async fn reply(listener: &UnixListener, method: &str, response: &str) -> UnixStream {
+            let mut socket = accept_request(listener, method).await;
             socket.write_all(response.as_bytes()).await.unwrap();
             socket.write_all(b"\n").await.unwrap();
+            socket
         }
 
         async fn subscribe(listener: &UnixListener) -> UnixStream {
-            let (mut subscription, _) = listener.accept().await.unwrap();
-            reply(
-                &mut subscription,
+            let subscription = reply(
+                listener,
                 "events.subscribe",
                 r#"{"id":"observations","result":{"type":"subscription_started"}}"#,
             )
             .await;
-            let (mut snapshot, _) = listener.accept().await.unwrap();
             reply(
-                &mut snapshot,
+                listener,
                 "session.snapshot",
                 r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
             )
             .await;
-            let (mut foreground, _) = listener.accept().await.unwrap();
-            reply(&mut foreground, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
+            reply(listener, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
             subscription
         }
 
@@ -12234,16 +12245,9 @@ mod worker_connection {
             }
             let mut worker = WorkerProcess(command.spawn().unwrap());
             let recovery = async {
-                let (mut not_ready, _) = listener.accept().await.unwrap();
                 // A closed observation socket makes the first subscription fail.
                 // Serving the next attempt models Herdr becoming available later.
-                let mut request = String::new();
-                BufReader::new(&mut not_ready)
-                    .read_line(&mut request)
-                    .await
-                    .unwrap();
-                assert!(request.contains("events.subscribe"), "{request}");
-                drop(not_ready);
+                drop(accept_request(listener, "events.subscribe").await);
                 subscribe(listener).await
             };
             let subscription = tokio::select! {

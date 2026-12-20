@@ -4,6 +4,7 @@ worker-task-delivery =
     Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
+    When waiting for a reply or signal, end your turn without sleeping or polling.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -1366,3 +1367,6 @@ cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the co
 
 direct-report-progress = Task { $task } | { $member } | Progress
 direct-report-result = Task { $task } | { $member } | Result | { $close }
+
+formation-notice-member-window-missing = Azami: The seated window for { $member } could not be found. Remaining Tasks ({ $count }): { $tasks }{ $more }. To continue: { $command }
+formation-notice-member-window-missing-more = , and { $remaining } more

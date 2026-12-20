@@ -3454,7 +3454,7 @@ pub mod native_input {
                 let catalog = crate::product_catalog(language).unwrap();
                 let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
                 let (header, body) = rendered.split_once("\n\n").unwrap();
-                assert_eq!(header.lines().count(), 3, "{header}");
+                assert_eq!(header.lines().count(), 4, "{header}");
                 for expected in [
                     "azami task list --team='run:reviewer'\\''s'",
                     &format!(
@@ -4918,7 +4918,7 @@ done
             assert!(text.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nWhen waiting for a reply or signal, end your turn without sleeping or polling.\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -5141,7 +5141,7 @@ done
             let token = "A".repeat(22);
             let short = render_delivery_text(&offer, &token, &catalog).unwrap();
             let expected = format!(
-                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
+                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
                 "A".repeat(16)
             );
             assert_eq!(short, expected);
@@ -5857,7 +5857,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert!(body.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")
