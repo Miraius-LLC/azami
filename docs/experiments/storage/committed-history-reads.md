@@ -442,7 +442,7 @@ extends the existing `postgres_member_cli_round_trip_budget` fixture.
 Use the [runner](fixtures/committed-history-reads/run-routine-counts.sh)
 with a disposable, separately overlaid checkout per revision, a scratch
 directory, and a PostgreSQL 19 binary directory. Run the overlay from
-the checkout root with Bun. Compare `a7c98f86` and `8736b305` using the
+the checkout root with Bun. Compare `a7c98f86` and `d0d0a6b5` using the
 same Linux x86-64 host and Rust 1.100.1 debug build with debug symbols
 disabled. The fixture uses a 20-second CLI deadline and an 8 MiB test
 thread stack in both arms. One completed warm sample and one completed
@@ -472,7 +472,11 @@ suffix statement, then Execute used the advanced prefix. The
 `task close` probe includes both the authority check and the existing
 write. Candidate selection and boundary SQL can still examine metadata
 or return the cached boundary marker. The Event counter measures calls
-to the decoder, excluding that marker.
+to the decoder, excluding that marker. The existing CLI budget fixture
+uses a Team name and issues `task read` immediately after recording
+the Result. The Prepare resolves the Team and visible sequence in one
+statement and reads the Result suffix in the next. That exact statement
+budget changes from 10 to 11.
 
 Each read confirms its current placement and credential in its own
 snapshot. A prefix newer than the snapshot falls back to its visible
