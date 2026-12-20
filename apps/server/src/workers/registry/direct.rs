@@ -267,6 +267,19 @@ impl WorkerConnections {
             .is_ok_and(|connection| connection.supports_direct_reconciliation())
     }
 
+    pub(in crate::workers) fn supports_direct_final_refusal(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .capabilities
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY)
+        })
+    }
+
     pub(in crate::workers) fn send_direct(&self, node_id: &str, generation: &str, offer: Delivery) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)

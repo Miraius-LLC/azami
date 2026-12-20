@@ -350,8 +350,9 @@ pub(super) async fn window(
 }
 
 pub const CODEX_QUEUED: &str = "codex_queued";
-// Older Workers could continue retrying after a recorded refusal.
-pub(super) const FINAL_REFUSAL_PREFIX: &str = "retry-stopped:";
+// input_unknown is 0 without evidence, 1 for uncertain input, and 2 when
+// a Message's Worker has finished trying and confirmed it never submitted.
+// Earlier builds read any nonzero value as uncertain.
 
 pub enum DirectMessageOutcome<'a> {
     HandedOff,
@@ -368,7 +369,9 @@ pub(in crate::ledger) async fn state(
     let state = query!(tx, |conn| {
         sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
             "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
-                    m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0,
+                    m.body_swept = 1, d.started_ms IS NOT NULL,
+                    d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
+                        AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
                     COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
                     COALESCE(d.reason = 'codex_queued', FALSE)
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
@@ -659,7 +662,7 @@ impl Storage {
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
                      WHERE delivery_id = $1 AND offer_route = 'direct'
                        AND CASE WHEN d.kind = 'message' AND d.state = 'waiting'
-                                      AND (d.input_unknown <> 0 OR d.outcome_ms IS NULL)
+                                      AND d.input_unknown <> 2
                                 THEN $6
                                 ELSE EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
@@ -708,11 +711,12 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET offer_route = 'direct', outcome_ms = NULL,
-                         reason = CASE WHEN d.reason LIKE ($10 || '%') THEN NULL ELSE d.reason END,
+                         reason = CASE WHEN d.input_unknown = 2 THEN NULL ELSE d.reason END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
-                                  OR (d.kind = 'message' AND NOT COALESCE(d.reason LIKE ($10 || '%'), FALSE)))
+                                  OR (d.kind = 'message' AND d.input_unknown <> 2))
                              THEN 1
+                             WHEN d.input_unknown = 2 THEN 0
                              ELSE d.input_unknown END
                      WHERE d.delivery_id = $1 AND d.state = 'waiting' AND d.member_id = $8
                        AND (d.offer_route = 'direct' OR (d.offer_route IS NULL
@@ -724,7 +728,7 @@ impl Storage {
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
                        AND (d.kind <> 'message' OR d.offer_route IS DISTINCT FROM 'direct'
-                         OR (d.input_unknown = 0 AND d.outcome_ms IS NOT NULL AND d.reason LIKE ($10 || '%'))
+                         OR d.input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
                              WHERE r.delivery_id = d.delivery_id AND r.direct_node = $2
                                AND r.direct_window = $3 AND r.direct_session = $9
@@ -737,7 +741,7 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).bind(FINAL_REFUSAL_PREFIX).execute(conn)
+                .bind(session).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -987,7 +991,7 @@ impl Storage {
         // Look up only the original of a selected notice. Keep PostgreSQL
         // from turning the optional lookup into a scan of all delivery rows.
         let original = if matches!(tx.0.connection(), LedgerConnection::Postgres(_)) {
-            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms
+            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route, outcome_ms
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1013,7 +1017,9 @@ impl Storage {
                             CASE WHEN d.kind = 'non_delivery' THEN d.team_id END)
                             AS sender_team_name,
                         COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
-                        original.input_unknown <> 0 AS original_unknown,
+                        (original.input_unknown = 1 OR (original.input_unknown = 0
+                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)
+                            AND original.outcome_ms IS NOT NULL)) AS original_unknown,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered
                  FROM azami_delivery_seats s
@@ -1077,24 +1083,68 @@ impl Storage {
                      SET outcome_ms = $5, reason = $6,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
-                                  OR (d.kind = 'message' AND NOT COALESCE(d.reason LIKE ($8 || '%'), FALSE)))
+                                  OR d.kind = 'message')
                              THEN 1
                              ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
                        AND d.reason IS DISTINCT FROM $6
-                       AND NOT COALESCE(d.reason LIKE ($8 || '%'), FALSE)
+                       AND d.input_unknown <> 2
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)",
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).bind(FINAL_REFUSAL_PREFIX).execute(conn)
+                .bind(unknown_only).execute(conn)
             })?;
             if changed == 0 {
                 return Ok(None);
             }
             register_non_delivery(&mut tx, delivery, reason).await
+        }
+        .await;
+        finish(tx, result, true).await
+    }
+
+    /// Queue the usual sender notice for pending direct Messages whose window lost its seat.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the notices cannot be recorded.
+    pub async fn record_moved_message_notices(
+        &self,
+        team: &RunId,
+    ) -> Result<Vec<MessageEndpoint>, MessageError> {
+        const REASON: &str = "The recipient's seat changed before delivery was confirmed.";
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let now = database_time_ms(&mut tx).await?;
+            let moved = query!(&mut tx, |conn| {
+                sqlx::query_scalar::<_, String>(
+                    "UPDATE azami_direct_deliveries AS d
+                     SET outcome_ms = COALESCE(d.outcome_ms, $2), reason = $3,
+                         input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
+                     WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+                       AND d.offer_route = 'direct'
+                       AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
+                           AND m.expires_ms > $2 AND m.source_member IS NOT NULL
+                           AND m.source_operator IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                           WHERE n.delivery_id = $4 || d.delivery_id)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM azami_delivery_seats s
+                           JOIN azami_delivery_references r ON r.direct_node = s.node_id
+                                AND r.direct_window = s.window_id AND r.delivery_id = d.delivery_id
+                           WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                       )
+                     RETURNING delivery_id",
+                )
+                .bind(&team.0).bind(now).bind(REASON).bind(NON_DELIVERY_PREFIX).fetch_all(conn)
+            })?;
+            let mut recipients = Vec::new();
+            for delivery in moved {
+                recipients.extend(register_non_delivery(&mut tx, &delivery, REASON).await?);
+            }
+            Ok(recipients)
         }
         .await;
         finish(tx, result, true).await
@@ -1138,12 +1188,12 @@ impl Storage {
             };
             let row = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3,
-                         reason = CASE WHEN d.kind = 'message' AND $2 = 'waiting'
-                                            AND input_unknown = 0 AND NOT $7
-                                       THEN $8 || $4 ELSE $4 END,
+                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
                          input_unknown = CASE
-                             WHEN $2 = 'waiting' AND (input_unknown <> 0 OR $7) THEN 1 ELSE 0 END
+                             WHEN $2 <> 'waiting' THEN 0
+                             WHEN input_unknown = 1 OR $7 THEN 1
+                             WHEN d.kind = 'message' THEN 2
+                             ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
@@ -1158,7 +1208,6 @@ impl Storage {
                 .bind(node)
                 .bind(window)
                 .bind(input_unknown)
-                .bind(FINAL_REFUSAL_PREFIX)
                 .fetch_optional(conn)
             })?;
             let Some(kind) = row else {
@@ -1266,7 +1315,7 @@ async fn register_non_delivery(
              SELECT $1, 'non_delivery', COALESCE(m.source_team, e.run_id),
                     COALESCE(m.source_member, e.actor_member_id), d.message_sequence, d.event_sequence,
                     CASE
-                      WHEN d.kind = 'message' AND d.input_unknown <> 0
+                      WHEN d.kind = 'message' AND d.input_unknown = 1
                         THEN 'Message ' || d.delivery_id || $5 || $3 || $6
                       ELSE CASE WHEN d.kind = 'report' THEN 'Report ' ELSE 'Message ' END ||
                         d.delivery_id || $4 || $3

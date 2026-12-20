@@ -2168,6 +2168,7 @@ impl Client {
         if self.direct_delivery && capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY) {
             capabilities.push(direct);
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
+            capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
             if self.seating_notices {
                 capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
             }

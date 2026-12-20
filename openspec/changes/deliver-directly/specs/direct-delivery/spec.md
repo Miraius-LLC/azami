@@ -105,6 +105,13 @@ told once with the reason.
 - **AND** if the connection is lost during the retry, the replacement only reconciles the original reference
 - **AND** if the retry is definitively refused and that outcome is recorded, the next offer can submit normally
 - **AND** a legacy Worker's refusal does not establish that its local retry is finished
+- **AND** read-only reconciliation alone does not establish support for final refusals
+
+#### Scenario: The recipient leaves the window of an outstanding offer
+
+- **WHEN** a waiting Message has a direct offer and the recipient's seat leaves its window
+- **THEN** the sender receives the ordinary non-delivery notice
+- **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
 
 #### Scenario: A saved start Receipt is pending when an offer returns
 

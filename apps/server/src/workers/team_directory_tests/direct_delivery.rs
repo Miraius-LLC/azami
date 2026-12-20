@@ -178,8 +178,11 @@ async fn direct_delivery(url: &str, failures: bool) {
             WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
         ];
-        if generation != "generation" && !generation.starts_with("old-worker") {
+        if !matches!(generation, "generation" | "old-worker") {
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY.into());
+        }
+        if generation != "generation" && !generation.starts_with("old-worker") {
+            capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into());
         }
         fixture.transport.connections.connect(
             "node",
@@ -1379,25 +1382,25 @@ async fn direct_delivery(url: &str, failures: bool) {
     let previous = next(&mut restarted).await;
     assert_eq!(previous.message.message_id, message);
     assert_eq!(previous.window_id.as_deref(), Some("previous-window"));
-    report(
-        "restarted",
-        &previous.delivery_id,
-        "previous-window",
-        DirectDeliveryOutcome::InputUnknown,
-        "The input reply was lost.",
+    let unnotified = send(
+        "run:move",
+        "A previously refused Message needs a notice after the seat moves",
     )
-    .await
-    .error_for_status()
-    .unwrap();
-    let unknown = next(&mut restarted).await;
-    assert_eq!(
-        unknown.delivery_id,
-        format!("non-delivery:{}", previous.delivery_id)
-    );
-    assert_eq!(unknown.pane_id, "a");
+    .await;
+    let unnotified = next_for(&mut restarted, &format!("delivery:{unnotified}")).await;
     let team = RunId("run:move".into());
     let member = MemberId("leader".into());
     let storage = &fixture.transport.storage;
+    azami_storage::test_fixtures::save_legacy_direct_refusal(storage, &previous.delivery_id)
+        .await
+        .unwrap();
+    azami_storage::test_fixtures::save_legacy_direct_refusal(storage, &unnotified.delivery_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("unknown")
+    );
     let authority = azami_storage::RebindAuthority::Owner("owner");
     let (_, previous_placement) = storage
         .read_rebind_placement(&team, &authority, &member)
@@ -1441,6 +1444,31 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await
         .error_for_status()
         .unwrap();
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("started")
+    );
+    fixture.transport.withdraw_moved_direct_offers(&team).await;
+    for id in [&previous.delivery_id, &unnotified.delivery_id] {
+        let withdrawal = next(&mut restarted).await;
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(&withdrawal.delivery_id, id);
+    }
+    let notice = next(&mut restarted).await;
+    assert_eq!(
+        notice.delivery_id,
+        format!("non-delivery:{}", unnotified.delivery_id)
+    );
+    assert_eq!(notice.pane_id, "a");
+    assert!(
+        notice
+            .message
+            .body
+            .contains("delivery could not be confirmed")
+    );
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     observe(
         "restarted",
@@ -1450,12 +1478,6 @@ async fn direct_delivery(url: &str, failures: bool) {
         "recipient-window",
     )
     .await;
-    let withdrawal = next(&mut restarted).await;
-    assert_eq!(
-        withdrawal.action.as_known(),
-        Some(DeliveryAction::WithdrawDirect)
-    );
-    assert_eq!(withdrawal.delivery_id, previous.delivery_id);
     hook(&previous, "run:move")
         .await
         .error_for_status()
@@ -1537,6 +1559,13 @@ async fn direct_delivery(url: &str, failures: bool) {
     .await
     .error_for_status()
     .unwrap();
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(storage, &unsent_offer.delivery_id)
+            .await
+            .unwrap(),
+        (2, true),
+        "an older Server reads a definitive refusal conservatively"
+    );
     drop(restarted);
 
     let mut legacy_retry = connect("old-worker-final");

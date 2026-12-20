@@ -122,6 +122,7 @@ impl DeliveryIssue {
     pub(super) fn from_reason(reason: &str) -> Option<Self> {
         Some(match reason {
             "The recipient's seated window is no longer available."
+            | "The recipient's seat changed before delivery was confirmed."
             | "The recipient's window changed before input."
             | "The Worker could not identify the recipient's current window."
             | "The previous delivery route found a different conversation."

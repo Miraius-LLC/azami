@@ -184,10 +184,7 @@ impl WorkerTransport {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
         let gates = self.connections.direct_dispatch_gates();
-        if gates.is_empty() {
-            return;
-        }
-        let _dispatch = Self::lock_direct_dispatch(gates).await;
+        let dispatch = Self::lock_direct_dispatch(gates).await;
         let (seats, reports) = tokio::join!(
             self.storage.direct_seats_for_team(team),
             self.storage.waiting_report_recipients(team),
@@ -220,6 +217,18 @@ impl WorkerTransport {
             }
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
+            }
+        }
+        let notices = self.storage.record_moved_message_notices(team).await;
+        drop(dispatch);
+        match notices {
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.push_direct_to(&recipient).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not record notices for changed Message seats")
             }
         }
     }
@@ -832,7 +841,7 @@ impl DirectDeliveryService for WorkerTransport {
                 if message
                     && !self
                         .connections
-                        .supports_direct_reconciliation(&node, &request.connection_generation)
+                        .supports_direct_final_refusal(&node, &request.connection_generation)
                 {
                     DirectMessageOutcome::InputUnknown(&request.reason)
                 } else {

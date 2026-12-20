@@ -105,8 +105,13 @@ pre-input failure can follow the ordinary input retry path. A fresh
 reference for a different conversation in the same window can be offered
 after the prior attempt is definitively refused. The Worker keeps an offer
 unresolved during one local retry and reports a definitive refusal only
-after that retry stops. The Server treats a legacy Worker's refusal as
-unconfirmed because that Worker can still retry on its own.
+after that retry stops. The Worker advertises that guarantee separately
+from its ability to reconcile without input. The Server treats a refusal
+without the final-refusal capability as unconfirmed because the Worker can
+still retry on its own. A prior Server's stored refusal has the same
+interpretation until there is positive evidence. When a seat moves away
+from an outstanding direct offer, use the ordinary sender notice so the
+sender can check its outcome.
 Replace the Server before the Workers. The Server holds
 reconciliation offers until the connected Worker advertises read-only direct
 reconciliation. Initial offers remain available during the staggered

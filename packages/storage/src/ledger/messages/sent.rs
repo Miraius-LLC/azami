@@ -105,7 +105,9 @@ fn statement(undelivered: bool, postgres: bool) -> String {
         "WITH candidate AS MATERIALIZED ({candidates}), facts AS (
             SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
-                   d.reason AS direct_reason, COALESCE(d.input_unknown, 0) <> 0 AS input_unknown,
+                   d.reason AS direct_reason,
+                   COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
+                       AND d.offer_route = 'direct' AND d.outcome_ms IS NOT NULL), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
                    {LEGACY_STATUS}
             FROM candidate CROSS JOIN {lookup}
@@ -172,12 +174,7 @@ impl SentRow {
             accepted_ms: self.accepted_ms,
             delivery_ms: self.delivery_ms,
             stage: self.stage,
-            reason: self.reason.map(|reason| {
-                match reason.strip_prefix(super::direct::FINAL_REFUSAL_PREFIX) {
-                    Some(text) => text.to_owned(),
-                    None => reason,
-                }
-            }),
+            reason: self.reason,
         }
     }
 }
@@ -303,7 +300,8 @@ mod tests {
             (29, 'direct-pending', 'team', 'me', NULL, 'destination', 'member', 29, 1000),
             (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
             (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000),
-            (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000);
+            (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
+            (25, 'confirmed-refusal', 'team', 'me', NULL, 'destination', 'member', 25, 1000);
         INSERT INTO azami_message_notices VALUES
             ('delivered', 'admitted', 'delivery:message:delivered'),
             ('old-pending', 'pending', 'delivery:message:old-pending'),
@@ -320,14 +318,16 @@ mod tests {
             ('delivery:message:delivered', 'destination', 'member', 31,
                 'message', 'waiting', NULL, NULL, 0, NULL, 'legacy'),
             ('delivery:message:direct-pending', 'destination', 'member', 29,
-                'message', 'waiting', 50, NULL, 0, 'Window busy', 'direct');
+                'message', 'waiting', 50, NULL, 0, 'Window busy', 'direct'),
+            ('delivery:message:confirmed-refusal', 'destination', 'member', 25,
+                'message', 'waiting', 55, NULL, 2, 'Input refused', 'direct');
         WITH RECURSIVE keys(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM keys WHERE n<19)
         INSERT INTO azami_messages
             SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member', n, 1000 FROM keys;
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
-            FROM azami_messages WHERE sequence<26;";
+            FROM azami_messages WHERE sequence<25;";
 
     #[tokio::test]
     async fn sqlite_classifies_legacy_and_direct_sent_messages() {
@@ -383,7 +383,7 @@ mod tests {
                         matches!(row.command_id.as_str(), "delivered" | "no-delivery")
                     })
                 );
-                assert_eq!(rows[0].total - LIMIT as i64, 3);
+                assert_eq!(rows[0].total - LIMIT as i64, 4);
             } else {
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
@@ -398,7 +398,7 @@ mod tests {
             assert_eq!(legacy.reason.as_deref(), Some("legacy_pending"));
             let direct = visible.next().unwrap();
             assert_eq!(direct.command_id, "direct-pending");
-            assert_eq!(direct.stage, "waiting");
+            assert_eq!(direct.stage, "unknown");
             assert_eq!(direct.reason.as_deref(), Some("Window busy"));
             let admitted = visible.next().unwrap();
             assert_eq!(admitted.command_id, "only-admitted");
@@ -414,6 +414,10 @@ mod tests {
             assert_eq!(compact.command_id, "compact-receipt");
             assert_eq!(compact.stage, "unknown");
             assert_eq!(compact.reason.as_deref(), Some("unconfirmed"));
+            let confirmed_refusal = visible.next().unwrap();
+            assert_eq!(confirmed_refusal.command_id, "confirmed-refusal");
+            assert_eq!(confirmed_refusal.stage, "waiting");
+            assert_eq!(confirmed_refusal.reason.as_deref(), Some("Input refused"));
         }
     }
 

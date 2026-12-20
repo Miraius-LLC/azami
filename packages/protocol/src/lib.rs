@@ -84,6 +84,8 @@ pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-wind
 /// Ability to check a direct reoffer for evidence without submitting its body.
 pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
     "worker.direct-delivery-read-only-reconciliation";
+/// A direct Message refusal ends all input attempts under that offer.
+pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery-final-refusal";
 /// Ability to submit a fixed seating notice before a conversation is known.
 pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.
