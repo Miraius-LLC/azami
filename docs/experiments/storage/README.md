@@ -26,6 +26,8 @@ Experiments for the storage adapter in `packages/storage`.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
 | 2026-12-21 | Diagnosis | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
+| 2026-12-21 | Latency | Measure history reads for Member listing | Adopted | The enrolled Member list stopped rereading complete warm histories on both backends, with equivalent responses. | [Record](../storage/member-list-history-reads.md#results) |
+| 2026-12-21 | Diagnosis | Count complete history reads at seated command entry | Adopted | A retained Team now serves Member show and waited Reports without a full history read, with the same authority checks. | [Record](../storage/member-show-and-entry-history-reads.md) |
 | 2026-12-21 | Diagnosis | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
 | 2026-12-20 | CPU | Reuse committed Team history in wait and directory reads | Adopted | Held waits and Team directory Execute decoded fewer Events and used less CPU while preserving the existing wait SQL budget. | [Record](../storage/committed-history-reads.md) |
 | 2026-12-20 | Diagnosis | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
@@ -79,6 +81,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Member listing with a changing observation timestamp | Stopped | The byte comparison included the receipt time of the refreshed observation. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
+| 2026-12-21 | Latency | Member listing with a short fixture Worker lease | Stopped | The Worker lease expired before the baseline sampling finished. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
 | 2026-12-16 | CPU | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | Latency | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
 | 2026-12-16 | Latency | Run the initial Message snapshot probe | Stopped | The probe expected an initial notice attempt of zero and failed during warm-up. | [Record](../storage/message-read-snapshot.md#initial-probe) |
@@ -90,6 +94,8 @@ Experiments for the storage adapter in `packages/storage`.
 ## Revisit conditions
 
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
+- **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Attribute idle PostgreSQL reads and CPU by Server loop** — Measure residual restoration after the adopted page reuse before considering terminal-registration filtering. ([Record](../storage/idle-history-reads.md#results))
 - **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline. ([Record](../storage/ledger-lock-contention.md))

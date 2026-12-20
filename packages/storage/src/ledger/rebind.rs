@@ -119,7 +119,7 @@ pub enum RebindAuthority<'a> {
 }
 
 impl RebindAuthority<'_> {
-    fn permits(&self, run: &Run, rows: &[LedgerEvent], target: &MemberId) -> bool {
+    fn permits(&self, run: &Run, rows: HistoryEvents<'_>, target: &MemberId) -> bool {
         let role = &run.start_facts().definition.coordinator;
         let occupant = run.occupant(role);
         match self {
@@ -129,7 +129,7 @@ impl RebindAuthority<'_> {
                     && &placement.seat.role == role
                     && occupant == Some(&placement.seat.member)
                     && &placement.seat.member != target
-                    && member_entry::placement_event_id(rows, &placement.seat.member)
+                    && member_entry::placement_event_id_in(rows, &placement.seat.member)
                         == Some(placement.event_id.as_str())
             }
         }
@@ -242,21 +242,19 @@ impl Storage {
         authority: &RebindAuthority<'_>,
         target: &MemberId,
     ) -> Result<(Run, String), LedgerError> {
-        let rows = self.read_run_events(team).await?;
-        if rows.is_empty() {
-            return Err(LedgerError::RunActorRequired);
-        }
-        let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        if run.is_ended() || !authority.permits(&run, &rows, target) {
-            return Err(LedgerError::RunActorRequired);
-        }
-        if run.seat_binding(target).is_none() {
-            return Err(LedgerError::TargetSessionIneligible);
-        }
-        let event =
-            member_entry::placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
-        Ok((run, event.into()))
+        self.with_run_history(team, |run, rows| {
+            if run.is_ended() || !authority.permits(run, rows, target) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            if run.seat_binding(target).is_none() {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
+            let event_id = member_entry::placement_event_id_in(rows, target)
+                .ok_or(LedgerError::InvalidEvent)?;
+            Ok((run.clone(), event_id.to_owned()))
+        })
+        .await?
+        .ok_or(LedgerError::RunActorRequired)?
     }
 
     /// Look up a committed owner recovery without using the current placement.
@@ -373,7 +371,9 @@ impl Storage {
             }
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.is_ended() || !authority.permits(&run, &rows, request.member) {
+            if run.is_ended()
+                || !authority.permits(&run, HistoryEvents::from_slice(&rows), request.member)
+            {
                 return Err(LedgerError::RunActorRequired);
             }
             let transition = RunTransition::MemberRebound {
