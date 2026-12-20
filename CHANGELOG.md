@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Keep the Command ID visible when a write might have succeeded.** The first terminal error line includes the ID needed to check the result before resending.
+
 - **Locate Member observation failures.** The CLI identifies whether the local Herdr read, Server preparation, or Server execution lacked the observation.
 
 ### Theme
