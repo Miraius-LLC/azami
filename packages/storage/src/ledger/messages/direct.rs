@@ -350,6 +350,8 @@ pub(super) async fn window(
 }
 
 pub const CODEX_QUEUED: &str = "codex_queued";
+// Older Workers could continue retrying after a recorded refusal.
+pub(super) const FINAL_REFUSAL_PREFIX: &str = "retry-stopped:";
 
 pub enum DirectMessageOutcome<'a> {
     HandedOff,
@@ -706,8 +708,11 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET offer_route = 'direct', outcome_ms = NULL,
+                         reason = CASE WHEN d.reason LIKE ($10 || '%') THEN NULL ELSE d.reason END,
                          input_unknown = CASE
-                             WHEN d.offer_route = 'direct' AND d.outcome_ms IS NULL THEN 1
+                             WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
+                                  OR (d.kind = 'message' AND NOT COALESCE(d.reason LIKE ($10 || '%'), FALSE)))
+                             THEN 1
                              ELSE d.input_unknown END
                      WHERE d.delivery_id = $1 AND d.state = 'waiting' AND d.member_id = $8
                        AND (d.offer_route = 'direct' OR (d.offer_route IS NULL
@@ -719,7 +724,7 @@ impl Storage {
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
                        AND (d.kind <> 'message' OR d.offer_route IS DISTINCT FROM 'direct'
-                         OR (d.input_unknown = 0 AND d.outcome_ms IS NOT NULL)
+                         OR (d.input_unknown = 0 AND d.outcome_ms IS NOT NULL AND d.reason LIKE ($10 || '%'))
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
                              WHERE r.delivery_id = d.delivery_id AND r.direct_node = $2
                                AND r.direct_window = $3 AND r.direct_session = $9
@@ -732,7 +737,7 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).execute(conn)
+                .bind(session).bind(FINAL_REFUSAL_PREFIX).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -1050,19 +1055,19 @@ impl Storage {
         Ok(waiting)
     }
 
-    /// Record a missing window while leaving its Message waiting for reseating.
+    /// Record unavailable delivery while leaving the Message waiting.
     ///
     /// # Errors
     /// Returns a Storage error if the outcome or sender notice cannot be recorded.
-    pub async fn record_direct_window_unavailable(
+    pub async fn record_direct_unavailable(
         &self,
         delivery: &str,
         node: &str,
         pane: &str,
         window: &str,
         unknown_only: bool,
+        reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
-        const REASON: &str = "The recipient's seated window is no longer available.";
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -1071,23 +1076,25 @@ impl Storage {
                     "UPDATE azami_direct_deliveries AS d
                      SET outcome_ms = $5, reason = $6,
                          input_unknown = CASE
-                             WHEN d.offer_route = 'direct' AND d.outcome_ms IS NULL THEN 1
+                             WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
+                                  OR (d.kind = 'message' AND NOT COALESCE(d.reason LIKE ($8 || '%'), FALSE)))
+                             THEN 1
                              ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
                        AND d.reason IS DISTINCT FROM $6
-                       AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'
-                         AND (d.input_unknown <> 0 OR d.outcome_ms IS NULL)))
+                       AND NOT COALESCE(d.reason LIKE ($8 || '%'), FALSE)
+                       AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)",
                 )
-                .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(REASON)
-                .bind(unknown_only).execute(conn)
+                .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
+                .bind(unknown_only).bind(FINAL_REFUSAL_PREFIX).execute(conn)
             })?;
             if changed == 0 {
                 return Ok(None);
             }
-            register_non_delivery(&mut tx, delivery, REASON).await
+            register_non_delivery(&mut tx, delivery, reason).await
         }
         .await;
         finish(tx, result, true).await
@@ -1129,10 +1136,12 @@ impl Storage {
             } else {
                 "handed_off"
             };
-            let row =
-                query!(&mut tx, |conn| {
-                    sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
+            let row = query!(&mut tx, |conn| {
+                sqlx::query_scalar::<_, String>(
+                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3,
+                         reason = CASE WHEN d.kind = 'message' AND $2 = 'waiting'
+                                            AND input_unknown = 0 AND NOT $7
+                                       THEN $8 || $4 ELSE $4 END,
                          input_unknown = CASE
                              WHEN $2 = 'waiting' AND (input_unknown <> 0 OR $7) THEN 1 ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
@@ -1142,14 +1151,26 @@ impl Storage {
                            AND s.node_id = $5 AND s.window_id = $6)
                      RETURNING kind",
                 )
-                .bind(delivery).bind(state).bind(now).bind(failure.or(detail))
-                .bind(node).bind(window).bind(input_unknown).fetch_optional(conn)
-                })?;
+                .bind(delivery)
+                .bind(state)
+                .bind(now)
+                .bind(failure.or(detail))
+                .bind(node)
+                .bind(window)
+                .bind(input_unknown)
+                .bind(FINAL_REFUSAL_PREFIX)
+                .fetch_optional(conn)
+            })?;
             let Some(kind) = row else {
                 return Ok((false, None));
             };
-            if let Some(reason) = failure && matches!(kind.as_str(), "message" | "report") {
-                return Ok((true, register_non_delivery(&mut tx, delivery, reason).await?));
+            if let Some(reason) = failure
+                && matches!(kind.as_str(), "message" | "report")
+            {
+                return Ok((
+                    true,
+                    register_non_delivery(&mut tx, delivery, reason).await?,
+                ));
             }
             Ok((true, None))
         }

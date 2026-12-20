@@ -17,6 +17,7 @@ struct DirectOffer {
     team: String,
     member: String,
     pane: String,
+    session: String,
     window_id: Option<String>,
     handed_off: Option<bool>,
     retry_ready: bool,
@@ -32,6 +33,12 @@ pub(in crate::workers) struct DirectWindow {
 }
 
 impl Connection {
+    fn supports_direct_reconciliation(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY)
+    }
+
     fn supports_direct(&self) -> bool {
         self.capabilities
             .iter()
@@ -251,13 +258,19 @@ impl WorkerConnections {
         }
     }
 
+    pub(in crate::workers) fn supports_direct_reconciliation(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .is_ok_and(|connection| connection.supports_direct_reconciliation())
+    }
+
     pub(in crate::workers) fn send_direct(&self, node_id: &str, generation: &str, offer: Delivery) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
-            && (!offer.retransmission
-                || connection.capabilities.iter().any(|capability| {
-                    capability == azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY
-                }))
+            && (!offer.retransmission || connection.supports_direct_reconciliation())
             && let Some(direct) = &mut connection.direct
             && direct.can_send(
                 &offer.delivery_id,
@@ -269,6 +282,7 @@ impl WorkerConnections {
             let team = offer.run_id.clone();
             let member = offer.member_id.clone();
             let pane = offer.pane_id.clone();
+            let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
@@ -278,6 +292,7 @@ impl WorkerConnections {
                     current.superseded_windows.insert(previous);
                 }
                 current.pane = pane;
+                current.session = session;
                 current.team = team;
                 current.member = member;
                 current.window_id = window_id;
@@ -375,8 +390,8 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        failed: bool,
-    ) {
+        (failed, observed_session): (bool, Option<&str>),
+    ) -> bool {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
             && let Some(offer) = direct.offered.get_mut(delivery)
@@ -384,7 +399,12 @@ impl WorkerConnections {
             && offer.handed_off != Some(true)
         {
             offer.handed_off = Some(!failed);
+            if observed_session.is_some_and(|observed| observed != offer.session) {
+                offer.retry_ready = true;
+                return true;
+            }
         }
+        false
     }
 
     pub(in crate::workers) fn forget_completed_direct(

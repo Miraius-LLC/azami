@@ -172,7 +172,12 @@ impl SentRow {
             accepted_ms: self.accepted_ms,
             delivery_ms: self.delivery_ms,
             stage: self.stage,
-            reason: self.reason,
+            reason: self.reason.map(|reason| {
+                match reason.strip_prefix(super::direct::FINAL_REFUSAL_PREFIX) {
+                    Some(text) => text.to_owned(),
+                    None => reason,
+                }
+            }),
         }
     }
 }

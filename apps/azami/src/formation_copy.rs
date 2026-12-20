@@ -131,6 +131,7 @@ impl DeliveryIssue {
             | "Codex was idle and the Worker will check again before resending."
             | "Codex could not confirm delivery. The Worker will check after reconnecting."
             | "Could not confirm input while the Codex endpoint was unavailable."
+            | "Delivery cannot be checked until the recipient's Worker is updated."
             | "legacy_pending"
             | "awaiting_first_turn" => Self::Checking,
             "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,

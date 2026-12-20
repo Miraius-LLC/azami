@@ -643,17 +643,27 @@ impl DirectDispatcher {
                         .await
                 }
                 .await;
+                let held = matches!(&claim, Ok(Some((_, true))))
+                    && !self
+                        .connections
+                        .supports_direct_reconciliation(node, generation);
                 let (reference, retransmission) = match claim {
-                    Ok(Some(claim)) => claim,
-                    Ok(None) => {
+                    Ok(Some(claim)) if !held => claim,
+                    Ok(_) => {
+                        let reason = if held {
+                            "Delivery cannot be checked until the recipient's Worker is updated."
+                        } else {
+                            "The recipient's seated window is no longer available."
+                        };
                         match self
                             .storage
-                            .record_direct_window_unavailable(
+                            .record_direct_unavailable(
                                 &message.delivery_id,
                                 node,
                                 &message.pane_id,
                                 window,
                                 true,
+                                reason,
                             )
                             .await
                         {
@@ -708,12 +718,13 @@ impl DirectDispatcher {
                         return Err(azami_storage::messages::MessageError::Storage);
                     }
                     self.storage
-                        .record_direct_window_unavailable(
+                        .record_direct_unavailable(
                             &message.delivery_id,
                             node,
                             &message.pane_id,
                             window,
                             windows.is_none(),
+                            "The recipient's seated window is no longer available.",
                         )
                         .await
                 }
@@ -806,6 +817,7 @@ impl DirectDeliveryService for WorkerTransport {
         let request = request.to_owned_message();
         use azami_storage::messages::DirectMessageOutcome;
         let reported_route = request.route.as_known();
+        let message = request.delivery_id.starts_with("delivery:message:");
         let outcome = match request.outcome.as_known() {
             Some(DirectDeliveryOutcome::HandedOff)
                 if request.reason.is_empty()
@@ -817,7 +829,15 @@ impl DirectDeliveryService for WorkerTransport {
                 DirectMessageOutcome::HandedOff
             }
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
-                DirectMessageOutcome::NotHandedOff(&request.reason)
+                if message
+                    && !self
+                        .connections
+                        .supports_direct_reconciliation(&node, &request.connection_generation)
+                {
+                    DirectMessageOutcome::InputUnknown(&request.reason)
+                } else {
+                    DirectMessageOutcome::NotHandedOff(&request.reason)
+                }
             }
             Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
                 DirectMessageOutcome::InputUnknown(&request.reason)
@@ -832,6 +852,7 @@ impl DirectDeliveryService for WorkerTransport {
             outcome,
             DirectMessageOutcome::InputUnknown(_) | DirectMessageOutcome::NotHandedOff(_)
         );
+        let refused = message && matches!(outcome, DirectMessageOutcome::NotHandedOff(_));
         let generation = &request.connection_generation;
         let delivery = &request.delivery_id;
         let window = request
@@ -861,8 +882,18 @@ impl DirectDeliveryService for WorkerTransport {
             };
             let codex_queued = !failed && reported_route == Some(DirectDeliveryRoute::CodexQueued);
             tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = !failed, codex_queued, "Direct delivery outcome recorded");
-            self.connections
-                .finish_direct_offer(&node, generation, delivery, window, failed);
+            let observed = refused
+                .then(|| self.connections.direct_window_session(&node, window))
+                .flatten();
+            if self.connections.finish_direct_offer(
+                &node,
+                generation,
+                delivery,
+                window,
+                (failed, observed.as_deref()),
+            ) {
+                self.direct_dispatcher().retry_node(&node, generation);
+            }
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;

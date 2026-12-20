@@ -178,7 +178,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
         ];
-        if !matches!(generation, "generation" | "old-worker") {
+        if generation != "generation" && !generation.starts_with("old-worker") {
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY.into());
         }
         fixture.transport.connections.connect(
@@ -204,7 +204,10 @@ async fn direct_delivery(url: &str, failures: bool) {
             (receiver_pane, session, window),
             (
                 "run:c",
-                if generation == "restarted" {
+                if matches!(
+                    generation,
+                    "restarted" | "old-worker-final" | "final-worker"
+                ) {
                     "cleared-independent"
                 } else {
                     "run:c"
@@ -611,6 +614,16 @@ async fn direct_delivery(url: &str, failures: bool) {
         "recipient-window",
     )
     .await;
+    let held_reason = "Delivery cannot be checked until the recipient's Worker is updated.";
+    for held in [&original, &later_offer] {
+        let notice = next(&mut old).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:{}", held.delivery_id)
+        );
+        assert!(notice.message.body.contains(held_reason));
+        assert!(notice.message.body.contains("azami message list --sent"));
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(50), old.next())
             .await
@@ -654,7 +667,12 @@ async fn direct_delivery(url: &str, failures: bool) {
         "recipient-window",
     )
     .await;
-    let retry = next(&mut replacement).await;
+    let mut replay = std::collections::HashMap::new();
+    for _ in 0..4 {
+        let offer = next(&mut replacement).await;
+        assert!(replay.insert(offer.delivery_id.clone(), offer).is_none());
+    }
+    let retry = replay.remove(&original.delivery_id).unwrap();
     assert_eq!(retry.delivery_id, original.delivery_id);
     assert_eq!(retry.short_reference, original.short_reference);
     assert_eq!(retry.expected_session_id, original.expected_session_id);
@@ -664,7 +682,22 @@ async fn direct_delivery(url: &str, failures: bool) {
         lookup(&message).await.delivery_stage.as_deref(),
         Some("unknown")
     );
-    assert_eq!(next(&mut replacement).await.message.message_id, later);
+    let failure = replay
+        .remove(&format!("non-delivery:{}", original.delivery_id))
+        .unwrap();
+    assert_eq!(
+        replay
+            .remove(&later_offer.delivery_id)
+            .unwrap()
+            .message
+            .message_id,
+        later
+    );
+    assert!(
+        replay
+            .remove(&format!("non-delivery:{}", later_offer.delivery_id))
+            .is_some()
+    );
     assert!(
         !report(
             "replacement",
@@ -703,7 +736,6 @@ async fn direct_delivery(url: &str, failures: bool) {
         .error_for_status()
         .unwrap();
     }
-    let failure = next(&mut replacement).await;
     assert_eq!(failure.pane_id, "a");
     assert_eq!(
         failure.delivery_id,
@@ -711,7 +743,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     );
     assert!(failure.message.body.contains("could not be confirmed"));
     assert!(failure.message.body.contains("azami message list --sent"));
-    assert!(failure.message.body.contains(reason));
+    assert!(failure.message.body.contains(held_reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 
     // Both the original and its failure notice remain waiting until accepted.
@@ -721,14 +753,14 @@ async fn direct_delivery(url: &str, failures: bool) {
         .waiting_direct_messages("node", None)
         .await
         .unwrap();
-    assert_eq!(waiting.iter().filter(|row| row.pane_id == "a").count(), 1);
+    assert_eq!(waiting.iter().filter(|row| row.pane_id == "a").count(), 2);
     let notice = waiting
         .iter()
         .find(|row| row.delivery_id == failure.delivery_id)
         .and_then(|row| row.notice.as_ref())
         .expect("the shared renderer can read the unconfirmed notice");
     assert!(notice.input_unknown);
-    assert_eq!(notice.reason, reason);
+    assert_eq!(notice.reason, held_reason);
 
     assert!(
         waiting
@@ -913,7 +945,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert!(
         notices
             .iter()
-            .any(|notice| notice.message.body.contains("no longer available"))
+            .all(|notice| notice.message.body.contains(held_reason))
     );
     assert!(
         tokio::time::timeout(Duration::from_millis(50), unrelated.next())
@@ -1440,6 +1472,20 @@ async fn direct_delivery(url: &str, failures: bool) {
     .await;
     let offer = next(&mut restarted).await;
     assert_eq!(offer.message.message_id, unsent);
+    observe(
+        "restarted",
+        4,
+        "moved-pane",
+        "next-conversation",
+        "recipient-window",
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), restarted.next())
+            .await
+            .is_err(),
+        "a changed conversation cannot start input during the original retry"
+    );
     report(
         "restarted",
         &offer.delivery_id,
@@ -1454,14 +1500,6 @@ async fn direct_delivery(url: &str, failures: bool) {
         next(&mut restarted).await.delivery_id,
         format!("non-delivery:{}", offer.delivery_id)
     );
-    observe(
-        "restarted",
-        4,
-        "moved-pane",
-        "next-conversation",
-        "recipient-window",
-    )
-    .await;
     let next_conversation = next(&mut restarted).await;
     assert_eq!(
         next_conversation.delivery_id,
@@ -1472,6 +1510,105 @@ async fn direct_delivery(url: &str, failures: bool) {
     );
     assert_eq!(next_conversation.expected_session_id, "next-conversation");
     assert!(!next_conversation.retransmission);
+
+    let definitively_unsent = send("run:c", "Local retry also refused").await;
+    let unsent_offer = next_for(&mut restarted, &format!("delivery:{definitively_unsent}")).await;
+    report(
+        "restarted",
+        &unsent_offer.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::NotHandedOff,
+        "Both local attempts were refused before input.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    drop(restarted);
+
+    let mut legacy_retry = connect("old-worker-final");
+    observe(
+        "old-worker-final",
+        1,
+        "moved-pane",
+        "next-conversation",
+        "recipient-window",
+    )
+    .await;
+    let unsent_retry = next_for(&mut legacy_retry, &unsent_offer.delivery_id).await;
+    assert_eq!(unsent_retry.short_reference, unsent_offer.short_reference);
+    assert!(!unsent_retry.retransmission);
+    report(
+        "old-worker-final",
+        &unsent_retry.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+
+    let unconfirmed = send("run:c", "Legacy local retry lost its response").await;
+    let legacy_offer = next_for(&mut legacy_retry, &format!("delivery:{unconfirmed}")).await;
+    report(
+        "old-worker-final",
+        &legacy_offer.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::NotHandedOff,
+        "Initial attempt was refused before the local retry.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        lookup(&unconfirmed).await.delivery_stage.as_deref(),
+        Some("unknown")
+    );
+    drop(legacy_retry);
+
+    let mut final_worker = connect("final-worker");
+    observe(
+        "final-worker",
+        1,
+        "moved-pane",
+        "next-conversation",
+        "recipient-window",
+    )
+    .await;
+    let check = next_for(&mut final_worker, &legacy_offer.delivery_id).await;
+    assert_eq!(check.short_reference, legacy_offer.short_reference);
+    assert_eq!(check.expected_session_id, legacy_offer.expected_session_id);
+    assert!(
+        check.retransmission,
+        "a legacy refusal cannot authorize another input"
+    );
+    report(
+        "final-worker",
+        &check.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        lookup(&unconfirmed).await.delivery_stage.as_deref(),
+        Some("handed_off")
+    );
+}
+
+async fn next_for(stream: &mut ServiceStream<Delivery>, delivery_id: &str) -> Delivery {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let delivery = stream.next().await.unwrap().unwrap();
+            if delivery.delivery_id == delivery_id {
+                return delivery;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing delivery {delivery_id}"))
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
