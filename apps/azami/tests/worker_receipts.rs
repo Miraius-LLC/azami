@@ -1815,6 +1815,424 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     stop_server(server).await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn late_native_receipt_keeps_one_event_and_one_input_across_generations() {
+    verify_late_native_receipt_replay(true).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn late_native_receipt_accepts_admitted_codex_evidence_without_herdr() {
+    verify_late_native_receipt_replay(false).await;
+}
+
+#[cfg(unix)]
+async fn verify_late_native_receipt_replay(herdr_present: bool) {
+    use std::{
+        process::Stdio,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    use azami_client::{
+        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
+        ObservedPane, ObservedSession, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+        WorkerObservationOutcome, WorkerObservationReport, WorkerRetirementAction,
+    };
+    use azami_message::DeliveryFrame;
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission,
+        SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
+    };
+    use azami_worker::{
+        hook_receipts::{Listener, LocalHookReport, validate_intake},
+        native_input::HookReceiptValidationError,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    const NATIVE_SESSION: &str = "host-native-session";
+    struct Provider {
+        inputs: AtomicUsize,
+        changed: AtomicBool,
+    }
+    impl WorkerHost for Provider {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(Err(HostUnavailable)))
+        }
+
+        fn native_sessions(
+            &self,
+        ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+            let session = if self.changed.load(Ordering::SeqCst) {
+                "new-session"
+            } else {
+                NATIVE_SESSION
+            };
+            let entry = |id: &str| NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: SessionId(SESSION.into()),
+                agent_label: "codex".into(),
+                id: id.into(),
+            };
+            Box::pin(std::future::ready(Ok(vec![
+                entry(session),
+                entry("ambiguous"),
+                entry("ambiguous"),
+            ])))
+        }
+
+        fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            assert_eq!(request.expected_session.0, SESSION);
+            assert_eq!(request.target.0, "pane");
+            self.inputs.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(SubmissionOutcome::ConfirmedHandoff(
+                azami_plugin::worker::HandoffEvidence {
+                    receipt_id: None,
+                    observed_at: None,
+                },
+            )))
+        }
+    }
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = receipt_database_url(root.path(), None).await;
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let run = RunId("managed-hook-replacement".into());
+    seed_delivery(&database_url, &run, &enrollment.node_id).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let worker = client
+        .connect_input_worker(handshake(), true)
+        .await
+        .unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    assert_eq!(
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: "pane".into(),
+                        session: ObservedSession {
+                            session_id: SESSION.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }))
+            )
+            .await
+            .unwrap(),
+        WorkerObservationOutcome::Accepted
+    );
+    let token = "b".repeat(64);
+    let storage = Storage::connect(&database_url).await.unwrap();
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: "managed-test-offer".into(),
+            occurred_at: 4,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(worker.node_id().into()),
+            command_id: Some("managed-test-offer".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: DeliveryId(DELIVERY.into()),
+                    generation: worker.generation().to_owned(),
+                    previous_generation: None,
+                },
+            },
+        })
+        .await
+        .unwrap();
+    let bind = worker
+        .bind_delivery_session(BindDeliverySessionRequest {
+            command_id: "managed-test-bind".into(),
+            delivery_id: DELIVERY.into(),
+            session_id: SESSION.into(),
+            native_session_id: Some(NATIVE_SESSION.into()),
+            token_digest: Sha256::digest(token.as_bytes()).to_vec(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let provider = Provider {
+        inputs: AtomicUsize::new(0),
+        changed: AtomicBool::new(false),
+    };
+    let budget = Duration::from_millis(300);
+    let frame = DeliveryFrame::new(DELIVERY, &token)
+        .unwrap()
+        .append_to("fixture input");
+    let permit = worker
+        .begin_delivery_input(DELIVERY, SESSION, &bind)
+        .await
+        .unwrap();
+    // Admission is already durable, although no provider has received input.
+    // A hook from the correct session must still supply the delivery challenge.
+    let uncorrelated = RecordDeliveryReceiptRequest {
+        command_id: "hook-with-only-public-reference".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: DELIVERY.into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: NATIVE_SESSION.into(),
+            token_digest: Sha256::digest(b"1234abcd").to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        require_input_admission: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        worker
+            .record_delivery_receipt(uncorrelated)
+            .await
+            .unwrap_err()
+            .code(),
+        "delivery_receipt_evidence_invalid"
+    );
+    assert!(receipt_events(&database_url, &run).await.is_empty());
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 0);
+
+    let input = provider
+        .submit(Submission {
+            target: &TargetId("pane".into()),
+            expected_session: &SessionId(SESSION.into()),
+            text: &frame,
+            deadline: permit
+                .into_deadline(DELIVERY, SESSION, worker.generation())
+                .unwrap(),
+        })
+        .await;
+    assert!(matches!(input, SubmissionOutcome::ConfirmedHandoff(_)));
+
+    worker
+        .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
+        .await
+        .unwrap();
+    assert!(
+        worker
+            .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+            .await
+            .is_err(),
+        "unresolved admitted input must prevent retirement"
+    );
+
+    let socket = root.path().join("hooks/receipt.sock");
+    let listener = Listener::bind(&socket).unwrap();
+    async fn validate(
+        listener: &Listener,
+        provider: Option<&dyn WorkerHost>,
+        budget: Duration,
+    ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
+        let (report, mut peer) = listener.receive_hook(budget).await.unwrap();
+        let LocalHookReport::Receipt(report) = report else {
+            panic!("expected a Receipt");
+        };
+        let receipt = validate_intake(provider, *report, budget, &peer).await?;
+        // The persistent-queue integration test covers the save preceding ACK.
+        peer.write_all(b"saved\n").await.unwrap();
+        Ok(receipt)
+    }
+
+    drop(subscription);
+    wait_for_disconnect(&worker).await;
+    provider.changed.store(true, Ordering::SeqCst);
+    let current = client
+        .connect_input_worker(handshake(), false)
+        .await
+        .unwrap();
+    let current_subscription = current.subscribe_deliveries().await.unwrap();
+    assert_ne!(worker.generation(), current.generation());
+
+    let codex_home = root.path().join("codex");
+    std::fs::create_dir(&codex_home).unwrap();
+    let send_receipt = async |session: &str| {
+        let hook = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": session,
+            "turn_id": "fixture-turn",
+            "prompt": frame,
+        });
+        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["hook-receipt", "--worker-socket"])
+            .arg(&socket)
+            .arg("--codex-home")
+            .arg(&codex_home)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(hook.to_string().as_bytes())
+            .await
+            .unwrap();
+        process.wait_with_output().await.unwrap()
+    };
+
+    // The first intake happens after the old session and connection are gone.
+    for (session, observer, expected) in [
+        (
+            "ambiguous",
+            Some(&provider as &dyn WorkerHost),
+            HookReceiptValidationError::SessionMismatch,
+        ),
+        (
+            NATIVE_SESSION,
+            None,
+            HookReceiptValidationError::ObservationUnavailable,
+        ),
+    ] {
+        let (received, output) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(validate(&listener, observer, budget), send_receipt(session))
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(received, Err(actual) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Hook receipt not acknowledged"),
+            "{output:?}"
+        );
+    }
+
+    let herdr_socket = root.path().join("herdr.sock");
+    let herdr_listener =
+        herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
+    let terminal = std::sync::Arc::new(
+        azami_plugin_herdr::HerdrWorkerProvider::default()
+            .host(Some(&herdr_socket))
+            .unwrap(),
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let observer = terminal;
+    let snapshot = async {
+        if let Some(listener) = herdr_listener {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut wire = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            wire.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "session.snapshot");
+            let response = serde_json::json!({
+                "id": request["id"],
+                "result": {"type": "session_snapshot", "snapshot": {"panes": []}},
+            });
+            wire.get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            validate(&listener, Some(&observer), budget),
+            send_receipt(NATIVE_SESSION),
+            snapshot
+        )
+    })
+    .await
+    .unwrap();
+    let receipt = received.unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+
+    assert!(receipt.require_input_admission);
+    assert!(
+        worker
+            .record_delivery_receipt(receipt.clone())
+            .await
+            .is_err()
+    );
+    let mut wrong = receipt.clone();
+    wrong.hook_evidence.get_or_insert_default().token_digest = vec![9; 32];
+    assert_eq!(
+        current
+            .record_delivery_receipt(wrong)
+            .await
+            .unwrap_err()
+            .code(),
+        "delivery_receipt_evidence_invalid"
+    );
+    assert!(receipt_events(&database_url, &run).await.is_empty());
+    let committed = current
+        .record_delivery_receipt(receipt.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt_events(&database_url, &run).await,
+        std::slice::from_ref(&committed)
+    );
+
+    // The server committed, but the queue owner gets no reply. Retire the
+    // original forwarding generation without settling its claim.
+    current
+        .retire_delivery_generation("current", WorkerRetirementAction::Pause)
+        .await
+        .unwrap();
+    current
+        .retire_delivery_generation("current", WorkerRetirementAction::Seal)
+        .await
+        .unwrap();
+    assert!(
+        current
+            .retire_delivery_generation("current", WorkerRetirementAction::Release)
+            .await
+            .is_err()
+    );
+    drop(current_subscription);
+    wait_for_disconnect(&current).await;
+    let next = client.connect_worker(handshake()).await.unwrap();
+    let replacement_subscription = next.subscribe_deliveries().await.unwrap();
+    assert_ne!(next.generation(), current.generation());
+    let received = next.record_delivery_receipt(receipt).await.unwrap();
+    assert_eq!(received, committed);
+    assert_eq!(receipt_events(&database_url, &run).await, [committed]);
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 1);
+    drop(replacement_subscription);
+    stop_server(server).await;
+}
+
 async fn verify_receipt_recovery(recovery: Recovery) {
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();

@@ -7461,7 +7461,7 @@ pub mod hook_receipts {
         deadline: Instant,
     ) -> Result<(), (String, HookForwardFailure)> {
         forward_with_connector(session_id, prompt, deadline, async || {
-            connect_to_worker(path).await
+            connect_to_worker(path, true).await
         })
         .await
     }
@@ -7527,7 +7527,7 @@ pub mod hook_receipts {
             seat_use: &'a HookUseReport,
         }
         forward_payload(&Use { seat_use: report }, deadline, USE_ACK, async || {
-            connect_to_worker(path).await
+            connect_to_worker(path, false).await
         })
         .await
     }
@@ -7571,26 +7571,44 @@ pub mod hook_receipts {
         .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))
     }
 
-    async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
-        connect_with_refused_retry(path, async || sleep(HOOK_CONNECT_RETRY_DELAY).await).await
+    async fn connect_to_worker(path: &Path, retry_restart: bool) -> io::Result<UnixStream> {
+        connect_with_refused_retry(path, retry_restart, async || {
+            sleep(HOOK_CONNECT_RETRY_DELAY).await;
+        })
+        .await
     }
 
     async fn connect_with_refused_retry(
         path: &Path,
+        retry_restart: bool,
         on_refused: impl AsyncFn(),
     ) -> io::Result<UnixStream> {
         loop {
             match UnixStream::connect(path).await {
-                Err(error)
-                    if error.kind() == io::ErrorKind::ConnectionRefused
-                        && fs::symlink_metadata(path)
-                            .is_ok_and(|metadata| metadata.file_type().is_socket()) =>
-                {
+                Err(error) if retry_hook_connection(path, error.kind(), retry_restart) => {
                     on_refused().await;
                 }
                 result => return result,
             }
         }
+    }
+
+    fn retry_hook_connection(path: &Path, kind: io::ErrorKind, retry_restart: bool) -> bool {
+        if kind == io::ErrorKind::ConnectionRefused
+            && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
+        {
+            return true;
+        }
+        retry_restart
+            && matches!(
+                kind,
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            )
+            && path.parent().is_some_and(|directory| {
+                let uid = local_uid();
+                check_private_path(directory, uid, true).is_ok()
+                    && check_private_path(&directory.join("receipt.lock"), uid, false).is_ok()
+            })
     }
 
     fn is_same_user(stream: &UnixStream, uid: u32) -> bool {
@@ -8160,7 +8178,7 @@ pub mod hook_receipts {
         socket: UnixListener,
         path: PathBuf,
         uid: u32,
-        _lock: File,
+        lock: File,
     }
 
     impl Listener {
@@ -8198,7 +8216,7 @@ pub mod hook_receipts {
                 socket,
                 path: path.to_owned(),
                 uid,
-                _lock: lock,
+                lock,
             };
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
             Ok(listener)
@@ -8294,6 +8312,8 @@ pub mod hook_receipts {
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET));
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET_PENDING));
             let _ = fs::remove_file(&self.path);
+            // A child may still hold a copy of this descriptor before exec.
+            let _ = self.lock.unlock();
         }
     }
 
@@ -8803,7 +8823,7 @@ pub mod hook_receipts {
                 &prompt,
                 Instant::now() + HOOK_RECEIPT_BUDGET,
                 async || {
-                    connect_with_refused_retry(&path, async || {
+                    connect_with_refused_retry(&path, false, async || {
                         refused.set(refused.get() + 1);
                         fs::rename(&replacement_path, &path).unwrap();
                     })
@@ -8824,6 +8844,48 @@ pub mod hook_receipts {
             let (result, ()) = tokio::join!(hook, worker);
             result.unwrap();
             assert_eq!(refused.get(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn hook_receipt_reconnects_after_the_worker_removes_its_socket() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("hooks/receipt.sock");
+            let old = Listener::bind(&path).unwrap();
+            let inherited = old.lock.try_clone().unwrap();
+            drop(old);
+            assert!(!path.exists());
+
+            let replacement = std::cell::OnceCell::new();
+            let restarted = tokio::sync::Notify::new();
+            let prompt = DeliveryFrame::new("delivery:42", TOKEN)
+                .unwrap()
+                .append_to("body");
+            let hook = forward_with_connector(
+                "observed",
+                &prompt,
+                Instant::now() + HOOK_RECEIPT_BUDGET,
+                async || {
+                    connect_with_refused_retry(&path, true, async || {
+                        assert!(replacement.set(Listener::bind(&path).unwrap()).is_ok());
+                        restarted.notify_one();
+                    })
+                    .await
+                },
+            );
+            let worker = async {
+                restarted.notified().await;
+                let (request, mut peer) = replacement
+                    .get()
+                    .unwrap()
+                    .receive_for_ack(Duration::from_secs(1))
+                    .await
+                    .unwrap();
+                assert_eq!(request, request_from_report(report("observed")).unwrap());
+                acknowledge_intake(&mut peer).await;
+            };
+            let (result, ()) = tokio::join!(hook, worker);
+            result.unwrap();
+            drop(inherited);
         }
 
         #[tokio::test]
