@@ -41,14 +41,17 @@ and orders Delivery with the lifetime of an agent conversation.
 
 ### New Capabilities
 
-None.
+- `terminal-independent-cli`: a qualified core CLI workflow, optional
+  terminal services, plugin-owned skill lifecycle and plugin-excluded
+  verification.
 
 ### Modified Capabilities
 
-This design records staged changes to command, configuration and
-diagnostic surfaces. The corresponding implementation changes own
-any required capability deltas. Use the skill lifecycle from ADR 0006
-and preserve existing seat and Delivery guarantees.
+- `member-identity`: diagnose a missing verified observation in core and
+  let the selected adapter supply its own recovery hint.
+- `service-autostart`: keep Worker registration independent of optional
+  integrations and preserve validation when an adapter resolves an
+  implicit endpoint.
 
 ## Impact
 

@@ -1,0 +1,79 @@
+## ADDED Requirements
+
+### Requirement: Support the core CLI workflow without a terminal plugin
+
+Azami SHALL provide CLI entry points to run an owned provider, select
+verified execution targets, establish a Member seat, read and write
+Tasks and Messages, wait, and submit Results without an installed
+terminal plugin. A Member operation SHALL require current proof of
+the caller and placement.
+
+#### Scenario: Use a verified owned Codex seat through the CLI
+
+- **WHEN** an authorized user seats a Member on a qualified CLI-owned Codex target
+- **THEN** the seated Member can read and write Tasks and Messages as authorized, wait, and submit a Result
+- **AND** the coordinator can read the Result and close the Task through the CLI
+
+### Requirement: Preserve foreground verification for owned seats
+
+For an owned Codex launch, the proof SHALL cover launch and caller
+identity, foreground and terminal incarnation, and the enrolled Worker
+generation. Azami SHALL withhold Member authority where it cannot
+establish that proof.
+
+#### Scenario: A launch or caller can no longer prove the seat
+
+- **WHEN** proof is missing, ambiguous or stale, including after foreground loss or Worker replacement
+- **THEN** Azami refuses new operations that require that proof with a typed diagnostic
+- **AND** a refused mutation creates no additional Ledger effect
+
+### Requirement: Isolate optional terminal capabilities
+
+Azami SHALL own verification, authorization, provider supervision and
+the Worker service. Terminal adapters SHALL supply terminal facts,
+guarded actions, presentation, setup and connection settings through
+public plugin contracts. The executable's composition boundary SHALL
+register and wire optional adapters.
+
+#### Scenario: No terminal adapter is installed
+
+- **WHEN** a user runs setup or starts the Worker without a terminal adapter
+- **THEN** core setup and Worker service operations are available
+- **AND** core commands and recovery guidance use neutral target vocabulary
+
+#### Scenario: An adapter renders a seating picker
+
+- **WHEN** a user confirms a proposed seat through the adapter
+- **THEN** the adapter submits that selection through the scoped public contract
+- **AND** core verifies the actor, target and placement through the existing seating authority path
+
+### Requirement: Manage plugin-owned skills through the public contract
+
+The Herdr plugin SHALL package its dedicated skill under
+`plugins/herdr/skills/` and declare it through the public plugin
+contract. The shared installer SHALL reconcile the declared bundle on
+an explicit enable, disable or removal operation. Core role skills
+SHALL cover the CLI-only workflow, and their assets, revision
+inventory and installation code SHALL contain no Herdr skill
+identifiers or content.
+
+#### Scenario: Enable and disable the adapter
+
+- **WHEN** the user enables the adapter through the managed installation workflow
+- **THEN** the installer installs its declared skill through the existing ownership mechanism
+- **AND** on disable or removal it deletes the unchanged installation it owns and preserves user edits
+
+### Requirement: Verify the terminal boundary in the workspace check
+
+The workspace check SHALL reject Herdr references in core-owned
+source, tests and current public surfaces outside the single
+composition boundary. Core commands, configuration, diagnostics,
+setup, skills and documentation SHALL use neutral target vocabulary.
+The check SHALL build and smoke-test the CLI without Herdr and verify
+the bundled integration separately.
+
+#### Scenario: Build the CLI without the bundled terminal adapter
+
+- **WHEN** the plugin-excluded build and CLI smoke test run
+- **THEN** the resolved product dependencies exclude the Herdr adapter
+- **AND** the CLI completes the qualified owned workflow without an adapter, its executable or its configuration

@@ -1,0 +1,43 @@
+## REMOVED Requirements
+
+### Requirement: Verify the current pane before saving the implicit socket
+
+**Reason**: The invoking terminal context and its validation belong to
+the selected adapter. Worker service registration also supports a plan
+without an adapter.
+**Migration**: The replacement requirement preserves the implicit
+endpoint, unavailable endpoint and existing installation path checks
+through the adapter contract. Migrate saved adapter settings without
+changing the effective endpoint.
+
+## ADDED Requirements
+
+### Requirement: Verify an optional adapter endpoint before saving an implicit selection
+
+Worker service installation SHALL support a plan without a terminal
+adapter. When a selected adapter derives an implicit default endpoint
+from the invoking terminal context for a new registration, the adapter
+SHALL verify that context in the selected endpoint's read-only snapshot
+before core writes or starts the service. The check SHALL require no
+agent session ID and SHALL NOT try another endpoint.
+
+#### Scenario: The selected endpoint cannot verify the current context
+
+- **WHEN** the implicitly selected endpoint returns a snapshot without the invoking terminal context
+- **THEN** installation stops before writing or starting the service
+- **AND** the adapter explains how to select the intended endpoint
+
+#### Scenario: The selected endpoint is unavailable
+
+- **WHEN** the selected adapter cannot read the endpoint snapshot
+- **THEN** the adapter reports the endpoint as unavailable and installation stops before writing or starting the service
+
+#### Scenario: An existing installation path applies
+
+- **WHEN** an endpoint was explicitly selected, no current terminal context was supplied, or a saved registration is being reused
+- **THEN** installation uses the existing checks for that path
+
+#### Scenario: No adapter is selected
+
+- **WHEN** a user installs the Worker without an optional terminal adapter
+- **THEN** the service plan omits the adapter endpoint and the Worker can start
