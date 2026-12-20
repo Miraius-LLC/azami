@@ -5263,6 +5263,8 @@ async fn visit_team_histories(
             .is_some_and(|first| first.entry.event.run.0 != row.run_id)
         {
             validate_seating_envelopes(&history)?;
+            #[cfg(test)]
+            member_discovery_tests::directory_trial::count_rows(history.len());
             visit(&mut history)?;
             history.clear();
         }
@@ -5270,6 +5272,8 @@ async fn visit_team_histories(
     }
     if !history.is_empty() {
         validate_seating_envelopes(&history)?;
+        #[cfg(test)]
+        member_discovery_tests::directory_trial::count_rows(history.len());
         visit(&mut history)?;
     }
     Ok(())

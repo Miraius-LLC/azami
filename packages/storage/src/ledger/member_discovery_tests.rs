@@ -1,6 +1,8 @@
 use super::member_entry::{MemberEntryAccess, MemberEntryQuery, MemberReadScope};
 use super::*;
 
+pub(super) mod directory_trial;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_member_discovery_is_complete_scoped_and_read_only() {
     let directory = tempfile::tempdir().unwrap();
@@ -97,10 +99,9 @@ async fn contract(storage: Storage) {
             .iter()
             .map(|run| run.id().0.as_str())
             .collect::<Vec<_>>(),
-        ["ended", "first", "other", "second"]
+        ["first", "other", "second"]
     );
-    assert!(snapshot[0].is_ended());
-    assert_eq!(snapshot[1].operator_id(), Some("operator"));
+    assert_eq!(snapshot[0].operator_id(), Some("operator"));
 
     let before = storage
         .read_run_events(&RunId("first".into()))
@@ -467,6 +468,40 @@ async fn team_directory_contract(storage: Storage) {
             before[index]
         );
     }
+
+    let origin = "https://directory.example.test";
+    let digest = [72; 32];
+    let binding = SeatBinding {
+        node_id: "node-a".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+    };
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node-a", origin, &digest)
+        .await
+        .unwrap();
+    let directory = || {
+        storage.read_member_directory_snapshot(&binding, (origin, &digest), |placements| {
+            assert_eq!(placements.len(), 1);
+            assert_eq!(placements[0].seat.run.0, "a");
+            assert_eq!(placements[0].event_id, "a-1");
+            Ok(())
+        })
+    };
+    replace_discovery_payload(&storage, "d-0", "{").await;
+    assert!(storage.read_run_events(&RunId("d".into())).await.is_err());
+    let (actual, history_statements) = counted(directory()).await;
+    assert_eq!(history_statements, 1);
+    assert_eq!(
+        actual.unwrap().iter().map(Run::id).collect::<Vec<_>>(),
+        snapshot.iter().map(Run::id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        storage.read_team_directory_snapshot().await.unwrap().len(),
+        3
+    );
+
+    replace_discovery_payload(&storage, "a-0", "{").await;
+    assert_eq!(directory().await.unwrap_err(), LedgerError::InvalidEvent);
 }
 
 // Count awaited history statements, without mixing in fixture setup or

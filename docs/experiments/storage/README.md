@@ -53,6 +53,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Wall | Skip ended Teams and share replay in the active directory | On hold | The paired SQLite and PostgreSQL directory trial is planned. | [Record](../storage/active-team-directory.md) |
 | 2026-12-20 | Diagnosis | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | Diagnosis | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
 | 2026-12-20 | Diagnosis | Resume the four-peer Message comparison | On hold | The resumed comparison recorded all 96 Messages. A heavier tail appeared across four peer Teams, but the fixture did not reproduce the reported unknown outcome. | [Record](../storage/message-write-burst.md#resumed-four-team-measurement) |
@@ -82,6 +83,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Skip ended Teams and share replay in the active directory** — Compare prepared Member directory reads on the same 29-Team Ledger under the shared queue. ([Record](../storage/active-team-directory.md))
 - **Identify long PostgreSQL Ledger writer holders** — Use a tagged writer-hold event to identify the live holder. If it is notice reconciliation, compare Team-bounded sweeps against the same eight-Team PostgreSQL 19 workload and verify notice progress and outcomes. ([Record](../storage/ledger-writer-holders.md))
 - **Attribute concurrent Message write deadlines** — Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes. ([Record](../storage/message-write-burst.md#concurrent-message-write-deadlines))
 - **Compare four seated sends to one or four peer Teams** — Acquire both FIFO slots within the registered limit and compare 12 four-send waves per route distribution on PostgreSQL 19, matching CLI outcomes and writer wait to durable Message Events. ([Record](../storage/message-write-burst.md#follow-up-on-four-team-sends))
