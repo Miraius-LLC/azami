@@ -53,6 +53,7 @@ fn poll_ready<F: Future>(future: F) -> F::Output {
 fn pane(target: &str, session: &str) -> PaneObservation {
     PaneObservation {
         target: TargetId(target.to_owned()),
+        window_id: None,
         label: None,
         session: Some(SessionObservation {
             id: SessionId(session.to_owned()),

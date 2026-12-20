@@ -84,6 +84,7 @@ fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
         nearby: true,
         activity: Activity::Idle,
         session: Some(azami_plugin::SessionId(session.into())),
+        window_id: None,
         repo_unverified: false,
     }];
     let panes = place_windows(windows, observed, Some("fixture-node"), None);
@@ -279,6 +280,22 @@ fn stale_unavailable_and_pending_panes_cannot_hold_roles() {
     assert!(popup.draft.reconcile(&popup.panes));
     assert_eq!(popup.draft.placements.len(), 1);
     assert_eq!(popup.draft.review().unwrap_err(), DraftError::Coordinator);
+}
+
+#[test]
+fn the_picker_keeps_the_window_identity_for_a_pending_seat() {
+    let mut pending = pane("Fresh", ObservationFreshness::Current, None);
+    pending.pane.get_or_insert_default().window_id = Some("window".into());
+    pending.binding_revision = Some("window-revision".into());
+    let panes = observations(ReadPickerViewResponse {
+        panes: vec![pending],
+        ..Default::default()
+    });
+    assert!(matches!(panes[0].state, PaneState::Pending));
+    let binding = panes[0].binding.as_ref().unwrap();
+    assert_eq!(binding.window_id.as_deref(), Some("window"));
+    assert!(binding.session.is_empty());
+    assert_eq!(binding.revision, "window-revision");
 }
 
 #[tokio::test]
@@ -589,6 +606,7 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 nearby: true,
                 activity: Activity::Idle,
                 session: None,
+                window_id: None,
                 repo_unverified: false,
             },
             PickerWindow {
@@ -599,6 +617,7 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 nearby: false,
                 activity: Activity::Blocked,
                 session: None,
+                window_id: None,
                 repo_unverified: false,
             },
         ],

@@ -303,6 +303,18 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "shared_entry_postgres_process_matrix_and_rollback",
     ),
     (
+        "azami::shared_entry_compat",
+        "previous_cli_accepts_existing_role_commit_without_a_seat_receipt",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "previous_worker_delivers_messages_across_direct_delivery_upgrade",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "current_worker_delivers_on_the_previous_server",
+    ),
+    (
         "azami::cli_smoke",
         "worker_connection::previous_cli_reads_team_after_role_additions",
     ),
@@ -311,6 +323,38 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-storage",
         "ledger::report_content::tests::measure_report_decoders",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_idle_message_notice_replays",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_prepared_write_replays_history_once",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_postgres",
     ),
     (
         "azami-plugin-herdr",

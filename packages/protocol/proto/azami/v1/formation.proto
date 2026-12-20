@@ -95,6 +95,39 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
+// Outcomes for Workers that advertise worker.direct-delivery-window-v2.
+service DirectDeliveryService {
+  rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
+}
+
+message ReportDirectDeliveryOutcomeRequest {
+  string delivery_id = 1;
+  string connection_generation = 2;
+  DirectDeliveryOutcome outcome = 3;
+  // A user-facing explanation for non-delivery. Omit on success.
+  string reason = 4;
+  // Route selected by the Worker, when it could identify the agent.
+  DirectDeliveryRoute route = 5;
+  // Identity from the offer whose outcome this request reports.
+  optional string window_id = 6;
+}
+
+message ReportDirectDeliveryOutcomeResponse {}
+
+enum DirectDeliveryOutcome {
+  DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
+  DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
+  DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
+}
+
+enum DirectDeliveryRoute {
+  DIRECT_DELIVERY_ROUTE_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1;
+  DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2;
+  DIRECT_DELIVERY_ROUTE_TERMINAL = 3;
+}
+
 message RequestManagedRestartRequest {
   string team_id = 1;
   string member_id = 2;
@@ -187,6 +220,7 @@ message TeamMessageReceipt {
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
   optional string notice_reason = 8;
+  optional string delivery_stage = 9;
   bool operator_sender = 20;
 }
 
@@ -200,6 +234,7 @@ message CoordinatorAnnouncementRecipient {
   string member_id = 2;
   string notice_state = 3;
   optional string notice_reason = 4;
+  optional string delivery_stage = 5;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -564,6 +599,9 @@ message ObservedPane {
 
   // Absent when the Worker has no session observation for this pane.
   ObservedSession session = 3;
+
+  // Opaque provider identity for this window's lifetime across conversations.
+  optional string window_id = 4;
 }
 
 message ObservedSession {
@@ -619,10 +657,20 @@ enum DeliveryAction {
 
   // Read native readiness without binding or submitting any input.
   DELIVERY_ACTION_CHECK_RECOVERY = 3;
+  // Submit the whole body to pane_id and report one direct outcome.
+  // The current conversation in the pane receives it. No Bind or Begin is needed.
+  DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
+  // Stop any pending input from the identified direct offer.
+  DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
+  // Submit only the fixed seating notice to a verified window without a conversation.
+  DELIVERY_ACTION_SEATING_NOTICE = 7;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
 message Delivery {
+  // The develop branch uses field 14 for owned_binding_revision.
+  reserved 14;
+
   // Stable identifier for this Delivery, retained across reconnects.
   string delivery_id = 1;
 
@@ -657,6 +705,21 @@ message Delivery {
 
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
+
+  // Required for direct handoff. The Worker checks the live window before input.
+  optional string window_id = 15;
+  // The same Delivery may already have reached the recipient.
+  bool retransmission = 16;
+
+  // Display labels for the fixed first-turn notice. No Task or Message body.
+  SeatingNotice seating_notice = 17;
+}
+
+message SeatingNotice {
+  string team_name = 1;
+  string role_name = 2;
+  string coordinator_name = 3;
+  optional string body = 4;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -808,6 +871,7 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5;
   DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6;
   DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7;
+  DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8;
 }
 
 // Additional context for an existing reason. Unknown details do not change
@@ -1105,6 +1169,7 @@ message SeatTarget {
 
   // Opaque precondition from the server's Worker observation.
   string binding_revision = 4;
+  optional string window_id = 5;
 }
 
 message SeatAdd {
@@ -1474,6 +1539,7 @@ message PickerSeat {
   string node_id = 3;
   string pane_id = 4;
   string session_id = 5;
+  optional string window_id = 6;
 }
 
 // Node identity is derived exclusively from the Worker credential.

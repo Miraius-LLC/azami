@@ -534,6 +534,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
 fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
+        "awaiting_first_turn" => "awaiting-first-turn",
         "binding_changed" => "binding-changed",
         "observation_unavailable" => "observation-unavailable",
         "retrying" => "retrying",
@@ -563,7 +564,7 @@ fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
 fn notice_status(state: &str) -> &'static str {
     match state {
         "received" | "turn_started" => "delivered",
-        "pending" => "pending",
+        "pending" | "awaiting_first_turn" => "pending",
         "binding_changed" | "observation_unavailable" | "retrying" => "held",
         "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
             "not_delivered"
@@ -584,6 +585,30 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
         result["notice_reason"] = json!(reason);
     }
     result["notice_status"] = json!(notice_status(state));
+}
+
+#[cfg(unix)]
+fn render_message_notice(
+    language: Language,
+    stage: Option<&str>,
+    state: &str,
+    reason: Option<&str>,
+    short: bool,
+) -> String {
+    let label = match stage {
+        Some("waiting") => "cli-message-delivery-waiting",
+        Some("handed_off") => "cli-message-delivery-handed-off",
+        Some("started") => "cli-message-delivery-started",
+        Some("unknown") => "cli-message-delivery-unknown",
+        _ => return render(language, &notice_label(state, reason, short), &[]),
+    };
+    let stage = render(language, label, &[]);
+    if matches!(state, "pending" | "received" | "turn_started") {
+        stage
+    } else {
+        let detail = render(language, &notice_label(state, reason, short), &[]);
+        format!("{stage} ({detail})")
+    }
 }
 
 #[cfg(unix)]
@@ -632,6 +657,9 @@ fn render_announcement(
                     &recipient.notice_state,
                     recipient.notice_reason.as_deref(),
                 );
+                if let Some(stage) = &recipient.delivery_stage {
+                    result["delivery_stage"] = json!(stage);
+                }
                 result
             })
             .collect();
@@ -656,9 +684,11 @@ fn render_announcement(
         )?;
         for recipient in &receipt.recipients {
             let label = if recipient.notice_state == "not_registered" {
-                "cli-message-announcement-no-separate-notice".into()
+                render(language, "cli-message-announcement-no-separate-notice", &[])
             } else {
-                notice_label(
+                render_message_notice(
+                    language,
+                    recipient.delivery_stage.as_deref(),
                     &recipient.notice_state,
                     recipient.notice_reason.as_deref(),
                     true,
@@ -669,7 +699,7 @@ fn render_announcement(
                 "{} / {}: {}",
                 recipient.team_id.escape_debug(),
                 recipient.member_id.escape_debug(),
-                render(language, &label, &[])
+                label
             )?;
         }
         if let Some(next) = next {
@@ -709,6 +739,9 @@ fn write_receipt(
             &receipt.notice_state,
             receipt.notice_reason.as_deref(),
         );
+        if let Some(stage) = &receipt.delivery_stage {
+            result["delivery_stage"] = json!(stage);
+        }
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -725,14 +758,12 @@ fn write_receipt(
                 receipt.recipient_team_id.escape_debug(),
                 receipt.recipient_member_id.escape_debug(),
                 render(language, "cli-message-notice", &[]),
-                render(
+                render_message_notice(
                     language,
-                    &notice_label(
-                        &receipt.notice_state,
-                        receipt.notice_reason.as_deref(),
-                        false
-                    ),
-                    &[]
+                    receipt.delivery_stage.as_deref(),
+                    &receipt.notice_state,
+                    receipt.notice_reason.as_deref(),
+                    false
                 ),
             )?;
             if let Some(next) = next {

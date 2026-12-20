@@ -187,6 +187,18 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
+        // A window identity is established from live observations after migration.
+        (Backend::Sqlite, 21) | (Backend::Postgres, 17) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // Record the route chosen at offer time and index direct hook evidence.
+        (Backend::Sqlite, 22) | (Backend::Postgres, 18) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_millis(match backend {

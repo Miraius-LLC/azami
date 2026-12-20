@@ -14,7 +14,10 @@ use tokio::{
 
 use crate::{
     HerdrWorkerHost, HerdrWorkerProvider,
-    observation::{AgentSession, read_during_continuity, read_snapshot, subscribe_lifecycle},
+    observation::{
+        AgentSession, read_during_continuity, read_snapshot, subscribe_lifecycle, window_identity,
+        window_namespace,
+    },
 };
 
 /// The context of the window that opened the picker.
@@ -89,27 +92,45 @@ impl PickerOrigin {
 /// or does not belong to the session that launched Picker.
 pub async fn selected_sessions_match(
     host: &HerdrWorkerHost,
-    seats: &[(&str, &str)],
+    seats: &[SelectedSeat<'_>],
     deadline: Instant,
 ) -> Result<bool, PickerSnapshotError> {
     if seats.is_empty() {
         return Ok(true);
     }
     let snapshot = read_from_worker(host, deadline, Some(seats)).await?;
-    Ok(seats.iter().all(|(id, session)| {
-        let mut matching = snapshot.panes.iter().filter(|pane| pane.pane_id == *id);
+    Ok(seats.iter().all(|selected| {
+        let mut matching = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.pane_id == selected.pane);
         matching.next().is_some_and(|pane| {
-            pane.session()
-                .as_ref()
-                .is_some_and(|value| value.0 == *session)
+            selected.matches(pane.session().as_ref(), pane.window_id.as_deref())
         }) && matching.next().is_none()
     }))
+}
+
+pub struct SelectedSeat<'a> {
+    pub pane: &'a str,
+    pub session: &'a str,
+    pub window: Option<&'a str>,
+}
+
+impl SelectedSeat<'_> {
+    #[must_use]
+    pub fn matches(&self, session: Option<&SessionId>, window: Option<&str>) -> bool {
+        if self.session.is_empty() {
+            session.is_none() && self.window.is_some() && self.window == window
+        } else {
+            session.is_some_and(|session| session.0 == self.session)
+        }
+    }
 }
 
 async fn read_from_worker(
     host: &HerdrWorkerHost,
     deadline: Instant,
-    seats: Option<&[(&str, &str)]>,
+    seats: Option<&[SelectedSeat<'_>]>,
 ) -> Result<Snapshot, PickerSnapshotError> {
     let opening = HerdrWorkerProvider::default()
         .host(None)
@@ -129,15 +150,27 @@ async fn read_from_worker(
 async fn picker_snapshot(
     socket: &Path,
     deadline: Instant,
-    seats: Option<&[(&str, &str)]>,
+    seats: Option<&[SelectedSeat<'_>]>,
 ) -> Result<Snapshot, azami_plugin::ContinuityLost> {
     let mut lifecycle = subscribe_lifecycle(socket).await?;
     read_during_continuity(&mut lifecycle, || async {
+        let namespace = window_namespace(socket);
         let mut snapshot: Snapshot = read_snapshot(socket).await?;
+        let namespace =
+            namespace.filter(|before| window_namespace(socket).as_ref() == Some(before));
         if let Some(seats) = seats {
             snapshot
                 .panes
-                .retain(|pane| seats.iter().any(|(id, _)| pane.pane_id == *id));
+                .retain(|pane| seats.iter().any(|seat| pane.pane_id == seat.pane));
+        }
+        if let Some(namespace) = namespace {
+            for pane in &mut snapshot.panes {
+                pane.window_id = pane
+                    .terminal_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| window_identity(&namespace, id));
+            }
         }
         snapshot.resolve_native_sessions(socket, deadline).await;
         Ok(snapshot)
@@ -209,6 +242,7 @@ pub struct PickerWindow {
     pub nearby: bool,
     pub activity: Activity,
     pub session: Option<SessionId>,
+    pub window_id: Option<String>,
     pub repo_unverified: bool,
 }
 
@@ -230,6 +264,9 @@ struct Pane {
     foreground_cwd: Option<PathBuf>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
+    terminal_id: Option<String>,
+    #[serde(skip)]
+    window_id: Option<String>,
     #[serde(skip)]
     native_session: Option<SessionId>,
 }
@@ -407,6 +444,7 @@ impl Snapshot {
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
                 session: pane.session(),
+                window_id: pane.window_id.clone(),
                 repo_unverified,
             });
         }

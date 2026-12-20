@@ -151,6 +151,8 @@ use that tag. Picker controls SHALL use the current display language.
 
 - **WHEN** a newly seated Member has no verified conversation
 - **THEN** the seating transaction registers no welcome Message for that seat
+- **AND** a capable Worker's verified fresh Codex window receives the same localized welcome as its initial input, once for the newly committed placement
+- **AND** attaching the later conversation does not create a second welcome
 
 #### Scenario: Render a Member welcome for terminal input
 

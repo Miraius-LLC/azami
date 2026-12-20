@@ -1,6 +1,7 @@
 //! Authentication and RPC transport for enrolled Workers.
 
 mod continuation;
+mod direct_delivery;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
@@ -326,6 +327,10 @@ impl WorkerTransport {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
         let service = WorkerServiceExt::register(Arc::clone(&self), service);
+        let service = azami_protocol::azami::v1::DirectDeliveryServiceExt::register(
+            Arc::clone(&self),
+            service,
+        );
         let enable_codes = tls && self.code_enrollment_key.is_some();
         let service = if enable_codes {
             azami_protocol::azami::v1::CodeEnrollmentServiceExt::register(
@@ -361,6 +366,7 @@ impl WorkerTransport {
         };
         with_request_origin(
             router
+                .route_service("/azami.v1.DirectDeliveryService/{method}", service.clone())
                 .route_service("/azami.v1.WorkerService/{method}", service)
                 .merge(manager),
             tls,
@@ -632,6 +638,8 @@ fn worker_peer(
         azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
+        capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY.to_owned());
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
@@ -937,6 +945,8 @@ impl WorkerService for WorkerTransport {
             .connection_generation
             .as_deref()
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
+        let capabilities = self.connections.capabilities(&node, generation)?;
+        let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
         let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
         // A Worker may already have a Delivery in progress when recovery offers
         // arrive. This wait assumes the default Worker deadline and adds the
@@ -946,6 +956,28 @@ impl WorkerService for WorkerTransport {
             + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
         let subscription =
             self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
+        drop(_admission);
+        if has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY) {
+            if let Some(windows) = self.connections.direct_windows(&node) {
+                for (pane, window) in &windows {
+                    self.complete_observed_window(
+                        &node,
+                        generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
+                }
+            }
+            self.push_direct_node(&node, None).await;
+        } else if let Err(error) = self
+            .storage
+            .resume_legacy_message_notices(&node, (origin, &digest))
+            .await
+        {
+            tracing::debug!(%error, "Could not restore waiting notices for an older Worker");
+        }
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
         Response::ok(subscription)
     }
@@ -955,10 +987,14 @@ impl WorkerService for WorkerTransport {
         ctx: RequestContext,
         request: ServiceRequest<'_, WorkerHeartbeatRequest>,
     ) -> ServiceResult<impl Encodable<WorkerHeartbeatResponse> + Send + use<'a>> {
-        let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
-        self.connections
-            .renew(&node, &request.to_owned_message().connection_generation)?;
+        let admission = self.admission.lock().await;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let generation = request.to_owned_message().connection_generation;
+        self.connections.renew(&node, &generation)?;
+        drop(admission);
+        self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
+            .await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
@@ -1053,6 +1089,7 @@ impl WorkerService for WorkerTransport {
         let node = self.authenticate(&ctx).await?;
         let request = request.to_owned_message();
         let binding = azami_formation::SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: request.pane_id,
             session_id: request.session_id,
@@ -1222,12 +1259,42 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, ReportObservationsRequest>,
     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let _observations = self.connections.create_observations.write().await;
-        Response::ok(
-            self.connections
-                .report_observations(&node, request.to_owned_message())?,
-        )
+        let request = request.to_owned_message();
+        let generation = request.connection_generation.clone();
+        let before = self.connections.direct_windows(&node);
+        let response = self.connections.report_observations(&node, request)?;
+        let after = self.connections.direct_windows(&node);
+        drop(_observations);
+        drop(_admission);
+        if let Some(after) = &after {
+            for pane in after.keys().chain(
+                before
+                    .iter()
+                    .flat_map(|panes| panes.keys())
+                    .filter(|pane| !after.contains_key(*pane)),
+            ) {
+                if before.as_ref().and_then(|panes| panes.get(pane)) == after.get(pane) {
+                    continue;
+                }
+                if let Some(window) = after.get(pane) {
+                    self.complete_observed_window(
+                        &node,
+                        &generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
+                }
+                self.connections
+                    .retry_direct_window(&node, &generation, pane);
+                self.push_direct_node(&node, Some(pane)).await;
+            }
+        }
+        Response::ok(response)
     }
 
     async fn claim_continuation_seat<'a>(
@@ -1611,6 +1678,16 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        drop(_admission);
+        match self
+            .storage
+            .record_legacy_delivery_failure(&id, reason)
+            .await
+        {
+            Ok(Some(sender)) => self.push_direct_to(&sender).await,
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "Could not queue the legacy delivery failure"),
+        }
         Response::ok(ReportDeliveryDeferralResponse {
             event_id,
             ..Default::default()
@@ -1694,6 +1771,33 @@ impl WorkerService for WorkerTransport {
                 return Err(ConnectError::failed_precondition(
                     "delivery_receipt_evidence_invalid",
                 ));
+            }
+            match self
+                .storage
+                .record_direct_start(
+                    &reference_digest,
+                    &node,
+                    &hook.session_id,
+                    (origin, &digest),
+                    |window| self.connections.direct_window_session(&node, window),
+                )
+                .await
+            {
+                Ok(Some(delivery)) => {
+                    self.withdraw_started_direct_offer(&delivery).await;
+                    tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
+                    return Response::ok(RecordDeliveryReceiptResponse {
+                        event_id: format!("direct-started:{delivery}"),
+                        ..Default::default()
+                    });
+                }
+                Ok(None) => {}
+                Err(azami_storage::messages::MessageError::Source) => {
+                    return Err(ConnectError::failed_precondition(
+                        "delivery_receipt_evidence_invalid",
+                    ));
+                }
+                Err(error) => return Err(team_messages::message_error(error)),
             }
             self.storage
                 .delivery_for_reference(&reference_digest)

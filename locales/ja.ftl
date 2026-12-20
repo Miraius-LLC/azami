@@ -152,6 +152,7 @@ cli-delivery-reason = { $reason ->
     [codex_thread_missing] Worker の Codex の保存先に窓のセッションが見つかりません
     [native_socket_missing] 届け先の会話に入力用のソケットがありません
     [binding_changed] 席に割り当てたエージェントの会話が変わりました
+    [awaiting_first_turn] 席あり・会話の開始待ち
     [no_eligible_native_route] 届け先の会話に安全に入力できません
     [observation_unavailable] ペインの観測を取得できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
@@ -307,8 +308,8 @@ cli-error-client-unavailable = サーバーは一時的に利用できません�
 cli-error-client-ledger-reader-unavailable = サーバーが台帳を読めることを確かめられず、処理を始める前に要求を断りました。サーバーの準備ができてから同じ要求をやり直してください。 { -cli-server-check-ready-location }
 cli-error-client-ledger-reader-deadline-exceeded = サーバーは期限までに台帳を読めることを確かめられず、処理を始める前に要求を断りました。サーバーの準備ができてから同じ要求をやり直してください。 { -cli-server-check-ready-location }
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
-cli-error-retry-same-command = 同じサーバーと実行者で、同じ Command ID と入力を使って下のコマンドをもう一度実行できます。二重には記録されません。
-cli-error-retry-same-command-stdin = 同じサーバーと実行者で、同じ Command ID と入力を使って下のコマンドをもう一度実行できます。標準入力には元と同じ本文を渡してください。二重には記録されません。
+cli-error-retry-same-command = サーバーが書き込みを記録した可能性があります。確認用コマンドで記録を確認できます。再試行用コマンドは、同じサーバー、実行者、Command ID、入力で実行してください。二重には記録されません。
+cli-error-retry-same-command-stdin = サーバーが書き込みを記録した可能性があります。確認用コマンドで Task の履歴を確認できます。再試行用コマンドには標準入力で元の本文を渡し、同じサーバー、実行者、Command ID で実行してください。二重には記録されません。
 cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
@@ -898,6 +899,10 @@ cli-message-lookup-connection = 照合でサーバーの応答を確認できま
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
+cli-message-delivery-waiting = 待っている
+cli-message-delivery-handed-off = 窓に渡した
+cli-message-delivery-started = 読み始めた
+cli-message-delivery-unknown = 分からない
 cli-message-recipient-can-read = 本文の保存期限内であれば、受信者は確認済みの席で azami message read を実行して読めます。通知の状態は次のコマンドで確認できます。
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
@@ -1323,3 +1328,6 @@ formation-notice-member-role = あなたは { $role } です。
 formation-notice-member-coordinator = 司令塔は { $coordinator } です。
 formation-notice-member-wait = 仕事は司令塔から届きます。返事は要りません。届くまで待ってください。
 formation-notice-member-separator = { "" }
+
+cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
+cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち

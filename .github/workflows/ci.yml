@@ -73,7 +73,7 @@ jobs:
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public')
             FROM pg_catalog.pg_database
             WHERE datname = current_database()"
-          for database in azami_test_report_ledger azami_test_report_e2e azami_test_member_report_e2e azami_test_round_trips azami_test_round_trips_many azami_test_round_trips_active azami_test_entry_locks azami_test_stage_b azami_test_message_e2e azami_test_seated_list azami_test_formation_migration azami_test_task_completion azami_test_team_mutation azami_test_member_rebind azami_test_coordinator_rebind azami_test_open_wait azami_test_announcement azami_test_announcement_native azami_test_unreadable_team azami_test_code_enrollment azami_test_worker_recovery; do
+          for database in azami_test_report_ledger azami_test_report_e2e azami_test_member_report_e2e azami_test_round_trips azami_test_round_trips_many azami_test_round_trips_active azami_test_entry_locks azami_test_stage_b azami_test_message_e2e azami_test_seated_list azami_test_formation_migration azami_test_task_completion azami_test_team_mutation azami_test_member_rebind azami_test_coordinator_rebind azami_test_open_wait azami_test_announcement azami_test_announcement_native azami_test_unreadable_team azami_test_message_sweep azami_test_code_enrollment azami_test_worker_recovery azami_test_discovery_rows azami_test_directory_trial azami_test_prepared_replay azami_test_notice_replay; do
             docker exec "$POSTGRES_SERVICE_ID" sh -ec '
               export PGPASSWORD="$POSTGRES_PASSWORD"
               createdb --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
@@ -114,8 +114,13 @@ jobs:
           AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_announcement
           AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_announcement_native
           AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_unreadable_team
+          AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_message_sweep
           AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_code_enrollment
           AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_worker_recovery
+          AZAMI_TEST_POSTGRES_DISCOVERY_ROWS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_discovery_rows
+          AZAMI_TEST_POSTGRES_DIRECTORY_TRIAL_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_directory_trial
+          AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_prepared_replay
+          AZAMI_TEST_POSTGRES_NOTICE_REPLAY_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_notice_replay
           COMPILER_CACHE_KEY: ${{ steps.compiler-cache.outputs.cache-primary-key }}
           COMPILER_CACHE_MATCH: ${{ steps.compiler-cache.outputs.cache-matched-key }}
         run: |

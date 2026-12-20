@@ -35,6 +35,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until},
 };
 
+mod direct;
+
+use direct::DirectDeliveries;
+
 /// Value-free transitions for optional foreground presentation.
 ///
 /// Observers run synchronously and must return promptly; they must not alter
@@ -445,6 +449,10 @@ async fn run_connections(
         ..WorkerHandshake::default()
     };
 
+    let direct_windows = Arc::new(direct::DirectWindows::default());
+    let seating_notices = host
+        .as_deref()
+        .is_some_and(WorkerHost::supports_seating_notice);
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
@@ -457,9 +465,18 @@ async fn run_connections(
             }
             let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
+                let client = client.clone().with_coordinator_guides();
+                let client = if cfg!(unix) && reports_observations {
+                    client.with_direct_delivery()
+                } else {
+                    client
+                };
+                let client = if seating_notices {
+                    client.with_seating_notices()
+                } else {
+                    client
+                };
                 client
-                    .clone()
-                    .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
             } else if reports_observations {
@@ -556,7 +573,7 @@ async fn run_connections(
                     shutdown.as_mut(),
                     &mut renewed,
                     (&mut deliver, receipts, control.as_mut()),
-                    (observation_reports, &observe),
+                    (observation_reports, &observe, direct_windows.clone()),
                 )
                 .await;
                 if renewed {
@@ -634,7 +651,11 @@ async fn serve_connection(
         &HookReceiptQueue,
         Option<&mut ManagedConnection>,
     ),
-    (reports, observe): (Option<&mut ObservationReports>, &impl Fn(WorkerLifecycle)),
+    (reports, observe, direct_windows): (
+        Option<&mut ObservationReports>,
+        &impl Fn(WorkerLifecycle),
+        Arc<direct::DirectWindows>,
+    ),
 ) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
@@ -654,15 +675,38 @@ async fn serve_connection(
         }
     };
     let managed = control.is_some();
+    let direct_input = reports.as_deref().map(ObservationReports::direct_input);
+    let submit_direct = |offer: Delivery, retrying, tracking| {
+        let input = direct_input.clone();
+        let worker = worker.clone();
+        async move {
+            direct::submit(
+                &worker,
+                input
+                    .as_ref()
+                    .map(|(host, agents)| (host.as_ref(), agents.as_ref())),
+                offer,
+                retrying,
+                tracking,
+            )
+            .await
+        }
+    };
+    let mut direct_deliveries = DirectDeliveries::with_windows(direct_windows.clone());
     let report = async {
         match reports {
             Some(reports) => {
                 reports
-                    .send_until_disconnected(worker, timing, || {
-                        if !managed {
-                            observe(WorkerLifecycle::SnapshotAccepted);
-                        }
-                    })
+                    .send_until_disconnected(
+                        worker,
+                        timing,
+                        |report| direct_windows.observe(report),
+                        || {
+                            if !managed {
+                                observe(WorkerLifecycle::SnapshotAccepted);
+                            }
+                        },
+                    )
                     .await
             }
             None => pending().await,
@@ -724,7 +768,9 @@ async fn serve_connection(
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
                     None => match subscription.as_mut() {
-                        Some(subscription) => receive_compatible_offer(subscription).await,
+                        Some(subscription) => receive_for_delivery(
+                        worker, subscription, &mut direct_deliveries, &submit_direct,
+                    ).await,
                         None => pending().await,
                     },
                 }
@@ -757,7 +803,15 @@ async fn serve_connection(
         };
         let interrupted = supervise_delivery(
             async || match subscription.as_mut() {
-                Some(subscription) => receive_compatible_offer(subscription).await,
+                Some(subscription) => {
+                    receive_for_delivery(
+                        worker,
+                        subscription,
+                        &mut direct_deliveries,
+                        &submit_direct,
+                    )
+                    .await
+                }
                 None => pending().await,
             },
             |offer| defer_capacity_offer(worker, offer),
@@ -810,6 +864,7 @@ async fn serve_connection(
                     .await;
                 }
                 drop(capacity_report.take());
+                drop(direct_deliveries);
                 return finish_delivery_interruption(reason, completed, delivery, subscription)
                     .await;
             }
@@ -1232,6 +1287,40 @@ impl QueuedOffers {
 
     fn take(&mut self) -> Option<Delivery> {
         self.work.take().or_else(|| self.notices.pop_front())
+    }
+}
+
+async fn receive_for_delivery<
+    F: Future<Output = Result<direct::AttemptOutcome, ClientError>> + Send + 'static,
+>(
+    worker: &ConnectedWorker,
+    subscription: &mut DeliverySubscription,
+    direct: &mut DirectDeliveries,
+    submit_direct: &impl Fn(Delivery, bool, direct::DirectTracking) -> F,
+) -> Result<Option<Delivery>, ClientError> {
+    loop {
+        tokio::select! {
+            biased;
+            offer = receive_compatible_offer(subscription) => {
+                match offer? {
+                    Some(offer) if matches!(
+                        offer.action.as_known(),
+                        Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
+                    ) => {
+                        if worker.supports_direct_delivery() {
+                            direct.push(offer, submit_direct);
+                        }
+                    }
+                    Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
+                        if worker.supports_direct_delivery() {
+                            direct.withdraw(&offer);
+                        }
+                    }
+                    other => return Ok(other),
+                }
+            }
+            result = direct.advance(submit_direct) => result?,
+        }
     }
 }
 

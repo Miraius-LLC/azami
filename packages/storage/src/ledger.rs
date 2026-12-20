@@ -48,6 +48,7 @@ mod seating;
 pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
+pub(crate) mod writer_history;
 
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -90,6 +91,7 @@ enum DatabaseTransaction {
 struct LedgerTransaction {
     database: DatabaseTransaction,
     writer: Option<WriterHold>,
+    writer_history: Option<writer_history::WriterHistory>,
 }
 
 impl LedgerTransaction {
@@ -101,7 +103,11 @@ impl LedgerTransaction {
     }
 
     async fn complete(self, commit: bool) -> Result<(), LedgerError> {
-        let Self { database, writer } = self;
+        let Self {
+            database,
+            writer,
+            writer_history,
+        } = self;
         let finish = async move {
             match (database, commit) {
                 (DatabaseTransaction::Sqlite(transaction), true) => transaction.commit().await,
@@ -114,7 +120,11 @@ impl LedgerTransaction {
             Some(writer) => writer.complete(commit, finish).await,
             None => finish.await,
         }
-        .map_err(|_| LedgerError::Write)
+        .map_err(|_| LedgerError::Write)?;
+        if commit && let Some(history) = writer_history {
+            history.publish();
+        }
+        Ok(())
     }
 
     async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
@@ -178,6 +188,7 @@ impl Storage {
         Ok(LedgerReadTx(LedgerTransaction {
             database,
             writer: None,
+            writer_history: None,
         }))
     }
 
@@ -246,6 +257,9 @@ impl Storage {
         Ok(LedgerWriteTx(LedgerTransaction {
             database,
             writer: Some(writer),
+            writer_history: Some(writer_history::WriterHistory::new(
+                self.writer_histories.clone(),
+            )),
         }))
     }
 }
@@ -1637,7 +1651,18 @@ impl Storage {
                 return Err(LedgerError::SeatBindingChanged);
             };
             if current > sequence {
-                require_placement_event(&mut transaction, &run, member, placement).await?;
+                let seat =
+                    enrolled_seats::current_member_seat(&mut transaction.0, &run, member).await?;
+                match seat {
+                    Some(seat) if seat.placement_event_id != placement => {
+                        return Err(LedgerError::SeatBindingChanged);
+                    }
+                    Some(_) => {}
+                    // Ended Teams can still authorize evidence for the last seat.
+                    None => {
+                        require_placement_event(&mut transaction, &run, member, placement).await?
+                    }
+                }
                 let advanced =
                     advance_credential_snapshot(&mut transaction, &mut snapshot, sequence, current)
                         .await?;
@@ -1837,12 +1862,13 @@ impl Storage {
             if lease_ms <= 0 || grace_ms < 0 {
                 return Err(LedgerError::InvalidCommand);
             }
-            let (history, holds) = managed_restart::history_with_holds(
+            let history = transaction.0.current_writer_history(&run).await?;
+            let holds = managed_restart::read_holds(
                 &mut transaction,
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
             ).await?;
-            let bind_matches = active_delivery_bind(&history, delivery).is_some_and(|bind| {
+            let bind_matches = active_delivery_bind(&history.rows, delivery).is_some_and(|bind| {
                 bind.event_id == bind_event_id
                     && bind.node_id.as_deref() == Some(node)
                     && matches!(&bind.event.transition,
@@ -1893,9 +1919,8 @@ impl Storage {
                     },
                 },
             };
-            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-            let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery, holds).await?;
+            let mut projection = history.projection()?.clone();
+            managed_restart::reject_held_delivery(&mut transaction, &projection, &history.rows, delivery, holds).await?;
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -2496,6 +2521,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
         RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
+        RunTransition::MemberSessionAttached { .. } => {
+            (GatedEventKind::MemberSessionAttached.name(), None)
+        }
         RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
         RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
@@ -2978,10 +3006,45 @@ async fn append(
         }};
     }
 
-    match connection {
-        LedgerConnection::Sqlite(connection) => insert!(connection),
-        LedgerConnection::Postgres(connection) => insert!(connection),
+    let mut connection = connection;
+    if let RunTransition::ChangeSeat(change) = transition
+        && change
+            .target_binding()
+            .is_some_and(SeatBinding::awaiting_session)
+    {
+        let kind = GatedEventKind::MemberSessionAttached.name();
+        let active = match &mut connection {
+            LedgerConnection::Sqlite(conn) => {
+                ledger_event_is_active(LedgerConnection::Sqlite(conn), kind, SCHEMA_VERSION).await?
+            }
+            LedgerConnection::Postgres(conn) => {
+                ledger_event_is_active(LedgerConnection::Postgres(conn), kind, SCHEMA_VERSION)
+                    .await?
+            }
+        };
+        if !active {
+            return Err(LedgerError::EventKindUnavailable);
+        }
     }
+    let sequence = match &mut connection {
+        LedgerConnection::Sqlite(connection) => insert!(&mut **connection),
+        LedgerConnection::Postgres(connection) => insert!(&mut **connection),
+    }?;
+    if let RunTransition::ChangeSeat(change) = transition
+        && let Some((_, member, binding)) = change.placement()
+        && binding.awaiting_session()
+        && let Some(window) = &binding.window_id
+    {
+        enrolled_seats::record_window(
+            connection,
+            &entry.event.run,
+            member,
+            &entry.event_id,
+            window,
+        )
+        .await?;
+    }
+    Ok(sequence)
 }
 
 /// Append a validated Worker event while retaining the caller's writer lock.
@@ -3139,7 +3202,8 @@ fn require_member_binding(
     let Some((member, role)) = member.zip(role) else {
         return Err(LedgerError::SeatBindingChanged);
     };
-    if run.occupant(role) != Some(member)
+    if expected.session_id.is_empty()
+        || run.occupant(role) != Some(member)
         || run.seat_binding(member) != Some(expected)
         || session != Some(expected.session_id.as_str())
     {
@@ -3319,8 +3383,10 @@ async fn append_command_with_admission(
                     admission.query,
                     admission.credential,
                     false,
-                    |team, rows, _, _| {
-                        if team.id() == run {
+                    |team, history, _, _| {
+                        if team.id() == run
+                            && let member_entry::PlacementHistory::Streamed(rows) = history
+                        {
                             admitted_history = Some((Box::new(team), std::mem::take(rows)));
                         }
                     },
@@ -3335,14 +3401,14 @@ async fn append_command_with_admission(
             CommandWrite::Seating(preconditions) => preconditions.notice,
             _ => None,
         };
-        let result = append_in_transaction(
+        let result = Box::pin(append_in_transaction(
             &mut transaction,
             entries,
             first,
             command,
             write,
             admitted_history,
-        )
+        ))
         .await?;
         if !matches!(
             &result,
@@ -3429,8 +3495,8 @@ async fn require_placement_event(
     member: &MemberId,
     expected: &str,
 ) -> Result<(), LedgerError> {
-    let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
-    if member_entry::placement_event_id(&history, member) != Some(expected) {
+    let history = transaction.0.current_writer_history(run).await?;
+    if member_entry::placement_event_id(&history.rows, member) != Some(expected) {
         return Err(LedgerError::SeatBindingChanged);
     }
     Ok(())
@@ -3521,20 +3587,22 @@ async fn append_in_transaction(
             )
             .await?;
         }
-        let (history, holds) = managed_restart::history_with_holds(
+        let history = transaction.0.current_writer_history(run).await?;
+        let holds = managed_restart::read_holds(
             transaction,
             run,
             managed_restart::HoldSubject::Session(&evidence.session_id),
         )
         .await?;
-        let projection = replay_delivery_projection(
-            &history
-                .iter()
-                .map(|row| row.entry.event.clone())
-                .collect::<Vec<_>>(),
-        )?;
-        managed_restart::reject_held_delivery(transaction, &projection, &history, delivery, holds)
-            .await?;
+        let projection = history.projection()?.clone();
+        managed_restart::reject_held_delivery(
+            transaction,
+            &projection,
+            &history.rows,
+            delivery,
+            holds,
+        )
+        .await?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
         {
@@ -3561,16 +3629,9 @@ async fn append_in_transaction(
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(first.event.transition, RunTransition::CloseTask { .. })
         {
-            let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
-            let projection = Run::replay(
-                &history
-                    .into_iter()
-                    .map(|row| row.entry.event)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?;
+            let history = transaction.0.current_writer_history(run).await?;
             require_member_binding(
-                &projection,
+                history.projection()?,
                 first.actor.member.as_ref(),
                 first.actor.role.as_ref(),
                 first.actor.session_id.as_deref(),
@@ -3771,6 +3832,15 @@ async fn append_in_transaction(
                     Err(error) => return Err(error),
                 }
             }
+            Err(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                require_active(
+                    transaction,
+                    GatedEventKind::MemberSessionAttached.name(),
+                    SCHEMA_VERSION,
+                )
+                .await?;
+                defer(DeliveryDeferralReason::AwaitingFirstTurn)
+            }
             Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
         };
         let (kind, _) = transition_fields(&transition);
@@ -3917,17 +3987,6 @@ fn task_delivery(
     })
 }
 
-#[cfg(test)]
-thread_local! {
-    static DELIVERY_PROJECTION_REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-fn replay_delivery_projection(history: &[RunEvent]) -> Result<Run, LedgerError> {
-    #[cfg(test)]
-    DELIVERY_PROJECTION_REPLAYS.set(DELIVERY_PROJECTION_REPLAYS.get() + 1);
-    Run::replay(history).map_err(|_| LedgerError::InvalidEvent)
-}
-
 fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
     projection
         .apply(event)
@@ -3944,36 +4003,18 @@ async fn project_command(
     admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let (rows, holds, mut projection) = match (admitted_history, &first.event.transition) {
-        (Some((projection, rows)), RunTransition::IssueTask { task, .. }) => {
-            let holds = managed_restart::read_holds(
-                transaction,
-                run,
-                managed_restart::HoldSubject::Member(&task.member),
-            )
-            .await?;
-            (rows, holds, Some(*projection))
-        }
-        (Some((projection, rows)), _) => (rows, Vec::new(), Some(*projection)),
-        (None, RunTransition::IssueTask { task, .. }) => {
-            let (rows, holds) = managed_restart::history_with_holds(
-                transaction,
-                run,
-                managed_restart::HoldSubject::Member(&task.member),
-            )
-            .await?;
-            (rows, holds, None)
-        }
-        (None, _) => (
-            read_run_events_through(transaction.connection(), run, i64::MAX).await?,
-            Vec::new(),
-            None,
-        ),
+    let cached;
+    let admitted_rows;
+    let (rows, projection) = if let Some((projection, rows)) = admitted_history {
+        admitted_rows = rows;
+        (admitted_rows.as_slice(), Some(*projection))
+    } else {
+        cached = match transaction.0.previously_read_writer_history(run) {
+            Some(cached) => cached,
+            None => transaction.0.current_writer_history(run).await?,
+        };
+        (cached.rows.as_slice(), cached.run.clone())
     };
-    #[cfg(test)]
-    if projection.is_none() {
-        messages::tests::record_replay(rows.len());
-    }
     if matches!(
         first.event.transition,
         RunTransition::RecordDeliveryReceipt { .. }
@@ -3985,7 +4026,7 @@ async fn project_command(
                 ..
             }
         );
-        validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
+        validate_receipt_admission(transaction, rows, first, require_input_admission).await?;
     }
     let admissions = match (&write, &first.event.transition) {
         (
@@ -4033,30 +4074,18 @@ async fn project_command(
             }),
         _ => None,
     };
-    if !holds.is_empty()
-        && let RunTransition::IssueTask { by, task } = &first.event.transition
+    if let RunTransition::IssueTask { by, task } = &first.event.transition
+        && let Some(current) = projection.as_ref()
+        && current.occupant(&current.start_facts().definition.coordinator) == Some(by)
     {
-        let current = match projection.take() {
-            Some(current) => current,
-            None => Run::replay(
-                &rows
-                    .iter()
-                    .map(|row| row.entry.event.clone())
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?,
-        };
-        if current.occupant(&current.start_facts().definition.coordinator) == Some(by) {
-            managed_restart::reject_held_seat(transaction, &current, &rows, &task.member, holds)
-                .await?;
-        }
-        projection = Some(current);
+        let holds = managed_restart::read_holds(
+            transaction,
+            run,
+            managed_restart::HoldSubject::Member(&task.member),
+        )
+        .await?;
+        managed_restart::reject_held_seat(transaction, current, rows, &task.member, holds).await?;
     }
-    let mut history = if matches!(write, CommandWrite::BoundMember { .. }) && projection.is_some() {
-        Vec::new()
-    } else {
-        rows.into_iter().map(|row| row.entry.event).collect()
-    };
     if entries.len() == 1
         && matches!(
             first.event.transition,
@@ -4065,7 +4094,7 @@ async fn project_command(
                 | RunTransition::DeferDelivery { .. }
         )
     {
-        let projection = replay_delivery_projection(&history)?;
+        let projection = projection.ok_or(LedgerError::InvalidEvent)?;
         return apply_delivery_event(projection, &first.event);
     }
     match write {
@@ -4074,10 +4103,7 @@ async fn project_command(
             close_lease,
             ..
         } => {
-            let mut projection = match projection {
-                Some(projection) => projection,
-                None => Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?,
-            };
+            let mut projection = projection.ok_or(LedgerError::InvalidEvent)?;
             require_member_binding(
                 &projection,
                 first.actor.member.as_ref(),
@@ -4163,7 +4189,7 @@ async fn project_command(
         CommandWrite::End {
             actor, expected, ..
         } => {
-            let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            let projection = projection.ok_or(LedgerError::InvalidEvent)?;
             if projection.is_ended() {
                 return Err(LedgerError::RunEnded);
             }
@@ -4203,10 +4229,18 @@ async fn project_command(
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
-                validate_seating(transaction, entries, &history, preconditions).await?;
+                validate_seating(transaction, entries, projection.as_ref(), preconditions).await?;
             }
-            history.extend(entries.iter().map(|entry| entry.event.clone()));
-            Run::replay(&history).map_err(|error| match error {
+            let proposed = entries
+                .iter()
+                .map(|entry| entry.event.clone())
+                .collect::<Vec<_>>();
+            let result = if let Some(mut current) = projection {
+                current.replay_suffix(&proposed).map(|()| current)
+            } else {
+                Run::replay(&proposed)
+            };
+            result.map_err(|error| match error {
                 ReplayError::InvalidSeatingPlan { source, .. } => {
                     LedgerError::InvalidSeatingPlan(source)
                 }
@@ -4353,12 +4387,15 @@ async fn require_current_role_actor(
     actor: &SeatingActor,
     binding: Option<&SeatBinding>,
 ) -> Result<(), LedgerError> {
-    let events: Vec<_> = read_run_events_through(transaction.connection(), run, i64::MAX)
-        .await?
-        .into_iter()
-        .map(|row| row.entry.event)
-        .collect();
-    let current = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let history = transaction.0.current_writer_history(run).await?;
+    check_current_role_actor(history.projection()?, actor, binding)
+}
+
+fn check_current_role_actor(
+    current: &Run,
+    actor: &SeatingActor,
+    binding: Option<&SeatBinding>,
+) -> Result<(), LedgerError> {
     if current.is_ended() || !current.can_manage_seating(actor) {
         return Err(LedgerError::RunActorRequired);
     }
@@ -4907,14 +4944,11 @@ async fn advance_credential_snapshot(
     }
     // Seating batches and compatible historical transitions require the full
     // replay rules. Only ordinary work updates use the incremental path.
-    let events: Vec<_> = read_run_events_through(transaction.connection(), snapshot.id(), current)
-        .await?
-        .into_iter()
-        .map(|stored| stored.entry.event)
-        .collect();
-    Run::replay(&events)
-        .map(Some)
-        .map_err(|_| LedgerError::InvalidEvent)
+    let history = match transaction.0.previously_read_writer_history(snapshot.id()) {
+        Some(cached) => cached,
+        None => transaction.0.current_writer_history(snapshot.id()).await?,
+    };
+    Ok(Some(history.projection()?.clone()))
 }
 
 // The column order is the same as READ_RANGE. Group contiguous Team rows
@@ -5111,7 +5145,6 @@ macro_rules! read_range {
         )
     };
 }
-use read_range;
 
 const READ_RANGE: &str = read_range!("");
 
@@ -5341,6 +5374,7 @@ mod core_contract {
             role: RoleId("lead".into()),
             member: MemberId("coordinator".into()),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "coordinator-pane".into(),
                 session_id: "coordinator-session".into(),
@@ -5350,6 +5384,7 @@ mod core_contract {
             role: role.clone(),
             member: member.clone(),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "pane".into(),
                 session_id: "session".into(),
@@ -5570,6 +5605,7 @@ mod core_contract {
             session_id: "coordinator-session".into(),
         };
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "coordinator-pane".into(),
             session_id: "coordinator-session".into(),
@@ -5593,6 +5629,7 @@ mod core_contract {
                         format!("member-{id}-{i}")
                     }),
                     binding: SeatBinding {
+                        window_id: None,
                         node_id: "node".into(),
                         pane_id: format!("pane-{id}-{i}"),
                         session_id: format!("session-{id}-{i}"),
@@ -5911,6 +5948,7 @@ mod core_contract {
         let after_race = winner.unwrap().projection;
 
         let successor_binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "successor-pane".into(),
             session_id: "successor-session".into(),
@@ -6136,6 +6174,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let member = MemberId("lead-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "worker-fence-node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -6378,20 +6417,24 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             TransitionError::DeliveryOfferGenerationMismatch
         )),
     ));
-    DELIVERY_PROJECTION_REPLAYS.set(0);
-    let saved = storage
-        .append_worker_delivery_evidence_with_credential(
+    let prior_rows = storage.read_run_events(&run).await.unwrap().len();
+    let (saved, statements, rows) = member_discovery_tests::counted_rows(
+        storage.append_worker_delivery_evidence_with_credential(
             &bind,
             Some("generation"),
             credential,
             || Ok(()),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
+    let saved = saved.unwrap();
     assert_eq!(
-        DELIVERY_PROJECTION_REPLAYS.get(),
-        1,
-        "a new Bind must reuse the Run replayed for generation validation"
+        statements, 1,
+        "generation validation and Bind share one history read"
+    );
+    assert!(
+        rows <= prior_rows,
+        "Bind must never read more than one full history"
     );
     assert_eq!(
         storage
@@ -6695,6 +6738,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         let member = MemberId("lead-member".into());
         let role = RoleId("lead".into());
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -7028,6 +7072,12 @@ pub struct SeatingCommand<'a> {
     pub actor: &'a SeatingActor,
 }
 
+/// Identify one event by its index in a seating command batch.
+#[must_use]
+pub fn seating_event_id(command: &str, index: usize) -> String {
+    format!("seating:{command}:{index}")
+}
+
 /// Build the canonical event batch for a seating command.
 pub fn seating_entries(
     command: &SeatingCommand<'_>,
@@ -7038,7 +7088,7 @@ pub fn seating_entries(
         .chain(changes)
         .enumerate()
         .map(|(index, transition)| NewLedgerEvent {
-            event_id: format!("seating:{}:{index}", command.command_id),
+            event_id: seating_event_id(command.command_id, index),
             occurred_at: command.occurred_at,
             source_at: None,
             actor: LedgerActor::default(),

@@ -30,6 +30,7 @@ pub(super) enum GatedEventKind {
     MemberTransferred,
     MemberReseated,
     MemberRebound,
+    MemberSessionAttached,
     MessageNoticeRebound,
     AssignmentHandedOverByOperator,
     AssignmentCanceled,
@@ -57,7 +58,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 33] = [
         Self::RunStartedWithCommunication,
         Self::RunStartedWithName,
         Self::TeamRenamed,
@@ -69,6 +70,7 @@ impl GatedEventKind {
         Self::MemberTransferred,
         Self::MemberReseated,
         Self::MemberRebound,
+        Self::MemberSessionAttached,
         Self::MessageNoticeRebound,
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
@@ -104,6 +106,7 @@ impl GatedEventKind {
             Self::MemberUnseated => "member_unseated",
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
+            Self::MemberSessionAttached => "member_session_attached",
             Self::MemberRebound => "member_rebound",
             Self::MessageNoticeRebound => "message_notice_rebound",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 fn binding(i: usize) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{i}"),
         session_id: format!("session-{i}"),

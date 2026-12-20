@@ -13,9 +13,10 @@ use azami_plugin::worker::{
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
-    HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
-    Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
+    HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription,
+    ProviderSettings, Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
 };
+use serde_json::json;
 
 /// The bundled Worker provider for a configured local Herdr socket.
 #[derive(Default)]
@@ -189,12 +190,30 @@ impl HerdrWorkerHost {
     }
 }
 
+fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
+    SubmissionOutcome::DefinitiveNonSubmission(reason)
+}
+
+fn handed_off() -> SubmissionOutcome {
+    SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+        receipt_id: None,
+        observed_at: None,
+    })
+}
+
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(crate::observation::observe_with_launches(
             Arc::clone(&self.socket),
             Arc::clone(&self.launches),
         ))
+    }
+
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(crate::observation::window_id_at(&self.socket, target))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -435,6 +454,66 @@ impl WorkerHost for HerdrWorkerHost {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
             } else {
                 SubmissionOutcome::Unavailable
+            }
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn supports_seating_notice(&self) -> bool {
+        true
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(async move {
+            let ready = async {
+                let foreground = crate::observation::foreground_processes(&self.socket, target)
+                    .await
+                    .ok()?;
+                if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
+                {
+                    return None;
+                }
+                crate::observation::fresh_window_at(&self.socket, target)
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            if !matches!(
+                tokio::time::timeout_at(deadline.into(), ready).await,
+                Ok(Some(window)) if window == window_id
+            ) {
+                return SubmissionOutcome::Unavailable;
+            }
+            match crate::observation::seating_prompt_before(
+                &self.socket,
+                deadline.into(),
+                json!({"target": target.0, "text": notice}),
+            )
+            .await
+            {
+                Ok(reply) if reply["result"]["type"] == "agent_prompted" => handed_off(),
+                Ok(reply)
+                    if matches!(
+                        reply["error"]["code"].as_str(),
+                        Some(
+                            "agent_not_found"
+                                | "agent_not_ready"
+                                | "agent_blocked"
+                                | "empty_agent_prompt"
+                        )
+                    ) =>
+                {
+                    no_input(NonSubmissionReason::RejectedBeforeInput)
+                }
+                Ok(_) => SubmissionOutcome::Uncertain,
+                Err(outcome) => outcome,
             }
         })
     }
@@ -2108,6 +2187,11 @@ mod tests {
 
         assert_eq!(
             host.submit(request(Instant::now() + Duration::from_secs(5)))
+                .await,
+            SubmissionOutcome::Unavailable
+        );
+        assert_eq!(
+            host.submit_to_window(request(Instant::now() + Duration::from_secs(5)), "window")
                 .await,
             SubmissionOutcome::Unavailable
         );

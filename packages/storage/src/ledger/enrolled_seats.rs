@@ -2,10 +2,14 @@
 
 use std::collections::HashSet;
 
-use azami_formation::{MemberId, RoleId, RunId, RunTransition, SeatBinding, SeatingChange};
+use azami_formation::{
+    DeliveryId, MemberId, RoleId, RunId, RunTransition, SeatBinding, SeatingChange, Task,
+};
 
 use super::{
-    EventRow, LedgerConnection, LedgerError, LedgerEvent, LedgerTransaction, visit_team_histories,
+    EventRow, GatedEventKind, LedgerActor, LedgerConnection, LedgerError, LedgerEvent,
+    LedgerTransaction, LedgerWriteTx, NewLedgerEvent, RunEvent, SCHEMA_VERSION,
+    visit_team_histories,
 };
 
 // The named Team projection contains only active Teams. Active unnamed
@@ -248,6 +252,7 @@ pub(super) struct CurrentSeat {
     pub(super) node_id: String,
     pub(super) pane_id: String,
     pub(super) session_id: String,
+    pub(super) window_id: Option<String>,
     pub(super) placement_event_id: String,
     pub(super) team_name: Option<String>,
 }
@@ -255,6 +260,10 @@ pub(super) struct CurrentSeat {
 impl CurrentSeat {
     pub(super) fn binding(&self) -> SeatBinding {
         SeatBinding {
+            window_id: self
+                .window_id
+                .clone()
+                .filter(|_| self.session_id.is_empty()),
             node_id: self.node_id.clone(),
             pane_id: self.pane_id.clone(),
             session_id: self.session_id.clone(),
@@ -323,7 +332,7 @@ macro_rules! current_seats {
     ($predicate:literal) => {
         concat!(
             "SELECT seat.team_id, seat.member_id, seat.node_id, seat.pane_id, seat.session_id,
-                    seat.placement_event_id, names.name AS team_name
+                    seat.placement_event_id, seat.window_id, names.name AS team_name
              FROM azami_delivery_seats seat LEFT JOIN azami_active_team_names names
                 ON names.run_id = seat.team_id WHERE ",
             $predicate
@@ -392,4 +401,283 @@ pub(super) async fn current_team_seats(
         LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
     }
     .map_err(|_| LedgerError::Read)
+}
+
+pub(super) async fn record_window(
+    connection: LedgerConnection<'_>,
+    team: &RunId,
+    member: &MemberId,
+    placement: &str,
+    window: &str,
+) -> Result<(), LedgerError> {
+    const SQL: &str = "UPDATE azami_delivery_seats AS seat SET window_id = $1
+        WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4
+          AND NOT EXISTS (
+              SELECT 1 FROM azami_delivery_seats AS occupied
+              WHERE occupied.node_id = seat.node_id AND occupied.window_id = $1
+                AND occupied.placement_event_id <> seat.placement_event_id
+          )";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(SQL)
+                .bind(window)
+                .bind(&team.0)
+                .bind(&member.0)
+                .bind(placement)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let updated = match connection {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    }
+    .map_err(|_| LedgerError::Write)?;
+    if updated != 1 {
+        return Err(LedgerError::SeatBindingChanged);
+    }
+    Ok(())
+}
+
+impl crate::Storage {
+    /// List the current window placements that still need a conversation on this Node.
+    ///
+    /// # Errors
+    /// Returns an error if the seat projection cannot be read.
+    pub async fn pending_window_sessions(
+        &self,
+        node: &str,
+    ) -> Result<Vec<(String, String)>, LedgerError> {
+        const SQL: &str = "SELECT pane_id, window_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND session_id = '' AND window_id IS NOT NULL";
+        let mut tx = self.begin_ledger_read().await?;
+        let pending = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(node).fetch_all(conn).await,
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_as(SQL).bind(node).fetch_all(conn).await
+            }
+        }
+        .map_err(|_| LedgerError::Read);
+        tx.finish(pending).await
+    }
+
+    /// Attach a conversation observed for a current pending window.
+    ///
+    /// # Errors
+    /// Returns an error for rejected Worker credentials or Ledger failures.
+    pub async fn attach_window_session<G: Send, R: Send>(
+        &self,
+        binding: &SeatBinding,
+        session: &str,
+        credential: (&str, &[u8; 32]),
+        confirm: impl Future<Output = Option<G>> + Send,
+        mut reserve: impl FnMut(&SeatBinding) -> Option<(String, bool, R)> + Send,
+    ) -> Result<Vec<(RunId, DeliveryId, Task, R)>, LedgerError> {
+        let Some(window) = binding
+            .window_id
+            .as_deref()
+            .filter(|_| binding.awaiting_session())
+        else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        if session.is_empty() {
+            return Err(LedgerError::InvalidCommand);
+        }
+
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let pending = window_seats(tx.connection(), binding, window, session).await?;
+            if pending.is_empty() {
+                return Ok((None, Vec::new()));
+            }
+            crate::workers::require_worker(&mut tx, &binding.node_id, credential.0, credential.1)
+                .await?;
+            let Some(guard) = confirm.await else {
+                return Ok((None, Vec::new()));
+            };
+            super::require_active(
+                &mut tx,
+                GatedEventKind::MemberSessionAttached.name(),
+                SCHEMA_VERSION,
+            )
+            .await?;
+            let at = super::database_time_ms(&mut tx).await?;
+            let destination = SeatBinding {
+                session_id: session.to_owned(),
+                ..binding.clone()
+            };
+            let offer_destination = SeatBinding {
+                window_id: None,
+                ..destination.clone()
+            };
+            let mut offers = Vec::new();
+            for (team, member, placement, needs_attachment) in pending {
+                let run = RunId(team);
+                let member = MemberId(member);
+                let mut projection = super::load_reoffer_run(&mut tx, &run).await?;
+                if needs_attachment {
+                    attach_session(
+                        &mut tx,
+                        &mut projection,
+                        &member,
+                        &placement,
+                        &destination,
+                        at,
+                    )
+                    .await?;
+                }
+                for (delivery, task) in projection.first_turn_deliveries(&member) {
+                    let Some((generation, fenced, reservation)) = reserve(&offer_destination)
+                    else {
+                        break;
+                    };
+                    super::require_active(
+                        &mut tx,
+                        GatedEventKind::DeliveryOfferReserved.name(),
+                        SCHEMA_VERSION,
+                    )
+                    .await?;
+                    let fenced = fenced
+                        && super::ledger_event_is_active(
+                            tx.connection(),
+                            GatedEventKind::DeliveryFencedOfferReserved.name(),
+                            super::FENCED_OFFER_VERSION,
+                        )
+                        .await?;
+                    let transition = if fenced {
+                        RunTransition::ReserveFencedDeliveryOffer {
+                            delivery: delivery.clone(),
+                            generation,
+                            previous_generation: None,
+                        }
+                    } else {
+                        RunTransition::ReserveDeliveryOffer {
+                            delivery: delivery.clone(),
+                            generation,
+                        }
+                    };
+                    let event = RunEvent {
+                        run: run.clone(),
+                        transition,
+                    };
+                    projection
+                        .apply(&event)
+                        .map_err(LedgerError::DeliveryTransition)?;
+                    super::append_worker_event_in_write(
+                        &mut tx,
+                        &NewLedgerEvent {
+                            event_id: format!("first-turn-offer:{}", delivery.0),
+                            occurred_at: at,
+                            source_at: None,
+                            actor: LedgerActor::default(),
+                            node_id: Some(binding.node_id.clone()),
+                            command_id: None,
+                            causation_id: Some(format!("seat-session:{placement}")),
+                            event,
+                        },
+                    )
+                    .await?;
+                    offers.push((run.clone(), delivery, task, reservation));
+                }
+            }
+            Ok((Some(guard), offers))
+        }
+        .await;
+        tx.finish(result).await.map(|(_guard, offers)| offers)
+    }
+}
+
+async fn window_seats(
+    connection: LedgerConnection<'_>,
+    binding: &SeatBinding,
+    window: &str,
+    session: &str,
+) -> Result<Vec<(String, String, String, bool)>, LedgerError> {
+    const SELECT: &str = "SELECT team_id, member_id, placement_event_id, session_id = ''
+        FROM azami_delivery_seats
+        WHERE node_id = $1 AND pane_id = $2 AND window_id = $3
+          AND (session_id = '' OR (session_id = $4 AND EXISTS
+               (SELECT 1 FROM azami_ledger_events WHERE event_id = 'seat-session:' || placement_event_id)))";
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as(SELECT)
+                .bind(&binding.node_id)
+                .bind(&binding.pane_id)
+                .bind(window)
+                .bind(session)
+                .fetch_all($conn)
+                .await
+        };
+    }
+    match connection {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+async fn attach_session(
+    tx: &mut LedgerWriteTx,
+    projection: &mut azami_formation::Run,
+    member: &MemberId,
+    placement: &str,
+    destination: &SeatBinding,
+    at: i64,
+) -> Result<(), LedgerError> {
+    let run = projection.id().clone();
+    let window_id = destination
+        .window_id
+        .clone()
+        .ok_or(LedgerError::InvalidCommand)?;
+    let session_id = &destination.session_id;
+    let event = RunEvent {
+        run: run.clone(),
+        transition: RunTransition::MemberSessionAttached {
+            member: member.clone(),
+            window_id,
+            session_id: session_id.clone(),
+        },
+    };
+    projection
+        .apply(&event)
+        .map_err(LedgerError::DeliveryTransition)?;
+    super::append_worker_event_in_write(
+        tx,
+        &NewLedgerEvent {
+            event_id: format!("seat-session:{placement}"),
+            occurred_at: at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(destination.node_id.clone()),
+            command_id: None,
+            causation_id: Some(placement.to_owned()),
+            event,
+        },
+    )
+    .await?;
+
+    const UPDATE: &str = "UPDATE azami_delivery_seats SET session_id = $1
+        WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4 AND session_id = ''";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(UPDATE)
+                .bind(session_id)
+                .bind(&run.0)
+                .bind(&member.0)
+                .bind(placement)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let updated = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    }
+    .map_err(|_| LedgerError::Write)?;
+    if updated != 1 {
+        return Err(LedgerError::SeatBindingChanged);
+    }
+    Ok(())
 }

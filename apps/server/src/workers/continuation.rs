@@ -177,6 +177,12 @@ impl WorkerTransport {
             })
             .await
             .map_err(rebind_error)?;
+        for team in result.teams.iter().filter(|team| team.moved) {
+            self.withdraw_moved_direct_offers(&azami_formation::RunId(team.team.clone()))
+                .await;
+        }
+        self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
+            .await;
         Ok(recorded_response(result))
     }
 }
@@ -247,6 +253,7 @@ fn binding(node: &str, wire: Option<&ContinuationBinding>) -> Result<SeatBinding
         .filter(|wire| bounded(&wire.pane_id) && bounded(&wire.session_id))
         .ok_or_else(|| ConnectError::invalid_argument("invalid_continuation_binding"))?;
     Ok(SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: wire.pane_id.clone(),
         session_id: wire.session_id.clone(),

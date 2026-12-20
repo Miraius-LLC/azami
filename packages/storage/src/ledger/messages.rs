@@ -45,9 +45,11 @@ macro_rules! execute {
 }
 
 mod announcements;
+pub(super) mod direct;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
+pub use direct::DirectMessage;
 
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -917,6 +919,34 @@ impl Storage {
         body: impl AsRef<[u8]> + Send,
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, None)
+            .await
+    }
+
+    /// Record a Message with its durable delivery row in the same transaction.
+    ///
+    /// # Errors
+    /// Returns the same errors as the legacy writer.
+    pub async fn submit_direct_message(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
+    ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, Some(legacy))
+            .await
+    }
+
+    async fn submit_message_with_route(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: impl AsRef<[u8]> + Send,
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
+    ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -994,7 +1024,13 @@ impl Storage {
                     return Err(MessageError::DestinationChanged);
                 }
                 validate_message_body(body)?;
-                check_rate(&mut tx, &intent, now).await?;
+                let awaiting_session = binding.awaiting_session();
+                let legacy_route = !awaiting_session
+                    && (legacy.is_none_or(|legacy| legacy(&binding))
+                        || !direct::has_window(&mut tx, &recipient.endpoint).await?);
+                if legacy_route {
+                    check_rate(&mut tx, &intent, now).await?;
+                }
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,
@@ -1015,7 +1051,7 @@ impl Storage {
                         },
                     },
                 };
-                record_message(
+                let sequence = record_message(
                     &mut tx,
                     &event,
                     None,
@@ -1030,15 +1066,24 @@ impl Storage {
                     },
                 )
                 .await?;
-                let notice = message_notices::register(
-                    &mut tx,
-                    command,
-                    message_notices::NoticeKind::Message(&event.event_id),
-                    &recipient.endpoint,
-                    binding,
-                    now,
-                )
-                .await?;
+                let direct_notice = if legacy.is_some() || awaiting_session {
+                    Some(direct::register(&mut tx, sequence, command, &recipient.endpoint).await?)
+                } else {
+                    None
+                };
+                let notice = if legacy_route {
+                    message_notices::register(
+                        &mut tx,
+                        command,
+                        message_notices::NoticeKind::Message(&event.event_id),
+                        &recipient.endpoint,
+                        binding,
+                        now,
+                    )
+                    .await?
+                } else {
+                    direct_notice.expect("the direct route recorded a row")
+                };
                 remove_preparation(&mut tx, command).await?;
                 (scope.confirm_live)(&actor)?;
                 Ok(receipt(command, now, intent, notice))
@@ -1375,7 +1420,7 @@ async fn record_message(
     event: &NewLedgerEvent,
     actor: Option<&azami_formation::SeatingActor>,
     record: MessageRecord<'_>,
-) -> Result<(), MessageError> {
+) -> Result<i64, MessageError> {
     charge_body(
         tx,
         record.recipient,
@@ -1396,7 +1441,8 @@ async fn record_message(
         &[sequence],
     )
     .await?;
-    insert_message(tx, sequence, record).await
+    insert_message(tx, sequence, record).await?;
+    Ok(sequence)
 }
 
 struct MessageRecord<'a> {
@@ -1638,12 +1684,25 @@ impl Storage {
     /// Seal one bounded batch of expired preparations and purge expired bodies.
     ///
     /// # Errors
-    /// Returns a storage error, leaving the batch available for a later sweep.
+    /// Returns a storage error. Expiry commits before live notice reconciliation,
+    /// so a failed reconciliation never undoes a completed expiry batch.
     pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
+        self.sweep_messages_with_notices()
+            .await
+            .map(|(counts, _)| counts)
+    }
+
+    /// Sweep expired Messages and return the senders with newly queued notices.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the sweep cannot commit.
+    pub async fn sweep_messages_with_notices(
+        &self,
+    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            message_notices::sweep(&mut tx, now, &self.notice_history).await?;
+            let senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN
@@ -1703,10 +1762,12 @@ impl Storage {
                     .bind(CLEANUP_BATCH)
                     .execute(conn)
             })?;
-            Ok((sealed, expired))
+            Ok(((sealed, expired), senders))
         }
         .await;
-        finish(tx, result, false).await
+        let (expired, mut senders) = finish(tx, result, false).await?;
+        message_notices::sweep(self, &mut senders).await?;
+        Ok((expired, senders))
     }
 }
 
@@ -1789,7 +1850,7 @@ async fn try_formation_notice(
             member: "",
             operator: Some(owner),
         };
-        record_message(
+        let sequence = record_message(
             tx,
             &event,
             Some(&actor),
@@ -1804,6 +1865,7 @@ async fn try_formation_notice(
             },
         )
         .await?;
+        direct::register(tx, sequence, command, endpoint).await?;
         message_notices::register(
             tx,
             command,
@@ -1847,6 +1909,7 @@ impl Storage {
         match result {
             Ok(MessageNotice::Pending { .. }) => "pending",
             Ok(MessageNotice::State(status)) => status,
+            Ok(MessageNotice::Direct { compatibility, .. }) => compatibility,
             Err(_) => "unknown",
         }
         .to_owned()

@@ -41,6 +41,7 @@ impl Target {
 
     fn binding(&self) -> SeatBinding {
         SeatBinding {
+            window_id: None,
             node_id: self.node.clone(),
             pane_id: self.target.clone(),
             session_id: self.session.clone(),
@@ -204,6 +205,9 @@ impl WorkerTransport {
             )
             .await
             .map_err(rebind_error)?;
+        self.withdraw_moved_direct_offers(&team).await;
+        self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
+            .await;
         rebind_result(outcome, &member)
     }
 
@@ -381,6 +385,7 @@ mod tests {
                         role: RoleId("lead".into()),
                         member: MemberId("leader".into()),
                         binding: SeatBinding {
+                            window_id: None,
                             node_id: "node".into(),
                             pane_id: "pane".into(),
                             session_id: "old".into(),

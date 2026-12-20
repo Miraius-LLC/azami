@@ -6,6 +6,7 @@ use azami_server::observations::{
 fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
     PaneObservation {
         pane_id: pane_id.into(),
+        window_id: None,
         label: None,
         session: Some(SessionObservation {
             continuity_only: false,

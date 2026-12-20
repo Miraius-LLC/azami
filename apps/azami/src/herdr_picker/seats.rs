@@ -210,6 +210,7 @@ impl Team {
                         pane_id: binding.pane.clone(),
                         session_id: binding.session.clone(),
                         binding_revision: binding.revision.clone(),
+                        window_id: binding.window_id.clone(),
                         ..Default::default()
                     }
                     .into(),

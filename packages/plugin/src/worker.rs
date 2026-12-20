@@ -79,6 +79,14 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Read the current identity of the window, independent of its conversation.
+    fn window_id_at<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Observe one target for ordinary Member authorization.
     fn member_binding_at<'a>(
         &'a self,
@@ -231,11 +239,53 @@ pub trait WorkerHost: Send + Sync {
     /// uncertainty when input may have been sent and the outcome cannot be
     /// confirmed. Reconciliation belongs to the caller.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+
+    /// Submit on a terminal route pinned to the expected opaque window identity.
+    ///
+    /// Both the session and window preconditions must cover text input and the
+    /// submit action. The window ID must be nonempty and at most 256 bytes.
+    /// A separate lookup followed by an unguarded pane write cannot enforce
+    /// this contract. Providers without a guarded route return `Unavailable`.
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        _expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        let outcome = if Instant::now() >= submission.deadline {
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+        } else {
+            SubmissionOutcome::Unavailable
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+
+    /// Whether the host can start a fresh conversation with a seating notice.
+    fn supports_seating_notice(&self) -> bool {
+        false
+    }
+
+    /// Inspect a fresh window immediately before submitting the fixed seating notice once.
+    fn submit_seating_notice<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _window_id: &'a str,
+        _notice: &'a str,
+        _deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
+    }
 }
 
 impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         (**self).observe()
+    }
+
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        (**self).window_id_at(target)
     }
 
     fn member_binding_at<'a>(
@@ -333,6 +383,28 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         (**self).submit(submission)
+    }
+
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_to_window(submission, expected_window_id)
+    }
+
+    fn supports_seating_notice(&self) -> bool {
+        (**self).supports_seating_notice()
+    }
+
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_seating_notice(target, window_id, notice, deadline)
     }
 }
 
@@ -518,6 +590,8 @@ pub struct ObservationSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub target: TargetId,
+    /// The opaque identity of this window for its lifetime.
+    pub window_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
 }
@@ -546,7 +620,7 @@ pub enum ContinuityLost {
     Disconnected,
 }
 
-/// A request scoped to one target and one expected session.
+/// A request for one target, with an expected session for session-bound routes.
 pub struct Submission<'a> {
     pub target: &'a TargetId,
     pub expected_session: &'a SessionId,
@@ -560,7 +634,7 @@ pub struct Submission<'a> {
 pub enum SubmissionOutcome {
     /// The route cannot enforce the precondition. No input was sent.
     Unavailable,
-    /// The host confirmed handoff to the expected session.
+    /// The host confirmed handoff through the selected route.
     ConfirmedHandoff(HandoffEvidence),
     /// The host or provider established that no input or submit action ran.
     DefinitiveNonSubmission(NonSubmissionReason),
@@ -582,4 +656,8 @@ pub enum NonSubmissionReason {
     SessionMismatch,
     DeadlineExpired,
     RejectedBeforeInput,
+    /// The target window has no agent available for input.
+    AgentMissing,
+    /// The agent is waiting for a human response.
+    AgentBlocked,
 }

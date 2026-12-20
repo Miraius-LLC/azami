@@ -3,6 +3,186 @@
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum DirectDeliveryOutcome {
+    DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0i32,
+    DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1i32,
+    DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2i32,
+    DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3i32,
+}
+impl DirectDeliveryOutcome {
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const HandedOff: Self = Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NotHandedOff: Self = Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const InputUnknown: Self = Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN;
+}
+impl ::core::default::Default for DirectDeliveryOutcome {
+    fn default() -> Self {
+        Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DirectDeliveryOutcome {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED)
+            }
+            1i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF)
+            }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+                )
+            }
+            3i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED => {
+                "DIRECT_DELIVERY_OUTCOME_UNSPECIFIED"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF => {
+                "DIRECT_DELIVERY_OUTCOME_HANDED_OFF"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF => {
+                "DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN => {
+                "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DIRECT_DELIVERY_OUTCOME_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED)
+            }
+            "DIRECT_DELIVERY_OUTCOME_HANDED_OFF" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF)
+            }
+            "DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF" => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+                )
+            }
+            "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED,
+            Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF,
+            Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+            Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum DirectDeliveryRoute {
+    DIRECT_DELIVERY_ROUTE_UNSPECIFIED = 0i32,
+    DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1i32,
+    DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2i32,
+    DIRECT_DELIVERY_ROUTE_TERMINAL = 3i32,
+}
+impl DirectDeliveryRoute {
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SessionQueue: Self = Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SessionSocket: Self = Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_TERMINAL`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Terminal: Self = Self::DIRECT_DELIVERY_ROUTE_TERMINAL;
+}
+impl ::core::default::Default for DirectDeliveryRoute {
+    fn default() -> Self {
+        Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DirectDeliveryRoute {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED),
+            1i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE)
+            }
+            2i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET)
+            }
+            3i32 => ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL),
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED => {
+                "DIRECT_DELIVERY_ROUTE_UNSPECIFIED"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE => {
+                "DIRECT_DELIVERY_ROUTE_SESSION_QUEUE"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET => {
+                "DIRECT_DELIVERY_ROUTE_SESSION_SOCKET"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_TERMINAL => "DIRECT_DELIVERY_ROUTE_TERMINAL",
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DIRECT_DELIVERY_ROUTE_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED)
+            }
+            "DIRECT_DELIVERY_ROUTE_SESSION_QUEUE" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE)
+            }
+            "DIRECT_DELIVERY_ROUTE_SESSION_SOCKET" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET)
+            }
+            "DIRECT_DELIVERY_ROUTE_TERMINAL" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED,
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE,
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET,
+            Self::DIRECT_DELIVERY_ROUTE_TERMINAL,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum ManagedClaudePhase {
     MANAGED_CLAUDE_PHASE_UNSPECIFIED = 0i32,
     MANAGED_CLAUDE_PHASE_RUNNING = 1i32,
@@ -256,6 +436,13 @@ pub enum DeliveryAction {
     DELIVERY_ACTION_RECONCILE = 2i32,
     /// Read native readiness without binding or submitting any input.
     DELIVERY_ACTION_CHECK_RECOVERY = 3i32,
+    /// Submit the whole body to pane_id and report one direct outcome.
+    /// The current conversation in the pane receives it. No Bind or Begin is needed.
+    DELIVERY_ACTION_DIRECT_HAND_OFF = 5i32,
+    /// Stop any pending input from the identified direct offer.
+    DELIVERY_ACTION_WITHDRAW_DIRECT = 6i32,
+    /// Submit only the fixed seating notice to a verified window without a conversation.
+    DELIVERY_ACTION_SEATING_NOTICE = 7i32,
 }
 impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -270,6 +457,15 @@ impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_CHECK_RECOVERY`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const CheckRecovery: Self = Self::DELIVERY_ACTION_CHECK_RECOVERY;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_DIRECT_HAND_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const DirectHandOff: Self = Self::DELIVERY_ACTION_DIRECT_HAND_OFF;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_WITHDRAW_DIRECT`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WithdrawDirect: Self = Self::DELIVERY_ACTION_WITHDRAW_DIRECT;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_SEATING_NOTICE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SeatingNotice: Self = Self::DELIVERY_ACTION_SEATING_NOTICE;
 }
 impl ::core::default::Default for DeliveryAction {
     fn default() -> Self {
@@ -283,6 +479,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             1i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_HAND_OFF),
             2i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_RECONCILE),
             3i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY),
+            5i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF),
+            6i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_WITHDRAW_DIRECT),
+            7i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_SEATING_NOTICE),
             _ => ::core::option::Option::None,
         }
     }
@@ -295,6 +494,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF => "DELIVERY_ACTION_HAND_OFF",
             Self::DELIVERY_ACTION_RECONCILE => "DELIVERY_ACTION_RECONCILE",
             Self::DELIVERY_ACTION_CHECK_RECOVERY => "DELIVERY_ACTION_CHECK_RECOVERY",
+            Self::DELIVERY_ACTION_DIRECT_HAND_OFF => "DELIVERY_ACTION_DIRECT_HAND_OFF",
+            Self::DELIVERY_ACTION_WITHDRAW_DIRECT => "DELIVERY_ACTION_WITHDRAW_DIRECT",
+            Self::DELIVERY_ACTION_SEATING_NOTICE => "DELIVERY_ACTION_SEATING_NOTICE",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -311,6 +513,15 @@ impl ::buffa::Enumeration for DeliveryAction {
             "DELIVERY_ACTION_CHECK_RECOVERY" => {
                 ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY)
             }
+            "DELIVERY_ACTION_DIRECT_HAND_OFF" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF)
+            }
+            "DELIVERY_ACTION_WITHDRAW_DIRECT" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_WITHDRAW_DIRECT)
+            }
+            "DELIVERY_ACTION_SEATING_NOTICE" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_SEATING_NOTICE)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -320,6 +531,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF,
             Self::DELIVERY_ACTION_RECONCILE,
             Self::DELIVERY_ACTION_CHECK_RECOVERY,
+            Self::DELIVERY_ACTION_DIRECT_HAND_OFF,
+            Self::DELIVERY_ACTION_WITHDRAW_DIRECT,
+            Self::DELIVERY_ACTION_SEATING_NOTICE,
         ]
     }
 }
@@ -567,6 +781,7 @@ pub enum DeliveryDeferralReason {
     DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5i32,
     DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6i32,
     DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7i32,
+    DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8i32,
 }
 impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -593,6 +808,9 @@ impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const WorkerCancellationUnsupported: Self = Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED;
+    ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const AwaitingFirstTurn: Self = Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN;
 }
 impl ::core::default::Default for DeliveryDeferralReason {
     fn default() -> Self {
@@ -640,6 +858,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
                 )
             }
+            8i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -671,6 +894,9 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             }
             Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED => {
                 "DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED"
+            }
+            Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN => {
+                "DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN"
             }
         }
     }
@@ -714,6 +940,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
                 )
             }
+            "DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -727,6 +958,7 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
             Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
             Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
+            Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
         ]
     }
 }
@@ -2312,6 +2544,311 @@ impl ::buffa::Enumeration for WaitReportRejection {
             Self::WAIT_REPORT_REJECTION_INVALID_POSITION,
             Self::WAIT_REPORT_REJECTION_PAGE_TOO_LARGE,
         ]
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReportDirectDeliveryOutcomeRequest {
+    /// Field 1: `delivery_id`
+    pub delivery_id: ::buffa::alloc::string::String,
+    /// Field 2: `connection_generation`
+    pub connection_generation: ::buffa::alloc::string::String,
+    /// Field 3: `outcome`
+    pub outcome: ::buffa::EnumValue<DirectDeliveryOutcome>,
+    /// A user-facing explanation for non-delivery. Omit on success.
+    ///
+    /// Field 4: `reason`
+    pub reason: ::buffa::alloc::string::String,
+    /// Route selected by the Worker, when it could identify the agent.
+    ///
+    /// Field 5: `route`
+    pub route: ::buffa::EnumValue<DirectDeliveryRoute>,
+    /// Identity from the offer whose outcome this request reports.
+    ///
+    /// Field 6: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReportDirectDeliveryOutcomeRequest")
+            .field("delivery_id", &self.delivery_id)
+            .field("connection_generation", &self.connection_generation)
+            .field("outcome", &self.outcome)
+            .field("reason", &self.reason)
+            .field("route", &self.route)
+            .field("window_id", &self.window_id)
+            .finish()
+    }
+}
+impl ReportDirectDeliveryOutcomeRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+}
+impl ReportDirectDeliveryOutcomeRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(ReportDirectDeliveryOutcomeRequest);
+impl ::buffa::MessageName for ReportDirectDeliveryOutcomeRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReportDirectDeliveryOutcomeRequest";
+    const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+}
+impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.delivery_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.delivery_id) as u64;
+        }
+        if !self.connection_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.connection_generation)
+                        as u64;
+        }
+        {
+            let val = self.outcome.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.reason.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
+        }
+        {
+            let val = self.route.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.delivery_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+        }
+        if !self.connection_generation.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.connection_generation, buf);
+        }
+        {
+            let val = self.outcome.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(3u32, val, buf);
+            }
+        }
+        if !self.reason.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.reason, buf);
+        }
+        {
+            let val = self.route.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(5u32, val, buf);
+            }
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.delivery_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.connection_generation, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.outcome = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.reason, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.route = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.delivery_id.clear();
+        self.connection_generation.clear();
+        self.outcome = ::buffa::EnumValue::from(0);
+        self.reason.clear();
+        self.route = ::buffa::EnumValue::from(0);
+        self.window_id = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReportDirectDeliveryOutcomeRequest {
+    const PROTO_FQN: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReportDirectDeliveryOutcomeResponse {
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReportDirectDeliveryOutcomeResponse").finish()
+    }
+}
+impl ReportDirectDeliveryOutcomeResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+}
+::buffa::impl_default_instance!(ReportDirectDeliveryOutcomeResponse);
+impl ::buffa::MessageName for ReportDirectDeliveryOutcomeResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReportDirectDeliveryOutcomeResponse";
+    const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+}
+impl ::buffa::Message for ReportDirectDeliveryOutcomeResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReportDirectDeliveryOutcomeResponse {
+    const PROTO_FQN: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
     }
 }
 #[derive(Clone, PartialEq, Default)]
@@ -3925,6 +4462,8 @@ pub struct TeamMessageReceipt {
     pub notice_state: ::buffa::alloc::string::String,
     /// Field 8: `notice_reason`
     pub notice_reason: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 9: `delivery_stage`
+    pub delivery_stage: ::core::option::Option<::buffa::alloc::string::String>,
     /// Field 20: `operator_sender`
     pub operator_sender: bool,
     #[doc(hidden)]
@@ -3941,6 +4480,7 @@ impl ::core::fmt::Debug for TeamMessageReceipt {
             .field("accepted_unix_ms", &self.accepted_unix_ms)
             .field("notice_state", &self.notice_state)
             .field("notice_reason", &self.notice_reason)
+            .field("delivery_stage", &self.delivery_stage)
             .field("operator_sender", &self.operator_sender)
             .finish()
     }
@@ -3961,6 +4501,16 @@ impl TeamMessageReceipt {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.notice_reason = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::delivery_stage`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_delivery_stage(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.delivery_stage = Some(value.into());
         self
     }
 }
@@ -4019,6 +4569,9 @@ impl ::buffa::Message for TeamMessageReceipt {
         if let Some(ref v) = self.notice_reason {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.delivery_stage {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         if self.operator_sender {
             size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
@@ -4055,6 +4608,9 @@ impl ::buffa::Message for TeamMessageReceipt {
         }
         if let Some(ref v) = self.notice_reason {
             ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        if let Some(ref v) = self.delivery_stage {
+            ::buffa::types::put_string_field(9u32, v, buf);
         }
         if self.operator_sender {
             ::buffa::types::put_bool_field(20u32, self.operator_sender, buf);
@@ -4133,6 +4689,18 @@ impl ::buffa::Message for TeamMessageReceipt {
                     buf,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .delivery_stage
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             20u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -4156,6 +4724,7 @@ impl ::buffa::Message for TeamMessageReceipt {
         self.accepted_unix_ms = 0i64;
         self.notice_state.clear();
         self.notice_reason = ::core::option::Option::None;
+        self.delivery_stage = ::core::option::Option::None;
         self.operator_sender = false;
         self.__buffa_unknown_fields.clear();
     }
@@ -4326,6 +4895,8 @@ pub struct CoordinatorAnnouncementRecipient {
     pub notice_state: ::buffa::alloc::string::String,
     /// Field 4: `notice_reason`
     pub notice_reason: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `delivery_stage`
+    pub delivery_stage: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -4336,6 +4907,7 @@ impl ::core::fmt::Debug for CoordinatorAnnouncementRecipient {
             .field("member_id", &self.member_id)
             .field("notice_state", &self.notice_state)
             .field("notice_reason", &self.notice_reason)
+            .field("delivery_stage", &self.delivery_stage)
             .finish()
     }
 }
@@ -4355,6 +4927,16 @@ impl CoordinatorAnnouncementRecipient {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.notice_reason = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::delivery_stage`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_delivery_stage(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.delivery_stage = Some(value.into());
         self
     }
 }
@@ -4390,6 +4972,9 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         if let Some(ref v) = self.notice_reason {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.delivery_stage {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4411,6 +4996,9 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         }
         if let Some(ref v) = self.notice_reason {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(ref v) = self.delivery_stage {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4458,6 +5046,18 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .delivery_stage
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4470,6 +5070,7 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         self.member_id.clear();
         self.notice_state.clear();
         self.notice_reason = ::core::option::Option::None;
+        self.delivery_stage = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10235,6 +10836,10 @@ pub struct ObservedPane {
         ObservedSession,
         ::buffa::Inline<ObservedSession>,
     >,
+    /// Opaque provider identity for this window's lifetime across conversations.
+    ///
+    /// Field 4: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10244,6 +10849,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("pane_id", &self.pane_id)
             .field("label", &self.label)
             .field("session", &self.session)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -10263,6 +10869,16 @@ impl ObservedPane {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.label = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
         self
     }
 }
@@ -10300,6 +10916,9 @@ impl ::buffa::Message for ObservedPane {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10323,6 +10942,9 @@ impl ::buffa::Message for ObservedPane {
                 buf,
             );
             self.session.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10365,6 +10987,18 @@ impl ::buffa::Message for ObservedPane {
                     ctx,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10376,6 +11010,7 @@ impl ::buffa::Message for ObservedPane {
         self.pane_id.clear();
         self.label = ::core::option::Option::None;
         self.session = ::buffa::MessageField::none();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11014,6 +11649,21 @@ pub struct Delivery {
     ///
     /// Field 13: `destination_team_name`
     pub destination_team_name: ::buffa::alloc::string::String,
+    /// Required for direct handoff. The Worker checks the live window before input.
+    ///
+    /// Field 15: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The same Delivery may already have reached the recipient.
+    ///
+    /// Field 16: `retransmission`
+    pub retransmission: bool,
+    /// Display labels for the fixed first-turn notice. No Task or Message body.
+    ///
+    /// Field 17: `seating_notice`
+    pub seating_notice: ::buffa::MessageField<
+        SeatingNotice,
+        ::buffa::Inline<SeatingNotice>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11033,6 +11683,9 @@ impl ::core::fmt::Debug for Delivery {
             .field("notice_attempt", &self.notice_attempt)
             .field("short_reference", &self.short_reference)
             .field("destination_team_name", &self.destination_team_name)
+            .field("window_id", &self.window_id)
+            .field("retransmission", &self.retransmission)
+            .field("seating_notice", &self.seating_notice)
             .finish()
     }
 }
@@ -11042,6 +11695,18 @@ impl Delivery {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.Delivery";
+}
+impl Delivery {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(Delivery);
 impl ::buffa::MessageName for Delivery {
@@ -11125,6 +11790,20 @@ impl ::buffa::Message for Delivery {
                     + ::buffa::types::string_encoded_len(&self.destination_team_name)
                         as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.retransmission {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if self.seating_notice.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.seating_notice.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11184,6 +11863,20 @@ impl ::buffa::Message for Delivery {
         }
         if !self.destination_team_name.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.destination_team_name, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(15u32, v, buf);
+        }
+        if self.retransmission {
+            ::buffa::types::put_bool_field(16u32, self.retransmission, buf);
+        }
+        if self.seating_notice.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                17u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.seating_notice.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11297,6 +11990,36 @@ impl ::buffa::Message for Delivery {
                 )?;
                 ::buffa::types::merge_string(&mut self.destination_team_name, buf)?;
             }
+            15u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            16u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.retransmission = ::buffa::types::decode_bool(buf)?;
+            }
+            17u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.seating_notice.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11318,11 +12041,180 @@ impl ::buffa::Message for Delivery {
         self.notice_attempt = 0u32;
         self.short_reference.clear();
         self.destination_team_name.clear();
+        self.window_id = ::core::option::Option::None;
+        self.retransmission = false;
+        self.seating_notice = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for Delivery {
     const PROTO_FQN: &'static str = "azami.v1.Delivery";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct SeatingNotice {
+    /// Field 1: `team_name`
+    pub team_name: ::buffa::alloc::string::String,
+    /// Field 2: `role_name`
+    pub role_name: ::buffa::alloc::string::String,
+    /// Field 3: `coordinator_name`
+    pub coordinator_name: ::buffa::alloc::string::String,
+    /// Field 4: `body`
+    pub body: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for SeatingNotice {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SeatingNotice")
+            .field("team_name", &self.team_name)
+            .field("role_name", &self.role_name)
+            .field("coordinator_name", &self.coordinator_name)
+            .field("body", &self.body)
+            .finish()
+    }
+}
+impl SeatingNotice {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingNotice";
+}
+impl SeatingNotice {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::body`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_body(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.body = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(SeatingNotice);
+impl ::buffa::MessageName for SeatingNotice {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "SeatingNotice";
+    const FULL_NAME: &'static str = "azami.v1.SeatingNotice";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingNotice";
+}
+impl ::buffa::Message for SeatingNotice {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.team_name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.team_name) as u64;
+        }
+        if !self.role_name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.role_name) as u64;
+        }
+        if !self.coordinator_name.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.coordinator_name) as u64;
+        }
+        if let Some(ref v) = self.body {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.team_name.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.team_name, buf);
+        }
+        if !self.role_name.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.role_name, buf);
+        }
+        if !self.coordinator_name.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.coordinator_name, buf);
+        }
+        if let Some(ref v) = self.body {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.team_name, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.role_name, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.coordinator_name, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.body.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.team_name.clear();
+        self.role_name.clear();
+        self.coordinator_name.clear();
+        self.body = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for SeatingNotice {
+    const PROTO_FQN: &'static str = "azami.v1.SeatingNotice";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -16850,6 +17742,8 @@ pub struct SeatTarget {
     ///
     /// Field 4: `binding_revision`
     pub binding_revision: ::buffa::alloc::string::String,
+    /// Field 5: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -16860,6 +17754,7 @@ impl ::core::fmt::Debug for SeatTarget {
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
             .field("binding_revision", &self.binding_revision)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -16869,6 +17764,18 @@ impl SeatTarget {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatTarget";
+}
+impl SeatTarget {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(SeatTarget);
 impl ::buffa::MessageName for SeatTarget {
@@ -16904,6 +17811,9 @@ impl ::buffa::Message for SeatTarget {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.binding_revision) as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16925,6 +17835,9 @@ impl ::buffa::Message for SeatTarget {
         }
         if !self.binding_revision.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.binding_revision, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16967,6 +17880,18 @@ impl ::buffa::Message for SeatTarget {
                 )?;
                 ::buffa::types::merge_string(&mut self.binding_revision, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -16979,6 +17904,7 @@ impl ::buffa::Message for SeatTarget {
         self.pane_id.clear();
         self.session_id.clear();
         self.binding_revision.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23389,6 +24315,8 @@ pub struct PickerSeat {
     pub pane_id: ::buffa::alloc::string::String,
     /// Field 5: `session_id`
     pub session_id: ::buffa::alloc::string::String,
+    /// Field 6: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -23400,6 +24328,7 @@ impl ::core::fmt::Debug for PickerSeat {
             .field("node_id", &self.node_id)
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -23409,6 +24338,18 @@ impl PickerSeat {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PickerSeat";
+}
+impl PickerSeat {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(PickerSeat);
 impl ::buffa::MessageName for PickerSeat {
@@ -23445,6 +24386,9 @@ impl ::buffa::Message for PickerSeat {
         if !self.session_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23469,6 +24413,9 @@ impl ::buffa::Message for PickerSeat {
         }
         if !self.session_id.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.session_id, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -23518,6 +24465,18 @@ impl ::buffa::Message for PickerSeat {
                 )?;
                 ::buffa::types::merge_string(&mut self.session_id, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -23531,6 +24490,7 @@ impl ::buffa::Message for PickerSeat {
         self.node_id.clear();
         self.pane_id.clear();
         self.session_id.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -33132,6 +34092,636 @@ pub mod __buffa {
         #[allow(unused_imports)]
         use super::*;
         #[derive(Clone, Debug, Default)]
+        pub struct ReportDirectDeliveryOutcomeRequestView<'a> {
+            /// Field 1: `delivery_id`
+            pub delivery_id: &'a str,
+            /// Field 2: `connection_generation`
+            pub connection_generation: &'a str,
+            /// Field 3: `outcome`
+            pub outcome: ::buffa::EnumValue<super::super::DirectDeliveryOutcome>,
+            /// A user-facing explanation for non-delivery. Omit on success.
+            ///
+            /// Field 4: `reason`
+            pub reason: &'a str,
+            /// Route selected by the Worker, when it could identify the agent.
+            ///
+            /// Field 5: `route`
+            pub route: ::buffa::EnumValue<super::super::DirectDeliveryRoute>,
+            /// Identity from the offer whose outcome this request reports.
+            ///
+            /// Field 6: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for ReportDirectDeliveryOutcomeRequestView<'a> {
+            type Owned = super::super::ReportDirectDeliveryOutcomeRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.connection_generation = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.outcome = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.reason = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.route = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: self.delivery_id.to_string(),
+                    connection_generation: self.connection_generation.to_string(),
+                    outcome: self.outcome,
+                    reason: self.reason.to_string(),
+                    route: self.route,
+                    window_id: self.window_id.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ReportDirectDeliveryOutcomeRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.delivery_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.delivery_id)
+                                as u64;
+                }
+                if !self.connection_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.connection_generation,
+                            ) as u64;
+                }
+                {
+                    let val = self.outcome.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.reason.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.reason) as u64;
+                }
+                {
+                    let val = self.route.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.delivery_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+                }
+                if !self.connection_generation.is_empty() {
+                    ::buffa::types::put_string_field(
+                        2u32,
+                        &self.connection_generation,
+                        buf,
+                    );
+                }
+                {
+                    let val = self.outcome.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(3u32, val, buf);
+                    }
+                }
+                if !self.reason.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.reason, buf);
+                }
+                {
+                    let val = self.route.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(5u32, val, buf);
+                    }
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReportDirectDeliveryOutcomeRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReportDirectDeliveryOutcomeRequest";
+            const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+        }
+        ::buffa::impl_default_view_instance!(ReportDirectDeliveryOutcomeRequestView);
+        ::buffa::impl_view_reborrow!(ReportDirectDeliveryOutcomeRequestView);
+        /** Self-contained, `'static` owned view of a `ReportDirectDeliveryOutcomeRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReportDirectDeliveryOutcomeRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReportDirectDeliveryOutcomeRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReportDirectDeliveryOutcomeRequestOwnedView(
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        );
+        impl ReportDirectDeliveryOutcomeRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReportDirectDeliveryOutcomeRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ReportDirectDeliveryOutcomeRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReportDirectDeliveryOutcomeRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ReportDirectDeliveryOutcomeRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `delivery_id`
+            #[must_use]
+            pub fn delivery_id(&self) -> &'_ str {
+                self.0.reborrow().delivery_id
+            }
+            /// Field 2: `connection_generation`
+            #[must_use]
+            pub fn connection_generation(&self) -> &'_ str {
+                self.0.reborrow().connection_generation
+            }
+            /// Field 3: `outcome`
+            #[must_use]
+            pub fn outcome(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DirectDeliveryOutcome> {
+                self.0.reborrow().outcome
+            }
+            /// A user-facing explanation for non-delivery. Omit on success.
+            ///
+            /// Field 4: `reason`
+            #[must_use]
+            pub fn reason(&self) -> &'_ str {
+                self.0.reborrow().reason
+            }
+            /// Route selected by the Worker, when it could identify the agent.
+            ///
+            /// Field 5: `route`
+            #[must_use]
+            pub fn route(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DirectDeliveryRoute> {
+                self.0.reborrow().route
+            }
+            /// Identity from the offer whose outcome this request reports.
+            ///
+            /// Field 6: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        > for ReportDirectDeliveryOutcomeRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    ReportDirectDeliveryOutcomeRequestView<'static>,
+                >,
+            ) -> Self {
+                ReportDirectDeliveryOutcomeRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReportDirectDeliveryOutcomeRequestOwnedView>
+        for ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>> {
+            fn from(wrapper: ReportDirectDeliveryOutcomeRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        > for ReportDirectDeliveryOutcomeRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::ReportDirectDeliveryOutcomeRequest {
+            type View<'a> = ReportDirectDeliveryOutcomeRequestView<'a>;
+            type ViewHandle = ReportDirectDeliveryOutcomeRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ReportDirectDeliveryOutcomeResponseView<'a> {
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for ReportDirectDeliveryOutcomeResponseView<'a> {
+            type Owned = super::super::ReportDirectDeliveryOutcomeResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReportDirectDeliveryOutcomeResponse {
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a>
+        for ReportDirectDeliveryOutcomeResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReportDirectDeliveryOutcomeResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReportDirectDeliveryOutcomeResponse";
+            const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+        }
+        ::buffa::impl_default_view_instance!(ReportDirectDeliveryOutcomeResponseView);
+        ::buffa::impl_view_reborrow!(ReportDirectDeliveryOutcomeResponseView);
+        /** Self-contained, `'static` owned view of a `ReportDirectDeliveryOutcomeResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReportDirectDeliveryOutcomeResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReportDirectDeliveryOutcomeResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReportDirectDeliveryOutcomeResponseOwnedView(
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        );
+        impl ReportDirectDeliveryOutcomeResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReportDirectDeliveryOutcomeResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ReportDirectDeliveryOutcomeResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReportDirectDeliveryOutcomeResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ReportDirectDeliveryOutcomeResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        > for ReportDirectDeliveryOutcomeResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    ReportDirectDeliveryOutcomeResponseView<'static>,
+                >,
+            ) -> Self {
+                ReportDirectDeliveryOutcomeResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReportDirectDeliveryOutcomeResponseOwnedView>
+        for ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>> {
+            fn from(wrapper: ReportDirectDeliveryOutcomeResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        > for ReportDirectDeliveryOutcomeResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::ReportDirectDeliveryOutcomeResponse {
+            type View<'a> = ReportDirectDeliveryOutcomeResponseView<'a>;
+            type ViewHandle = ReportDirectDeliveryOutcomeResponseOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
         pub struct RequestManagedRestartRequestView<'a> {
             /// Field 1: `team_id`
             pub team_id: &'a str,
@@ -36347,6 +37937,8 @@ pub mod __buffa {
             pub notice_state: &'a str,
             /// Field 8: `notice_reason`
             pub notice_reason: ::core::option::Option<&'a str>,
+            /// Field 9: `delivery_stage`
+            pub delivery_stage: ::core::option::Option<&'a str>,
             /// Field 20: `operator_sender`
             pub operator_sender: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
@@ -36443,6 +38035,15 @@ pub mod __buffa {
                         )?;
                         view.notice_reason = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_stage = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     20u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -36487,6 +38088,7 @@ pub mod __buffa {
                     accepted_unix_ms: self.accepted_unix_ms,
                     notice_state: self.notice_state.to_string(),
                     notice_reason: self.notice_reason.map(|s| s.to_string()),
+                    delivery_stage: self.delivery_stage.map(|s| s.to_string()),
                     operator_sender: self.operator_sender,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
@@ -36548,6 +38150,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.notice_reason {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.delivery_stage {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 if self.operator_sender {
                     size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
@@ -36589,6 +38194,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.notice_reason {
                     ::buffa::types::put_string_field(8u32, v, buf);
+                }
+                if let Some(ref v) = self.delivery_stage {
+                    ::buffa::types::put_string_field(9u32, v, buf);
                 }
                 if self.operator_sender {
                     ::buffa::types::put_bool_field(20u32, self.operator_sender, buf);
@@ -36727,6 +38335,11 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_reason(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().notice_reason
+            }
+            /// Field 9: `delivery_stage`
+            #[must_use]
+            pub fn delivery_stage(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().delivery_stage
             }
             /// Field 20: `operator_sender`
             #[must_use]
@@ -37067,6 +38680,8 @@ pub mod __buffa {
             pub notice_state: &'a str,
             /// Field 4: `notice_reason`
             pub notice_reason: ::core::option::Option<&'a str>,
+            /// Field 5: `delivery_stage`
+            pub delivery_stage: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for CoordinatorAnnouncementRecipientView<'a> {
@@ -37133,6 +38748,15 @@ pub mod __buffa {
                         )?;
                         view.notice_reason = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_stage = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -37166,6 +38790,7 @@ pub mod __buffa {
                     member_id: self.member_id.to_string(),
                     notice_state: self.notice_state.to_string(),
                     notice_reason: self.notice_reason.map(|s| s.to_string()),
+                    delivery_stage: self.delivery_stage.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -37199,6 +38824,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.notice_reason {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.delivery_stage {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -37221,6 +38849,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.notice_reason {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if let Some(ref v) = self.delivery_stage {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -37342,6 +38973,11 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_reason(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().notice_reason
+            }
+            /// Field 5: `delivery_stage`
+            #[must_use]
+            pub fn delivery_stage(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().delivery_stage
             }
         }
         impl ::core::convert::From<
@@ -49005,6 +50641,10 @@ pub mod __buffa {
             pub session: ::buffa::MessageFieldView<
                 super::super::__buffa::view::ObservedSessionView<'a>,
             >,
+            /// Opaque provider identity for this window's lifetime across conversations.
+            ///
+            /// Field 4: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -49082,6 +50722,13 @@ pub mod __buffa {
                             }
                         }
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -49122,6 +50769,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -49152,6 +50800,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -49176,6 +50827,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.session.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49292,6 +50946,13 @@ pub mod __buffa {
                 super::super::__buffa::view::ObservedSessionView<'_>,
             > {
                 &self.0.reborrow().session
+            }
+            /// Opaque provider identity for this window's lifetime across conversations.
+            ///
+            /// Field 4: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>
@@ -50533,6 +52194,20 @@ pub mod __buffa {
             ///
             /// Field 13: `destination_team_name`
             pub destination_team_name: &'a str,
+            /// Required for direct handoff. The Worker checks the live window before input.
+            ///
+            /// Field 15: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
+            /// The same Delivery may already have reached the recipient.
+            ///
+            /// Field 16: `retransmission`
+            pub retransmission: bool,
+            /// Display labels for the fixed first-turn notice. No Task or Message body.
+            ///
+            /// Field 17: `seating_notice`
+            pub seating_notice: ::buffa::MessageFieldView<
+                super::super::__buffa::view::SeatingNoticeView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -50686,6 +52361,45 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    15u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    16u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.retransmission = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    17u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.seating_notice.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.seating_notice = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::SeatingNoticeView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -50730,6 +52444,17 @@ pub mod __buffa {
                     notice_attempt: self.notice_attempt,
                     short_reference: self.short_reference.to_string(),
                     destination_team_name: self.destination_team_name.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
+                    retransmission: self.retransmission,
+                    seating_notice: match self.seating_notice.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::SeatingNotice,
+                                ::buffa::Inline<super::super::SeatingNotice>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -50823,6 +52548,20 @@ pub mod __buffa {
                                 &self.destination_team_name,
                             ) as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if self.retransmission {
+                    size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if self.seating_notice.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.seating_notice.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -50891,6 +52630,20 @@ pub mod __buffa {
                         &self.destination_team_name,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(15u32, v, buf);
+                }
+                if self.retransmission {
+                    ::buffa::types::put_bool_field(16u32, self.retransmission, buf);
+                }
+                if self.seating_notice.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        17u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.seating_notice.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -51076,6 +52829,31 @@ pub mod __buffa {
             pub fn destination_team_name(&self) -> &'_ str {
                 self.0.reborrow().destination_team_name
             }
+            /// Required for direct handoff. The Worker checks the live window before input.
+            ///
+            /// Field 15: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
+            }
+            /// The same Delivery may already have reached the recipient.
+            ///
+            /// Field 16: `retransmission`
+            #[must_use]
+            pub fn retransmission(&self) -> bool {
+                self.0.reborrow().retransmission
+            }
+            /// Display labels for the fixed first-turn notice. No Task or Message body.
+            ///
+            /// Field 17: `seating_notice`
+            #[must_use]
+            pub fn seating_notice(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::SeatingNoticeView<'_>,
+            > {
+                &self.0.reborrow().seating_notice
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
         for DeliveryOwnedView {
@@ -51098,6 +52876,309 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::Delivery {
             type View<'a> = DeliveryView<'a>;
             type ViewHandle = DeliveryOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct SeatingNoticeView<'a> {
+            /// Field 1: `team_name`
+            pub team_name: &'a str,
+            /// Field 2: `role_name`
+            pub role_name: &'a str,
+            /// Field 3: `coordinator_name`
+            pub coordinator_name: &'a str,
+            /// Field 4: `body`
+            pub body: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for SeatingNoticeView<'a> {
+            type Owned = super::super::SeatingNotice;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_name = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.role_name = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.coordinator_name = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.body = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::SeatingNotice,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::SeatingNotice,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::SeatingNotice {
+                    team_name: self.team_name.to_string(),
+                    role_name: self.role_name.to_string(),
+                    coordinator_name: self.coordinator_name.to_string(),
+                    body: self.body.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for SeatingNoticeView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.team_name.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.team_name) as u64;
+                }
+                if !self.role_name.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.role_name) as u64;
+                }
+                if !self.coordinator_name.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.coordinator_name)
+                                as u64;
+                }
+                if let Some(ref v) = self.body {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.team_name.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.team_name, buf);
+                }
+                if !self.role_name.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.role_name, buf);
+                }
+                if !self.coordinator_name.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.coordinator_name, buf);
+                }
+                if let Some(ref v) = self.body {
+                    ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for SeatingNoticeView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "SeatingNotice";
+            const FULL_NAME: &'static str = "azami.v1.SeatingNotice";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingNotice";
+        }
+        ::buffa::impl_default_view_instance!(SeatingNoticeView);
+        ::buffa::impl_view_reborrow!(SeatingNoticeView);
+        /** Self-contained, `'static` owned view of a `SeatingNotice` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`SeatingNoticeView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`SeatingNoticeView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct SeatingNoticeOwnedView(
+            ::buffa::OwnedView<SeatingNoticeView<'static>>,
+        );
+        impl SeatingNoticeOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingNoticeOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingNoticeOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::SeatingNotice,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingNoticeOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`SeatingNoticeView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &SeatingNoticeView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::SeatingNotice {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `team_name`
+            #[must_use]
+            pub fn team_name(&self) -> &'_ str {
+                self.0.reborrow().team_name
+            }
+            /// Field 2: `role_name`
+            #[must_use]
+            pub fn role_name(&self) -> &'_ str {
+                self.0.reborrow().role_name
+            }
+            /// Field 3: `coordinator_name`
+            #[must_use]
+            pub fn coordinator_name(&self) -> &'_ str {
+                self.0.reborrow().coordinator_name
+            }
+            /// Field 4: `body`
+            #[must_use]
+            pub fn body(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().body
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<SeatingNoticeView<'static>>>
+        for SeatingNoticeOwnedView {
+            fn from(inner: ::buffa::OwnedView<SeatingNoticeView<'static>>) -> Self {
+                SeatingNoticeOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<SeatingNoticeOwnedView>
+        for ::buffa::OwnedView<SeatingNoticeView<'static>> {
+            fn from(wrapper: SeatingNoticeOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<SeatingNoticeView<'static>>>
+        for SeatingNoticeOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<SeatingNoticeView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::SeatingNotice {
+            type View<'a> = SeatingNoticeView<'a>;
+            type ViewHandle = SeatingNoticeOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct CancellationNoticeView<'a> {
@@ -62042,6 +64123,8 @@ pub mod __buffa {
             ///
             /// Field 4: `binding_revision`
             pub binding_revision: &'a str,
+            /// Field 5: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for SeatTargetView<'a> {
@@ -62108,6 +64191,13 @@ pub mod __buffa {
                         )?;
                         view.binding_revision = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -62135,6 +64225,7 @@ pub mod __buffa {
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
                     binding_revision: self.binding_revision.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -62171,6 +64262,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.binding_revision)
                                 as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -62193,6 +64287,9 @@ pub mod __buffa {
                 }
                 if !self.binding_revision.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.binding_revision, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -62308,6 +64405,11 @@ pub mod __buffa {
             #[must_use]
             pub fn binding_revision(&self) -> &'_ str {
                 self.0.reborrow().binding_revision
+            }
+            /// Field 5: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<SeatTargetView<'static>>>
@@ -74466,6 +76568,8 @@ pub mod __buffa {
             pub pane_id: &'a str,
             /// Field 5: `session_id`
             pub session_id: &'a str,
+            /// Field 6: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PickerSeatView<'a> {
@@ -74539,6 +76643,13 @@ pub mod __buffa {
                         )?;
                         view.session_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -74567,6 +76678,7 @@ pub mod __buffa {
                     node_id: self.node_id.to_string(),
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -74607,6 +76719,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.session_id)
                                 as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -74632,6 +76747,9 @@ pub mod __buffa {
                 }
                 if !self.session_id.is_empty() {
                     ::buffa::types::put_string_field(5u32, &self.session_id, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -74750,6 +76868,11 @@ pub mod __buffa {
             #[must_use]
             pub fn session_id(&self) -> &'_ str {
                 self.0.reborrow().session_id
+            }
+            /// Field 6: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<PickerSeatView<'static>>>
@@ -94471,6 +96594,14 @@ pub mod __buffa {
     }
 }
 #[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeResponseOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::RequestManagedRestartRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::RequestManagedRestartRequestOwnedView;
@@ -94694,6 +96825,10 @@ pub use self::__buffa::view::ObservationSnapshotRequiredOwnedView;
 pub use self::__buffa::view::DeliveryView;
 #[doc(inline)]
 pub use self::__buffa::view::DeliveryOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SeatingNoticeView;
+#[doc(inline)]
+pub use self::__buffa::view::SeatingNoticeOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::CancellationNoticeView;
 #[doc(inline)]
@@ -95310,6 +97445,14 @@ pub type OwnedReportManagedClaudeRequestView = ::buffa::view::OwnedView<
 ///Shorthand for `OwnedView<ManagedRestartStatusView<'static>>`.
 pub type OwnedManagedRestartStatusView = ::buffa::view::OwnedView<
     __buffa::view::ManagedRestartStatusView<'static>,
+>;
+///Shorthand for `OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>`.
+pub type OwnedReportDirectDeliveryOutcomeRequestView = ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>`.
+pub type OwnedReportDirectDeliveryOutcomeResponseView = ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
 >;
 ///Shorthand for `OwnedView<StartRunRequestView<'static>>`.
 pub type OwnedStartRunRequestView = ::buffa::view::OwnedView<
@@ -96050,6 +98193,40 @@ for __buffa::view::ManagedRestartStatusView<'_> {
 }
 impl ::connectrpc::Encodable<ManagedRestartStatus>
 for ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<ReportDirectDeliveryOutcomeResponse>
+for __buffa::view::ReportDirectDeliveryOutcomeResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<ReportDirectDeliveryOutcomeResponse>
+for ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -99773,6 +101950,424 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+}
+/// Full service name for this service.
+pub const DIRECT_DELIVERY_SERVICE_SERVICE_NAME: &str = "azami.v1.DirectDeliveryService";
+/// Static [`Spec`](::connectrpc::Spec) for the `ReportDirectDeliveryOutcome` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Outcomes for Workers that advertise worker.direct-delivery-window-v2.
+///
+/// # Implementing handlers
+///
+/// Implement methods with plain `async fn`; the returned future satisfies
+/// the `Send` bound automatically.
+///
+/// **Unary and server-streaming requests** arrive as
+/// [`ServiceRequest<'_, Req>`](::connectrpc::ServiceRequest): a zero-copy
+/// view of the request plus its body, valid for the duration of the call.
+/// Fields are read directly (`request.name` is a `&str` into the decoded
+/// buffer) and the borrow may be held across `.await` points. Anything
+/// that must outlive the call — `tokio::spawn`, channels, server state,
+/// or data captured by a returned response stream — takes owned data:
+/// call `request.to_owned_message()` (or copy the specific fields)
+/// first.
+///
+/// **Client-streaming and bidi requests** arrive as
+/// [`InboundStream<Req>`](::connectrpc::InboundStream) — a
+/// `ServiceStream` of [`StreamMessage`](::connectrpc::StreamMessage)s.
+/// Each item owns its decoded buffer and is `Send + 'static`, so items
+/// can be buffered or moved into spawned tasks; read fields zero-copy
+/// through the generated accessor methods (`item.name()`) or `.view()`,
+/// convert with `.to_owned_message()`, or yield an item back unchanged —
+/// `StreamMessage<M>` implements `Encodable<M>`.
+///
+/// Request types resolved through `extern_path` (e.g. well-known types
+/// from another crate) use the same wrappers; the crate that owns the
+/// type must be generated with buffa ≥ 0.9.0 and views enabled so the
+/// backing `HasMessageView` impl exists.
+///
+/// The `impl Encodable<Out>` return bound accepts the owned `Out`, the
+/// generated `OutView<'_>` / `OwnedOutView`,
+/// [`MaybeBorrowed`](::connectrpc::MaybeBorrowed), or
+/// [`PreEncoded`](::connectrpc::PreEncoded) for handlers that encode a
+/// non-`'static` view internally and pass the bytes across the handler
+/// boundary. View bodies are not emitted for output types mapped via
+/// `extern_path` (the impl would be an orphan); return owned for
+/// WKT/extern outputs.
+///
+/// Server-streaming and bidi-streaming methods return
+/// `ServiceStream<impl Encodable<Out> + Send + use<Self>>`. The
+/// `use<Self>` precise-capturing clause excludes `&self`'s lifetime and
+/// the request's lifetime (unary methods use `use<'a, Self>` and may
+/// borrow from `&self`), so stream items must be `'static` and cannot
+/// borrow from the request. To stream view-encoded data, encode each
+/// item inside the stream body and yield
+/// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
+/// example` doc.
+#[allow(clippy::type_complexity)]
+pub trait DirectDeliveryService: ::std::marker::Send + ::std::marker::Sync + 'static {
+    /// Handle the ReportDirectDeliveryOutcome RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn report_direct_delivery_outcome<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, ReportDirectDeliveryOutcomeRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                ReportDirectDeliveryOutcomeResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+}
+/// Extension trait for registering a service implementation with a Router.
+///
+/// This trait is automatically implemented for all types that implement the service trait.
+/// Prefer [`Router::add_service`](::connectrpc::Router::add_service) for
+/// top-down registration; `register` remains available for compatibility
+/// and cases where the service-first call shape is more convenient.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use std::sync::Arc;
+///
+/// let service = Arc::new(MyServiceImpl);
+/// let router = service.register(Router::new());
+/// ```
+pub trait DirectDeliveryServiceExt: DirectDeliveryService {
+    /// Register this service implementation with a Router.
+    ///
+    /// Takes ownership of the `Arc<Self>` and returns a new Router with
+    /// this service's methods registered.
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router;
+}
+impl<S: DirectDeliveryService> DirectDeliveryServiceExt for S {
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router {
+        router
+            .route_view(
+                DIRECT_DELIVERY_SERVICE_SERVICE_NAME,
+                "ReportDirectDeliveryOutcome",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::ReportDirectDeliveryOutcomeRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                ReportDirectDeliveryOutcomeRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.report_direct_delivery_outcome(ctx, sreq)
+                                .await?
+                                .encode::<ReportDirectDeliveryOutcomeResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC)
+    }
+}
+/// Type-inference marker used by [`Router::add_service`](::connectrpc::Router::add_service).
+#[doc(hidden)]
+pub struct DirectDeliveryServiceRegisterMarker;
+impl<
+    S: DirectDeliveryService,
+> ::connectrpc::ServiceRegister<DirectDeliveryServiceRegisterMarker>
+for ::std::sync::Arc<S> {
+    fn register_service(self, router: ::connectrpc::Router) -> ::connectrpc::Router {
+        <S as DirectDeliveryServiceExt>::register(self, router)
+    }
+}
+/// Monomorphic dispatcher for `DirectDeliveryService`.
+///
+/// Unlike `.register(Router)` which type-erases each method into an `Arc<dyn ErasedHandler>` stored in a `HashMap`, this struct dispatches via a compile-time `match` on method name: no vtable, no hash lookup.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use connectrpc::ConnectRpcService;
+///
+/// let server = DirectDeliveryServiceServer::new(MyImpl);
+/// let service = ConnectRpcService::new(server);
+/// // hand `service` to axum/hyper as a fallback_service
+/// ```
+pub struct DirectDeliveryServiceServer<T> {
+    inner: ::std::sync::Arc<T>,
+}
+impl<T: DirectDeliveryService> DirectDeliveryServiceServer<T> {
+    /// Wrap a service implementation in a monomorphic dispatcher.
+    pub fn new(service: T) -> Self {
+        Self {
+            inner: ::std::sync::Arc::new(service),
+        }
+    }
+    /// Wrap an already-`Arc`'d service implementation.
+    pub fn from_arc(inner: ::std::sync::Arc<T>) -> Self {
+        Self { inner }
+    }
+}
+impl<T> ::std::clone::Clone for DirectDeliveryServiceServer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: ::std::sync::Arc::clone(&self.inner),
+        }
+    }
+}
+impl<T: DirectDeliveryService> ::connectrpc::Dispatcher
+for DirectDeliveryServiceServer<T> {
+    #[inline]
+    fn lookup(
+        &self,
+        path: &str,
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+        let method = path.strip_prefix("azami.v1.DirectDeliveryService/")?;
+        match method {
+            "ReportDirectDeliveryOutcome" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(
+                            DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC,
+                        ),
+                )
+            }
+            _ => ::std::option::Option::None,
+        }
+    }
+    fn call_unary(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::Payload,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            "ReportDirectDeliveryOutcome" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        ReportDirectDeliveryOutcomeRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::ReportDirectDeliveryOutcomeRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        ReportDirectDeliveryOutcomeRequest,
+                    >::from_parts(&req, &body);
+                    svc.report_direct_delivery_outcome(ctx, req)
+                        .await?
+                        .encode::<ReportDirectDeliveryOutcomeResponse>(format)
+                })
+            }
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_server_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::buffa::bytes::Bytes,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+    fn call_client_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_bidi_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+}
+/// Client for this service.
+///
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+///
+/// # Example (gRPC / HTTP/2)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{Http2Connection, ClientConfig};
+/// use connectrpc::Protocol;
+///
+/// let uri: http::Uri = "http://localhost:8080".parse()?;
+/// let conn = Http2Connection::connect_plaintext(uri.clone()).await?.shared(1024);
+/// let config = ClientConfig::new(uri).with_protocol(Protocol::Grpc);
+///
+/// let client = DirectDeliveryServiceClient::new(conn, config);
+/// let response = client.report_direct_delivery_outcome(request).await?;
+/// ```
+///
+/// # Example (Connect / HTTP/1.1 or ALPN)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{HttpClient, ClientConfig};
+///
+/// let http = HttpClient::plaintext();  // cleartext http:// only
+/// let config = ClientConfig::new("http://localhost:8080".parse()?);
+///
+/// let client = DirectDeliveryServiceClient::new(http, config);
+/// let response = client.report_direct_delivery_outcome(request).await?;
+/// ```
+///
+/// # Working with the response
+///
+/// Unary calls return [`UnaryResponse<OwnedView<FooView>>`](::connectrpc::client::UnaryResponse).
+/// [`view()`](::connectrpc::client::UnaryResponse::view) borrows the response
+/// message, so field access is zero-copy:
+///
+/// ```rust,ignore
+/// let resp = client.report_direct_delivery_outcome(request).await?;
+/// let name: &str = resp.view().name;  // borrow into the response buffer
+/// ```
+///
+/// If you need the owned struct (e.g. to store or pass by value), use
+/// [`into_owned()`](::connectrpc::client::UnaryResponse::into_owned):
+///
+/// ```rust,ignore
+/// let owned = client.report_direct_delivery_outcome(request).await?.into_owned();
+/// ```
+///
+/// [`into_view()`](::connectrpc::client::UnaryResponse::into_view) keeps the
+/// zero-copy decoded body (an `OwnedView`) without copying; field access on it
+/// goes through `.reborrow()`. Streaming responses yield one
+/// [`StreamMessage`](::connectrpc::StreamMessage) per received message from
+/// `.message().await` — read fields zero-copy through the generated accessor
+/// methods (`msg.name()`) or `.view()`, or convert with `.to_owned_message()`.
+#[derive(Clone)]
+pub struct DirectDeliveryServiceClient<T> {
+    transport: T,
+    config: ::connectrpc::client::ClientConfig,
+}
+impl<T> DirectDeliveryServiceClient<T>
+where
+    T: ::connectrpc::client::ClientTransport,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
+{
+    /// Create a new client with the given transport and configuration.
+    pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
+        Self { transport, config }
+    }
+    /// Get the client configuration.
+    pub fn config(&self) -> &::connectrpc::client::ClientConfig {
+        &self.config
+    }
+    /// Get a mutable reference to the client configuration.
+    pub fn config_mut(&mut self) -> &mut ::connectrpc::client::ClientConfig {
+        &mut self.config
+    }
+    /// Call the ReportDirectDeliveryOutcome RPC. Sends a request to /azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome.
+    pub async fn report_direct_delivery_outcome(
+        &self,
+        request: ReportDirectDeliveryOutcomeRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.report_direct_delivery_outcome_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ReportDirectDeliveryOutcome RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn report_direct_delivery_outcome_with_options(
+        &self,
+        request: ReportDirectDeliveryOutcomeRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

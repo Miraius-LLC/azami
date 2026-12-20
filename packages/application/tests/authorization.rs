@@ -9,6 +9,7 @@ const DEFINITION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\
 
 fn binding(pane: &str) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),

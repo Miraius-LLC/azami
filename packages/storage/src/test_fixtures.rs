@@ -287,6 +287,36 @@ pub async fn reject_delivery_reoffer(storage: &Storage, reject: bool) -> Result<
     tx.finish(outcome).await
 }
 
+/// Toggle a SQLite fault while a pending window's conversation is being attached.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot change the trigger.
+pub async fn reject_window_session_attachment(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let statement = if reject {
+            "CREATE TRIGGER reject_fixture_window_session AFTER INSERT ON azami_ledger_events
+             WHEN NEW.event_type = 'member_session_attached'
+             BEGIN SELECT RAISE(FAIL, 'fixture rejects window session'); END"
+        } else {
+            "DROP TRIGGER reject_fixture_window_session"
+        };
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        Ok(())
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Expire the fixture's reader and make its subsequent explicit retirement fail.
 ///
 /// # Errors

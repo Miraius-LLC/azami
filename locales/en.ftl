@@ -152,6 +152,7 @@ cli-delivery-reason = { $reason ->
     [codex_thread_missing] the Worker could not find the pane thread in its Codex store
     [native_socket_missing] there is no input socket for the destination conversation
     [binding_changed] the agent conversation assigned to the seat changed
+    [awaiting_first_turn] the recipient has a seat and its conversation has not started
     [no_eligible_native_route] the Worker found no safe way to send input to the intended conversation
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
@@ -307,8 +308,8 @@ cli-error-client-unavailable = The server is temporarily unavailable.
 cli-error-client-ledger-reader-unavailable = The server paused this request before processing because it could not confirm it can read the Ledger. Retry the same request once the server is ready. { -cli-server-check-ready-location }
 cli-error-client-ledger-reader-deadline-exceeded = The server could not confirm Ledger read access before the request deadline. It refused the request before processing. Retry the same request once the server is ready. { -cli-server-check-ready-location }
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
-cli-error-retry-same-command = Repeat this command against the original server as the same actor, with the original Command ID and inputs. It will not record the operation twice.
-cli-error-retry-same-command-stdin = Repeat this command against the original server as the same actor, with the original Command ID and inputs, including the original text on standard input. It will not record the operation twice.
+cli-error-retry-same-command = The server may have recorded this write. Review the outcome with the inspection command. Repeat the same write with the retry command, against the original server as the same actor and with the same Command ID and inputs. The write will not be recorded twice.
+cli-error-retry-same-command-stdin = The server may have recorded this write. Check the Task history with the inspection command. To repeat the write, use the retry command with the original text on standard input. Use the same server, actor, and Command ID. The write will not be recorded twice.
 cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
@@ -898,6 +899,10 @@ cli-message-lookup-connection = The lookup could not obtain a server reply. The 
 cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
+cli-message-delivery-waiting = Waiting
+cli-message-delivery-handed-off = Handed off to the window
+cli-message-delivery-started = Started reading
+cli-message-delivery-unknown = Unknown
 cli-message-recipient-can-read = The recipient can use azami message read from their verified seat until the body’s retention period ends. To check the notice, use the command below.
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
@@ -1323,3 +1328,6 @@ formation-notice-member-role = Your role is { $role }.
 formation-notice-member-coordinator = Your coordinator is { $coordinator }.
 formation-notice-member-wait = Wait for work from the coordinator. No reply needed.
 formation-notice-member-separator = { " " }
+
+cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
+cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.

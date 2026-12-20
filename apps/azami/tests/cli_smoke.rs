@@ -4796,13 +4796,16 @@ mod worker_connection {
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
                 .to_owned();
         let test_pending_seats = popup.is_none();
+        let localized_pending = matches!(popup, Some(picker::Scenario::PendingLanguage));
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
-        if matches!(
-            popup,
-            Some(picker::Scenario::Create("en", picker::Guide::Supported))
-        ) {
+        if localized_pending
+            || matches!(
+                popup,
+                Some(picker::Scenario::Create("en", picker::Guide::Supported))
+            )
+        {
             fixture.directory.write(
                 ".azami.toml",
                 "version = 1\n[language]\ncommunication = 'ja'\n",
@@ -4844,6 +4847,11 @@ mod worker_connection {
                 ))
             ) {
                 client.with_coordinator_guides()
+            } else {
+                client
+            };
+            let client = if localized_pending {
+                client.with_direct_delivery().with_seating_notices()
             } else {
                 client
             };
@@ -4966,6 +4974,10 @@ mod worker_connection {
                     assert_ne!(frame["method"], "agent.prompt");
                     let reply = if request.contains("events.subscribe") {
                         serde_json::json!({"id":"observations","result":{"type":"subscription_started"}})
+                    } else if frame["method"] == "pane.process_info" {
+                        serde_json::json!({"id":frame["id"],"result":{"type":"pane_process_info","process_info":{
+                            "pane_id": "verify-pane", "foreground_processes": []
+                        }}})
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
                         serde_json::json!({"id":"snapshot","result":{"type":"session_snapshot","snapshot":{
@@ -4973,10 +4985,12 @@ mod worker_connection {
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
                                 {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
-                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","agent_session":{
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent_session":if localized_pending {
+                                    serde_json::Value::Null
+                                } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
-                                }},
+                                }) }},
                                 {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
                                 {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
@@ -5027,6 +5041,9 @@ mod worker_connection {
                 }
                 picker::Scenario::LegacyLanguage => {
                     picker::exercise_legacy_language(&fixture, &socket, &operator, &worker).await;
+                }
+                picker::Scenario::PendingLanguage => {
+                    picker::exercise_pending_language(&fixture, &socket, &operator, &worker).await;
                 }
                 picker::Scenario::ReadGuards => {
                     picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {
@@ -6499,6 +6516,7 @@ mod worker_connection {
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
+                    window_id: None,
                     label: Some(name.into()),
                     session: Some(azami_plugin::SessionObservation {
                         id: Self::session(name),
@@ -7715,17 +7733,18 @@ mod worker_connection {
                         let assert_mix = |result: &serde_json::Value, received| {
                             let rows = result["recipients"].as_array().unwrap();
                             assert_eq!(rows.len(), 2);
-                            let state = |team, code, status| {
+                            let state = |team, code, status, stage| {
                                 let row = rows.iter().find(|row| row["team_id"] == team).unwrap();
                                 assert_eq!(row["notice_state"], code);
                                 assert_eq!(row["notice_status"], status);
+                                assert_eq!(row["delivery_stage"], stage);
                                 assert!(row.get("notice_next").is_none());
                             };
-                            state(run, "binding_changed", "held");
+                            state(run, "binding_changed", "held", "waiting");
                             if received {
-                                state(target, "received", "delivered");
+                                state(target, "received", "delivered", "handed_off");
                             } else {
-                                state(target, "pending", "pending");
+                                state(target, "pending", "pending", "waiting");
                             }
                             assert!(result["notice_next"].is_string());
                         };
@@ -7735,8 +7754,16 @@ mod worker_connection {
                         let verify = ["message", "write", "--operator", "--command-id", id];
                         for (flags, held, delivered) in [
                             (&["--json"][..], "", ""),
-                            (&["--lang", "en"][..], "Held: seat changed", "Handed off"),
-                            (&["--lang", "ja"][..], "保留（席と不一致）", "引き渡し済み"),
+                            (
+                                &["--lang", "en"][..],
+                                "Waiting (Held: seat changed)",
+                                "Handed off to the window",
+                            ),
+                            (
+                                &["--lang", "ja"][..],
+                                "待っている (保留（席と不一致）)",
+                                "窓に渡した",
+                            ),
                         ] {
                             let checked = invoke_with_format("lead-pane", flags, &verify, None)
                                 .await
@@ -9654,6 +9681,7 @@ mod worker_connection {
         let proxy_miss_recovery = Arc::clone(&miss_recovery);
         enum ReportFault {
             LoseReply,
+            Forward,
             ServerDeadline(tokio::sync::oneshot::Sender<()>),
             ClientDeadline(tokio::sync::oneshot::Sender<()>),
         }
@@ -9669,6 +9697,7 @@ mod worker_connection {
             let mut preparation = Some(preparation);
             let mut committed_report_body = None;
             let mut injecting_report_faults = false;
+            let mut first_attempt = None;
             loop {
                 let (stream, _) = proxy.accept().await.unwrap();
                 let mut frontend = BufReader::new(stream);
@@ -9732,14 +9761,46 @@ mod worker_connection {
                 let is_report =
                     headers.starts_with("POST /azami.v1.WorkerService/ExecuteFormationEntry ");
                 if is_report {
-                    match pending_faults.try_recv() {
+                    let fault = pending_faults.try_recv();
+                    if let Ok(fault) = &fault {
+                        let timeout_ms = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("connect-timeout-ms")
+                                    .then(|| value.trim().parse::<u64>().unwrap())
+                            })
+                            .expect("Report requests carry the remaining invocation budget");
+                        let remaining = Duration::from_millis(timeout_ms);
+                        if matches!(fault, ReportFault::LoseReply) {
+                            first_attempt = Some((tokio::time::Instant::now(), remaining));
+                        } else {
+                            let (started, original) = first_attempt.unwrap();
+                            let elapsed = started.elapsed();
+                            // Allow for rounding and local proxy receive latency.
+                            let tolerance = Duration::from_millis(75);
+                            assert!(
+                                remaining <= original
+                                    && remaining <= original.saturating_sub(elapsed) + tolerance,
+                                "Report recovery extended the budget: {original:?} originally, {elapsed:?} elapsed, {remaining:?} remaining",
+                            );
+                        }
+                    }
+                    match fault {
+                        Ok(ReportFault::Forward) => {
+                            assert_eq!(committed_report_body.as_ref(), Some(&body));
+                        }
                         Ok(fault) => {
                             injecting_report_faults = true;
                             // Only inject faults into replays of the Report whose
                             // successful response we already saw from the Server.
                             assert_eq!(committed_report_body.as_ref(), Some(&body));
                             match fault {
+                                ReportFault::Forward => unreachable!("handled above"),
                                 ReportFault::LoseReply => {
+                                    // Spend part of the invocation budget so a reset
+                                    // is distinguishable from wire timing noise.
+                                    tokio::time::sleep(Duration::from_millis(250)).await;
                                     frontend.write_all(TRUNCATED_REPORT_REPLY).await.unwrap();
                                 }
                                 ReportFault::ServerDeadline(observed) => {
@@ -9906,6 +9967,15 @@ mod worker_connection {
                 ReportFault::ClientDeadline(observed)
             };
             report_faults.send(fault).unwrap();
+            let retry_deadline = server_deadline.then(|| {
+                // An immediate server timeout leaves time for the one exact
+                // replay. Hold that request until the original client deadline.
+                let (observed, deadline) = tokio::sync::oneshot::channel();
+                report_faults
+                    .send(ReportFault::ClientDeadline(observed))
+                    .unwrap();
+                deadline
+            });
             let exhausted = tokio::select! {
                 biased;
                 result = &mut proxy => panic!("Report proxy exited: {result:?}"),
@@ -9914,6 +9984,9 @@ mod worker_connection {
                         .await
                         .unwrap();
                     terminal_fault.await.unwrap();
+                    if let Some(deadline) = retry_deadline {
+                        deadline.await.unwrap();
+                    }
                     output
                 }) => output.expect("Report recovery must use the original deadline"),
             };
@@ -9929,21 +10002,22 @@ mod worker_connection {
                 assert!(diagnostic.contains(field), "{diagnostic}");
             }
             assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
-            assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+            assert!(
+                diagnostic.contains(r#""retry_same_command":"azami task write "#),
+                "{diagnostic}"
+            );
         }
         miss_recovery.store(true, Ordering::Release);
         report_faults.send(ReportFault::LoseReply).unwrap();
-        let missing = tokio::select! {
+        report_faults.send(ReportFault::Forward).unwrap();
+        let recovered = tokio::select! {
             biased;
             result = &mut proxy => panic!("Report proxy exited: {result:?}"),
             output = invoke("review-pane", &report_args, Some("Review complete")) => output.unwrap(),
         };
         assert!(!miss_recovery.load(Ordering::Acquire));
-        assert_eq!(missing.status.code(), Some(9), "{missing:?}");
-        let diagnostic = String::from_utf8(missing.stderr).unwrap();
-        assert!(diagnostic.contains(&next), "{diagnostic}");
-        assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
-        assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+        assert!(recovered.status.success(), "{recovered:?}");
+        assert!(String::from_utf8_lossy(&recovered.stdout).contains("report:report-fixture"));
         miss_recovery.store(true, Ordering::Release);
         let explicit_lookup = [
             "task",
@@ -9968,6 +10042,21 @@ mod worker_connection {
         assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            source_history()
+                .await
+                .iter()
+                .filter(|row| {
+                    row.entry.command_id.as_deref() == Some("report-fixture")
+                        && matches!(
+                            row.entry.event.transition,
+                            azami_formation::RunTransition::RecordReport { .. }
+                        )
+                })
+                .count(),
+            1,
+            "the same Report is recorded once across lookup and replay",
+        );
         fixture.directory.write(
             "xdg/azami/config.toml",
             &format!(
@@ -13636,7 +13725,11 @@ async fn verify_installed_hook_receipt(compact: bool) {
     use azami_client::{ReceiptSource, ReceiptStage};
     use azami_worker::hook_receipts::Listener;
 
-    let fixture = ServerConfigFixture::new("hook-receipt");
+    let fixture = ServerConfigFixture::new(if compact {
+        "hook-receipt-compact"
+    } else {
+        "hook-receipt-framed"
+    });
     let home = fixture.0.join("home");
     let claude = fixture.0.join("claude");
     let codex = fixture.0.join("codex");

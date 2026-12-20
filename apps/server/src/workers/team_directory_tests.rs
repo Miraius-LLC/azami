@@ -10,6 +10,9 @@ use azami_protocol::azami::v1::{
 };
 use connectrpc::codec::{decode_proto, encode_proto};
 
+mod direct_delivery;
+mod window_seating;
+
 struct Fixture {
     transport: Arc<WorkerTransport>,
     origin: String,
@@ -26,7 +29,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        Self::with_database("sqlite://:memory:").await
+    }
+
+    async fn with_database(url: &str) -> Self {
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
@@ -64,6 +71,12 @@ impl Fixture {
                 crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
                 hashes,
             ))
+            .merge(crate::run_commands::router(
+                Arc::clone(&transport.lifecycle),
+                Arc::clone(&transport.connections),
+                hashes,
+                None,
+            ))
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
@@ -97,16 +110,20 @@ impl Fixture {
             InitialSeating {
                 start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
                 operator_id: owner.into(), communication_tag: None, source_run: None,
-                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { node_id: "node".into(), pane_id: id.into(), session_id: id.into() } }],
+                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: id.into() } }],
             }, |_| true,
         ).await.unwrap();
     }
 
     async fn credential(&self, member: &str, session: &str) -> String {
+        self.credential_for("a", member, "a", session).await
+    }
+
+    async fn credential_for(&self, team: &str, member: &str, pane: &str, session: &str) -> String {
         let binding = MemberCredentialBinding {
-            run_id: "a".into(),
+            run_id: team.into(),
             member_id: member.into(),
-            pane_id: "a".into(),
+            pane_id: pane.into(),
             session_id: session.into(),
             ..Default::default()
         };
@@ -363,6 +380,7 @@ async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
             role: RoleId("lead".into()),
             member: MemberId("replacement".into()),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "a".into(),
                 session_id: "new-session".into(),
@@ -968,6 +986,7 @@ async fn refused_message_submissions_release_preparation_capacity() {
             role: RoleId("lead".into()),
             member: MemberId("replacement".into()),
             binding: SeatBinding {
+                window_id: None,
                 session_id: "new-session".into(),
                 ..original.binding.clone()
             },
@@ -1100,6 +1119,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     let mut stream = connect(generation);
 
     let seat = |pane: &str| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: pane.into(),
         session_id: pane.into(),

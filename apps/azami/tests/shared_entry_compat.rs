@@ -147,9 +147,15 @@ impl Fixture {
         if !release {
             command.arg("start");
         }
+        let log = path.join("native-delivery-server.log");
+        let output = if log.exists() {
+            Stdio::from(std::fs::OpenOptions::new().append(true).open(log).unwrap())
+        } else {
+            Stdio::null()
+        };
         let mut server = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(output)
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
@@ -239,6 +245,10 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         .env("XDG_DATA_HOME", path.join("data"))
         .env("XDG_RUNTIME_DIR", path.join("runtime"))
         .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+    let native_bin = path.join("native-bin");
+    if native_bin.is_dir() {
+        command.env("PATH", native_bin);
+    }
     command
 }
 
@@ -506,6 +516,7 @@ const PATHS: &[&str] = &[
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
+    "WorkerService/RecordDeliveryReceipt",
     REPORT_DEFERRAL,
     PREPARE_CREDENTIAL,
     EXCHANGE_CREDENTIAL,
@@ -570,7 +581,7 @@ struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
-    execute_pause: Arc<Mutex<Option<ExecutePause>>>,
+    request_pause: Arc<Mutex<Option<RequestPause>>>,
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     response_sizes: Arc<Mutex<Vec<usize>>>,
@@ -579,7 +590,8 @@ struct RpcTrace {
     listener: tokio::task::JoinHandle<()>,
 }
 
-type ExecutePause = (
+type RequestPause = (
+    &'static str,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
@@ -598,8 +610,8 @@ impl RpcTrace {
         let observations = Arc::clone(&paths);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::clone(&requests);
-        let execute_pause = Arc::new(Mutex::new(None::<ExecutePause>));
-        let pause = Arc::clone(&execute_pause);
+        let request_pause = Arc::new(Mutex::new(None::<RequestPause>));
+        let pause = Arc::clone(&request_pause);
         let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
         let deferred = Arc::clone(&deferral_pause);
         let refused_command = Arc::new(Mutex::new(None));
@@ -667,12 +679,17 @@ impl RpcTrace {
                                     }
                                     accepted.lock().unwrap().push((connection, *path));
                                     observations.lock().unwrap().push(*path);
-                                    if *path == EXECUTE_ENTRY {
-                                        let pause = pause.lock().unwrap().take();
-                                        if let Some((arrived, resume)) = pause {
-                                            let _ = arrived.send(());
-                                            let _ = resume.await;
+                                    let paused = {
+                                        let mut pause = pause.lock().unwrap();
+                                        if pause.as_ref().is_some_and(|(route, ..)| route == path) {
+                                            pause.take()
+                                        } else {
+                                            None
                                         }
+                                    };
+                                    if let Some((_, arrived, resume)) = paused {
+                                        let _ = arrived.send(());
+                                        let _ = resume.await;
                                     }
                                     let refusal = {
                                         let mut refusal = refused.lock().unwrap();
@@ -808,7 +825,7 @@ impl RpcTrace {
             address,
             paths,
             requests,
-            execute_pause,
+            request_pause,
             deferral_pause,
             refused_command,
             response_sizes,
@@ -860,9 +877,19 @@ impl RpcTrace {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
+        self.pause_request(EXECUTE_ENTRY)
+    }
+
+    fn pause_request(
+        &self,
+        route: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let (arrived, wait) = tokio::sync::oneshot::channel();
         let (resume, proceed) = tokio::sync::oneshot::channel();
-        *self.execute_pause.lock().unwrap() = Some((arrived, proceed));
+        *self.request_pause.lock().unwrap() = Some((route, arrived, proceed));
         (wait, resume)
     }
 
@@ -1077,6 +1104,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let leader_session = socket.with_file_name("fixture-leader-session");
+    let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -1127,9 +1155,9 @@ fn start_fake_herdr_with_reviewer_and_process(
                             serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":review})
                         };
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
-                            {"pane_id":REVIEW_PANE,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
-                            {"pane_id":SUCCESSOR_PANE,"label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
+                            {"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
+                            {"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
+                            {"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     Some("pane.process_info")
@@ -1326,6 +1354,7 @@ async fn transfer_fixture_coordinator(fixture: &Fixture) {
     let changes = [SeatingChange::Transfer {
         role: RoleId("lead".into()),
         binding: SeatBinding {
+            window_id: None,
             pane_id: "successor-pane".into(),
             session_id: "successor-session".into(),
             ..run.seat_binding(&outgoing).unwrap().clone()
@@ -1817,6 +1846,7 @@ async fn check_seated_lists(database: Option<&str>) {
             leader.clone(),
             successor.clone(),
             azami_formation::SeatBinding {
+                window_id: None,
                 pane_id: "fixture-moved-pane".into(),
                 session_id: "fixture-moved-session".into(),
                 ..binding.clone()
@@ -2482,6 +2512,157 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
 }
 
 #[tokio::test]
+#[ignore = "requires an older CLI in AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI"]
+async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{RoleId, RunId, RunTransition, SeatingChange};
+    use sha2::{Digest as _, Sha256};
+
+    let current = Path::new(CURRENT);
+    let previous = std::env::var_os("AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI").unwrap();
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (added, result) = fixture
+        .invoke(
+            current,
+            &[
+                "member",
+                "add",
+                "--operator",
+                "--team",
+                TEAM,
+                "--new-role",
+                "spare@successor",
+            ],
+        )
+        .await;
+    assert!(added, "{result}");
+    let spare = result["result"]["added"][0]["member_id"].as_str().unwrap();
+    for member in ["reviewer", spare] {
+        let (deleted, result) = fixture
+            .invoke(
+                current,
+                &["member", "delete", member, "--operator", "--team", TEAM],
+            )
+            .await;
+        assert!(deleted, "{result}");
+    }
+
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let run = RunId(TEAM.into());
+    let id = "existing-role-without-receipt";
+    let trace = fixture.trace.as_ref().unwrap();
+    let (arrived, resume) = trace.pause_request(APPLY_SEATING_PLAN);
+    let args = [
+        "member",
+        "add",
+        "--operator",
+        "--team",
+        TEAM,
+        "--add",
+        "review@successor",
+        "--command-id",
+        id,
+    ];
+    let commit_without_receipt = async {
+        timeout(Duration::from_secs(5), arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        // Record the authorized intent before Apply reaches the Server,
+        // with a historical allocation that cannot supply the requested receipt.
+        let change = SeatingChange::Add {
+            role: RoleId("spare".into()),
+            member: azami_formation::MemberId("historical-member".into()),
+            binding: azami_formation::SeatBinding {
+                node_id: "historical-node".into(),
+                pane_id: "historical-pane".into(),
+                session_id: "historical-session".into(),
+                window_id: None,
+            },
+        };
+        let revision = lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .seating_revision(std::slice::from_ref(&change));
+        let intent = serde_json::json!([
+            2, "member-add", TEAM, "operator", "", [{"role": "review", "label": "successor"}],
+        ]);
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: id,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+                &revision,
+                &[change],
+                Some(Sha256::digest(intent.to_string()).into()),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        resume.send(()).unwrap();
+    };
+    let ((status, value), ()) = tokio::join!(
+        fixture.invoke_from(Path::new(&previous), PANE, &args, None, true),
+        commit_without_receipt,
+    );
+    assert!(status.success(), "{status}: {value}");
+    assert_eq!(value["result"]["command_id"], id);
+    assert_eq!(
+        history(&storage)
+            .await
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some(id)
+                    && matches!(row.entry.event.transition, RunTransition::ChangeSeat(_))
+            })
+            .count(),
+        1
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn unknown_report_keeps_the_task_history_command() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, true, 0);
+    let (status, error) = fixture
+        .invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false)
+        .await;
+    assert_eq!(status.code(), Some(9), "{error}");
+    assert_eq!(error["code"], "client_outcome_unknown");
+    assert_eq!(
+        error["next_commands"],
+        serde_json::json!([format!(
+            "azami task read 'task:matrix-task' --team='{TEAM}' --history"
+        )]),
+    );
+    assert_eq!(
+        error["retry_same_command"],
+        format!("azami task write 'task:matrix-task' --team='{TEAM}' -k result -c 'matrix-report'"),
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn task_close_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -2833,6 +3014,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     let old = MemberId("reviewer".into());
     let binding = run.seat_binding(&old).unwrap();
     let replacement = SeatBinding {
+        window_id: None,
         session_id: r#"["fixture","codex","remote-session"]"#.into(),
         ..binding.clone()
     };
@@ -4612,6 +4794,7 @@ async fn check_wait_reader_renewal(change_seat: bool) {
         let changes = [SeatingChange::Transfer {
             role: RoleId("lead".into()),
             binding: SeatBinding {
+                window_id: None,
                 pane_id: "successor-pane".into(),
                 session_id: "successor-session".into(),
                 ..run.seat_binding(&outgoing).unwrap().clone()
@@ -5786,6 +5969,7 @@ async fn check_open_wait_body_race(change: &'static str) {
     // The writer runs independently while the first authorized snapshot is paused.
     let writer_team = team.clone();
     let successor_binding = azami_formation::SeatBinding {
+        window_id: None,
         pane_id: SUCCESSOR_PANE.into(),
         session_id: r#"["fixture","codex","successor-session"]"#.into(),
         ..binding.clone()
@@ -7353,6 +7537,15 @@ fn managed_fixture_socket_name(_config: &Path, pid: u32) -> PathBuf {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtureChild {
+    managed_fixture_peer(fixture, session, None).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn managed_fixture_peer(
+    fixture: &Fixture,
+    session: &str,
+    capture: Option<&Path>,
+) -> ManagedFixtureChild {
     let config = fixture.directory.path().join("claude");
     // Keep Claude's registration records inside a private sessions directory.
     std::fs::DirBuilder::new()
@@ -7360,7 +7553,11 @@ async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtu
         .mode(0o700)
         .create(config.join("sessions"))
         .unwrap();
-    let mut process = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap())
+    let mut command = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap());
+    if let Some(capture) = capture {
+        command.env("AZAMI_FIXTURE_CAPTURE_NATIVE", capture);
+    }
+    let mut process = command
         .args(["--exact", "managed_claude_native_peer_entry"])
         .env("CLAUDE_CONFIG_DIR", &config)
         .env("AZAMI_FIXTURE_NATIVE_SESSION", session)
@@ -7406,13 +7603,325 @@ async fn managed_claude_native_peer_entry() {
     let staging = config.join("sessions").join(format!("{pid}.tmp"));
     std::fs::write(&staging, registration.to_string()).unwrap();
     std::fs::rename(staging, config.join("sessions").join(format!("{pid}.json"))).unwrap();
+    let capture = std::env::var_os("AZAMI_FIXTURE_CAPTURE_NATIVE").map(PathBuf::from);
     loop {
         let (mut peer, _) = listener.accept().await.unwrap();
         // Keep the peer alive through the Worker's final identity check.
+        let capture = capture.clone();
         tokio::spawn(async move {
-            let _ = peer.read_u8().await;
+            if let Some(path) = capture {
+                let mut input = Vec::new();
+                if peer.read_to_end(&mut input).await.is_ok() && !input.is_empty() {
+                    tokio::fs::write(path, input).await.unwrap();
+                }
+            } else {
+                let _ = peer.read_u8().await;
+            }
         });
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
+async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_DIRECT_LEGACY_WORKER").unwrap());
+    let current = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(&old, false, None, true).await;
+    let capture = fixture.directory.path().join("native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
+    let worker_pid = worker.id().unwrap();
+    let send = [
+        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
+    ];
+    let received = async |body: &str| {
+        timeout(Duration::from_secs(12), async {
+            loop {
+                if std::fs::read_to_string(&capture).is_ok_and(|input| input.contains(body)) {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the older Worker submitted the whole body to Claude");
+    };
+    successful_member(&fixture, &old, PANE, &send, Some("Before direct migration")).await;
+    received("Before direct migration").await;
+
+    stop(&mut fixture.server).await;
+    let storage = azami_storage::Storage::open_ledger(
+        &fixture.database_url,
+        azami_storage::MigrationMode::Explicit,
+    )
+    .await
+    .unwrap();
+    let recipient = azami_formation::message::MessageEndpoint {
+        team: azami_formation::RunId(TEAM.into()),
+        member: azami_formation::MemberId("reviewer".into()),
+    };
+    let (_, pane) = storage
+        .direct_message_seat(&recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pane, REVIEW_PANE);
+    fixture.server = Fixture::spawn(fixture.directory.path(), current, false, fixture.health).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == REVIEW_PANE && pane.binding_revision.is_some())
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the same Worker reconnected");
+    successful_member(&fixture, &old, PANE, &send, Some("After direct migration")).await;
+    received("After direct migration").await;
+    assert_eq!(worker.id(), Some(worker_pid));
+    assert!(worker.try_wait().unwrap().is_none());
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
+async fn current_worker_delivers_on_the_previous_server() {
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_DIRECT_LEGACY_WORKER").unwrap());
+    let fixture = Fixture::start_with_database(&old, false, None, true).await;
+    let capture = fixture.directory.path().join("native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, Path::new(CURRENT), herdr).await;
+    send_fixture_direct_message(&fixture, &old, "New Worker on the previous Server").await;
+    await_fixture_native_input(&capture, "New Worker on the previous Server").await;
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
+    let current = Path::new(CURRENT);
+    let body = "The joined Worker sent the whole body on the native route.";
+    for (provider, route, lose_reply) in [
+        ("claude", "session_socket", false),
+        ("codex", "session_queue", false),
+        ("codex", "session_queue", true),
+    ] {
+        let mut fixture = Fixture::start_with_database(current, false, None, lose_reply).await;
+        let root = fixture.directory.path();
+        let log = root.join("native-delivery-server.log");
+        let capture = root.join("home/native-input");
+        std::fs::write(root.join("native-delivery-windows"), b"").unwrap();
+        if lose_reply {
+            std::fs::write(root.join("home/lose-native-reply"), b"").unwrap();
+        }
+        std::fs::write(&log, b"").unwrap();
+        fixture.restart(current).await;
+
+        let mut native = if provider == "claude" {
+            Some(managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await)
+        } else {
+            install_fixture_codex(fixture.directory.path());
+            None
+        };
+        let observations = native
+            .as_ref()
+            .map(|peer| tokio::sync::watch::channel(peer.observation()));
+        let herdr = start_fake_herdr_with_reviewer_and_process(
+            &fixture.socket,
+            None,
+            "fixture",
+            REVIEW_SESSION,
+            observations.as_ref().map(|(_, receiver)| receiver.clone()),
+        );
+        let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
+        let sent = send_fixture_direct_message(&fixture, current, body).await;
+        await_fixture_native_input(&capture, body).await;
+        if lose_reply {
+            let root = fixture.directory.path();
+            let input = std::fs::read_to_string(&capture).unwrap();
+            let queue: serde_json::Value =
+                serde_json::from_str(input.lines().next().unwrap()).unwrap();
+            let codex_home = root.join("home/.codex");
+            std::fs::create_dir(&codex_home).unwrap();
+            let hook = serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": queue["params"]["threadId"],
+                "turn_id": "started-turn",
+                "prompt": queue["params"]["input"][0]["text"],
+            });
+            let mut process = fixture_command(root, current)
+                .args(["hook-receipt", "--worker-socket"])
+                .arg(root.join("runtime/azami-hooks/receipt.sock"))
+                .arg("--codex-home")
+                .arg(codex_home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            process
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(hook.to_string().as_bytes())
+                .await
+                .unwrap();
+            let output = process.wait_with_output().await.unwrap();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+        }
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let logs = std::fs::read_to_string(&log).unwrap();
+                if logs
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|entry| {
+                        let fields = &entry["fields"];
+                        if lose_reply {
+                            fields["event"] == "direct_delivery_started"
+                        } else {
+                            fields["event"] == "direct_delivery_outcome"
+                                && fields["route"] == route
+                                && fields["handed_off"] == true
+                        }
+                    })
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "Server should record a successful {route} handoff: {}",
+                std::fs::read_to_string(&log).unwrap()
+            )
+        });
+        let command = sent["result"]["command_id"].as_str().unwrap();
+        let delivery = successful_member(
+            &fixture,
+            current,
+            PANE,
+            &["message", "write", "--team", TEAM, "--command-id", command],
+            None,
+        )
+        .await;
+        assert_eq!(delivery["result"]["notice_state"], "received");
+        assert_eq!(
+            delivery["result"]["delivery_stage"],
+            if lose_reply { "started" } else { "handed_off" }
+        );
+        stop(&mut worker).await;
+        if lose_reply {
+            assert_eq!(
+                std::fs::read_to_string(&capture).unwrap().lines().count(),
+                1
+            );
+            assert_eq!(
+                fixture
+                    .trace
+                    .as_ref()
+                    .unwrap()
+                    .take()
+                    .into_iter()
+                    .filter(|path| *path == "WorkerService/RecordDeliveryReceipt")
+                    .count(),
+                1
+            );
+        }
+        if let Some(peer) = &mut native {
+            peer.process.kill().await.unwrap();
+        }
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
+async fn send_fixture_direct_message(
+    fixture: &Fixture,
+    cli: &Path,
+    body: &str,
+) -> serde_json::Value {
+    successful_member(
+        fixture,
+        cli,
+        PANE,
+        &[
+            "message", "write", "member", "--member", "reviewer", "--team", TEAM,
+        ],
+        Some(body),
+    )
+    .await
+}
+
+async fn await_fixture_native_input(capture: &Path, body: &str) {
+    timeout(Duration::from_secs(12), async {
+        loop {
+            if std::fs::read_to_string(capture).is_ok_and(|input| input.contains(body)) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("native peer received the whole Message body");
+}
+
+fn install_fixture_codex(root: &Path) {
+    let bin = root.join("native-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = bin.join("codex");
+    std::fs::write(&script, r#"#!/bin/sh
+set -eu
+case "$*" in
+  "queue --help")
+    printf '%s\n' '--thread --message'
+    ;;
+  "app-server --stdio")
+    IFS= read -r initialize
+    case "$initialize" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' '{"id":1,"result":{}}'
+    IFS= read -r initialized
+    case "$initialized" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
+    IFS= read -r queue
+    case "$queue" in *'"method":"thread/queue/add"'*'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' "$queue" >> "$HOME/native-input"
+    if [ -f "$HOME/lose-native-reply" ]; then
+      while [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
+      exit 0
+    fi
+    printf '%s\n' '{"id":2,"result":{}}'
+    ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -23,9 +23,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -308,6 +308,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
+    let mut new_seating = false;
     let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id.clone(),
@@ -325,11 +326,12 @@ async fn start_run(
                     operator_id: "operator".into(),
                     communication_tag,
                     source_run: None,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 (origin, &digest),
                 async {
+                    new_seating = true;
                     let guard = workers.create_observations.read().await;
                     workers
                         .check_seating_bindings(&plan.targets)
@@ -361,11 +363,12 @@ async fn start_run(
                     operator_id: authority.operator_id,
                     communication_tag,
                     source_run: source_id,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 principal.placement_event(),
                 |_| {
+                    new_seating = true;
                     confirmed
                         .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                         .is_ok()
@@ -374,6 +377,23 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome,
+            &request.command_id,
+            &plan.changes,
+            1,
+            renderer,
+            None,
+        );
+        if notified && let Ok(transport) = crate::workers_for_member(context.extensions()) {
+            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+            }))
+            .await;
+        }
+    }
     let mut response = start_response(&outcome.projection)?;
     if notified {
         response.formation_notice_status = Some(
@@ -383,6 +403,73 @@ async fn start_run(
         );
     }
     Ok(Response::new(response))
+}
+
+fn send_seating_notices(
+    workers: &WorkerConnections,
+    outcome: &azami_storage::LedgerCommandResult,
+    command: &str,
+    changes: &[SeatingChange],
+    mut event_index: usize,
+    renderer: Option<FormationNoticeRenderer>,
+    actor_language: Option<&str>,
+) {
+    let run = &outcome.projection;
+    let coordinator = &run.start_facts().definition.coordinator;
+    for change in changes {
+        let placement_index = event_index;
+        event_index += 1;
+        // The seating batch puts a transfer's handover events after its placement.
+        if let SeatingChange::Transfer { tasks, .. } = change {
+            event_index += tasks.len();
+        }
+        let Some((_, member, _)) = change.placement() else {
+            continue;
+        };
+        let Some(sequence) = outcome.sequences.get(placement_index) else {
+            continue;
+        };
+        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
+        else {
+            continue;
+        };
+        if !binding.awaiting_session() {
+            continue;
+        }
+        let team = run.name().map_or("", |name| name.as_str());
+        let language = run.communication_tag().or(actor_language).unwrap_or("en");
+        let body = renderer.and_then(|render| {
+            render(
+                language,
+                FormationNoticeCopy::Member {
+                    team,
+                    role: &role.0,
+                    coordinator: &coordinator.0,
+                },
+            )
+        });
+        workers.send_seating_notice(
+            &binding.node_id,
+            *sequence,
+            Delivery {
+                action: DeliveryAction::SeatingNotice.into(),
+                delivery_id: azami_storage::seating_event_id(command, placement_index),
+                run_id: run.id().0.clone(),
+                member_id: member.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                seating_notice: SeatingNotice {
+                    team_name: team.to_owned(),
+                    role_name: role.0.clone(),
+                    coordinator_name: coordinator.0.clone(),
+                    body,
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -701,6 +788,7 @@ fn picker_seating(run: &Run) -> PickerSeating {
                 node_id: binding.map_or_else(String::new, |binding| binding.node_id.clone()),
                 pane_id: binding.map_or_else(String::new, |binding| binding.pane_id.clone()),
                 session_id: binding.map_or_else(String::new, |binding| binding.session_id.clone()),
+                window_id: binding.and_then(|binding| binding.window_id.clone()),
                 ..Default::default()
             })
         })
@@ -1164,8 +1252,10 @@ async fn apply_seating_plan(
     let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
     let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
+    let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
+        new_seating = true;
         confirmed
             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
             .is_ok()
@@ -1183,23 +1273,57 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
-    let added_seats = if let Some(intent) = role_add {
-        let seats = picker_seating(&outcome.projection).seats;
-        let added = intent
-            .pairs
-            .iter()
-            .map(|pair| {
-                let mut seat = seats
-                    .iter()
-                    .find(|seat| seat.role_id == pair.role)
-                    .cloned()
-                    .ok_or_else(|| ConnectError::internal("Missing committed Role allocation"))?;
-                seat.session_id.clear();
-                Ok(seat)
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
-        confirm_actor().map_err(ledger_error)?;
-        added
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome,
+            &request.command_id,
+            &plan.changes,
+            1 + usize::from(role_add.is_some()),
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+        );
+    }
+    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        transport.withdraw_moved_direct_offers(&run).await;
+        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+            transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+        }))
+        .await;
+        if new_seating && notified {
+            let projection = &outcome.projection;
+            let role = &projection.start_facts().definition.coordinator;
+            if let Some(seat) = projection
+                .occupant(role)
+                .and_then(|member| projection.seat_binding(member))
+            {
+                transport
+                    .push_direct_node(&seat.node_id, Some(&seat.pane_id))
+                    .await;
+            }
+        }
+    }
+    let member_add = role_add.is_some()
+        || request
+            .seating_intent
+            .as_deref()
+            .is_some_and(|intent| intent.starts_with(br#"[2,"member-add","#));
+    let added_seats = if member_add {
+        let roles = plan.changes.iter().filter_map(|change| match change {
+            SeatingChange::Add { role, .. } => Some(role.0.as_str()),
+            _ => None,
+        });
+        let receipt = committed_role_add_seats(&outcome.projection, roles, confirm_actor);
+        if role_add.is_some() {
+            receipt?
+        } else {
+            // Older clients treat this response as an acknowledgement. They
+            // cannot classify a lost receipt after the write has committed.
+            receipt.unwrap_or_default()
+        }
     } else {
         Vec::new()
     };
@@ -1310,6 +1434,28 @@ fn requested_formation_notice(
     }))
 }
 
+fn committed_role_add_seats<'a>(
+    run: &Run,
+    roles: impl Iterator<Item = &'a str>,
+    confirm_actor: impl FnOnce() -> Result<(), LedgerError>,
+) -> Result<Vec<PickerSeat>, ConnectError> {
+    let seats = picker_seating(run).seats;
+    let added = roles
+        .map(|role| {
+            let mut seat = seats
+                .iter()
+                .find(|seat| seat.role_id == role)
+                .cloned()
+                .ok_or_else(|| ledger_error(LedgerError::CommitUnknown))?;
+            seat.session_id.clear();
+            Ok(seat)
+        })
+        .collect::<Result<Vec<_>, ConnectError>>()?;
+    // This check gates the receipt after the Ledger command has completed.
+    confirm_actor().map_err(|_| ledger_error(LedgerError::CommitUnknown))?;
+    Ok(added)
+}
+
 fn confirm_role_add_actor(
     principal: &RunPrincipal,
     context: &RequestContext,
@@ -1414,6 +1560,7 @@ fn seating_changes(
         let target =
             target.ok_or_else(|| ConnectError::invalid_argument("Missing seating target"))?;
         let binding = SeatBinding {
+            window_id: target.window_id,
             node_id: target.node_id,
             pane_id: target.pane_id,
             session_id: target.session_id,
@@ -1462,7 +1609,13 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    end_run_with_authority(lifecycle, &principal, request, None).await
+    let response = end_run_with_authority(lifecycle, &principal, request, None).await?;
+    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        transport
+            .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
+            .await;
+    }
+    Ok(response)
 }
 
 pub(crate) async fn end_run_with_authority(
@@ -2076,6 +2229,7 @@ pub(crate) mod tests {
                             role: RoleId(role.into()),
                             member: MemberId(format!("{role}-member")),
                             binding: SeatBinding {
+                                window_id: None,
                                 node_id: "node-fixture".into(),
                                 pane_id: format!("{role}-pane"),
                                 session_id: format!("{role}-session"),
@@ -2087,6 +2241,17 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
+        let lost_actor =
+            committed_role_add_seats(&start.projection, ["reviewer"].into_iter(), || {
+                Err(LedgerError::RunActorRequired)
+            })
+            .unwrap_err();
+        assert_eq!(lost_actor.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(
+            lost_actor.message.as_deref(),
+            Some("formation_outcome_unknown")
+        );
+        assert!(lost_actor.details.is_empty());
         let hashes = TokenHashes {
             client: Some(Sha256::digest("fixture-operator").into()),
             worker: Some(Sha256::digest("fixture-worker").into()),
@@ -2094,11 +2259,8 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router(lifecycle, connections, hashes, None))
-                .await
-                .unwrap()
-        });
+        let router = router(Arc::clone(&lifecycle), connections, hashes, None);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let rejected_start_id = "reserved-start";
         let rejected_start = http
@@ -2186,6 +2348,7 @@ pub(crate) mod tests {
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
         let target = SeatBinding {
+            window_id: None,
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
             session_id: "missing-session".into(),
@@ -2236,7 +2399,7 @@ pub(crate) mod tests {
                 .contains("reserved_member_id")
         );
 
-        let response = seat_request(request_to_add).send().await.unwrap();
+        let response = seat_request(request_to_add.clone()).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(
             response
@@ -2284,6 +2447,63 @@ pub(crate) mod tests {
             start.sequences.len() + 2
         );
 
+        // A concurrent same-intent commit can have resolved the label to a
+        // different pane after the caller read the picker view.
+        let recorded_add = SeatingChange::Add {
+            role: RoleId("tester".into()),
+            member: MemberId("tester-member".into()),
+            binding: SeatBinding {
+                node_id: "recorded-node".into(),
+                pane_id: "recorded-pane".into(),
+                session_id: "recorded-session".into(),
+                window_id: None,
+            },
+        };
+        let mut replay_add = request_to_add;
+        replay_add.command_id = "member-add-fixture".into();
+        let intent = serde_json::json!([
+            2, "member-add", run.0, "operator", "", [{"role": "tester", "label": "work"}],
+        ])
+        .to_string()
+        .into_bytes();
+        let current = lifecycle.load_run(&run).await.unwrap().unwrap();
+        let revision = current.seating_revision(std::slice::from_ref(&recorded_add));
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: &replay_add.command_id,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+                &revision,
+                &[recorded_add],
+                Some(seating_intent_digest(&intent).unwrap()),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        replay_add.seating_intent = Some(intent);
+        let before_replay = storage.read_run_events(&run).await.unwrap();
+        let response = seat_request(replay_add)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: ApplySeatingPlanResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let [seat] = reply.added_seats.as_slice() else {
+            panic!("missing recorded seat");
+        };
+        assert_eq!(seat.member_id, "tester-member");
+        assert_eq!(seat.node_id, "recorded-node");
+        assert_eq!(seat.pane_id, "recorded-pane");
+        assert!(seat.session_id.is_empty());
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_replay);
+
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
             assert!(response.status().is_success(), "{response:?}");
@@ -2294,7 +2514,7 @@ pub(crate) mod tests {
         let replay = seat_request(request_to_vacate).send().await.unwrap();
         assert!(replay.status().is_success(), "{replay:?}");
         let history = storage.read_run_events(&run).await.unwrap();
-        assert_eq!(history.len(), start.sequences.len() + 3);
+        assert_eq!(history.len(), before_replay.len() + 1);
         assert_eq!(
             history.last().unwrap().entry.event.transition,
             RunTransition::End

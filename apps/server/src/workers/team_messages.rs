@@ -105,23 +105,45 @@ impl WorkerTransport {
                 validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
                     proof.check_payload(intent)
                 })?;
+                let legacy = |binding: &azami_formation::SeatBinding| {
+                    self.connections
+                        .uses_legacy_message_notice(&binding.node_id)
+                };
                 let receipt = if proof.request.announcement {
-                    self.storage
-                        .submit_announcement(
+                    match self
+                        .storage
+                        .submit_direct_announcement(
                             AnnouncementScope::Member(scope),
                             &request.command_id,
                             &request.body,
                             consume,
+                            &legacy,
                         )
                         .await
-                        .map(|receipt| self.wire_announcement(receipt))
+                    {
+                        Ok(receipt) => Ok(self.push_announcement(receipt).await),
+                        Err(error) => Err(error),
+                    }
                 } else {
-                    self.storage
-                        .submit_entry_message(scope, &request.command_id, &request.body, consume)
+                    match self
+                        .storage
+                        .submit_direct_message(
+                            scope,
+                            &request.command_id,
+                            &request.body,
+                            consume,
+                            &legacy,
+                        )
                         .await
-                        .map(|receipt| {
-                            WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
-                        })
+                    {
+                        Ok(receipt) => {
+                            self.push_direct_to(&receipt.receipt.recipient).await;
+                            Ok(WireResult::Recorded(Box::new(
+                                self.wire_write_receipt(receipt),
+                            )))
+                        }
+                        Err(error) => Err(error),
+                    }
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
@@ -170,17 +192,22 @@ impl WorkerTransport {
                         .then_some(())
                         .ok_or_else(invalid_input)
                 })?;
-                self.wire_announcement(
-                    self.storage
-                        .submit_announcement(
-                            AnnouncementScope::Operator(&proof.operator),
-                            &request.command_id,
-                            &request.body,
-                            consume,
-                        )
-                        .await
-                        .map_err(message_error)?,
-                )
+                let legacy = |binding: &azami_formation::SeatBinding| {
+                    self.connections
+                        .uses_legacy_message_notice(&binding.node_id)
+                };
+                let receipt = self
+                    .storage
+                    .submit_direct_announcement(
+                        AnnouncementScope::Operator(&proof.operator),
+                        &request.command_id,
+                        &request.body,
+                        consume,
+                        &legacy,
+                    )
+                    .await
+                    .map_err(message_error)?;
+                self.push_announcement(receipt).await
             }
             _ => return Err(invalid_input()),
         };
@@ -271,9 +298,21 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
+    async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+        futures_util::future::join_all(
+            receipt
+                .recipients
+                .iter()
+                .map(|recipient| self.push_direct_to(&recipient.endpoint)),
+        )
+        .await;
+        self.wire_announcement(receipt)
+    }
+
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
+            MessageNotice::Direct { compatibility, .. } => compatibility,
             MessageNotice::Pending {
                 codex_thread_missing: true,
                 ..
@@ -306,8 +345,9 @@ impl WorkerTransport {
 
     fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
-        (receipt.notice_state, receipt.notice_reason) =
-            notice_fields(self.notice_code(&write.notice));
+        let code = self.notice_code(&write.notice);
+        (receipt.notice_state, receipt.notice_reason) = notice_fields(code);
+        receipt.delivery_stage = Some(delivery_stage(&write.notice, code).into());
         receipt
     }
 
@@ -339,19 +379,36 @@ impl WorkerTransport {
                 .recipients
                 .into_iter()
                 .map(|recipient| {
-                    let (notice_state, notice_reason) =
-                        notice_fields(self.notice_code(&recipient.notice));
+                    let code = self.notice_code(&recipient.notice);
+                    let (notice_state, notice_reason) = notice_fields(code);
                     CoordinatorAnnouncementRecipient {
                         team_id: recipient.endpoint.team.0,
                         member_id: recipient.endpoint.member.0,
                         notice_state,
                         notice_reason,
+                        delivery_stage: Some(delivery_stage(&recipient.notice, code).into()),
                         ..Default::default()
                     }
                 })
                 .collect(),
             ..Default::default()
         }))
+    }
+}
+
+fn delivery_stage(notice: &MessageNotice, code: &str) -> &'static str {
+    if let MessageNotice::Direct { stage, .. } = notice {
+        return stage;
+    }
+    match code {
+        "received" => "handed_off",
+        "turn_started" => "started",
+        "pending"
+        | "retrying"
+        | "retrying_codex_thread_missing"
+        | "binding_changed"
+        | "observation_unavailable" => "waiting",
+        _ => "unknown",
     }
 }
 

@@ -111,7 +111,15 @@ pub fn render_member(
     }
     message.push_str(&separator);
     message.push_str(&text("formation-notice-member-wait", &[])?);
-    (!message.chars().any(shell_special)).then(|| format!("azami: {message}"))
+    let message = format!("azami: {message}");
+    is_terminal_member_notice(&message).then_some(message)
+}
+
+/// Recognize a complete single-line notice suitable for agent input.
+#[must_use]
+pub fn is_terminal_member_notice(body: &str) -> bool {
+    body.strip_prefix("azami: ")
+        .is_some_and(|line| !line.trim().is_empty() && !line.chars().any(shell_special))
 }
 
 fn terminal_label(value: &str) -> Option<&str> {

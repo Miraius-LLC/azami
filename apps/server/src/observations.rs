@@ -18,6 +18,7 @@ pub struct SessionObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub pane_id: String,
+    pub window_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
 }
@@ -43,6 +44,7 @@ impl PaneObservation {
 
     fn is_valid(&self) -> bool {
         !self.pane_id.is_empty()
+            && self.window_id.as_ref().is_none_or(|id| id.len() <= 256)
             && self.session_id().is_none_or(|id| !id.is_empty())
             && self.foreground_launch().is_none_or(|launch| {
                 launch.len() == 64 && launch.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -346,6 +348,7 @@ impl ObservationProjection {
             {
                 let entry = (
                     SeatBinding {
+                        window_id: None,
                         node_id: self.node_id.clone(),
                         pane_id: pane.pane_id.clone(),
                         session_id: session.into(),
@@ -389,6 +392,7 @@ impl ObservationProjection {
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
             self.current
                 && previous.observation.session_id() == pane.session_id()
+                && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
         });
         let revision = matching_binding.map_or_else(
@@ -419,6 +423,7 @@ mod tests {
     fn observed_pane(session_id: &str) -> PaneObservation {
         PaneObservation {
             pane_id: PANE.into(),
+            window_id: None,
             label: None,
             session: Some(SessionObservation {
                 continuity_only: false,
@@ -448,6 +453,7 @@ mod tests {
     fn continuation_anchor_requires_a_foreground_observation_of_the_exact_launch() {
         let mut projection = current_projection();
         let mut anchor = SeatBinding {
+            window_id: None,
             node_id: NODE.into(),
             pane_id: PANE.into(),
             session_id: SESSION.into(),
@@ -661,6 +667,7 @@ mod receipt_time_tests {
         let wall = UNIX_EPOCH + Duration::from_secs(100);
         let pane = |id: &str| PaneObservation {
             pane_id: id.into(),
+            window_id: None,
             label: None,
             session: None,
         };

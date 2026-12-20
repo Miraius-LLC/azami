@@ -380,16 +380,24 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
     }
 }
 
-async fn sweep_expired_messages(storage: &Storage) -> ! {
+async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages()).await {
-            Ok(Ok((0, 0))) => {}
-            Ok(Ok((sealed, deleted))) => tracing::debug!(sealed, deleted, "Expired Messages swept"),
+        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages_with_notices()).await {
+            Ok(Ok(((sealed, deleted), senders))) => {
+                if sealed != 0 || deleted != 0 {
+                    tracing::debug!(sealed, deleted, "Expired Messages swept");
+                }
+                for sender in senders {
+                    workers.push_direct_to(&sender).await;
+                }
+            }
             Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
-            Err(_) => tracing::warn!("Expired Message cleanup reached its deadline"),
+            Err(_) => tracing::warn!(
+                "Message cleanup reached its deadline; completed expiry stays committed"
+            ),
         }
     }
 }
@@ -771,7 +779,7 @@ async fn serve_inner(
     );
     let active_api = Arc::new(RwLock::new(()));
     let api_service = api_router(
-        workers,
+        Arc::clone(&workers),
         config.token_hashes,
         tls.is_some(),
         ApiAdmission {
@@ -811,7 +819,7 @@ async fn serve_inner(
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
             let purge_reports = purge_expired_reports(&storage);
-            let sweep_messages = sweep_expired_messages(&storage);
+            let sweep_messages = sweep_expired_messages(&storage, &workers);
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,

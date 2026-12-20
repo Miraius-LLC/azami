@@ -351,6 +351,7 @@ pub(crate) fn wire_deferral_reason(
         | Reason::WorkerIncompatible => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
+        Reason::AwaitingFirstTurn => DeliveryDeferralReason::AwaitingFirstTurn,
         Reason::NoEligibleNativeRoute
         | Reason::NativeExecutableMissing
         | Reason::NativeAgentUnsupported

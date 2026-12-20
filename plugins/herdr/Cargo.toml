@@ -11,9 +11,11 @@ azami-plugin.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+hex = "0.4"
 rustix = { version = "1", features = ["fs", "net"] }
 serde.workspace = true
 serde_json = "1"
+sha2.workspace = true
 thiserror = "2"
 tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 

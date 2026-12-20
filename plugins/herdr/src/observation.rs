@@ -1,5 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -15,6 +19,7 @@ use azami_plugin::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -703,14 +708,87 @@ where
 }
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
+    let namespace = window_namespace(socket);
+    let snapshot = read_snapshot::<SessionSnapshot>(socket).await?;
+    let namespace = namespace.filter(|before| window_namespace(socket).as_ref() == Some(before));
     let mut panes = Panes::new();
-    for pane in read_snapshot::<SessionSnapshot>(socket).await?.panes {
+    for pane in snapshot.panes {
         let key = pane.pane_id.clone();
-        if panes.insert(key, pane.into_observation()?).is_some() {
+        let mut observation = pane.into_observation()?;
+        if let Some(namespace) = &namespace
+            && let Some(terminal) = observation.window_id.take()
+        {
+            observation.window_id = Some(window_identity(namespace, &terminal));
+        } else {
+            observation.window_id = None;
+        }
+        if panes.insert(key, observation).is_some() {
             return Err(ContinuityLost::Gap);
         }
     }
     Ok(panes)
+}
+
+pub(crate) fn window_identity(namespace: &[u8; 32], terminal: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(namespace);
+    digest.update(terminal.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+pub(crate) fn window_namespace(socket: &Path) -> Option<[u8; 32]> {
+    let path = socket.canonicalize().ok()?;
+    let metadata = path.metadata().ok()?;
+    if !metadata.file_type().is_socket() {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"herdr window v1");
+    digest.update(metadata.dev().to_be_bytes());
+    digest.update(metadata.ino().to_be_bytes());
+    digest.update(metadata.ctime().to_be_bytes());
+    digest.update(metadata.ctime_nsec().to_be_bytes());
+    digest.update(path.as_os_str().as_bytes());
+    Some(digest.finalize().into())
+}
+
+pub(crate) async fn window_id_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    Ok(snapshot(socket)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0)
+        .and_then(|pane| pane.window_id))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn fresh_window_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    let namespace = window_namespace(socket).ok_or(HostUnavailable)?;
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    if window_namespace(socket) != Some(namespace) {
+        return Err(HostUnavailable);
+    }
+    let mut panes = snapshot
+        .panes
+        .into_iter()
+        .filter(|pane| pane.pane_id == target.0);
+    let Some(pane) = panes.next() else {
+        return Ok(None);
+    };
+    if panes.next().is_some() {
+        return Err(HostUnavailable);
+    }
+    Ok(pane
+        .terminal_id
+        .filter(|terminal| !terminal.is_empty() && pane.agent_session.is_none())
+        .map(|terminal| window_identity(&namespace, &terminal)))
 }
 
 pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
@@ -874,6 +952,7 @@ struct SessionSnapshot {
 #[derive(Deserialize)]
 struct Pane {
     pane_id: String,
+    terminal_id: Option<String>,
     label: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
@@ -923,10 +1002,44 @@ impl Pane {
         });
         Ok(PaneObservation {
             target: TargetId(self.pane_id),
+            window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             label: self.label,
             session,
         })
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn seating_prompt_before(
+    socket: &Path,
+    deadline: Instant,
+    params: Value,
+) -> Result<Value, azami_plugin::SubmissionOutcome> {
+    use azami_plugin::{NonSubmissionReason, SubmissionOutcome};
+
+    let method = "agent.prompt";
+    let elapsed = SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired);
+    if Instant::now() >= deadline {
+        return Err(elapsed);
+    }
+    let mut wire = tokio::time::timeout_at(deadline, Wire::connect(socket))
+        .await
+        .map_err(|_| elapsed.clone())?
+        .map_err(|_| SubmissionOutcome::Unavailable)?;
+    if Instant::now() >= deadline {
+        return Err(elapsed);
+    }
+    // Herdr closes the connection after each ordinary request. A lost reply
+    // once writing has started cannot prove that no input was sent.
+    tokio::time::timeout_at(deadline, async {
+        wire.request(method, method, params).await.ok()?;
+        let frame = wire.frame().await.ok()?;
+        (frame["id"] == method).then_some(frame)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(SubmissionOutcome::Uncertain)
 }
 
 pub(crate) struct Wire {
@@ -1082,6 +1195,101 @@ mod tests {
         wire.socket.get_mut().write_all(&payload).await.unwrap();
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn seating_notice_writes_once_only_to_fresh_foreground_codex() {
+        use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
+        use std::num::NonZeroU64;
+
+        for (foreground, terminal, has_session, reply, should_submit) in [
+            ("codex", "original", false, true, true),
+            ("codex", "original", false, false, true),
+            ("zsh", "original", false, true, false),
+            ("codex", "replacement", false, true, false),
+            ("codex", "original", true, true, false),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("notice.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let window = window_identity(&window_namespace(&socket).unwrap(), "original");
+            let host = crate::worker::HerdrWorkerProvider::new(socket)
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let target = TargetId("pane".into());
+            let notice = "azami: You joined team test.";
+            let serve = async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {"type": "pane_process_info", "process_info": {
+                            "pane_id": "pane",
+                            "foreground_processes": [{"name": foreground, "pid": 123}]
+                        }}
+                    }),
+                )
+                .await;
+                if foreground == "codex" {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "session.snapshot");
+                    let session = has_session.then(|| json!({
+                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "already-started"
+                    }));
+                    send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type": "session_snapshot", "snapshot": {
+                            "panes": [{
+                                "pane_id": "pane", "terminal_id": terminal, "agent_session": session
+                            }]
+                        }}
+                    })).await;
+                }
+                if should_submit {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "agent.prompt");
+                    assert_eq!(request["params"], json!({"target": "pane", "text": notice}));
+                    if reply {
+                        send(
+                            &mut wire,
+                            json!({
+                                "id": request["id"], "result": {"type": "agent_prompted"}
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            };
+            let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    host.submit_seating_notice(
+                        &target,
+                        &window,
+                        notice,
+                        std::time::Instant::now() + Duration::from_secs(2),
+                    ),
+                    serve,
+                )
+            })
+            .await
+            .unwrap();
+            match (should_submit, reply) {
+                (true, true) => assert!(matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_))),
+                (true, false) => assert_eq!(outcome, SubmissionOutcome::Uncertain),
+                (false, _) => assert_eq!(outcome, SubmissionOutcome::Unavailable),
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_observation_preserves_every_foreground_process() {
@@ -1135,6 +1343,48 @@ mod tests {
 
     async fn serve_snapshot(listener: &UnixListener, pane: Value) {
         serve_panes(listener, vec![pane]).await;
+    }
+
+    #[tokio::test]
+    async fn window_identity_tracks_the_terminal_and_named_session() {
+        use azami_plugin::worker::{ProviderSettings, WorkerHost, WorkerProvider};
+        use std::num::NonZeroU64;
+
+        async fn observed_window(listener: &UnixListener, path: &Path, session: &str) -> String {
+            let host = crate::worker::HerdrWorkerProvider::new(path.to_path_buf())
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let host: Arc<dyn WorkerHost> = Arc::from(host);
+            let publish = async {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({
+                        "pane_id": "w1:p1",
+                        "terminal_id": "terminal",
+                        "agent_session": {
+                            "agent": "codex", "source": "herdr:codex", "kind": "id", "value": session,
+                        },
+                    })],
+                )
+                .await;
+            };
+            let target = TargetId("w1:p1".into());
+            let (identity, ()) = tokio::join!(WorkerHost::window_id_at(&host, &target), publish);
+            identity.unwrap().unwrap()
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let first_path = directory.path().join("first.sock");
+        let second_path = directory.path().join("second.sock");
+        let first = UnixListener::bind(&first_path).unwrap();
+        let second = UnixListener::bind(&second_path).unwrap();
+        let expected = observed_window(&first, &first_path, "original").await;
+        assert_eq!(observed_window(&first, &first_path, "new").await, expected);
+        assert_ne!(
+            observed_window(&second, &second_path, "original").await,
+            expected
+        );
     }
 
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
@@ -1515,6 +1765,7 @@ mod tests {
                     name.clone(),
                     PaneObservation {
                         target: TargetId(name),
+                        window_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             id: SessionId("A".into()),

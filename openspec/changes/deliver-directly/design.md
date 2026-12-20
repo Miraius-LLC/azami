@@ -20,6 +20,15 @@ stored body, a state, and the time and reason of the last outcome. The state is
 `waiting` or `handed_off`. The Server resolves the Member's current window
 when it sends, so reseating a Member redirects waiting items.
 
+The current seat stores an opaque window identity. The provider supplies it
+for the lifetime of the window, including changes to the conversation. A
+seat without an identity uses the existing notice path until an observed
+window reports the seat's recorded conversation. A new placement clears the
+previous identity. A reused pane number cannot change an already established
+identity. Direct offers carry the identity for a final check by the Worker.
+When a matching window disappears, the Message stays waiting and the sender
+receives one reason. A later seat placement can redirect the waiting Message.
+
 When a Worker connects, or a Member's window appears or changes, the Server
 sends the waiting rows for that window, oldest first. The Worker submits one
 item at a time per window, and different windows proceed independently.

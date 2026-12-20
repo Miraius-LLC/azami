@@ -25,6 +25,7 @@ pub(super) enum Scenario {
     ShortReview,
     ReadGuards,
     LegacyLanguage,
+    PendingLanguage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1093,6 +1094,145 @@ async fn picker_formation_messages_use_the_actor_language_for_an_untagged_team()
         Some(Scenario::LegacyLanguage),
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_sends_only_the_localized_first_turn_to_a_pending_window() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-pending-language"),
+        Some(Scenario::PendingLanguage),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_pending_language(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    worker: &ConnectedWorker,
+) {
+    use azami_formation::{Run, RunId, RunTransition};
+    use azami_plugin::{TargetId, WorkerHost as _};
+
+    let target = TargetId("verify-pane".into());
+    let host = azami_plugin_herdr::HerdrWorkerProvider::default()
+        .host(Some(socket))
+        .unwrap();
+    let window = host.window_id_at(&target).await.unwrap().unwrap();
+    let observed = |session: Option<&str>| {
+        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+            panes: vec![
+                ObservedPane {
+                    pane_id: "lead-pane".into(),
+                    label: Some("lead desk".into()),
+                    session: ObservedSession {
+                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+                ObservedPane {
+                    pane_id: target.0.clone(),
+                    label: Some("verify desk".into()),
+                    window_id: Some(window.clone()),
+                    session: session
+                        .map(|id| ObservedSession {
+                            session_id: id.into(),
+                            ..Default::default()
+                        })
+                        .into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }))
+    };
+    let mut deliveries = worker.subscribe_deliveries().await.unwrap();
+    worker.report_observations(2, observed(None)).await.unwrap();
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.frame("verify desk"));
+    popup.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
+    let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    popup.press(b"c");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    let notice = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        notice.action.as_known(),
+        Some(azami_client::DeliveryAction::SeatingNotice)
+    );
+    assert_eq!(notice.pane_id, "verify-pane");
+    assert_eq!(notice.window_id.as_deref(), Some(window.as_str()));
+    assert!(notice.message.as_option().is_none());
+    assert_eq!(
+        notice.seating_notice.body.as_deref(),
+        Some(
+            "azami: チーム「demo」に入りました。あなたは verify です。司令塔は lead です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。"
+        )
+    );
+
+    let run_id = RunId(notice.run_id);
+    let status = operator
+        .read_run_status(ReadRunStatusRequest {
+            run_id: run_id.0.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.communication_tag.as_deref(), Some("ja"));
+    assert_eq!(status.seated_roles, 2);
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let check_notices = async || {
+        let events = storage
+            .read_run_events(&run_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event.transition,
+                    RunTransition::RecordOperatorMessage { .. }
+                ))
+                .count(),
+            1,
+            "only the coordinator receives a stored Message"
+        );
+        Run::replay(&events).unwrap()
+    };
+    assert!(
+        check_notices()
+            .await
+            .seat_binding(&azami_formation::MemberId("member-2".into()))
+            .unwrap()
+            .awaiting_session()
+    );
+    worker
+        .report_observations(3, observed(Some(r#"["fixture","codex","first-turn"]"#)))
+        .await
+        .unwrap();
+    assert!(
+        !check_notices()
+            .await
+            .seat_binding(&azami_formation::MemberId("member-2".into()))
+            .unwrap()
+            .awaiting_session()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), deliveries.receive())
+            .await
+            .is_err()
+    );
 }
 
 pub(super) async fn exercise_legacy_language(
