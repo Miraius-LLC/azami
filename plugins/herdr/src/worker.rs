@@ -294,6 +294,27 @@ impl WorkerHost for HerdrWorkerHost {
         })
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(async move {
+            let socket = self.socket_path();
+            identity.agent_label == "codex"
+                && crate::observation::foreground_processes(&socket, &identity.target)
+                    .await
+                    .is_ok_and(|processes| {
+                        processes
+                            .iter()
+                            .any(|agent| agent.pid != 0 && agent.name == "codex")
+                    })
+                && crate::observation::native_sessions_at(&socket, &identity.target)
+                    .await
+                    .is_ok_and(|sessions| sessions.as_slice() == std::slice::from_ref(identity))
+        })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn native_socket_for_window<'a>(
         &'a self,

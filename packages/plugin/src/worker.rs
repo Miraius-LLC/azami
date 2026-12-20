@@ -125,6 +125,14 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Confirm that the observed native session still has a foreground agent.
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
+
     /// Find a listener specific to a verified window and session, if the provider owns one.
     fn native_socket_for_window<'a>(
         &'a self,
@@ -321,6 +329,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions_at(target)
+    }
+
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, bool> {
+        (**self).native_session_is_foreground(identity)
     }
 
     fn native_socket_for_window<'a>(

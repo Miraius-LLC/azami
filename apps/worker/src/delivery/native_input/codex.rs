@@ -676,6 +676,19 @@ mod tests {
                 vec!["initialize", "initialized", "thread/read"],
             ),
             ("unloaded", vec!["initialize", "initialized", "thread/read"]),
+            (
+                "shared-closed",
+                vec!["initialize", "initialized", "thread/read"],
+            ),
+            (
+                "shared-foreground",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/queue/add",
+                ],
+            ),
             ("other-launcher", vec![]),
             ("missing", vec![]),
             ("held-missing", vec![]),
@@ -722,7 +735,7 @@ mod tests {
             let endpoint = CodexQueue {
                 executable: fallback,
                 socket: Some(path.clone()),
-                window: Some(NativeSocket {
+                window: (!case.starts_with("shared-")).then_some(NativeSocket {
                     path,
                     process_id,
                     process_generation,
@@ -767,11 +780,17 @@ mod tests {
                     _ => panic!("unexpected dedicated outcome for {case}"),
                 }
             } else {
+                let shared = case.starts_with("shared-");
+                let delivery = if shared {
+                    "delivery:message:fixture"
+                } else {
+                    "delivery:dedicated"
+                };
                 let result = submit_codex::<NonSubmissionReason, _>(
                     &endpoint,
                     SESSION,
-                    "delivery:dedicated",
-                    Some("delivery:dedicated"),
+                    delivery,
+                    Some(delivery),
                     true,
                     Submission {
                         target: &TargetId("pane".into()),
@@ -779,10 +798,22 @@ mod tests {
                         text: "Dedicated input",
                         deadline: budget,
                     },
-                    (|| false, async || Ok(()), None, case == "held-missing"),
+                    (
+                        || false,
+                        async || Ok(()),
+                        None,
+                        (
+                            shared || case == "held-missing",
+                            std::future::ready(case == "shared-foreground"),
+                        ),
+                    ),
                 )
                 .await;
-                if case == "held-missing" {
+                if case == "shared-foreground" {
+                    assert_eq!(result, Ok(QueueReply::AwaitingPickup));
+                } else if case == "shared-closed" {
+                    assert_eq!(result, Ok(QueueReply::NotLoaded));
+                } else if case == "held-missing" {
                     assert_eq!(result, Ok(QueueReply::NotLoaded));
                     let host = DedicatedCodexHost {
                         socket: endpoint.window.clone().unwrap(),
@@ -865,8 +896,17 @@ mod tests {
                 "initialized" => continue,
                 "thread/read" => json!({"thread": {
                     "id": if case == "other-thread" { "other" } else { SESSION },
-                    "status": {"type": if case == "unloaded" { "notLoaded" } else { "active" }}
+                    "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
                 }}),
+                "thread/queue/add" => {
+                    assert_eq!(case, "shared-foreground");
+                    assert_eq!(request["params"]["threadId"], SESSION);
+                    assert_eq!(
+                        request["params"]["clientUserMessageId"],
+                        "delivery:message:fixture"
+                    );
+                    json!({})
+                }
                 "thread/turns/list" => {
                     json!({"data": [{"id": "turn", "status": "inProgress"}]})
                 }

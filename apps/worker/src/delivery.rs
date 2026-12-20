@@ -1162,7 +1162,10 @@ pub mod native_input {
                                     Ok(())
                                 },
                                 reconcile.then_some(offer.short_reference.as_str()),
-                                !offer.recovery_check_id.is_empty(),
+                                (
+                                    !offer.recovery_check_id.is_empty(),
+                                    host.native_session_is_foreground(&identity),
+                                ),
                             ),
                         )
                         .await
@@ -2496,7 +2499,14 @@ pub mod native_input {
                         .ok()?;
                 connection.initialize().await?;
                 let status = codex::thread_status(&mut connection, &identity.id).await?;
-                Some(status.is_loaded())
+                Some(
+                    status.is_loaded()
+                        || (dedicated.is_none()
+                            && status == codex::ThreadStatus::NotLoaded
+                            && host.native_session_is_foreground(&identity).await
+                            && host.window_id_at(&target).await.ok().flatten().as_deref()
+                                == Some(window)),
+                )
             }
             .await;
             // The live conversation still matches the held Message. A missing
@@ -2728,7 +2738,12 @@ pub mod native_input {
             None,
             false,
             request,
-            (permit_expired, async || Ok(()), None, false),
+            (
+                permit_expired,
+                async || Ok(()),
+                None,
+                (false, std::future::ready(false)),
+            ),
         )
         .await
         {
@@ -2744,11 +2759,11 @@ pub mod native_input {
         client_message_id: Option<&str>,
         steer_message: bool,
         request: Submission<'_>,
-        (permit_expired, verify_window, reconciliation, held): (
+        (permit_expired, verify_window, reconciliation, (held, foreground)): (
             impl Fn() -> bool,
             impl Fn() -> F,
             Option<&str>,
-            bool,
+            (bool, impl Future<Output = bool> + Send),
         ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
@@ -2795,7 +2810,7 @@ pub mod native_input {
             None
         };
         if let Some(reference) = reconciliation {
-            if require_loaded
+            if endpoint.window.is_some()
                 && !checked
                     .flatten()
                     .is_some_and(codex::ThreadStatus::is_loaded)
@@ -2915,16 +2930,25 @@ pub mod native_input {
             }
             None => None,
         };
+        let mut shared_foreground = false;
         if matches!(connection, CodexConnection::Socket(_))
             && status == Some(codex::ThreadStatus::NotLoaded)
         {
+            if endpoint.window.is_none() && delivery_id.starts_with("delivery:message:") {
+                shared_foreground = until(request.deadline, foreground).await == Some(true);
+            }
             verify_window().await?;
             if Instant::now() >= request.deadline || permit_expired() {
                 return Err(before_input().into());
             }
-            return Ok(codex::QueueReply::NotLoaded);
+            if !shared_foreground {
+                return Ok(codex::QueueReply::NotLoaded);
+            }
         }
-        if require_loaded && !status.is_some_and(codex::ThreadStatus::is_loaded) {
+        if require_loaded
+            && !shared_foreground
+            && !status.is_some_and(codex::ThreadStatus::is_loaded)
+        {
             return if held {
                 Ok(codex::QueueReply::NotLoaded)
             } else {
@@ -4324,7 +4348,7 @@ done
                         Err(DirectQueueError::Window(DirectWindowError::Changed))
                     },
                     None,
-                    false,
+                    (false, std::future::ready(false)),
                 ),
             )
             .await;
@@ -4404,7 +4428,12 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (|| false, async || Ok(()), Some(reference), false),
+                        (
+                            || false,
+                            async || Ok(()),
+                            Some(reference),
+                            (false, std::future::ready(false)),
+                        ),
                     )
                 };
                 assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
@@ -4629,7 +4658,12 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (|| false, async || Ok(()), reconciliation, false),
+                        (
+                            || false,
+                            async || Ok(()),
+                            reconciliation,
+                            (false, std::future::ready(false)),
+                        ),
                     )
                     .await;
                     assert_eq!(outcome, expected);

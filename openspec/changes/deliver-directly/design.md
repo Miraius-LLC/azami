@@ -245,9 +245,13 @@ waiting row and sends a bodyless recovery check on the existing heartbeat,
 with one read per window and conversation. The Worker runs the check
 independently of the input queue, even when the same Message has a fresh
 body offer. The `worker.codex-delivery-checks-v2` capability selects the
-`codex_check` outcome field. If the thread is loaded, the
-Server claims a fresh offer in ledger order before the Worker attempts input. If the
-thread is still unloaded, the Server records the existing sender notice once.
+`codex_check` outcome field. A foreground Codex TUI may own the
+conversation in a separate App Server while the shared daemon reports it
+as unloaded. When the Worker verifies that foreground conversation, it
+can use the shared queue and still waits for pickup evidence. If the
+conversation is ready, the Server claims a fresh offer in ledger order
+before the Worker attempts input. If the conversation is still unavailable,
+the Server records the existing sender notice once.
 The Worker leaves thread resumption to the recipient's Codex client. The
 loaded-socket requirement survives reoffers and definitive pre-input failures.
 The existing Message sweep registers any missing sender notice when a held

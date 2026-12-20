@@ -201,6 +201,16 @@ impl WorkerHost for ClaudeHost {
         })
     }
 
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, bool> {
+        match self.plugin_target(&identity.target) {
+            Some(terminal) => terminal.native_session_is_foreground(identity),
+            None => Box::pin(std::future::ready(false)),
+        }
+    }
+
     fn native_socket_for_window<'a>(
         &'a self,
         identity: &'a NativeSessionIdentity,
