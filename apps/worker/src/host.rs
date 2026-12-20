@@ -747,6 +747,114 @@ mod tests {
         }
     }
 
+    fn independent_launch(id: u8) -> IndependentLaunchChange {
+        IndependentLaunchChange::Upsert(OwnedLaunch {
+            id: [id; 16],
+            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+            connection_generation: "fixture-generation".into(),
+            task_delivery_supported: false,
+        })
+    }
+
+    fn mixed_reports(
+        subscription: ObservationSubscription,
+        receiver: tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+    ) -> ObservationReports {
+        ObservationReports::for_sources(
+            Some(Box::new(FixtureHost(Mutex::new(VecDeque::from([
+                subscription,
+            ]))))),
+            Some((
+                receiver,
+                azami_config::WorkerDeployment::default().resolve().unwrap(),
+            )),
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        )
+    }
+
+    #[tokio::test]
+    async fn fresh_worker_preserves_the_legacy_id_from_a_delayed_adapter() {
+        let legacy = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let native = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let adapter = pane(legacy, "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..adapter.clone()
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(0x1a)).await.unwrap();
+        let mut reports = mixed_reports(
+            subscription(
+                vec![adapter.clone(), pane(native, "shell")],
+                [
+                    Ok(ObservationChange::PaneUpdated(adapter)),
+                    Ok(ObservationChange::PaneRemoved(TargetId(native.into()))),
+                    Ok(ObservationChange::PaneUpdated(updated)),
+                ],
+            ),
+            receiver,
+        );
+
+        let ObservationPayload::Snapshot(first) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected a native-only snapshot before the adapter is polled");
+        };
+        assert_eq!(first.len(), 1);
+
+        let ObservationPayload::Snapshot(mixed) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected the legacy adapter row to join the native view");
+        };
+        assert_eq!(mixed.len(), 2);
+        assert_eq!(mixed[0].pane_id, legacy);
+        assert_eq!(mixed[0].session.session_id, format!("session-{legacy}"));
+        assert_eq!(first[0].pane_id, native);
+        assert_eq!(mixed[1], first[0]);
+
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 3);
+        assert!(
+            matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == legacy && pane.label.as_deref() == Some("updated"))
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_native_source_with_buffered_updates_is_never_published() {
+        let adapter = pane("adapter", "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..adapter.clone()
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(1)).await.unwrap();
+        let mut reports = mixed_reports(
+            subscription(vec![adapter], [Ok(ObservationChange::PaneUpdated(updated))]),
+            receiver,
+        );
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 1));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 2));
+
+        sender.send(independent_launch(2)).await.unwrap();
+        drop(sender);
+        let withdrawal = reports.next_report().await.unwrap();
+        assert_eq!(withdrawal.sequence, 3);
+        assert!(
+            matches!(withdrawal.payload, ObservationPayload::Snapshot(panes)
+            if panes.len() == 1 && panes[0].pane_id == "adapter")
+        );
+
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 4);
+        assert!(
+            matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == "adapter" && pane.label.as_deref() == Some("updated"))
+        );
+    }
+
     #[tokio::test]
     async fn owned_observation_uses_only_the_verified_pane_and_withdraws_on_loss() {
         use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
