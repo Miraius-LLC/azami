@@ -2722,6 +2722,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_scope_selection_completes_while_the_ledger_writer_is_held() {
+        use azami_storage::test_fixtures::{
+            create_concurrent_sqlite_fixture, with_fixture_writer_lock,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("task-scopes.sqlite");
+        create_concurrent_sqlite_fixture(&path).await.unwrap();
+        let storage = Arc::new(
+            Storage::connect(&format!("sqlite://{}", path.display()))
+                .await
+                .unwrap(),
+        );
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let (_, binding, name) = named_team_fixture(&storage, false).await;
+        let query = MemberEntryQuery {
+            binding: &binding,
+            team: None,
+            team_name: Some(&name),
+            authorize: None,
+            allow_ended_coordinator: false,
+            infer_task: false,
+        };
+        with_fixture_writer_lock(&storage, async {
+            for route in [
+                Route::TaskRead,
+                Route::TaskWait,
+                Route::TaskCreate,
+                Route::TaskWrite,
+            ] {
+                let placements = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    storage.with_member_entry_authority(
+                        query,
+                        (NAMED_ORIGIN, &NAMED_CREDENTIAL),
+                        placement_access(route),
+                        false,
+                        |_, _| true,
+                        |placements, _, _| Ok(placements),
+                    ),
+                )
+                .await
+                .expect("Task scope selection must not wait for the Ledger writer")
+                .unwrap();
+                assert_eq!(placements.len(), 1);
+                assert_eq!(placements[0].seat.run.0, "run:named-team-lead");
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn named_task_create_excludes_a_seat_without_create_authority() {
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
