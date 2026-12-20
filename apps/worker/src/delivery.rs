@@ -26,6 +26,8 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
     #[cfg(unix)]
+    CodexAwaitingPickup,
+    #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
     CodexEndpointUnavailable,
@@ -1038,6 +1040,9 @@ pub mod native_input {
                                     Route::CodexQueued,
                                     direct_handoff(),
                                 ));
+                            }
+                            Ok(codex::QueueReply::AwaitingPickup) => {
+                                return Ok(DirectInput::CodexAwaitingPickup);
                             }
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
                             Ok(codex::QueueReply::Refused) => {
@@ -2579,7 +2584,7 @@ pub mod native_input {
             return Ok(match found {
                 Some(codex::SubmissionEvidence::Queued) => {
                     verify_window().await?;
-                    codex::QueueReply::Accepted
+                    codex::QueueReply::AwaitingPickup
                 }
                 Some(codex::SubmissionEvidence::InHistory) => {
                     verify_window().await?;
@@ -2651,6 +2656,19 @@ pub mod native_input {
                 }
             }
         }
+        let active = if client_message_id.is_some() {
+            let probe_deadline = request
+                .deadline
+                .min(Instant::now() + Duration::from_millis(150));
+            until(
+                probe_deadline,
+                codex::thread_is_active(&mut connection, session),
+            )
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
         let queue = serde_json::json!({
             "id": 2,
             "method": "thread/queue/add",
@@ -2670,7 +2688,11 @@ pub mod native_input {
             connection.reply(2).await
         })
         .await;
-        Ok(codex::record_queue_reply(reply.flatten(), delivery_id))
+        let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
+        if reply == codex::QueueReply::Accepted && !active {
+            return Ok(codex::QueueReply::AwaitingPickup);
+        }
+        Ok(reply)
     }
 
     #[cfg(target_os = "linux")]
@@ -3619,6 +3641,9 @@ IFS= read -r initialize || exit 1
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r initialized || exit 1
 IFS= read -r request || exit 1
+case "$request" in
+  *thread/read*) printf '%s\n' '{"id":6,"result":{}}'; IFS= read -r request || exit 1 ;;
+esac
 printf '%s\n' "$request" >> "$(dirname "$0")/transcript"
 printf '%s\n' '{"id":2,"result":{}}'
 "#,
@@ -3672,10 +3697,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     ),
                 )
                 .await,
-                Ok(DirectInput::Native(
-                    _,
-                    SubmissionOutcome::ConfirmedHandoff(_)
-                ))
+                Ok(DirectInput::CodexAwaitingPickup)
             ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
@@ -3705,76 +3727,76 @@ printf '%s\n' '{"id":2,"result":{}}'
             });
             let unknown = error("Unexpected rejection");
             let malformed = serde_json::json!({"id":4,"result":{"turnId":"next-turn"}});
-            for (purpose, status, reply, queue, handed_off) in [
+            for (purpose, status, reply, queue, thread_status) in [
                 (
                     DeliveryPurpose::Work,
                     "inProgress",
                     Some(&accepted),
                     true,
-                    true,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "completed",
                     Some(&accepted),
                     true,
-                    true,
+                    "idle",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&accepted),
                     false,
-                    false,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&stopped),
                     true,
-                    true,
+                    "idle",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&mismatch),
                     true,
-                    true,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&review),
                     true,
-                    true,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&compact),
                     true,
-                    true,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&unknown),
                     false,
-                    false,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     Some(&malformed),
                     false,
-                    false,
+                    "active",
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
                     "inProgress",
                     None,
                     false,
-                    false,
+                    "active",
                 ),
             ] {
                 let directory = tempfile::tempdir().unwrap();
@@ -3784,6 +3806,10 @@ printf '%s\n' '{"id":2,"result":{}}'
                     "id":3,"result":{"data":[{"id":"active-turn","status":status}]}
                 });
                 std::fs::write(fixtures.join("probe"), format!("{probe}\n")).unwrap();
+                let thread = serde_json::json!({
+                    "id": 6, "result": {"thread": {"id": SESSION, "status": {"type": thread_status}}},
+                });
+                std::fs::write(fixtures.join("thread"), format!("{thread}\n")).unwrap();
                 let reply = reply.map_or_else(String::new, |reply| format!("{reply}\n"));
                 std::fs::write(fixtures.join("steer"), &reply).unwrap();
                 let mut script = std::fs::read_to_string(&executable).unwrap();
@@ -3795,6 +3821,7 @@ printf '%s\n' '{"id":2,"result":{}}'
   case "$request" in
     *thread/turns/list*) /bin/cat "$dir/probe" ;;
     *turn/steer*) /bin/cat "$dir/steer"; if [ ! -s "$dir/steer" ]; then exit 0; fi ;;
+    *thread/read*) /bin/cat "$dir/thread" ;;
     *thread/queue/add*) printf '%s\n' '{"id":2,"result":{}}'; exit 0 ;;
     *) exit 1 ;;
   esac
@@ -3835,9 +3862,14 @@ done
                 )
                 .await
                 .unwrap();
-                match (handed_off, result) {
-                    (true, DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)))
-                    | (false, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
+                match (queue, thread_status, result) {
+                    (
+                        true,
+                        "active",
+                        DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)),
+                    )
+                    | (true, "idle", DirectInput::CodexAwaitingPickup)
+                    | (false, _, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
@@ -3857,6 +3889,7 @@ done
                     }
                 }
                 if queue {
+                    expected.push("thread/read");
                     expected.push("thread/queue/add");
                 }
                 assert_eq!(
@@ -3866,10 +3899,12 @@ done
                         .collect::<Vec<_>>(),
                     expected
                 );
-                for request in requests
-                    .iter()
-                    .filter(|r| r["method"] != "thread/turns/list")
-                {
+                for request in requests.iter().filter(|r| {
+                    matches!(
+                        r["method"].as_str(),
+                        Some("turn/steer" | "thread/queue/add")
+                    )
+                }) {
                     assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
                     assert_eq!(request["params"]["input"][0]["text"], text);
                 }
@@ -3931,15 +3966,15 @@ done
             }]}});
             use codex::QueueReply;
             for (reads, expected) in [
-                (vec![queued.clone()], QueueReply::Accepted),
+                (vec![queued.clone()], QueueReply::AwaitingPickup),
                 (vec![empty.clone(), in_history], QueueReply::FoundInHistory),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
-                    QueueReply::Accepted,
+                    QueueReply::AwaitingPickup,
                 ),
                 (
                     vec![json!({"data": [], "nextCursor": "second-page"}), queued],
-                    QueueReply::Accepted,
+                    QueueReply::AwaitingPickup,
                 ),
                 (
                     vec![empty.clone(), Value::Null, empty.clone()],
@@ -4085,6 +4120,15 @@ done
                     reply(&mut socket, &initialize, json!({})).await;
                     assert_eq!(request(&mut socket).await["method"], "initialized");
                     if status == "fresh-queue" {
+                        let read = request(&mut socket).await;
+                        assert_eq!(read["method"], "thread/read");
+                        assert_eq!(read["params"]["includeTurns"], false);
+                        reply(
+                            &mut socket,
+                            &read,
+                            json!({"thread": {"id": SESSION, "status": {"type": "notLoaded"}}}),
+                        )
+                        .await;
                         let enqueue = request(&mut socket).await;
                         assert_eq!(enqueue["method"], "thread/queue/add");
                         assert_eq!(enqueue["params"]["input"][0]["text"], text);
@@ -4176,12 +4220,12 @@ done
                 let session = SessionId(SESSION.into());
                 for (reconciliation, expected) in [
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
-                    (None, Ok(QueueReply::Accepted)),
+                    (None, Ok(QueueReply::AwaitingPickup)),
                     (None, Ok(QueueReply::Uncertain)),
                     (Some(reference), Ok(QueueReply::Uncertain)),
                     (Some(reference), Ok(QueueReply::Uncertain)),
                     (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Accepted)),
+                    (Some(reference), Ok(QueueReply::AwaitingPickup)),
                 ] {
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,

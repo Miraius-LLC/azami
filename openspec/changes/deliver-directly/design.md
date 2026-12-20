@@ -82,7 +82,8 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
-  started. The delivery does not wait for that evidence.
+  started. An idle or unverified Codex conversation needs pickup evidence
+  before queue acceptance can settle the delivery.
 - **Not handed off**: the row stays `waiting`. The Server tells the sender
   once, with the reason, through the same path. A failed notice does not
   create another notice.
@@ -94,7 +95,8 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client
-message ID or a delivery reference in user input establishes handoff. Codex
+message ID or delivery reference in conversation history establishes handoff.
+A match in the queue leaves pickup unconfirmed. Codex
 can dequeue the input before the prompt hook finishes and before the user
 message appears in history. Empty or idle observations leave the outcome
 unknown. A matching start hook can also confirm input from the original
@@ -190,7 +192,10 @@ oversized read uses a fresh connection for the queue, so an outstanding
 read cannot interfere with the queue response. An uncertain steer remains
 subject to the existing reconciliation.
 
-A confirmed queue acceptance carries a distinct outcome route. Store its
-detail in the existing outcome reason, clear it on start, and keep the
-previous handoff stage for JSON consumers. Seeing the input in history
-during reconciliation is separate evidence from finding it in the queue.
+Before adding to the queue, the Worker checks whether the selected App Server
+reports that conversation as active. For active conversations, keep the distinct
+queue acceptance route and the previous handoff stage for JSON consumers. An
+idle, unloaded, or unverified conversation stays unconfirmed after queue
+acceptance until the existing start Receipt or history confirms pickup. The
+sender can ask the recipient to reopen the original conversation and check the
+existing delivery before resending.
