@@ -24,10 +24,11 @@ and orders Delivery with the lifetime of an agent conversation.
   registration and Herdr endpoint configuration. Keep shared command
   authorization, general setup and the full Worker service lifecycle in
   Azami.
-- Put Herdr-specific agent guidance in a skill declared by the plugin.
-  The core role skills describe the CLI workflow on its own. Apply the
-  plugin skill with explicit enablement and remove its owned installation
-  on disable or removal.
+- Package the dedicated skill under `plugins/herdr/skills/` in the
+  plugin payload. The core role skills and revision inventory ship
+  separately. The plugin supplies its bundle through the public
+  contract; the shared installer applies it on enablement and removes
+  its owned installation on disable or removal.
 - Keep native provider and owned-channel verification in the existing
   native and Worker modules. Preserve current seat and Delivery
   guarantees during extraction. Qualify any additional terminal-free

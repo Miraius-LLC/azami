@@ -131,7 +131,7 @@ code and declarations.
 | Terminal actions | Pane focus, opening or splitting panes, and guarded terminal input through supported Herdr commands | Core decides Delivery authority and reconciles its outcome. |
 | Formation picker | Popup presentation, terminal controls, focused-pane context and shortcuts | Core supplies authorized inventory, preview, apply and lookup operations. |
 | Plugin setup and connection settings | Herdr executable and manifest discovery, registration, enablement, endpoint selection and probe | Core owns enrollment, the entire Worker service plan and lifecycle, user approval and common diagnostics. |
-| Agent guidance | Declare and supply a dedicated Herdr skill with pane workflow and terminal-specific caveats | Core owns CLI role guidance and performs managed installation and removal using the plugin's declaration. |
+| Agent guidance | Package the dedicated skill under `plugins/herdr/skills/` and supply it through the public plugin contract | Core owns the separate CLI role guidance and applies generic managed installation and removal to the bundle supplied at activation. |
 
 ## Herdr-free CLI workflow
 
@@ -294,29 +294,34 @@ and report that their guidance may still contain the old Herdr steps.
 [ADR 0006](../../../docs/adr/0006-plugins.md#installation-and-updates)
 assigns skill declarations to plugins and makes installation/removal
 host responsibilities. Apply its explicit, conflict-preserving core
-skill installer policy to this bundled contribution. The existing
-Herdr UI manifest describes actions and panes for Herdr. Keep the
-skill declaration on Azami's existing bundled `Plugin` registration,
-through a small optional bundle descriptor alongside its public
-services. Supply a stable unique skill name and the bundled
-`SKILL.md` and provider policy asset. The plugin supplies no install
-paths and does no filesystem mutation. This requires no new plugin
-registry, custom manifest understood by Herdr or third-party loader.
+skill installer policy to this bundled contribution. The dedicated skill lives under `plugins/herdr/skills/<skill-id>/`.
+Package its `SKILL.md` and provider policy with the Herdr plugin assets.
+The installed plugin payload carries that directory under its own root.
+The core skill assets in `apps/cli/assets/skills/` ship separately.
+A core-only package carries none of the plugin skill assets.
 
-The core skill installer currently enumerates a fixed pair of
-bundles. Let it take a set of validated bundles for the operation.
-The core `skills show/install/status/uninstall` role commands keep
-their existing selection. The Herdr lifecycle passes its own
-descriptor and reuses agent discovery, provider destination selection,
-duplicate and Codex disable preferences, preflight and locking, staged
-publication, revision checks, and `.azami-owned.json` records. Use the
-existing revision generator for the declared assets so upgrades and
-retention use the same history. Validate the declared name against
-the core and other bundled names. The existing ownership record can
-keep its format for this bundled case because the published skill name
-is unique and checked against that declaration before touching its
-destination. Keep the release's explicit installation behavior and
-leave startup and version probes read-only.
+The Herdr UI manifest describes actions and panes for Herdr. Use
+Azami's existing bundled `Plugin` registration to declare a
+`SkillBundle` through the public contract. The descriptor supplies
+the plugin-owned skill ID, Markdown and provider policy bytes from
+the packaged plugin directory. The plugin resolves those assets
+relative to its verified package root; it cannot choose an agent
+installation path or write into one. Apply the installer only to
+validated paths and names through the existing core ownership checks.
+
+The core `skills show/install/status/uninstall` selection and
+`apps/cli/assets/skill-revisions.txt` cover the core bundles only.
+The generic installer receives the plugin's name and bytes as
+operation data. Its code contains neither the plugin skill name nor
+its contents. Compute the current revision from the supplied files
+and record the normal per-destination `.azami-owned.json` on
+publication. Keep any packaged revision metadata with the plugin
+payload. Reuse agent discovery, provider preferences, duplicate
+checks, locking, staging and revision verification. The installer
+keeps old backups when it cannot verify a shipped revision for the
+selected plugin. Check the declared name against the core and other
+bundled names. Use the existing uninstall ownership checks against
+the selected plugin bundle. Keep startup and version probes read-only.
 
 - Use the existing Azami setup selection and Herdr link/enable step.
   Preflight the selected agent destinations and approve the changes
@@ -330,7 +335,9 @@ leave startup and version probes read-only.
   integration step. After Herdr confirms disablement or removal,
   apply the existing uninstall operation to the plugin's declared
   skill for all recorded provider destinations in the supported roots.
-  Move verified owned files out of discovery into the existing backup
+  Capture the descriptor before removing the package, and keep the
+  payload available until skill cleanup completes. Move verified owned
+  files out of discovery into the existing backup
   location. Keep edited or unowned files and report conflicts with
   the remaining path. Core role skills and local preferences are
   outside the plugin's ownership.
@@ -453,7 +460,7 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | 1. Before connecting automatic Task Delivery | Extract the common foreground query and move owned rendezvous, OS verification, launch registry and verifier out of Herdr. Inject the host through composition. Attach verified launches to the existing Worker report inside Azami. Move only the owned launcher, MCP and Worker call sites needed for this connection. Preserve stock Codex rollout policy. | Existing Linux and macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check initial handshake and MCP tools, wrong peer or image, mismatched pane or logon, PID reuse, dead owner/tool channel, old generation in the first reconnect snapshot, Prepare/Execute and response release after loss. Check cancellation of the relay and unchanged Server gate outcomes on SQLite and PostgreSQL. Use an empty host fixture to confirm that missing terminal facts cannot produce a Herdr-backed launch. |
 | 2. Connect Delivery through the qualified owned route | Land the owned boundary alongside current Delivery work before enabling the route. Keep the new Delivery policy on the core-owned provider connection. Order console/model turns, authorization, admission and the correlated turn-start Receipt there. Terminal presentation continues through its host contract. Follow the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md) for capability negotiation, qualification and stock retirement. | Verify no input before admission, no duplicate input on lost reply, refusal on withdrawal, expired lease or ineligible owner, reconciliation using the original identity, and the existing eligible routes on a mixed Node. Run that change's platform and workflow gates before retirement. |
 | 3. After the owned route is connected | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise setup, manifest lookup and picker actions. Verify enable, disable and uninstall of the plugin skill, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise setup, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
 | 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
 | 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
