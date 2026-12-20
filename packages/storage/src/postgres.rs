@@ -534,6 +534,139 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_direct_delivery_upgrades_0015_without_rewriting_events() {
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        let previous = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version <= 15)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        let sample = std::env::var_os("AZAMI_DIRECT_MIGRATION_SAMPLE").is_some();
+        let trials = if sample { 3 } else { 1 };
+        for trial in 1..=trials {
+            let schema = format!("azami_direct_upgrade_{trial}");
+            sqlx::query(&format!("CREATE SCHEMA {schema}"))
+                .execute(&setup)
+                .await
+                .unwrap();
+            let pool = schema_pool(&options, &schema).await;
+            migrate_with(&pool, &previous, None).await.unwrap();
+            let fixture = if sample {
+                r#"
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'old-' || i, 'team-' || i, 'member_seated_with_actor', 1, 1,
+                    jsonb_build_object('member_seated_with_actor', jsonb_build_object(
+                        'member', 'member', 'binding', jsonb_build_object(
+                            'node_id', 'old', 'pane_id', 'old', 'session_id', 'old'
+                        )))::text
+                FROM generate_series(1, 1000) i;
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'rebound-' || i, 'team-' || i, 'member_rebound', 1, 2,
+                    jsonb_build_object('member_rebound', jsonb_build_object(
+                        'member', 'member', 'binding', jsonb_build_object(
+                            'node_id', 'current', 'pane_id', 'pane-' || i, 'session_id', 'session-' || i
+                        )))::text
+                FROM generate_series(1, 1000) i;
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'message-' || i, 'team-' || (i % 1000 + 1), 'message_recorded', 1, 3,
+                       '{"message_recorded":{"by":"member"}}'
+                FROM generate_series(1, 78000) i;
+                "#
+            } else {
+                r#"
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                VALUES
+                    ('old', 'team', 'member_seated_with_actor', 1, 1,
+                     '{"member_seated_with_actor":{"member":"member","binding":{"node_id":"old","pane_id":"old","session_id":"old"}}}'),
+                    ('rebound', 'team', 'member_rebound', 1, 2,
+                     '{"member_rebound":{"member":"member","binding":{"node_id":"current","pane_id":"pane","session_id":"session"}}}'),
+                    ('vacated-seed', 'team', 'member_seated_with_actor', 1, 3,
+                     '{"member_seated_with_actor":{"member":"vacated","binding":{"node_id":"old","pane_id":"vacated","session_id":"vacated"}}}'),
+                    ('vacated', 'team', 'member_unseated', 1, 4, '{"member_unseated":{"member":"vacated"}}'),
+                    ('ended-seed', 'ended', 'member_seated_with_actor', 1, 1,
+                     '{"member_seated_with_actor":{"member":"ended","binding":{"node_id":"old","pane_id":"ended","session_id":"ended"}}}'),
+                    ('ended', 'ended', 'run_ended', 1, 2, '{"run_ended":{}}');
+                "#
+            };
+            sqlx::raw_sql(fixture).execute(&pool).await.unwrap();
+            let history = || {
+                sqlx::query_as::<_, (i64, Vec<u8>)>(
+                    "SELECT version, checksum FROM _sqlx_migrations ORDER BY version",
+                )
+                .fetch_all(&pool)
+            };
+            let events = || {
+                sqlx::query_as::<_, (i64, String)>(
+                "SELECT count(*), md5(string_agg(transition, '' ORDER BY sequence)) FROM azami_ledger_events",
+            ).fetch_one(&pool)
+            };
+            let prefix = history().await.unwrap();
+            let original = events().await.unwrap();
+            assert_eq!(prefix.last().unwrap().0, 15);
+            assert_eq!(original.0, if sample { 80_000 } else { 6 });
+            let startup = || Some(Instant::now() + Duration::from_secs(11));
+            assert_eq!(
+                migrate(&pool, startup()).await,
+                Err(MigrationFailure::RequiresMigration)
+            );
+            assert_eq!(history().await.unwrap(), prefix);
+            let started = Instant::now();
+            migrate(&pool, None).await.unwrap();
+            let elapsed = started.elapsed();
+            let applied = history().await.unwrap();
+            assert_eq!(applied.len(), prefix.len() + 1);
+            assert_eq!(&applied[..prefix.len()], prefix);
+            assert_eq!(applied.last().unwrap().0, 16);
+            assert_eq!(events().await.unwrap(), original);
+            let seats: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT node_id, pane_id, session_id, placement_event_id FROM azami_delivery_seats",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            if sample {
+                assert_eq!(seats.len(), 1000);
+                assert!(seats.iter().all(|(node, pane, session, event)| {
+                    let suffix = pane.strip_prefix("pane-").unwrap();
+                    node == "current"
+                        && session == &format!("session-{suffix}")
+                        && event == &format!("rebound-{suffix}")
+                }));
+                println!(
+                    "direct_migration trial={trial} events=80000 elapsed_ms={}",
+                    elapsed.as_secs_f64() * 1000.0
+                );
+            } else {
+                assert_eq!(
+                    seats,
+                    [(
+                        "current".into(),
+                        "pane".into(),
+                        "session".into(),
+                        "rebound".into()
+                    )]
+                );
+            }
+            assert_eq!(
+                migrate_with(&pool, &previous, startup()).await,
+                Err(MigrationFailure::IncompatibleGeneration)
+            );
+            migrate(&pool, startup()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_formation_schema_preserves_the_worker_registration_baseline() {
         // Separate schemas still share the database-wide migration and Ledger writer locks.
         let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL)

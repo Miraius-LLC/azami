@@ -7184,6 +7184,15 @@ fn managed_fixture_socket_name(_config: &Path, pid: u32) -> PathBuf {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtureChild {
+    managed_fixture_peer(fixture, session, None).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn managed_fixture_peer(
+    fixture: &Fixture,
+    session: &str,
+    capture: Option<&Path>,
+) -> ManagedFixtureChild {
     let config = fixture.directory.path().join("claude");
     // Keep Claude's registration records inside a private sessions directory.
     std::fs::DirBuilder::new()
@@ -7191,7 +7200,11 @@ async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtu
         .mode(0o700)
         .create(config.join("sessions"))
         .unwrap();
-    let mut process = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap())
+    let mut command = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap());
+    if let Some(capture) = capture {
+        command.env("AZAMI_FIXTURE_CAPTURE_NATIVE", capture);
+    }
+    let mut process = command
         .args(["--exact", "managed_claude_native_peer_entry"])
         .env("CLAUDE_CONFIG_DIR", &config)
         .env("AZAMI_FIXTURE_NATIVE_SESSION", session)
@@ -7237,13 +7250,106 @@ async fn managed_claude_native_peer_entry() {
     let staging = config.join("sessions").join(format!("{pid}.tmp"));
     std::fs::write(&staging, registration.to_string()).unwrap();
     std::fs::rename(staging, config.join("sessions").join(format!("{pid}.json"))).unwrap();
+    let capture = std::env::var_os("AZAMI_FIXTURE_CAPTURE_NATIVE").map(PathBuf::from);
     loop {
         let (mut peer, _) = listener.accept().await.unwrap();
         // Keep the peer alive through the Worker's final identity check.
+        let capture = capture.clone();
         tokio::spawn(async move {
-            let _ = peer.read_u8().await;
+            if let Some(path) = capture {
+                let mut input = Vec::new();
+                if peer.read_to_end(&mut input).await.is_ok() && !input.is_empty() {
+                    tokio::fs::write(path, input).await.unwrap();
+                }
+            } else {
+                let _ = peer.read_u8().await;
+            }
         });
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
+async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_DIRECT_LEGACY_WORKER").unwrap());
+    let current = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(&old, false, None, true).await;
+    let capture = fixture.directory.path().join("native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
+    let worker_pid = worker.id().unwrap();
+    let send = [
+        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
+    ];
+    let received = async |body: &str| {
+        timeout(Duration::from_secs(12), async {
+            loop {
+                if std::fs::read_to_string(&capture).is_ok_and(|input| input.contains(body)) {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the older Worker submitted the whole body to Claude");
+    };
+    successful_member(&fixture, &old, PANE, &send, Some("Before direct migration")).await;
+    received("Before direct migration").await;
+
+    stop(&mut fixture.server).await;
+    let storage = azami_storage::Storage::open_ledger(
+        &fixture.database_url,
+        azami_storage::MigrationMode::Explicit,
+    )
+    .await
+    .unwrap();
+    let recipient = azami_formation::message::MessageEndpoint {
+        team: azami_formation::RunId(TEAM.into()),
+        member: azami_formation::MemberId("reviewer".into()),
+    };
+    let (_, pane) = storage
+        .direct_message_seat(&recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pane, REVIEW_PANE);
+    fixture.server = Fixture::spawn(fixture.directory.path(), current, false, fixture.health).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == REVIEW_PANE && pane.binding_revision.is_some())
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the same Worker reconnected");
+    successful_member(
+        &fixture,
+        current,
+        PANE,
+        &send,
+        Some("After direct migration"),
+    )
+    .await;
+    received("After direct migration").await;
+    assert_eq!(worker.id(), Some(worker_pid));
+    assert!(worker.try_wait().unwrap().is_none());
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
