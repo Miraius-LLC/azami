@@ -488,6 +488,37 @@ pub(super) async fn current_member_seat(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn read_team_owner(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+) -> Result<Option<(RoleId, Option<String>)>, LedgerError> {
+    let row: Option<EventRow> = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as(super::READ_MESSAGE_TEAM_START)
+                .bind(&team.0)
+                .fetch_optional(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as(super::READ_MESSAGE_TEAM_START)
+                .bind(&team.0)
+                .fetch_optional(conn)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    let Some(row) = row else { return Ok(None) };
+    #[cfg(test)]
+    super::messages::tests::record_point_event();
+    match row.decode()?.entry.event.transition {
+        RunTransition::Start(start) => Ok(Some((start.definition.coordinator, None))),
+        RunTransition::StartWithSeating {
+            start, operator_id, ..
+        } => Ok(Some((start.definition.coordinator, Some(operator_id)))),
+        _ => Err(LedgerError::InvalidEvent),
+    }
+}
+
 pub(super) async fn current_team_seats(
     tx: &mut LedgerTransaction,
     team: &RunId,

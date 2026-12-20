@@ -1066,7 +1066,7 @@ impl Storage {
         // Look up only the original of a selected notice. Keep PostgreSQL
         // from turning the optional lookup into a scan of all delivery rows.
         let original = if matches!(tx.0.connection(), LedgerConnection::Postgres(_)) {
-            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route, outcome_ms
+            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1093,8 +1093,8 @@ impl Storage {
                             AS sender_team_name,
                         COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
                         (original.input_unknown = 1 OR (original.input_unknown = 0
-                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)
-                            AND original.outcome_ms IS NOT NULL)) AS original_unknown,
+                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
+                            AS original_unknown,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered
                  FROM azami_delivery_seats s
@@ -1183,48 +1183,36 @@ impl Storage {
         finish(tx, result, true).await
     }
 
-    /// Queue the usual sender notice for pending direct Messages whose window lost its seat.
+    /// Find the senders of committed notices that can be pushed after a seat change.
     ///
     /// # Errors
-    /// Returns a Storage error if the notices cannot be recorded.
-    pub async fn record_moved_message_notices(
+    /// Returns a Storage error if the pending notices cannot be read.
+    pub async fn pending_moved_message_senders(
         &self,
         team: &RunId,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
-        const REASON: &str = "The recipient's seat changed before delivery was confirmed.";
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            let now = database_time_ms(&mut tx).await?;
-            let moved = query!(&mut tx, |conn| {
-                sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d
-                     SET outcome_ms = COALESCE(d.outcome_ms, $2), reason = $3,
-                         input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
-                     WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-                       AND d.offer_route = 'direct'
-                       AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
-                           AND m.expires_ms > $2 AND m.source_member IS NOT NULL
-                           AND m.source_operator IS NULL)
-                       AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
-                           WHERE n.delivery_id = $4 || d.delivery_id)
-                       AND NOT EXISTS (
-                           SELECT 1 FROM azami_delivery_seats s
-                           JOIN azami_delivery_references r ON r.direct_node = s.node_id
-                                AND r.direct_window = s.window_id AND r.delivery_id = d.delivery_id
-                           WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                       )
-                     RETURNING delivery_id",
-                )
-                .bind(&team.0).bind(now).bind(REASON).bind(NON_DELIVERY_PREFIX).fetch_all(conn)
-            })?;
-            let mut recipients = Vec::new();
-            for delivery in moved {
-                recipients.extend(register_non_delivery(&mut tx, &delivery, REASON).await?);
-            }
-            Ok(recipients)
-        }
-        .await;
-        finish(tx, result, true).await
+        let mut tx = self.begin_ledger_read().await?;
+        let rows = query!(&mut tx.0, |conn| {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT DISTINCT n.team_id, n.member_id
+                 FROM azami_direct_deliveries d
+                 JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
+                 WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+                   AND d.reason = $3 AND n.state = 'waiting'",
+            )
+            .bind(&team.0)
+            .bind(NON_DELIVERY_PREFIX)
+            .bind(MOVED_SEAT_REASON)
+            .fetch_all(conn)
+        })?;
+        tx.finish(Ok(())).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(team, member)| MessageEndpoint {
+                team: RunId(team),
+                member: MemberId(member),
+            })
+            .collect())
     }
 
     /// Apply the reported outcome and create at most one waiting sender notice.
@@ -1335,6 +1323,51 @@ pub(in crate::ledger) fn legacy_deferral_explanation(
         }
         _ => return None,
     })
+}
+
+const MOVED_SEAT_REASON: &str = "The recipient's seat changed before delivery was confirmed.";
+
+pub(in crate::ledger) async fn record_moved_message_notices(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    window: Option<&str>,
+) -> Result<(), LedgerError> {
+    let now = database_time_ms(tx).await?;
+    let moved = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "UPDATE azami_direct_deliveries AS d
+             SET outcome_ms = COALESCE(d.outcome_ms, $2), reason = $3,
+                 input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
+             WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+               AND d.offer_route = 'direct' AND d.member_id = $5
+               AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
+                   AND m.expires_ms > $2 AND m.source_member IS NOT NULL
+                   AND m.source_operator IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                   WHERE n.delivery_id = $4 || d.delivery_id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM azami_delivery_seats s
+                   JOIN azami_delivery_references r ON r.direct_node = s.node_id
+                        AND r.direct_window = COALESCE(s.window_id, $6) AND r.delivery_id = d.delivery_id
+                   WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+               )
+             RETURNING delivery_id",
+        )
+        .bind(&team.0)
+        .bind(now)
+        .bind(MOVED_SEAT_REASON)
+        .bind(NON_DELIVERY_PREFIX)
+        .bind(&member.0)
+        .bind(window)
+        .fetch_all(conn)
+    }).map_err(|_| LedgerError::Write)?;
+    for delivery in moved {
+        register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
+    Ok(())
 }
 
 pub(in crate::ledger) async fn suppress_failed_legacy_notice(

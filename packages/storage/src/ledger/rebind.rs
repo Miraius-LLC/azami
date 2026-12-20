@@ -245,7 +245,6 @@ impl Storage {
                     occurred_at: now,
                 };
                 let entry = worker_rebind_event(&request, &run, &rows);
-                let placement = entry.event_id.clone();
                 let has_work = !run.open_tasks_for(&member).is_empty()
                     || messages::direct::has_waiting_message(&mut tx, &team, &member, now).await?;
                 let continued = append_rebind(
@@ -257,16 +256,9 @@ impl Storage {
                     },
                     &mut run,
                     &rows,
-                    true,
+                    (true, window),
                 )
                 .await?;
-                let marked = reference_query!(execute &mut tx, |conn| sqlx::query(
-                    "UPDATE azami_delivery_seats SET window_id = $1
-                     WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4"
-                ).bind(window).bind(&team.0).bind(&member.0).bind(placement).execute(conn))?;
-                if marked != 1 {
-                    return Err(LedgerError::SeatBindingChanged);
-                }
                 if has_work {
                     message_notices::register_continuation(
                         &mut tx,
@@ -585,7 +577,7 @@ impl Storage {
                 &actor,
                 &mut run,
                 &rows,
-                matches!(authority, RebindAuthority::Owner(_)),
+                (matches!(authority, RebindAuthority::Owner(_)), None),
             )
             .await?;
             let (guard, checked) = confirm(old).await?;
@@ -660,7 +652,7 @@ pub(super) async fn append_rebind(
     actor: &SeatingActor,
     run: &mut Run,
     rows: &[LedgerEvent],
-    handoff_notices: bool,
+    (handoff_notices, observed_window): (bool, Option<&str>),
 ) -> Result<Vec<(TaskId, DeliveryId)>, LedgerError> {
     let old = run
         .seat_binding(request.member)
@@ -701,6 +693,22 @@ pub(super) async fn append_rebind(
     };
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
+    if let Some(window) = observed_window {
+        let marked = reference_query!(execute tx, |conn| sqlx::query(
+            "UPDATE azami_delivery_seats SET window_id = $1
+             WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4"
+        ).bind(window).bind(&request.run.0).bind(&request.member.0).bind(&entry.event_id).execute(conn))?;
+        if marked != 1 {
+            return Err(LedgerError::SeatBindingChanged);
+        }
+    }
+    messages::direct::record_moved_message_notices(
+        tx,
+        request.run,
+        request.member,
+        observed_window.or(request.destination.window_id.as_deref()),
+    )
+    .await?;
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
         messages::direct::retarget_waiting_reports(tx, run).await?;
     }

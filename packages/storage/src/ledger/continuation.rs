@@ -506,7 +506,7 @@ async fn apply(
                     },
                     &mut run,
                     &rows,
-                    true,
+                    (true, None),
                 )
                 .await?
                 .into_iter()

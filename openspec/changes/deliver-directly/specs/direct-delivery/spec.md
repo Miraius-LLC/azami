@@ -121,6 +121,13 @@ told once with the reason.
 - **AND** the guidance distinguishes waiting from an unconfirmed outcome
 - **AND** the item is sent again when the recipient's window returns
 
+#### Scenario: The previous route expires before a Message is offered
+
+- **WHEN** the previous route expires before reserving a Message and its direct delivery is still waiting for an offer
+- **THEN** the notice and sent list show that the Message is still waiting
+- **AND** Azami keeps the original available for direct delivery while its body is retained
+- **AND** the notice says that no resend is needed and suggests another means of contact if urgent
+
 #### Scenario: The outcome is lost
 
 - **WHEN** the Worker disconnects before reporting an outcome
@@ -138,7 +145,8 @@ told once with the reason.
 #### Scenario: The recipient leaves the window of an outstanding offer
 
 - **WHEN** a waiting Message has a direct offer and the recipient's seat leaves its window
-- **THEN** the sender receives the ordinary non-delivery notice
+- **THEN** the Server records the ordinary non-delivery notice in the seat change transaction
+- **AND** the Server wakes delivery of the notice after commit
 - **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
 
 #### Scenario: A saved start Receipt is pending when an offer returns
@@ -147,7 +155,8 @@ told once with the reason.
 - **THEN** the Worker suppresses input and leaves the original outcome to the existing Receipt forwarding path
 - **AND** other offers can proceed even if the Server has yet to confirm the Receipt
 - **AND** the Worker also checks for a saved Receipt before writing input, in case it arrived after the offer entered the window's queue
-- **AND** absent or unreadable evidence leaves the existing delivery recovery in effect
+- **AND** the final check has a short budget and releases the pane without input if the evidence is unreadable or the check exceeds its budget
+- **AND** the existing reconciliation path retains the original delivery reference
 
 #### Scenario: A Codex submission reply is lost
 

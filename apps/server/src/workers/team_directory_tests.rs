@@ -250,7 +250,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
+async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
         azami::v1::{
@@ -261,7 +261,13 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
         formation_entry::Intent,
     };
 
-    for team in ["", "a"] {
+    for (intent, team) in [
+        (Intent::TeamShow, ""),
+        (Intent::TeamShow, "a"),
+        (Intent::MemberList, ""),
+        (Intent::MemberList, "a"),
+    ] {
+        let recipients_only = matches!(intent, Intent::MemberList) && !team.is_empty();
         let fixture = Fixture::new().await;
         fixture.seed("a", "operator").await;
         fixture.observe(1, "a").await;
@@ -272,11 +278,11 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
                 .body(
                     encode_proto(&PrepareFormationEntryRequest {
                         version: 1,
-                        route: i32::from(Intent::TeamShow.route() as u8).into(),
+                        route: i32::from(intent.route() as u8).into(),
                         team_id: team.into(),
                         pane_id: "a".into(),
                         session_id: "a".into(),
-                        payload_digest: Intent::TeamShow.payload_digest().to_vec(),
+                        payload_digest: intent.payload_digest().to_vec(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -293,6 +299,7 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
                     encode_proto(&ExecuteFormationEntryRequest {
                         command: Some(Command::from(ReadRunStatusRequest {
                             run_id: team.into(),
+                            message_recipients_only: recipients_only,
                             ..Default::default()
                         })),
                         ..Default::default()
@@ -345,6 +352,15 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
         };
         assert_eq!(statuses.contexts.len(), 1);
         assert_eq!(statuses.contexts[0].run_id, "a");
+        if recipients_only {
+            assert_eq!(
+                statuses.contexts[0].message_recipients.member_ids,
+                ["leader"]
+            );
+        } else {
+            let overview = statuses.contexts[0].member_overview.as_option().unwrap();
+            assert_eq!(overview.members[0].member_id, "leader");
+        }
 
         let before_mismatch = proof(prepare().await);
         fixture

@@ -7,7 +7,7 @@ use sqlx::FromRow;
 use thiserror::Error;
 
 use super::message_notices;
-pub use super::message_notices::MessageNotice;
+pub use super::message_notices::{LEGACY_EXPIRED_WAITING, MessageNotice};
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
@@ -485,21 +485,9 @@ async fn message_team_start(
     tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<(azami_formation::RoleId, Option<String>), MessageError> {
-    let row = query!(tx, |conn| {
-        sqlx::query_as::<_, super::EventRow>(super::READ_MESSAGE_TEAM_START)
-            .bind(&team.0)
-            .fetch_optional(conn)
-    })?
-    .ok_or(MessageError::DestinationUnavailable)?;
-    #[cfg(test)]
-    tests::record_point_event();
-    match row.decode()?.entry.event.transition {
-        RunTransition::Start(start) => Ok((start.definition.coordinator, None)),
-        RunTransition::StartWithSeating {
-            start, operator_id, ..
-        } => Ok((start.definition.coordinator, Some(operator_id))),
-        _ => Err(MessageError::Storage),
-    }
+    super::enrolled_seats::read_team_owner(tx, team)
+        .await?
+        .ok_or(MessageError::DestinationUnavailable)
 }
 
 async fn projected_destination(

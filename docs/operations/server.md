@@ -772,7 +772,8 @@ docker exec "$container_name" azami server check-ready
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
    using the preserved Ledger and matching deployment. For development
    builds, start the verified fallback reader for the current Ledger at
-   the same origin. For Compose, pin that fallback's image tag and
+   the same origin. An older Server may submit waiting Messages a second time.
+   For Compose, pin that fallback's image tag and
    digest. For a local image, start the verified fallback image with the
    matching deployment configuration. If recovery requires a backup
    restore, follow the approved restore procedure for that backup.

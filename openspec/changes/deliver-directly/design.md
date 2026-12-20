@@ -160,9 +160,16 @@ Before a returning offer enters a window's input queue and again before
 writing input, the Worker checks for a saved start Receipt with the
 offer's exact reference in the existing origin- and Node-scoped spool.
 A saved Receipt suppresses input while the ordinary Receipt forwarding
-path settles the original offer. Other offers can proceed. An unreadable
-or missing Receipt leaves the existing provider recovery rules in effect.
+path settles the original offer. The last check holds the pane for at most
+100 ms or the remaining deadline, whichever is shorter. An unreadable Receipt
+or a timed-out check releases the pane without sending input. The existing
+reconciliation path retains the original reference. A completed check that
+finds no saved Receipt leaves the existing provider recovery rules in effect.
 The managed child reads the same spool without taking ownership of it.
+
+Moving the recipient out of the window of a waiting direct Message records
+the sender's notice in the same transaction as the seat change. Transport
+wakes the sender after commit and reconnects can pick up the persisted notice.
 
 ## What remains checked
 

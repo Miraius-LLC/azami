@@ -4128,13 +4128,13 @@ async fn append_in_transaction(
             _ => false,
         }
     }) && matches!(first.event.transition, RunTransition::SeatingPlanApplied { .. });
-    let entries = if formation_order {
+    let ordered_entries = if formation_order {
         in_formation_order(entries, &projection)
     } else {
         entries.iter().collect()
     };
-    let mut sequences = Vec::with_capacity(entries.len());
-    for entry in entries
+    let mut sequences = Vec::with_capacity(ordered_entries.len());
+    for entry in ordered_entries
         .into_iter()
         .chain(delivery_events.iter().flatten())
         .chain(cancellation_event.iter())
@@ -4172,6 +4172,22 @@ async fn append_in_transaction(
         && let RunTransition::DeferDelivery { reason, .. } = outcome.event.transition
     {
         messages::direct::register_task_failure(transaction, &projection, &task.id, reason).await?;
+    }
+    for entry in entries {
+        if let RunTransition::ChangeSeat(change) = &entry.event.transition {
+            let member = match change {
+                SeatingChange::Vacate { member, .. } | SeatingChange::Reseat { member, .. } => {
+                    member
+                }
+                SeatingChange::Transfer { outgoing, .. } => outgoing,
+                SeatingChange::Add { .. } => continue,
+            };
+            let window = projection
+                .seat_binding(member)
+                .and_then(|binding| binding.window_id.as_deref());
+            messages::direct::record_moved_message_notices(transaction, run, member, window)
+                .await?;
+        }
     }
     if moves_coordinator {
         messages::direct::retarget_waiting_reports(transaction, &projection).await?;
