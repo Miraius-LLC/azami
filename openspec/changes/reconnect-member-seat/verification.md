@@ -68,6 +68,9 @@ forcing the same Worker process to reopen its connection.
 Two earlier Linux attempts stopped before reconnect. One had an error
 in the test-only launcher script. The other invoked the version-named
 executable directly and the foreground check did not settle. The
-passing trial used the standard `claude` launcher basename. The live
-trial did not force a same-process conversation switch between the two
-local checks.
+passing trial used the standard `claude` launcher basename.
+
+A separate Herdr rerun passed 5 tests, exit 0. Its additional test
+kept the pane, Herdr peer and Claude process generation fixed and
+verified that a different binding failed the same recheck used before
+sending the claim. The live trial covered process replacement.
