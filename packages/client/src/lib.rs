@@ -2899,10 +2899,10 @@ async fn retry_unavailable_with_backoff<T>(
     max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
-    let mut deadline_failure = ClientError::DeadlineExceeded;
+    let mut deadline_failure = None;
     loop {
         if Instant::now() >= deadline {
-            return Err(deadline_failure);
+            return Err(deadline_failure.unwrap_or(ClientError::DeadlineExceeded));
         }
         match attempt(deadline).await {
             Err(
@@ -2914,16 +2914,24 @@ async fn retry_unavailable_with_backoff<T>(
             ) => {
                 match error {
                     ClientError::LedgerReaderUnavailable => {
-                        deadline_failure = ClientError::LedgerReaderDeadlineExceeded;
+                        deadline_failure = Some(ClientError::LedgerReaderDeadlineExceeded);
                     }
-                    ClientError::MemberBinding(_) => deadline_failure = error,
+                    ClientError::MemberBinding(_) => deadline_failure = Some(error),
                     _ => {}
                 }
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);
             }
-            Err(ClientError::DeadlineExceeded) => return Err(deadline_failure),
+            Err(ClientError::DeadlineExceeded) => {
+                return Err(deadline_failure.unwrap_or(ClientError::DeadlineExceeded));
+            }
+            // An RPC can report its stage timeout before the enclosing timer fires.
+            Err(error @ ClientError::MemberBinding(stage))
+                if stage.classification() == ClientError::DeadlineExceeded =>
+            {
+                return Err(deadline_failure.unwrap_or(error));
+            }
             result => return result,
         }
     }
@@ -3088,6 +3096,41 @@ async fn reader_gate_keeps_its_reason_when_the_original_budget_expires() {
         Err(ClientError::LedgerReaderDeadlineExceeded)
     );
     assert_eq!(Instant::now(), deadline);
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn member_credential_stage_timeout_preserves_an_observed_refusal() {
+    use MemberBindingFailure as Stage;
+
+    let observation = ClientError::MemberBinding(Stage::ObservationUnavailable(None));
+    for stage in [Stage::PreparationTimedOut, Stage::ExchangeTimedOut] {
+        let timeout = member_stage_deadline(ClientError::DeadlineExceeded, stage);
+        for (first, expected) in [
+            (None, timeout),
+            (Some(observation), observation),
+            (
+                Some(ClientError::LedgerReaderUnavailable),
+                ClientError::LedgerReaderDeadlineExceeded,
+            ),
+        ] {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut refusal = first;
+            let mut attempts = 0;
+            let result = retry_unavailable(deadline, async |deadline| {
+                attempts += 1;
+                if let Some(refusal) = refusal.take() {
+                    return Err::<(), _>(refusal);
+                }
+                tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
+                Err(timeout)
+            })
+            .await;
+            assert_eq!(Instant::now(), deadline);
+            assert_eq!(attempts, if first.is_some() { 2 } else { 1 });
+            assert_eq!(result, Err(expected));
+        }
+    }
 }
 
 fn call_options(bearer: &HeaderValue, deadline: Instant) -> Result<CallOptions, ClientError> {
