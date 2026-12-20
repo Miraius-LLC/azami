@@ -21,7 +21,8 @@ The staged work can land incrementally before release qualification.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
   Task and Message commands, waiting, Results and `azami agent run codex`
   belong to Azami. A Member workflow without Herdr needs verified
-  placement and caller evidence before those commands are available.
+  placement and caller evidence before those commands are available,
+  including the CLI-owned coordinator that assigns the first Task.
 - Move features that require Herdr into its adapter, including pane
   inventory, guarded pane actions, popup presentation, plugin
   registration and Herdr endpoint configuration. Keep shared command
@@ -29,8 +30,8 @@ The staged work can land incrementally before release qualification.
   Azami.
 - Give interactive setup a core stage followed by an optional plugin
   stage driven by contributions that declare their availability and
-  initial selection. Preselect Herdr when available and use the same
-  defaults for `--yes`. Complete setup with CLI guidance when no plugin
+  initial selection. Preselect a new available Herdr installation, preserve
+  an explicit disablement, and use the same defaults for `--yes`. Complete setup with CLI guidance when no plugin
   is selected. Document the Herdr workflow
   with the plugin.
 - Package the dedicated skill under `plugins/herdr/skills/` in the

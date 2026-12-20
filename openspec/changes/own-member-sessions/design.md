@@ -212,9 +212,13 @@ the owned launch. Pin that selection to the verified launch observation
 and placement evidence for the lifetime of the tool channel. If several
 seats share the pane, require an authorized explicit selection. Refuse
 missing or ambiguous selection, later placement changes and attempts to
-select a different actor through the tools. The coordinator acts from
-another supported coordinator seat. The first owned client supplies a
-Member seat only.
+select a different actor through the tools. The first owned MCP client
+supplies a Member seat only. The coordinator acts from another
+supported coordinator seat. The
+[terminal boundary change](../isolate-terminal-host-boundary/design.md#seat-the-coordinator-through-the-verified-cli)
+qualifies a separate CLI entry for a verified CLI-owned coordinator
+launch using the same placement authority. It preserves this two-tool
+MCP scope and the coordinator restriction for other owned targets.
 
 Use a launch-scoped stdio MCP adapter as the first integration candidate.
 Give Codex invocation-only MCP configuration. Pass the MCP **server

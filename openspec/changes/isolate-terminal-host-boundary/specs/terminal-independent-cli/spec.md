@@ -8,11 +8,18 @@ Tasks and Messages, wait, and submit Results without an installed
 terminal plugin. A Member operation SHALL require current proof of
 the caller and placement.
 
-#### Scenario: Use a verified owned Codex seat through the CLI
+#### Scenario: Create a Team and complete a Task through the CLI
 
-- **WHEN** an authorized user seats a Member on a qualified CLI-owned Codex target
-- **THEN** the seated Member can read and write Tasks and Messages as authorized, wait, and submit a Result
-- **AND** the coordinator can read the Result and close the Task through the CLI
+- **GIVEN** independent verified CLI-owned targets are observable before either launch has a seat
+- **WHEN** an enrolled Operator creates a Team and seats its coordinator and Member on those targets
+- **THEN** the seated coordinator can assign a Task and the seated Member can list it and submit the Result
+- **AND** the same coordinator can read that Result and close the Task from the verified CLI caller
+
+#### Scenario: A target or caller cannot act as the CLI-owned coordinator
+
+- **WHEN** the proposed placement lacks current CLI-owned proof or a command lacks the matching foreground caller and placement
+- **THEN** Azami refuses the placement or command without a new Ledger effect
+- **AND** the existing two-tool owned MCP cannot act as the coordinator
 
 ### Requirement: Preserve foreground verification for owned seats
 
@@ -47,6 +54,19 @@ register and wire optional adapters.
 - **THEN** the adapter submits that selection through the scoped public contract
 - **AND** core verifies the actor, target and placement through the existing seating authority path
 
+### Requirement: Keep independently verified targets during adapter withdrawal
+
+The Worker SHALL publish an ordered view of current independently
+verified and adapter-backed targets. It SHALL withdraw only targets
+whose evidence depends on an adapter that gaps or disconnects. A
+Worker generation change SHALL invalidate evidence from both sources.
+
+#### Scenario: An adapter disconnects while an independent seat is active
+
+- **WHEN** an optional adapter cannot connect or loses its observation stream
+- **THEN** the Worker publishes its independently verified targets without waiting for that adapter
+- **AND** any previous target that depended on the lost adapter is withdrawn until fresh proof exists
+
 ### Requirement: Present optional plugin installation after core setup
 
 Interactive setup SHALL present agent skills, hooks and Worker service
@@ -58,9 +78,15 @@ installation unchanged.
 
 #### Scenario: Herdr reports that it is available
 
-- **WHEN** the Herdr plugin reports that it is usable in the current environment
+- **WHEN** the Herdr plugin reports that it is usable in the current environment and has no explicit disablement
 - **THEN** interactive setup starts with the Herdr item selected and allows the user to clear it
 - **AND** setup with `--yes` applies that item, including its declared skill, through the same application path
+
+#### Scenario: An existing installation was explicitly disabled
+
+- **WHEN** the available plugin has an explicit disabled state
+- **THEN** its item is initially unchecked and general setup with `--yes` preserves that state
+- **AND** only a confirmed selection or explicit enable operation activates it
 
 #### Scenario: Herdr reports that it is unavailable
 
@@ -93,9 +119,10 @@ installation unchanged.
 
 #### Scenario: Manage a plugin after initial setup
 
-- **WHEN** the user names an available plugin to add or a managed plugin to remove
+- **WHEN** the user names a plugin to enable, disable or remove
 - **THEN** setup limits the operation to the named plugin and its skill
-- **AND** a removal retry reconciles outstanding owned skill files while preserving local edits
+- **AND** disable preserves the registration and settings while removal removes the managed registration
+- **AND** retry reconciles outstanding owned skill files while preserving local edits
 
 #### Scenario: Setup directs the user to the getting-started guide
 

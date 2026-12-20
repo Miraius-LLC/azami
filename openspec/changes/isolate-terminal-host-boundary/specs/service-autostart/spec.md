@@ -41,3 +41,24 @@ agent session ID and SHALL NOT try another endpoint.
 
 - **WHEN** a user installs the Worker without an optional terminal adapter
 - **THEN** the service plan omits the adapter endpoint and the Worker can start
+
+### Requirement: Report when plugin settings take effect on the Worker
+
+A plugin setup change SHALL preserve the effective endpoint when
+migrating a saved service plan, explicit setting or launch-time
+override. Setup SHALL report whether the running Worker reflects the
+approved configuration. If a restart or correction is required, setup
+SHALL identify the necessary existing operation or configuration source.
+
+#### Scenario: A plugin is added or removed while a Worker is running
+
+- **WHEN** the approved configuration differs from the running configuration
+- **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
+- **AND** Core continues providing the Worker service while the plugin change is pending
+
+#### Scenario: A plugin endpoint setting is migrated
+
+- **WHEN** migration resolves a saved plan, explicit setting or launch-time override
+- **THEN** the Worker uses the same effective endpoint after that migration
+- **AND** an override retains its launch scope
+- **AND** if the effective endpoint cannot be verified, setup preserves the current running service and identifies the configuration to repair
