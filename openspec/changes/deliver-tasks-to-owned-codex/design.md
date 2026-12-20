@@ -167,6 +167,34 @@ responses, ambiguous provider errors, partial writes and lost launches
 after possible input remain unknown. A late valid Receipt reconciles
 only its original admission on its original Ledger.
 
+### Keep native and owned binding evidence distinct
+
+Formation models the evidence of a recorded Delivery Bind as
+`NativeHook { session_id, token_digest, native_session_id }` or
+`Owned { session_id, revision_digest }`. A legacy native Bind can lack a
+native session ID and replay as native evidence. It cannot authorize a new
+hook Receipt or Begin without the native proof required for that operation.
+Formation matches Begin and Receipt evidence against the recorded type,
+the original destination, and the admission. It treats the session ID as
+opaque. Provider names and external ID syntax stay outside Formation.
+
+The shared protocol adapter owns the construction and interpretation of
+external owned session IDs. The client re-exports that contract for the
+Worker and CLI. Server observation adapters use the same contract with the
+existing typed launch, while the terminal plugin supplies only verified
+process and pane facts. The Server converts existing Bind wire fields to
+the corresponding Formation evidence after checking live placement.
+
+Keep the wire fields and stored Event payloads unchanged. The Ledger
+codec maps Bind versions 1 and 2 to native evidence, and maps version 3 to
+owned evidence. Version 3 reads and writes the existing revision digest
+in the same stored field. The old field name exists only in the codec.
+New and replayed transitions use the typed evidence in both directions.
+A source mismatch, missing required evidence, or mismatched original
+admission remains invalid. Stage 3.1 uses the shared external identity at
+its entry boundary and retains the old native evidence path for a
+legitimate late Receipt. The Event Registry keeps all advertised versions.
+
 ### Share behavior and qualify platform prerequisites
 
 Linux and macOS can use the existing suspend-aware clock and Unix owner
