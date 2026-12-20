@@ -15,8 +15,7 @@ use azami_plugin::{
 use azami_plugin::{
     PaneObservation, TargetId,
     worker::{
-        NativeRouteRejection, PaneQualifier, TerminalHost, TerminalInventory, TerminalPeer,
-        TerminalProcess,
+        NativeRouteRejection, PaneQualifier, StampedForeground, TerminalHost, TerminalInventory,
     },
 };
 
