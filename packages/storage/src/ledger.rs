@@ -92,6 +92,7 @@ struct LedgerTransaction {
     database: DatabaseTransaction,
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
+    committed_histories: writer_history::WriterHistories,
 }
 
 impl LedgerTransaction {
@@ -107,6 +108,7 @@ impl LedgerTransaction {
             database,
             writer,
             writer_history,
+            committed_histories: _,
         } = self;
         let finish = async move {
             match (database, commit) {
@@ -189,6 +191,7 @@ impl Storage {
             database,
             writer: None,
             writer_history: None,
+            committed_histories: self.writer_histories.clone(),
         }))
     }
 
@@ -257,6 +260,7 @@ impl Storage {
         Ok(LedgerWriteTx(LedgerTransaction {
             database,
             writer: Some(writer),
+            committed_histories: self.writer_histories.clone(),
             writer_history: Some(writer_history::WriterHistory::new(
                 self.writer_histories.clone(),
             )),
@@ -5147,23 +5151,34 @@ async fn read_run_events_range(
     first_sequence: i64,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
+    fetch_run_event_rows(connection, run, first_sequence, last_sequence)
+        .await
+        .and_then(decode_history)
+}
+
+async fn fetch_run_event_rows(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+    first: i64,
+    last: i64,
+) -> Result<Vec<EventRow>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
-    match connection {
-        LedgerConnection::Sqlite(connection) => {
-            read(connection, run, first_sequence, last_sequence).await
-        }
-        LedgerConnection::Postgres(connection) => {
-            let rows = sqlx::query_as(READ_RANGE)
+    macro_rules! fetch {
+        ($conn:expr) => {
+            sqlx::query_as(READ_RANGE)
                 .bind(&run.0)
-                .bind(first_sequence)
-                .bind(last_sequence)
-                .fetch_all(connection)
+                .bind(first)
+                .bind(last)
+                .fetch_all($conn)
                 .await
-                .map_err(|_| LedgerError::Read)?;
-            decode_history(rows)
-        }
+        };
     }
+    match connection {
+        LedgerConnection::Sqlite(connection) => fetch!(connection),
+        LedgerConnection::Postgres(connection) => fetch!(connection),
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {

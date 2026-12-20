@@ -32,7 +32,7 @@ impl WriterHistories {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = entries.iter().position(|entry| entry.is_for(id)) {
-            if entries[index].sequence() > history.sequence() {
+            if entries[index].sequence() >= history.sequence() {
                 return;
             }
             discarded.extend(entries.remove(index));
@@ -91,6 +91,83 @@ impl TeamHistory {
 pub(super) struct WriterHistory {
     cache: WriterHistories,
     pending: Option<PendingHistory>,
+}
+
+impl WriterHistories {
+    fn prefix_sequence(&self, id: &RunId, through: i64) -> Option<i64> {
+        let entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries
+            .iter()
+            .find(|history| history.is_for(id))
+            .map(|history| history.sequence())
+            .filter(|sequence| *sequence <= through)
+    }
+
+    fn prefix_at(&self, id: &RunId, sequence: i64) -> Option<Arc<TeamHistory>> {
+        let entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries
+            .iter()
+            .find(|history| history.is_for(id) && history.sequence() == sequence)
+            .cloned()
+    }
+
+    /// Inspect one snapshot without acquiring its writer fence. Keep only a
+    /// sequence across SQL awaits, so a reader waiting for I/O does not pin a
+    /// prefix while a writer needs to extend it.
+    pub(super) async fn read_snapshot<T>(
+        &self,
+        transaction: &mut LedgerTransaction,
+        id: &RunId,
+        through: i64,
+        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> Result<T, LedgerError> + Send,
+    ) -> Result<T, LedgerError> {
+        if let Some(sequence) = self.prefix_sequence(id, through) {
+            let suffix = if sequence == through {
+                Vec::new()
+            } else {
+                read_run_events_range(transaction.connection(), id, sequence + 1, through).await?
+            };
+            #[cfg(test)]
+            member_discovery_tests::directory_trial::count_rows(suffix.len());
+            if let Some(prefix) = self.prefix_at(id, sequence) {
+                let run = prefix.projection()?;
+                if suffix.is_empty() {
+                    return inspect(run, [&prefix.rows, &[]]);
+                }
+                let mut run = run.clone();
+                run.replay_suffix(&formation_events(&suffix))
+                    .map_err(|_| LedgerError::InvalidEvent)?;
+                return inspect(&run, [&prefix.rows, &suffix]);
+            }
+        }
+
+        // A newer prefix (or one a writer took while SQL was in flight)
+        // cannot supply this snapshot. Publish only complete validated reads
+        // and let the cache's sequence check keep any newer committed value.
+        let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, through).await?;
+        let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
+        let rows = decode_history(rows)?;
+        #[cfg(test)]
+        member_discovery_tests::directory_trial::count_rows(rows.len());
+        let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
+        let result = inspect(&run, [&rows, &[]]);
+        self.remember(Arc::new(TeamHistory {
+            run: Some(run),
+            rows,
+            weight,
+        }));
+        result
+    }
+}
+
+fn formation_events(rows: &[LedgerEvent]) -> Vec<RunEvent> {
+    rows.iter().map(|row| row.entry.event.clone()).collect()
 }
 
 struct PendingHistory {

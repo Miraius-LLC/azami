@@ -26,8 +26,8 @@ pub struct OpenTaskWaitSnapshot {
     pub history_proof: Option<[u8; 32]>,
 }
 
-fn open_wait_history(
-    events: &[LedgerEvent],
+fn open_wait_history<'a>(
+    events: impl Iterator<Item = &'a LedgerEvent>,
     sequence: i64,
     placement: &str,
     progress: bool,
@@ -37,7 +37,7 @@ fn open_wait_history(
     hash.update([u8::from(progress)]);
     hash.update((placement.len() as u64).to_be_bytes());
     hash.update(placement.as_bytes());
-    for row in events.iter().take_while(|row| row.sequence <= sequence) {
+    for row in events.take_while(|row| row.sequence <= sequence) {
         hash.update(row.sequence.to_be_bytes());
         hash.update(row.schema_version.to_be_bytes());
         hash.update(row.entry.occurred_at.to_be_bytes());
@@ -773,16 +773,25 @@ impl RunLifecycle {
         entry: MemberReadScope<'_>,
     ) -> Result<Vec<Result<TaskReportPage, WaitReportItemError>>, ReadRunError> {
         principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        let (run, events) = self
-            .storage
-            .read_member_entry_history(id, entry)
+        self.storage
+            .with_member_wait_history(id, entry, |run, rows| {
+                Self::wait_report_pages(principal, run, rows, visits)
+            })
             .await
-            .map_err(LoadRunError::from)?;
+            .map_err(|error| LoadRunError::from(error).into())
+    }
+
+    fn wait_report_pages(
+        principal: &RunPrincipal,
+        run: &Run,
+        rows: [&[LedgerEvent]; 2],
+        visits: &[(TaskId, Option<i64>)],
+    ) -> Vec<Result<TaskReportPage, WaitReportItemError>> {
         let mut pages = Vec::with_capacity(visits.len());
         let mut positions = HashMap::new();
         for (task, after) in visits {
             if principal
-                .authorize(&run, RunIntent::ReadReports { task })
+                .authorize(run, RunIntent::ReadReports { task })
                 .is_err()
             {
                 pages.push(Err(WaitReportItemError::Denied));
@@ -798,19 +807,31 @@ impl RunLifecycle {
                 next_after: None,
             }));
         }
-        for (task, entry) in events.into_iter().filter_map(report_entry) {
-            if let Some(&(after, index)) = positions.get(&task)
-                && entry.sequence > after
+        let Some(first) = positions.values().map(|(after, _)| *after).min() else {
+            return pages;
+        };
+        for row in rows
+            .into_iter()
+            .flat_map(|rows| rows[rows.partition_point(|row| row.sequence <= first)..].iter())
+        {
+            if let RunTransition::RecordReport { task, report } = &row.entry.event.transition
+                && let Some(&(after, index)) = positions.get(task)
+                && row.sequence > after
                 && let Ok(page) = &mut pages[index]
             {
                 if page.entries.len() < INBOX_PAGE_SIZE {
-                    page.entries.push(entry);
+                    page.entries.push(TaskReportEntry {
+                        sequence: row.sequence,
+                        occurred_at: row.entry.occurred_at,
+                        report: report.clone(),
+                        body: None,
+                    });
                 } else {
                     page.next_after = page.entries.last().map(|entry| entry.sequence);
                 }
             }
         }
-        Ok(pages)
+        pages
     }
 
     /// Select the first eligible Report and recheck its authority before reading the body.
@@ -825,49 +846,33 @@ impl RunLifecycle {
         checkpoint: Option<(i64, &[u8])>,
         scope: MemberReadScope<'_>,
     ) -> Result<OpenTaskWaitSnapshot, ReadRunError> {
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
         loop {
-            let (run, events) = self
-                .read_projection(principal, id, RunIntent::CloseTask, Some(scope))
-                .await?;
-            if !run.has_open_tasks() {
-                return Ok(OpenTaskWaitSnapshot {
-                    has_open_tasks: false,
-                    matched: None,
-                    history_proof: None,
-                });
-            }
-            let after = checkpoint.map_or(after, |(sequence, proof)| {
-                open_wait_history(&events, sequence, &scope.placement.event_id, progress)
-                    .filter(|expected| expected.as_slice() == proof)
-                    .map_or(0, |_| sequence)
-            });
-            let Some(index) = events.iter().position(|row| {
-                row.sequence > after
-                    && matches!(&row.entry.event.transition, RunTransition::RecordReport { task, report }
-                        if (progress || report.kind == azami_formation::ReportKind::Result)
-                            && run.task(task).is_some_and(|state| !state.is_closed()))
-            }) else {
-                return Ok(OpenTaskWaitSnapshot { has_open_tasks: true, matched: None, history_proof: None });
-            };
-            let history_proof = checkpoint.and_then(|_| {
-                open_wait_history(
-                    &events[..=index],
-                    events[index].sequence,
-                    &scope.placement.event_id,
-                    progress,
-                )
-            });
-            let mut prefix = events.into_iter().take(index + 1).rev();
-            let (task, mut entry) =
-                report_entry(prefix.next().expect("selected Report")).expect("selected Report");
-            let predecessor = prefix
-                .find_map(|row| match &row.entry.event.transition {
-                    RunTransition::RecordReport { task: previous, .. } if previous == &task => {
-                        Some(row.sequence)
-                    }
-                    _ => None,
+            let snapshot = self
+                .storage
+                .with_member_wait_history(id, scope, |run, rows| {
+                    principal
+                        .authorize(run, RunIntent::CloseTask)
+                        .map_err(LoadRunError::from)?;
+                    Ok::<_, LoadRunError>(Self::open_wait_snapshot(
+                        run,
+                        rows,
+                        after,
+                        progress,
+                        checkpoint,
+                        &scope.placement.event_id,
+                    ))
                 })
-                .unwrap_or(0);
+                .await
+                .map_err(LoadRunError::from)??;
+            let OpenTaskWaitSnapshot {
+                matched: Some((task, mut entry, predecessor)),
+                history_proof,
+                ..
+            } = snapshot
+            else {
+                return Ok(snapshot);
+            };
             let bodies = self
                 .storage
                 .read_member_entry_report_bodies(id, &[entry.sequence], scope, |current| {
@@ -902,6 +907,69 @@ impl RunLifecycle {
                 Err(error) => return Err(LoadRunError::from(error).into()),
             }
         }
+    }
+
+    fn open_wait_snapshot(
+        run: &Run,
+        [prefix, suffix]: [&[LedgerEvent]; 2],
+        after: i64,
+        progress: bool,
+        checkpoint: Option<(i64, &[u8])>,
+        placement: &str,
+    ) -> OpenTaskWaitSnapshot {
+        let mut snapshot = OpenTaskWaitSnapshot {
+            has_open_tasks: run.has_open_tasks(),
+            matched: None,
+            history_proof: None,
+        };
+        if !snapshot.has_open_tasks {
+            return snapshot;
+        }
+        let rows = || prefix.iter().chain(suffix);
+        let after = checkpoint.map_or(after, |(sequence, proof)| {
+            open_wait_history(rows(), sequence, placement, progress)
+                .filter(|expected| expected.as_slice() == proof)
+                .map_or(0, |_| sequence)
+        });
+        let Some((row, task, report)) = [prefix, suffix]
+            .into_iter()
+            .flat_map(|rows| rows[rows.partition_point(|row| row.sequence <= after)..].iter())
+            .find_map(|row| match &row.entry.event.transition {
+                RunTransition::RecordReport { task, report }
+                    if (progress || report.kind == azami_formation::ReportKind::Result)
+                        && run.task(task).is_some_and(|state| !state.is_closed()) =>
+                {
+                    Some((row, task, report))
+                }
+                _ => None,
+            })
+        else {
+            return snapshot;
+        };
+        snapshot.history_proof =
+            checkpoint.and_then(|_| open_wait_history(rows(), row.sequence, placement, progress));
+        let predecessor = rows()
+            .rev()
+            .find_map(|earlier| match &earlier.entry.event.transition {
+                RunTransition::RecordReport { task: previous, .. }
+                    if earlier.sequence < row.sequence && previous == task =>
+                {
+                    Some(earlier.sequence)
+                }
+                _ => None,
+            })
+            .unwrap_or(0);
+        snapshot.matched = Some((
+            task.clone(),
+            TaskReportEntry {
+                sequence: row.sequence,
+                occurred_at: row.entry.occurred_at,
+                report: report.clone(),
+                body: None,
+            },
+            predecessor,
+        ));
+        snapshot
     }
 
     async fn read_projection(

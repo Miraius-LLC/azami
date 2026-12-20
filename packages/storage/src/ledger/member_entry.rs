@@ -261,15 +261,19 @@ pub(super) async fn read_member_placements_inspecting(
 }
 
 pub(super) enum PlacementHistory<'a> {
+    Snapshot([&'a [LedgerEvent]; 2]),
     Streamed(&'a mut Vec<LedgerEvent>),
     Cached(&'a [LedgerEvent]),
 }
 
 impl PlacementHistory<'_> {
-    fn rows(&self) -> &[LedgerEvent] {
+    fn placement_event_id(&self, member: &MemberId) -> Option<&str> {
         match self {
-            Self::Streamed(rows) => rows,
-            Self::Cached(rows) => rows,
+            Self::Snapshot([prefix, suffix]) => {
+                placement_event_id(suffix, member).or_else(|| placement_event_id(prefix, member))
+            }
+            Self::Streamed(rows) => placement_event_id(rows, member),
+            Self::Cached(rows) => placement_event_id(rows, member),
         }
     }
 }
@@ -331,7 +335,8 @@ async fn read_placements(
             if let Some(member) = run.occupant(&role.id)
                 && run.seat_binding(member) == Some(query.binding)
             {
-                let event_id = placement_event_id(history.rows(), member)
+                let event_id = history
+                    .placement_event_id(member)
                     .ok_or(LedgerError::InvalidEvent)?
                     .to_owned();
                 let selected = match query.authorize {
@@ -382,7 +387,21 @@ async fn read_placements(
         }
         Ok(())
     };
-    if !all_active
+    if all_active || (active_only && query.team.is_none() && query.team_name.is_none()) {
+        let cache = transaction.committed_histories.clone();
+        let teams = directory_snapshots(
+            transaction.connection(),
+            (!all_active).then_some(query.binding),
+        )
+        .await?;
+        for (team, through) in teams {
+            cache
+                .read_snapshot(transaction, &RunId(team), through, |run, rows| {
+                    project(run.clone(), PlacementHistory::Snapshot(rows))
+                })
+                .await?;
+        }
+    } else if !all_active
         && transaction.writer_history.is_some()
         && let Some(team) = query.team
         && query.team_name.is_none()
@@ -402,22 +421,18 @@ async fn read_placements(
             project(run, PlacementHistory::Streamed(history))
         };
         let connection = transaction.connection();
-        if all_active {
-            visit_active_directory_histories(connection, visit).await?;
-        } else {
-            visit_member_histories(
-                connection,
-                query.binding,
-                query.team,
-                query.team_name,
-                active_only
-                    || (query.team.is_none()
-                        && query.team_name.is_none()
-                        && !query.allow_ended_coordinator),
-                visit,
-            )
-            .await?;
-        }
+        visit_member_histories(
+            connection,
+            query.binding,
+            query.team,
+            query.team_name,
+            active_only
+                || (query.team.is_none()
+                    && query.team_name.is_none()
+                    && !query.allow_ended_coordinator),
+            visit,
+        )
+        .await?;
     }
     if placements.is_empty()
         || placements.first().is_some_and(|first| {
@@ -432,6 +447,39 @@ async fn read_placements(
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
     Ok(placements)
+}
+
+async fn directory_snapshots(
+    connection: LedgerConnection<'_>,
+    binding: Option<&SeatBinding>,
+) -> Result<Vec<(String, i64)>, LedgerError> {
+    const SEATED: &str = "SELECT seat.team_id,
+        (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = seat.team_id)
+        FROM (SELECT DISTINCT team_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND pane_id = $2 AND session_id = $3) seat
+        ORDER BY seat.team_id";
+    const ACTIVE: &str = "SELECT run_id, MAX(sequence) FROM azami_ledger_events
+        WHERE run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')
+        GROUP BY run_id ORDER BY run_id";
+    macro_rules! fetch {
+        ($conn:expr) => {
+            if let Some(binding) = binding {
+                sqlx::query_as(SEATED)
+                    .bind(&binding.node_id)
+                    .bind(&binding.pane_id)
+                    .bind(&binding.session_id)
+                    .fetch_all($conn)
+                    .await
+            } else {
+                sqlx::query_as(ACTIVE).fetch_all($conn).await
+            }
+        };
+    }
+    match connection {
+        LedgerConnection::Sqlite(connection) => fetch!(connection),
+        LedgerConnection::Postgres(connection) => fetch!(connection),
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 /// Find the latest Event that placed a Member. Callers resolve current
@@ -575,10 +623,22 @@ async fn checked_member_read_history(
         .map_err(|_| LedgerError::SeatBindingChanged)?;
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
+    check_member_read_placement(&projection, [&rows, &[]], scope)?;
+    Ok((projection, rows))
+}
+
+fn check_member_read_placement(
+    projection: &Run,
+    [prefix, suffix]: [&[LedgerEvent]; 2],
+    scope: MemberReadScope<'_>,
+) -> Result<(), LedgerError> {
+    let seat = &scope.placement.seat;
     if projection.is_ended() != scope.placement.ended
         || projection.occupant(&seat.role) != Some(&seat.member)
         || projection.seat_binding(&seat.member) != Some(scope.binding)
-        || placement_event_id(&rows, &seat.member) != Some(scope.placement.event_id.as_str())
+        || placement_event_id(suffix, &seat.member)
+            .or_else(|| placement_event_id(prefix, &seat.member))
+            != Some(scope.placement.event_id.as_str())
     {
         return Err(LedgerError::SeatBindingChanged);
     }
@@ -598,10 +658,54 @@ async fn checked_member_read_history(
     {
         return Err(LedgerError::SeatBindingChanged);
     }
-    Ok((projection, rows))
+    Ok(())
 }
 
 impl Storage {
+    /// Inspect a held wait's authority and committed Events in one read snapshot.
+    /// # Errors
+    /// Returns a read failure or rejects a changed credential, seat or observation.
+    pub async fn with_member_wait_history<T: Send>(
+        &self,
+        id: &RunId,
+        scope: MemberReadScope<'_>,
+        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> T + Send,
+    ) -> Result<T, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            let (origin, digest) = scope.credential;
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
+                &scope.binding.node_id,
+                origin,
+                digest,
+            )
+            .await?;
+            if id != &scope.placement.seat.run {
+                return Err(LedgerError::SeatBindingChanged);
+            }
+            let through = latest_run_sequence(transaction.connection(), id)
+                .await
+                .map_err(|_| LedgerError::SeatBindingChanged)?
+                .ok_or(LedgerError::SeatBindingChanged)?;
+            self.writer_histories
+                .read_snapshot(&mut transaction.0, id, through, |run, rows| {
+                    check_member_read_placement(run, rows, scope)?;
+                    (scope.confirm_live)()?;
+                    Ok(inspect(run, rows))
+                })
+                .await
+                .map_err(|error| match error {
+                    LedgerError::Read
+                    | LedgerError::InvalidEvent
+                    | LedgerError::UnsupportedSchemaVersion(_) => LedgerError::SeatBindingChanged,
+                    other => other,
+                })
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
     /// Read current authority and events from one storage snapshot.
     ///
     /// # Errors
