@@ -376,7 +376,7 @@ impl RunLifecycle {
         let can_see_delivery_state = can_see_deliveries && !ended_coordinator;
         let mut deferrals = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_deferral(&run, &event.entry.event.transition))
+                .then(|| delivery_deferral(run, &event.entry.event.transition))
                 .flatten()
         });
         let latest_delivery_deferral = deferrals.next_back();
@@ -384,14 +384,14 @@ impl RunLifecycle {
             usize::from(latest_delivery_deferral.is_some()) + deferrals.count();
         let mut pending = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_pending(&run, &event.entry.event.transition))
+                .then(|| delivery_pending(run, &event.entry.event.transition))
                 .flatten()
         });
         let latest_pending_delivery = pending.next_back();
         let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
         let mut abandoned = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_abandonment(&run, event))
+                .then(|| delivery_abandonment(run, event))
                 .flatten()
         });
         let latest_delivery_abandonment = abandoned.next_back();
@@ -406,7 +406,7 @@ impl RunLifecycle {
                     | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
                     _ => None,
                 })
-                .flat_map(|delivery| receipts_for_delivery(&run, delivery))
+                .flat_map(|delivery| receipts_for_delivery(run, delivery))
                 .filter(|entry| !ended_coordinator || entry.receipt.after_run_end)
                 .collect()
         } else {
@@ -437,7 +437,7 @@ impl RunLifecycle {
         if !can_see_deliveries {
             for notice in &cancellation_notices {
                 delivery_receipts.extend(receipts_for_delivery(
-                    &run,
+                    run,
                     &DeliveryId(notice.delivery_id.clone()),
                 ));
             }
@@ -562,10 +562,10 @@ impl RunLifecycle {
                 if open_only {
                     let (task, _, kind) = inbox_assignment(&event.entry.event.transition)?;
                     (assignments.get(task) == Some(&event.sequence))
-                        .then(|| inbox_assignment_entry(&run, event, recipient, task, kind))
+                        .then(|| inbox_assignment_entry(run, event, recipient, task, kind))
                         .flatten()
                 } else {
-                    inbox_entry(&run, event, recipient)
+                    inbox_entry(run, event, recipient)
                 }
             });
         let mut page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
@@ -605,12 +605,12 @@ impl RunLifecycle {
             if let Some(deliveries) = receipts.get(&entry.sequence) {
                 entry.delivery_receipts = deliveries
                     .iter()
-                    .flat_map(|id| receipts_for_delivery(&run, id))
+                    .flat_map(|id| receipts_for_delivery(run, id))
                     .collect();
             }
             for notice in &entry.cancellation_notices {
                 entry.delivery_receipts.extend(receipts_for_delivery(
-                    &run,
+                    run,
                     &DeliveryId(notice.delivery_id.clone()),
                 ));
             }
@@ -690,24 +690,18 @@ impl RunLifecycle {
         page: Option<(i64, usize)>,
         scope: MemberReadScope<'_>,
     ) -> Result<TaskReportPage, ReadRunError> {
+        if page.is_some_and(|(after, _)| after < 0) {
+            return Err(ReadRunError::InvalidCursor);
+        }
         let (_, events) = self
             .read_projection(principal, id, RunIntent::ReadReports { task }, Some(scope))
             .await?;
         let selection = page.map_or(TaskReportSelection::Latest, |(after, page_size)| {
             TaskReportSelection::History { after, page_size }
         });
-        let (entries, next_after) =
-            Self::select_task_reports(HistoryEvents::from_slice(&events), task, selection)?;
-        self.read_selected_report_bodies(
-            principal,
-            id,
-            task,
-            entries,
-            next_after,
-            Some(scope),
-            false,
-        )
-        .await
+        let page = Self::select_task_reports(HistoryEvents::from_slice(&events), task, selection)?;
+        self.read_selected_report_bodies(principal, id, task, page, Some(scope), false)
+            .await
     }
 
     async fn read_selected_task_reports(
@@ -718,7 +712,10 @@ impl RunLifecycle {
         selection: TaskReportSelection,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<TaskReportPage, ReadRunError> {
-        let (entries, next_after) = self
+        if matches!(selection, TaskReportSelection::History { after, .. } if after < 0) {
+            return Err(ReadRunError::InvalidCursor);
+        }
+        let page = self
             .inspect_read_projection(
                 principal,
                 id,
@@ -727,7 +724,7 @@ impl RunLifecycle {
                 |_, events| Self::select_task_reports(events, task, selection),
             )
             .await?;
-        self.read_selected_report_bodies(principal, id, task, entries, next_after, entry, true)
+        self.read_selected_report_bodies(principal, id, task, page, entry, true)
             .await
     }
 
@@ -735,14 +732,17 @@ impl RunLifecycle {
         events: HistoryEvents<'_>,
         task: &TaskId,
         selection: TaskReportSelection,
-    ) -> Result<(Vec<TaskReportEntry>, Option<i64>), ReadRunError> {
+    ) -> Result<TaskReportPage, ReadRunError> {
         let TaskReportSelection::History { after, page_size } = selection else {
             let latest = events
                 .iter()
                 .rev()
                 .filter_map(report_entry)
                 .find_map(|(id, entry)| (id == task).then_some(entry));
-            return Ok((latest.into_iter().collect(), None));
+            return Ok(TaskReportPage {
+                entries: latest.into_iter().collect(),
+                next_after: None,
+            });
         };
         if after < 0
             || (after > 0
@@ -769,7 +769,10 @@ impl RunLifecycle {
         let next_after = reports
             .next()
             .and_then(|_| entries.last().map(|entry| entry.sequence));
-        Ok((entries, next_after))
+        Ok(TaskReportPage {
+            entries,
+            next_after,
+        })
     }
 
     async fn read_selected_report_bodies(
@@ -777,12 +780,11 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
         task: &TaskId,
-        mut entries: Vec<TaskReportEntry>,
-        next_after: Option<i64>,
+        mut page: TaskReportPage,
         entry: Option<MemberReadScope<'_>>,
         reuse_history: bool,
     ) -> Result<TaskReportPage, ReadRunError> {
-        let sequences: Vec<_> = entries.iter().map(|entry| entry.sequence).collect();
+        let sequences: Vec<_> = page.entries.iter().map(|entry| entry.sequence).collect();
         let mut bodies = match entry {
             Some(scope) => {
                 self.storage
@@ -803,13 +805,10 @@ impl RunLifecycle {
             None => self.storage.read_report_bodies(id, &sequences).await,
         }
         .map_err(LoadRunError::from)?;
-        for entry in &mut entries {
+        for entry in &mut page.entries {
             entry.body = bodies.remove(&entry.sequence);
         }
-        Ok(TaskReportPage {
-            entries,
-            next_after,
-        })
+        Ok(page)
     }
 
     /// Read an authorized prefix of metadata pages in one ledger snapshot.
