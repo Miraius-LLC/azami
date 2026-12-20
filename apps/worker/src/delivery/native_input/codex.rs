@@ -102,10 +102,12 @@ async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Opti
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
     Accepted,
     Refused,
     Uncertain,
+    AwaitingIdleConfirmation,
 }
 
 /// Read the live queue on both sides of history, so a submission moving
@@ -174,6 +176,7 @@ async fn queue_has_submission(
 ) -> Option<bool> {
     let mut cursor = Value::Null;
     let mut cursors = std::collections::HashSet::new();
+    let mut empty = true;
     loop {
         let result = read(
             connection,
@@ -182,7 +185,9 @@ async fn queue_has_submission(
             json!({"threadId": session, "cursor": cursor}),
         )
         .await?;
-        for entry in result.get("data")?.as_array()? {
+        let entries = result.get("data")?.as_array()?;
+        empty &= entries.is_empty();
+        for entry in entries {
             if entry.get("clientUserMessageId").and_then(Value::as_str) == Some(delivery)
                 || content_has_reference(entry.get("input")?, reference)?
             {
@@ -190,7 +195,7 @@ async fn queue_has_submission(
             }
         }
         cursor = match result.get("nextCursor") {
-            None | Some(Value::Null) => return Some(false),
+            None | Some(Value::Null) => return empty.then_some(false),
             Some(Value::String(next)) if cursors.insert(next.clone()) => {
                 Value::String(next.clone())
             }
@@ -223,7 +228,7 @@ fn history_has_submission(
             }
         }
     }
-    (!partial).then_some(false)
+    (!partial && thread["status"]["type"] == "idle").then_some(false)
 }
 
 fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {

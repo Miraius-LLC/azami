@@ -87,8 +87,14 @@ told once with the reason.
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
 - **AND** matching evidence establishes handoff without a second submission
-- **AND** complete live reads with no matching evidence permit one submission with the original client message ID
+- **AND** one submission with the original client message ID is allowed only after two complete observations, separated by three seconds, find an empty live queue and an idle thread without matching input or a start hook
 - **AND** an inconclusive read or second unconfirmed reply leaves the outcome unknown so a fresh connection can check again
+
+#### Scenario: A submitted prompt hook is still running
+
+- **WHEN** the delivery has left the queue but has yet to appear in the thread history
+- **AND** Codex still reports the thread as active
+- **THEN** the Worker records the outcome as unknown without resubmitting
 
 #### Scenario: Handoff and turn start are separate evidence
 

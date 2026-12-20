@@ -51,10 +51,13 @@ Message without waiting for that Worker's acknowledgment.
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again before retrying. A matching client
-message ID or a delivery reference in user input establishes handoff. Only
-complete reads of the live queue and history allow one new submission. If
-the reads are inconclusive or that submission is unconfirmed, the outcome
-remains unknown. A fresh Worker connection can check the same evidence.
+message ID or a delivery reference in user input establishes handoff. Codex
+can dequeue the input before the prompt hook finishes and before the user
+message appears in history. A retry requires an empty live queue and idle
+thread with no matching history, confirmed again after three seconds. A
+matching start hook still suppresses the retry. If the reads are inconclusive
+or that submission is unconfirmed, the outcome remains unknown. A fresh
+Worker connection can check the same evidence.
 
 ## What remains checked
 

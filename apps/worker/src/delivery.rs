@@ -27,6 +27,8 @@ pub(crate) enum DirectInput {
     Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
     #[cfg(unix)]
     CodexRecheckOnReconnect,
+    #[cfg(unix)]
+    CodexAwaitingIdleConfirmation,
 }
 
 #[cfg(unix)]
@@ -672,6 +674,13 @@ pub mod native_input {
 
     mod codex;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CodexReconciliation {
+        None,
+        Check,
+        ConfirmIdle,
+    }
+
     /// Route definitions and presentation messages for native Delivery.
     pub struct RuntimeCatalog {
         agents: AgentCatalog,
@@ -896,7 +905,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconcile, codex_unconfirmed): (Instant, bool, bool),
+        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
         watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
     ) -> DirectInput {
         try_direct_input_with(
@@ -905,7 +914,7 @@ pub mod native_input {
             offer,
             target,
             text,
-            (deadline, reconcile, codex_unconfirmed),
+            (deadline, reconciliation, codex_unconfirmed),
             (codex_queue, watch),
         )
         .await
@@ -918,7 +927,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconcile, codex_unconfirmed): (Instant, bool, bool),
+        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
         (find_queue, watch): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -963,6 +972,7 @@ pub mod native_input {
         };
         match route {
             NativeRoute::SessionQueue => {
+                let reconcile = reconciliation != CodexReconciliation::None;
                 let same_thread = offer.expected_session_id == identity.id
                     || offer.expected_session_id == identity.binding.0;
                 if reconcile && (!same_thread || offer.short_reference.is_empty()) {
@@ -993,7 +1003,10 @@ pub mod native_input {
                             (
                                 || !watch(&identity.id, Route::SessionQueue),
                                 async { verify_window().await.map_err(DirectQueueError::Window) },
-                                reconcile.then_some(offer.short_reference.as_str()),
+                                reconcile.then_some((
+                                    offer.short_reference.as_str(),
+                                    reconciliation == CodexReconciliation::ConfirmIdle,
+                                )),
                             ),
                         )
                         .await
@@ -1005,6 +1018,9 @@ pub mod native_input {
                                 )
                             }
                             Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                            Ok(codex::QueueReply::AwaitingIdleConfirmation) => {
+                                return Ok(DirectInput::CodexAwaitingIdleConfirmation);
+                            }
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
@@ -2408,10 +2424,10 @@ pub mod native_input {
         delivery_id: &str,
         client_message_id: Option<&str>,
         request: Submission<'_>,
-        (permit_expired, verify_window, reconcile_reference): (
+        (permit_expired, verify_window, reconciliation): (
             impl Fn() -> bool,
             impl Future<Output = Result<(), E>>,
-            Option<&str>,
+            Option<(&str, bool)>,
         ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
@@ -2430,7 +2446,7 @@ pub mod native_input {
         let Some(Some(mut connection)) = ready else {
             return Err(before_input().into());
         };
-        if let Some(reference) = reconcile_reference {
+        if let Some((reference, confirm_idle)) = reconciliation {
             let found = until(
                 request.deadline,
                 codex::find_submission(&mut connection, session, delivery_id, reference),
@@ -2439,8 +2455,10 @@ pub mod native_input {
             .flatten();
             match found {
                 Some(true) => return Ok(codex::QueueReply::Accepted),
-                // An isolated stdio App Server cannot prove that the live queue is empty.
-                Some(false) if endpoint.socket.is_some() => {}
+                Some(false) if endpoint.socket.is_some() && confirm_idle => {}
+                Some(false) if endpoint.socket.is_some() => {
+                    return Ok(codex::QueueReply::AwaitingIdleConfirmation);
+                }
                 _ => return Ok(codex::QueueReply::Uncertain),
             }
         }
@@ -3454,7 +3472,11 @@ printf '%s\n' '{"id":2,"result":{}}'
                     &offer,
                     &TargetId(offer.pane_id.clone()),
                     text,
-                    (Instant::now() + Duration::from_secs(5), false, false),
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::None,
+                        false
+                    ),
                     (
                         async |session: &str, _: Instant| {
                             assert_eq!(session, SESSION);
@@ -3525,32 +3547,50 @@ printf '%s\n' '{"id":2,"result":{}}'
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Message body.", reference);
             let empty = json!({"data": [], "nextCursor": null});
-            let no_history = json!({"thread": {"id": SESSION, "turns": []}});
+            let idle = json!({"thread": {"id": SESSION, "turns": [], "status": {"type": "idle"}}});
+            let hook_running = json!({"thread": {"id": SESSION, "turns": [], "status": {"type": "active", "activeFlags": []}}});
             let queued = json!({"data": [{"clientUserMessageId": delivery, "input": []}]});
             let in_history = json!({"thread": {"id": SESSION, "turns": [{
                 "itemsView": "full",
                 "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
             }]}});
-            for (reads, resend, confirmed) in [
-                (vec![queued.clone()], false, true),
-                (vec![empty.clone(), in_history], false, true),
+            use codex::QueueReply;
+            for (reads, confirm_idle, expected) in [
+                (vec![queued.clone()], false, QueueReply::Accepted),
+                (vec![empty.clone(), in_history], false, QueueReply::Accepted),
                 (
-                    vec![empty.clone(), no_history.clone(), queued.clone()],
+                    vec![empty.clone(), idle.clone(), queued.clone()],
                     false,
-                    true,
+                    QueueReply::Accepted,
                 ),
                 (
                     vec![json!({"data": [], "nextCursor": "second-page"}), queued],
                     false,
-                    true,
+                    QueueReply::Accepted,
                 ),
                 (
                     vec![empty.clone(), Value::Null, empty.clone()],
                     false,
-                    false,
+                    QueueReply::Uncertain,
                 ),
-                (vec![empty.clone(), no_history, empty], true, true),
+                (
+                    vec![empty.clone(), hook_running.clone(), empty.clone()],
+                    false,
+                    QueueReply::Uncertain,
+                ),
+                (
+                    vec![empty.clone(), hook_running, empty.clone()],
+                    true,
+                    QueueReply::Uncertain,
+                ),
+                (
+                    vec![empty.clone(), idle.clone(), empty.clone()],
+                    false,
+                    QueueReply::AwaitingIdleConfirmation,
+                ),
+                (vec![empty.clone(), idle, empty], true, QueueReply::Accepted),
             ] {
+                let resend = confirm_idle && expected == QueueReply::Accepted;
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
                 let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -3563,21 +3603,22 @@ printf '%s\n' '{"id":2,"result":{}}'
                         .await
                         .unwrap();
                     assert!(socket.next().await.unwrap().is_ok());
-                    let mut method = "thread/queue/list";
+                    let mut phase = 0;
                     let mut cursor = Value::Null;
                     for result in reads {
                         let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
                         let request: Value = serde_json::from_str(&request).unwrap();
-                        assert_eq!(request["method"], method);
                         assert_eq!(request["params"]["threadId"], SESSION);
-                        if method == "thread/read" {
+                        if phase == 1 {
+                            assert_eq!(request["method"], "thread/read");
                             assert_eq!(request["params"]["includeTurns"], true);
-                            method = "thread/queue/list";
+                            phase = 2;
                         } else {
+                            assert_eq!(request["method"], "thread/queue/list");
                             assert_eq!(request["params"]["cursor"], cursor);
                             cursor = result["nextCursor"].clone();
                             if cursor.is_null() {
-                                method = "thread/read";
+                                phase = (phase + 1) % 3;
                             }
                         }
                         let reply = if result.is_null() {
@@ -3620,17 +3661,14 @@ printf '%s\n' '{"id":2,"result":{}}'
                         text: &text,
                         deadline: Instant::now() + Duration::from_secs(5),
                     },
-                    (|| false, async { Ok(()) }, Some(reference)),
+                    (|| false, async { Ok(()) }, Some((reference, confirm_idle))),
                 );
                 let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                     tokio::join!(submit, server)
                 })
                 .await
                 .unwrap();
-                assert_eq!(
-                    matches!(outcome.unwrap(), codex::QueueReply::Accepted),
-                    confirmed
-                );
+                assert_eq!(outcome.unwrap(), expected);
             }
         }
 
@@ -3684,7 +3722,11 @@ printf '%s\n' '{"id":2,"result":{}}'
                         &offer,
                         &target,
                         text,
-                        (Instant::now() + Duration::from_secs(5), false, false),
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false
+                        ),
                         |session, route| {
                             assert_eq!(session, SESSION);
                             assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
@@ -3718,7 +3760,11 @@ printf '%s\n' '{"id":2,"result":{}}'
                         &offer,
                         &target,
                         text,
-                        (Instant::now() + Duration::from_secs(5), false, false),
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false
+                        ),
                         |_, _| true,
                     ),
                     async {
