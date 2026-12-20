@@ -1043,7 +1043,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                 node,
                 window,
                 &recipient.binding.session_id,
-                &recipient.placement.seat.member,
+                (&recipient.placement.seat.member, &recipient.binding.pane_id),
                 "ff445566",
             )
             .await
