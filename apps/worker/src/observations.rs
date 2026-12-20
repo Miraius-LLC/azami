@@ -7,7 +7,7 @@ use azami_plugin::{
 };
 
 // Reserve this namespace before either source publishes, including after a process restart.
-pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "cli:";
+pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
 
 fn terminal_target_allowed(id: &str) -> bool {
     if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {

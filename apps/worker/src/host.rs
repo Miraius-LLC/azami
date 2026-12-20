@@ -774,8 +774,8 @@ mod tests {
     #[tokio::test]
     async fn fresh_worker_preserves_the_legacy_id_from_a_delayed_adapter() {
         let legacy = "w1:p1";
-        let native = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
-        let unclaimed = "cli:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
+        let native = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let unclaimed = "native-launch:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
         let adapter = pane(legacy, "shell");
         let updated = PaneObservation {
             label: Some("updated".into()),
@@ -1002,15 +1002,15 @@ mod tests {
                 vec![
                     pane("z", "unknown"),
                     pane("a", "claude"),
-                    pane("cli:reserved", "unknown"),
+                    pane("native-launch:reserved", "unknown"),
                 ],
                 [
                     Ok(ObservationChange::PaneUpdated(pane(
-                        "cli:reserved",
+                        "native-launch:reserved",
                         "unknown",
                     ))),
                     Ok(ObservationChange::PaneRemoved(TargetId(
-                        "cli:reserved".into(),
+                        "native-launch:reserved".into(),
                     ))),
                     Ok(ObservationChange::PaneUpdated(pane("a", "codex"))),
                     Ok(ObservationChange::PaneRemoved(TargetId("z".into()))),

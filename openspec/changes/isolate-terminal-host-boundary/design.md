@@ -257,10 +257,12 @@ nor another wire representation.
 
 Keep a single Worker publisher and a single ordering for each Node
 connection. Keep published adapter IDs byte for byte and reserve the
-`cli:` prefix for target IDs derived from native launch identities.
-The bundled adapter has only published terminal pane IDs, which use a
-different format. This reservation applies before either source answers,
-so it needs neither subscription ordering nor persisted reservations.
+`native-launch:` prefix for target IDs derived from native launch
+identities. The bundled adapter passes through terminal pane IDs such
+as `w1:p1`. The Azami v0.0.1 and v0.0.2 release trees contain no adapter
+publication in the reserved namespace. This reservation applies before
+either source answers, so it needs neither subscription ordering nor
+persisted reservations.
 Reject and log adapter claims in the reserved space without changing
 the current record or revision. Only the owning source can update or
 withdraw each target. Send at most one record per ID to the Server,
