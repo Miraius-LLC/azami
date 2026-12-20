@@ -303,6 +303,22 @@ pub struct DeliveryRecoverySummary {
 }
 
 impl Run {
+    /// The current deferral for a Task's initial or successor offer.
+    pub fn current_task_delivery_deferral<'a>(
+        &'a self,
+        mut delivery: &'a DeliveryId,
+    ) -> Option<DeliveryDeferralReason> {
+        while let Some(successor) = self.delivery_successor(delivery) {
+            delivery = successor;
+        }
+        if !self.delivery_receipts(delivery).is_empty()
+            || self.has_unresolved_delivery_input(delivery)
+        {
+            return None;
+        }
+        self.delivery_deferral_reason(delivery)
+    }
+
     /// A current, definitive reason a Task could not reach its assignee.
     pub fn task_delivery_failure(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryOutcome> {
         let (state, _) = self.recovery_intent(delivery)?;
@@ -765,6 +781,8 @@ mod tests {
             );
             assert!(run.delivery_receipts(&rebound).is_empty());
             if confirmed {
+                assert!(run.delivery_deferral_reason(&original).is_some());
+                assert_eq!(run.current_task_delivery_deferral(&original), None);
                 assert_eq!(run.delivery_root(&rebound), Some(&original));
                 assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
                 let reserve = || RunTransition::ReserveFencedDeliveryOffer {

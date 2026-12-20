@@ -654,17 +654,19 @@ impl WorkerConnections {
                 .input_observation_pending(&destination.pane_id)
             {
                 DeliveryDeferralReason::ObservationUnavailable
-            } else if node.projection.current_input_binding_revision(
+            } else if let Some(current) = node.projection.current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
-            ) == Some(&revision)
-            {
-                return if permit.send(offer).is_closed() {
-                    TaskOfferDispatch::WorkerConnectionEnded
-                } else {
-                    TaskOfferDispatch::Queued
-                };
+            ) {
+                if current == &revision {
+                    return if permit.send(offer).is_closed() {
+                        TaskOfferDispatch::WorkerConnectionEnded
+                    } else {
+                        TaskOfferDispatch::Queued
+                    };
+                }
+                DeliveryDeferralReason::ObservationUnavailable
             } else {
                 DeliveryDeferralReason::BindingChanged
             }

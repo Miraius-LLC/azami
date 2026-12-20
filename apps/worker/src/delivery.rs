@@ -1010,6 +1010,12 @@ pub mod native_input {
             .as_deref()
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
+        let task_notice_recheck = reconciliation != CodexReconciliation::None
+            && offer.delivery_id.starts_with("non-delivery:task-notice:");
+        if task_notice_recheck {
+            check_receipt().await?;
+        }
+        let codex_unconfirmed = codex_unconfirmed || task_notice_recheck;
         let verify_window = || verify_direct_window(host, target, expected_window, deadline);
         let unobserved = || {
             if codex_unconfirmed {
@@ -4509,6 +4515,31 @@ done
                 payload["message"]["content"],
                 format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
             );
+
+            offer.delivery_id = "non-delivery:task-notice:task:fixture".into();
+            let outcome = try_direct_input(
+                &host,
+                &agents,
+                &offer,
+                &target,
+                text,
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::Check,
+                    false,
+                ),
+                (
+                    |_: &str, _| panic!("an uncertain Task notice must not start another input"),
+                    || std::future::ready(Ok(())),
+                ),
+            )
+            .await;
+            assert!(matches!(outcome, DirectInput::CodexRecheckOnReconnect));
+            tokio::select! {
+                biased;
+                _ = listener.accept() => panic!("a retry connected to Claude's input socket"),
+                () = async {} => {}
+            }
 
             offer.window_id = Some("closed-window".into());
             let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {

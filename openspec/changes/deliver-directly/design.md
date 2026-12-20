@@ -82,8 +82,11 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 Task delivery can remain pending across a Worker reconnect. An explicit
 blocking outcome records one direct coordinator notice keyed by the Task.
-The claim checks the current delivery before rendering the reason. If the
-Task is closed or the delivery has recovered, the notice is skipped.
+Storage checks and renders Task failure notices from a read snapshot, then
+checks the last Event sequence under the writer before claiming or deleting
+the notice. Pending Task failure notices follow the coordinator in the
+seating transaction, with the former offer invalidated. A Worker replacement
+reconciles an uncertain offer to the same coordinator without another input.
 Temporary observation gaps, Worker downtime, and capacity limits remain
 waiting outcomes.
 

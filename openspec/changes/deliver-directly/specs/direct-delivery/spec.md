@@ -136,6 +136,13 @@ told once with the reason.
 - **AND** closing the recipient Team records the notice in the closure transaction if the sender belongs to another Team
 - **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
 
+#### Scenario: A Task failure notice remains pending during a coordinator change
+
+- **WHEN** the coordinator changes while a Task failure notice is waiting
+- **THEN** the seat change SHALL move the waiting notice and invalidate its former offer
+- **AND** dispatch SHALL suppress the notice if the Task is closed or the failure has been superseded
+- **AND** when the Worker changes and the same notice may already have been submitted, the replacement SHALL check for evidence without submitting it again
+
 #### Scenario: A saved start Receipt is pending when an offer returns
 
 - **WHEN** a returning offer has the same reference as a locally saved start Receipt

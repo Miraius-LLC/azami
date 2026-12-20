@@ -997,7 +997,7 @@ pub(super) async fn create_task_with_authority(
     } else {
         result
             .projection
-            .delivery_deferral_reason(&delivery)
+            .current_task_delivery_deferral(&delivery)
             .map(TaskOfferDispatch::Deferred)
     };
     let (status, reason) = match dispatch {

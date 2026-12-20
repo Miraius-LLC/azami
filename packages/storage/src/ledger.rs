@@ -4187,7 +4187,7 @@ async fn append_in_transaction(
         messages::direct::record_moved_message_notices(transaction, run, None, None).await?;
     }
     if moves_coordinator {
-        messages::direct::retarget_waiting_reports(transaction, &projection).await?;
+        messages::direct::retarget_coordinator_deliveries(transaction, &projection).await?;
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
     Ok(CommandAppend::Recorded(

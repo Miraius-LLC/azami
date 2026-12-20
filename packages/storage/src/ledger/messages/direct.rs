@@ -329,6 +329,7 @@ pub(in crate::ledger) async fn register_task_failure(
              SELECT $1, 'non_delivery', run_id, $4, sequence, ''
              FROM azami_ledger_events
              WHERE run_id = $2 AND assignment_id = $3 AND event_type = 'assignment_issued'
+               AND NOT EXISTS (SELECT 1 FROM azami_delivery_references WHERE delivery_id = $1)
              ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
         )
         .bind(format!("{TASK_FAILURE_PREFIX}{}", task.0))
@@ -344,8 +345,26 @@ pub(in crate::ledger) async fn register_task_failure(
     }))
 }
 
-fn task_failure_body(task: &str, outcome: azami_formation::DeliveryRecoveryOutcome) -> String {
+fn task_failure_body(
+    team: &RunId,
+    task: &azami_formation::Task,
+    outcome: azami_formation::DeliveryRecoveryOutcome,
+) -> String {
     use azami_formation::DeliveryRecoveryOutcome as Outcome;
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let team = quote(&team.0);
+    let next = match outcome {
+        Outcome::BindingChanged | Outcome::InvalidIdentity => format!(
+            "azami member rebind --team={team} -- {}",
+            quote(&task.member.0)
+        ),
+        Outcome::UnsupportedRuntime => format!("azami member list --team={team}"),
+        Outcome::PayloadTooLarge => {
+            format!("azami task read --team={team} -- {}", quote(&task.id.0))
+        }
+        _ => unreachable!("Task failure requires a blocked outcome"),
+    };
+    let task = &task.id.0;
     let (english, japanese) = match outcome {
         Outcome::BindingChanged => (
             "The assignee's seated conversation changed.",
@@ -366,12 +385,12 @@ fn task_failure_body(task: &str, outcome: azami_formation::DeliveryRecoveryOutco
         _ => unreachable!("Task failure requires a blocked outcome"),
     };
     format!(
-        "Task {task} has not reached the assignee. {english} Check azami task list.\nTask {task} は担当者にまだ届いていません。{japanese} azami task list で確認してください。"
+        "Task {task} has not reached the assignee. {english}\nTask {task} は担当者にまだ届いていません。{japanese}\n{next}"
     )
 }
 
-/// Move undelivered Reports under the same write fence as the coordinator's placement.
-pub(in crate::ledger) async fn retarget_waiting_reports(
+/// Move undelivered Reports and Task failure notices under the same write fence as the coordinator's placement.
+pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     tx: &mut LedgerWriteTx,
     run: &Run,
 ) -> Result<(), LedgerError> {
@@ -386,10 +405,11 @@ pub(in crate::ledger) async fn retarget_waiting_reports(
             "UPDATE azami_delivery_references SET direct_reference = NULL
              WHERE direct_reference IS NOT NULL AND delivery_id IN (
                  SELECT d.delivery_id FROM azami_direct_deliveries d
-                 JOIN azami_report_content r ON r.event_sequence = d.event_sequence
-                 JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                 WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
-                   AND e.occurred_at > $2
+                 JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+                 WHERE d.team_id = $1 AND d.state = 'waiting' AND e.occurred_at > $2
+                   AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
+                         WHERE r.event_sequence = e.sequence))
+                        OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))
              )",
         )
         .bind(&run.id().0)
@@ -402,11 +422,13 @@ pub(in crate::ledger) async fn retarget_waiting_reports(
             "UPDATE azami_direct_deliveries AS d
              SET member_id = $3, offer_route = NULL, reason = NULL, outcome_ms = NULL,
                  input_unknown = 0
-             WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+             WHERE d.team_id = $1 AND d.state = 'waiting'
                AND EXISTS (
-                   SELECT 1 FROM azami_report_content r
-                   JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                   WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $2
+                   SELECT 1 FROM azami_ledger_events e
+                   WHERE e.sequence = d.event_sequence AND e.occurred_at > $2
+                     AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
+                           WHERE r.event_sequence = e.sequence))
+                          OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))
                )",
         )
         .bind(&run.id().0)
@@ -657,11 +679,11 @@ impl Storage {
             .collect())
     }
 
-    /// Read the recipient and offer state of each waiting Report in the Team.
+    /// Read the recipient and offer state of each waiting coordinator delivery in the Team.
     ///
     /// # Errors
     /// Returns a storage error if the waiting rows cannot be read.
-    pub async fn waiting_report_recipients(
+    pub async fn waiting_coordinator_deliveries(
         &self,
         team: &RunId,
     ) -> Result<HashMap<String, (String, bool)>, MessageError> {
@@ -672,10 +694,11 @@ impl Storage {
             sqlx::query_as::<_, (String, String, bool)>(
                 "SELECT d.delivery_id, d.member_id, d.offer_route IS NOT NULL
                  FROM azami_direct_deliveries d
-                 JOIN azami_report_content r ON r.event_sequence = d.event_sequence
-                 JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                 WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
-                   AND e.occurred_at > $2",
+                 JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+                 WHERE d.team_id = $1 AND d.state = 'waiting' AND e.occurred_at > $2
+                   AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
+                         WHERE r.event_sequence = e.sequence))
+                        OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))",
             )
             .bind(&team.0)
             .bind(cutoff)
@@ -809,6 +832,42 @@ impl Storage {
         member: &MemberId,
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>)>, MessageError> {
+        // Replay against one committed reader snapshot before taking the writer.
+        let task_notice = if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
+            let mut read = self.begin_ledger_read().await?;
+            let team = query!(&mut read, |conn| {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT team_id FROM azami_direct_deliveries
+                     WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $2",
+                )
+                .bind(delivery)
+                .bind(&member.0)
+                .fetch_optional(conn)
+            })?;
+            let Some(team) = team.map(RunId) else {
+                read.finish(Ok(())).await?;
+                return Ok(None);
+            };
+            let history = read_run_events_through(read.0.connection(), &team, i64::MAX).await?;
+            read.finish(Ok(())).await?;
+            let sequence = history.last().ok_or(MessageError::Storage)?.sequence;
+            let events = history
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>();
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
+                return Ok(None);
+            }
+            let task = azami_formation::TaskId(task.into());
+            let body = run
+                .task(&task)
+                .zip(run.task_delivery_failure_reason(&task))
+                .map(|(task, reason)| task_failure_body(&team, task.task(), reason));
+            Some((team, sequence, body))
+        } else {
+            None
+        };
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -816,26 +875,33 @@ impl Storage {
                 .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
             let next_prefix = format!("message-notice-offer:{delivery};");
-            let mut task_body = None;
-            if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
-                let team = query!(&mut tx, |conn| {
-                    sqlx::query_scalar::<_, String>(
-                        "SELECT team_id FROM azami_direct_deliveries
-                         WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $2",
+            let task_body = if let Some((team, sequence, body)) = task_notice {
+                let current = query!(&mut tx, |conn| {
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT sequence FROM azami_ledger_events WHERE run_id = $1
+                         ORDER BY sequence DESC LIMIT 1",
                     )
-                    .bind(delivery).bind(&member.0).fetch_optional(conn)
+                    .bind(&team.0).fetch_optional(conn)
                 })?;
-                let Some(team) = team else { return Ok(None) };
-                let run = crate::ledger::load_reoffer_run(&mut tx, &RunId(team)).await?;
-                if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
-                    return Ok(None);
+                if current != Some(sequence) {
+                    // Let the existing dispatch retry obtain a new snapshot.
+                    return Err(MessageError::OutcomeUnavailable);
                 }
-                let Some(reason) = run.task_delivery_failure_reason(&azami_formation::TaskId(task.into()))
-                else {
+                let Some(body) = body else {
+                    execute!(&mut tx, |conn| {
+                        sqlx::query(
+                            "DELETE FROM azami_direct_deliveries
+                             WHERE delivery_id = $1 AND team_id = $2 AND member_id = $3
+                               AND state = 'waiting'",
+                        )
+                        .bind(delivery).bind(&team.0).bind(&member.0).execute(conn)
+                    })?;
                     return Ok(None);
                 };
-                task_body = Some(task_failure_body(task, reason));
-            }
+                Some(body)
+            } else {
+                None
+            };
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d

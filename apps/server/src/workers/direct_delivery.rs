@@ -185,18 +185,18 @@ impl WorkerTransport {
         // was committing. Dispatch and withdrawal use the same gates.
         let gates = self.connections.direct_dispatch_gates();
         let dispatch = Self::lock_direct_dispatch(gates).await;
-        let (seats, reports) = tokio::join!(
+        let (seats, coordinator_deliveries) = tokio::join!(
             self.storage.direct_seats_for_team(team),
-            self.storage.waiting_report_recipients(team),
+            self.storage.waiting_coordinator_deliveries(team),
         );
-        match (seats, reports) {
-            (Ok(seats), Ok(reports)) => {
+        match (seats, coordinator_deliveries) {
+            (Ok(seats), Ok(coordinator_deliveries)) => {
                 self.connections
                     .withdraw_direct_where(|id, node, run, member, pane, window| {
                         run == team.0
-                            && (reports.get(id).is_some_and(|(recipient, offered)| {
-                                recipient != member || !offered
-                            }) || !seats.get(member).is_some_and(
+                            && (coordinator_deliveries.get(id).is_some_and(
+                                |(recipient, offered)| recipient != member || !offered,
+                            ) || !seats.get(member).is_some_and(
                                 |(current_node, current_pane, current_window, _)| {
                                     current_node == node
                                         && current_pane == pane

@@ -266,9 +266,8 @@ impl ObservationProjection {
     }
 
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
-        !self.current
-            || matches!(self.pane(pane_id), PaneView::Current(pane)
-            if !pane.observation.can_seat_or_deliver())
+        !matches!(self.pane(pane_id), PaneView::Current(pane)
+            if pane.observation.can_seat_or_deliver())
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
@@ -531,6 +530,26 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn a_missing_pane_is_pending_until_a_conversation_is_observed() {
+        let mut projection = current_projection();
+        assert!(!projection.input_observation_pending(PANE));
+        projection.report(NODE, GENERATION, 2, ObservationReport::Snapshot(vec![]));
+        assert!(projection.input_observation_pending(PANE));
+        projection.report(
+            NODE,
+            GENERATION,
+            3,
+            ObservationReport::Snapshot(vec![observed_pane("another-session")]),
+        );
+        assert!(!projection.input_observation_pending(PANE));
+        assert!(
+            projection
+                .current_input_binding_revision(NODE, PANE, SESSION)
+                .is_none()
+        );
     }
 
     #[test]

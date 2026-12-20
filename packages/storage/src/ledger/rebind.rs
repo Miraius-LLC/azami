@@ -590,7 +590,7 @@ pub(super) async fn append_rebind(
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
-        messages::direct::retarget_waiting_reports(tx, run).await?;
+        messages::direct::retarget_coordinator_deliveries(tx, run).await?;
     }
     if !heads.is_empty() {
         require_active(

@@ -411,22 +411,107 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         .unwrap();
     assert!(body.unwrap().contains("does not support this delivery"));
 
-    let (_, retry, body) = claim(terminal).await.unwrap();
+    let (old_reference, retry, body) = claim(terminal).await.unwrap();
     assert!(!retry);
     let body = body.unwrap();
     assert!(body.contains("seated conversation changed"));
-    assert!(body.contains("azami task list"));
+    assert!(body.contains("azami member rebind --team="));
+    let (reference, retry, _) = claim(terminal).await.unwrap();
+    assert!(retry, "a lost outcome only permits reconciliation");
+    assert_eq!(reference, old_reference);
+    assert!(
+        !waiting()
+            .await
+            .iter()
+            .any(|id| id == cancelled || id == recovered)
+    );
+
+    let next = MemberId("next-coordinator".into());
+    let next_seat = binding("next-coordinator");
+    let change = SeatingChange::Transfer {
+        role: RoleId("coordinator".into()),
+        outgoing: f.lead.clone(),
+        successor: next.clone(),
+        binding: next_seat.clone(),
+        tasks: vec![],
+    };
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    let events = rows
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect::<Vec<_>>();
+    let revision = Run::replay(&events)
+        .unwrap()
+        .seating_revision(std::slice::from_ref(&change));
     f.storage
-        .record_direct_message_outcome(
-            terminal,
-            node,
-            window,
-            (origin, &credential),
-            DirectMessageOutcome::HandedOff,
+        .append_seating_command(
+            &[
+                f.event(
+                    "next-lead",
+                    "next-lead",
+                    LedgerActor::default(),
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                ),
+                f.event(
+                    "next-lead-seat",
+                    "next-lead",
+                    LedgerActor::default(),
+                    RunTransition::ChangeSeat(change),
+                ),
+            ],
+            &f.operator,
+            Some(&revision),
+            |_| true,
         )
         .await
         .unwrap();
     assert!(claim(terminal).await.is_none());
+    let next_window = "next-coordinator-window";
+    f.storage
+        .remember_direct_window(node, &next_seat.pane_id, &next_seat.session_id, next_window)
+        .await
+        .unwrap();
+    let (next_reference, retry) = f
+        .storage
+        .claim_direct_offer(
+            terminal,
+            node,
+            next_window,
+            &next_seat.session_id,
+            &next,
+            &old_reference,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(next_reference, old_reference);
+    assert!(!retry, "the new coordinator receives a fresh offer");
+    assert_eq!(
+        f.storage
+            .record_direct_message_outcome(
+                terminal,
+                node,
+                window,
+                (origin, &credential),
+                DirectMessageOutcome::HandedOff,
+            )
+            .await
+            .unwrap(),
+        (false, None),
+    );
+    assert_eq!(
+        f.storage
+            .record_direct_message_outcome(
+                terminal,
+                node,
+                next_window,
+                (origin, &credential),
+                DirectMessageOutcome::HandedOff,
+            )
+            .await
+            .unwrap(),
+        (true, None),
+    );
 }
 
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
@@ -3911,7 +3996,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
     ).await;
     let live = f
         .storage
-        .waiting_report_recipients(&f.run)
+        .waiting_coordinator_deliveries(&f.run)
         .await
         .unwrap()
         .into_keys()
