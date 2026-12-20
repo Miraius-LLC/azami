@@ -532,7 +532,7 @@ impl TryFrom<&RunTransition> for Payload {
                     "Recovery requires its dedicated codec",
                 ));
             }
-            RunTransition::Start(start) => Self::RunStarted(Start::from(start)),
+            RunTransition::Start(start) => Self::RunStarted(Start::from(start.as_ref())),
             RunTransition::StartWithSeating {
                 start,
                 operator_id,
@@ -541,7 +541,7 @@ impl TryFrom<&RunTransition> for Payload {
                 seats,
                 name,
             } => Self::RunStartedWithCommunication {
-                start: Start::from(start),
+                start: Start::from(start.as_ref()),
                 operator_id: operator_id.clone(),
                 communication_tag: communication_tag.clone(),
                 source_run_id: source_run.as_ref().map(|id| id.0.clone()),
@@ -810,7 +810,7 @@ impl Payload {
 
         match self {
             Payload::MessageRecorded { by } => RecordMessage { by: MemberId(by) },
-            Payload::RunStarted(start) => Start(start.into()),
+            Payload::RunStarted(start) => Start(Box::new(start.into())),
             Payload::RunStartedWithCommunication {
                 start,
                 operator_id,
@@ -819,7 +819,7 @@ impl Payload {
                 initial_seats,
                 name,
             } => StartWithSeating {
-                start: start.into(),
+                start: Box::new(start.into()),
                 operator_id,
                 communication_tag,
                 source_run: source_run_id.map(RunId),

@@ -49,13 +49,13 @@ id = "writer"
     )
     .unwrap();
     vec![
-        event(RunTransition::Start(RunStart {
+        event(RunTransition::Start(Box::new(RunStart {
             definition,
             definition_digest: "example-digest".into(),
             azami_version: "0.1.0".into(),
             policy_version: "1".into(),
             enrolled_create: None,
-        })),
+        }))),
         seat("coordinator", "lead"),
         seat("writer", "writer"),
     ]
@@ -391,7 +391,7 @@ fn rejects_an_invalid_formation_on_start_and_replay() {
     };
     start.definition.roles.retain(|role| role.id.0 != "lead");
     assert_eq!(
-        Run::start(first.run.clone(), start.clone()),
+        Run::start(first.run.clone(), start.as_ref().clone()),
         Err(TransitionError::InvalidFormation),
     );
     assert_eq!(

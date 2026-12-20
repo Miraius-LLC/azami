@@ -1770,6 +1770,7 @@ mod tests {
                             },
                         ).await;
                         assert_eq!(window.name, "Claude");
+                        assert!(matches!(window.agent, Some(crate::picker::PickerAgent::Claude)));
                         assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
                     }
                     if close_socket {

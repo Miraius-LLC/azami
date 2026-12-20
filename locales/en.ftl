@@ -684,9 +684,9 @@ cli-command-task-close = Accept the result and close an explicit Task.
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
-    From a coordinator seat, azami task wait -p waits for Reports from all open Tasks, including Tasks added while you wait. Add --team if you have multiple eligible seats.
-    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. A new conversation with a new seat binding starts from the beginning. After restarting Codex, use --after=0 to replay even if the same seat binding is restored. Name Task IDs to watch a subset. Without -p, wait returns Results only.
-    The same Report can appear in task wait and in your conversation through automatic delivery, so review it once and close the Task once if appropriate.
+    If Reports arrive in your conversation, end your turn while waiting. Use azami task wait -p from a coordinator seat without direct delivery, or to wait in a script. It includes Tasks added while waiting. Add --team if needed.
+    Name Task IDs to narrow the wait. Without -p, wait returns Results only. Repeat to resume when Azami can verify the last Report for the same seat and filter. Use --after=0 to replay after a restart that restores the seat.
+    Use task read to reread Reports or check uncertain delivery.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =
@@ -712,7 +712,7 @@ cli-root-long =
 
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
-      Questions/blockers use progress. task wait defaults to Results; add --progress.
+      Use progress for questions and blockers.
       task read reads report bodies. task list --json shows scope and acceptance. Use task list --all for cancellations.
     Work missing?
       Check task list → member show → team show for unread work and the seat.
@@ -984,8 +984,8 @@ worker-delivery-input-reason = { $reason ->
 herdr-picker-tab-picker = Picker
 herdr-picker-tab-teams = Teams
 herdr-picker-tab-settings = Settings
-herdr-picker-tabs-help = Tab / Shift+Tab switch tabs  ·  Esc close
-herdr-picker-draft-help = Esc close  L place  ↑↓ pane  R refresh  Tab tabs  F file  N name  ←→ assign role  Enter review
+herdr-picker-tabs-help = Tab switch  Esc close
+herdr-picker-draft-help = Esc close  L place  ↑↓ pane  R refresh  Tab tabs  F file  N name  ←→ role  Enter review
 herdr-picker-seated-help = Esc close  L place  ↑↓ pane  R refresh  Tab tabs
 herdr-picker-place-nearby = This workspace and repository
 herdr-picker-place-elsewhere = Other locations on this machine
@@ -1019,6 +1019,7 @@ herdr-picker-unavailable-help = Check the Worker and agent in this pane, then pr
 herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
 herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
 herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
+herdr-picker-read-timeout = Some Picker information could not be read in time. Press R to refresh.
 herdr-picker-changed = A selected binding changed. Unchanged choices were kept. Review the seating again.
 herdr-picker-file-error = Cannot load a valid Team definition file. Press F and check the file and its Role definitions.
 herdr-picker-required = A Team definition file and name are required. Use F and N.
@@ -1301,7 +1302,32 @@ herdr-picker-session-changed-help = The window and the Server disagree about its
 herdr-picker-repo-unverified = Repository unverified
 herdr-picker-repo-unverified-help = Could not verify some repositories. Press L to see those windows or R to refresh.
 
-herdr-picker-add-help = Esc close  L place  ↑↓ window  Space select  ←→ role  N new role  Enter review  R refresh  T team  Tab tabs
+herdr-picker-add-help = Esc close  L place  ↑↓ pane  Space select  ←→ role  N name  Enter review  D close Team  R refresh  T team  Tab tabs
+herdr-picker-close-only-help = D close Team  T team  R refresh  Esc close
+herdr-picker-close-review = Review Team closure
+herdr-picker-close-seats = Seats to remove
+herdr-picker-close-keeps-windows = Windows and conversations will stay open. Only the seats will be removed.
+herdr-picker-close-announce = The Members will get a notice before the Team closes.
+herdr-picker-close-open-members = Members with unfinished Tasks
+herdr-picker-close-open-tasks = Unfinished Tasks
+herdr-picker-close-result-open = Report received, still open
+herdr-picker-close-task-open = Open
+herdr-picker-close-cancel-task = Close Tasks with a Result. You can cancel unnecessary Tasks with a reason.
+herdr-picker-close-input = A Task delivery has an unresolved input. Review it in Team status before closing the Team.
+herdr-picker-close-new-tasks = Unfinished Tasks appeared. Close them or cancel unnecessary Tasks with a reason.
+herdr-picker-close-unavailable = The full list of unfinished Tasks could not be read. The Team cannot be closed here.
+herdr-picker-close-finished = Team closed
+herdr-picker-close-unconfirmed = Notice handoff unconfirmed for these seats
+herdr-picker-close-refused = The Team did not close.
+herdr-picker-close-seats-changed = The seats changed. Review the closure again.
+herdr-picker-close-correction-unconfirmed = Correction notice handoff unconfirmed for these seats
+herdr-picker-close-notice-replayed = The Team is closed. Individual seat notice outcomes are unknown.
+herdr-picker-close-notice-unsupported = This Server does not support seat notices, so none were sent.
+cli-error-closure-seats-changed = The Team seats changed. Review the closure again.
+herdr-picker-close-unknown = The closure outcome is unknown. Use the same command ID to check the result.
+herdr-picker-close-confirm-help = C confirm closure  Esc back
+herdr-picker-close-refresh-help = R refresh  ↑↓ scroll  Esc back
+herdr-picker-close-back-help = ↑↓ scroll  Esc back
 herdr-picker-seated-teams-help = Esc close  L place  ↑↓ window  R refresh  T team  Tab tabs
 herdr-picker-add-planned = Add
 herdr-picker-add-review = Review seats to add
@@ -1336,6 +1362,8 @@ formation-notice-member-role = Your role is { $role }.
 formation-notice-member-coordinator = Your coordinator is { $coordinator }.
 formation-notice-member-wait = Wait for work from the coordinator. No reply needed.
 formation-notice-member-separator = { " " }
+formation-notice-closure = Team { $team } will close. Your seat will be removed, and this conversation will stay open. No reply needed.
+formation-notice-closure-canceled = Team { $team } will stay open. The closure was canceled. No reply needed.
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
 cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
@@ -1343,5 +1371,55 @@ cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the co
 direct-report-progress = Task { $task } | { $member } | Progress
 direct-report-result = Task { $task } | { $member } | Result | { $close }
 
+formation-delivery-notice =
+    Azami · { $kind } · { $status } · { $time }
+    { $sender } → { $recipient } · { $preview }
+    { $reason } { $action }
+formation-delivery-kind-message = Message
+formation-delivery-kind-report = Report
+formation-delivery-preview-empty = No preview
+formation-delivery-reason-window = Azami could not verify the recipient's window.
+formation-delivery-reason-checking = Azami is still checking the recipient's window.
+formation-delivery-reason-legacy-timeout = The previous route timed out before confirming delivery.
+formation-delivery-reason-size = The previous route could not accept the Message size.
+formation-delivery-reason-unconfirmed = Delivery could not be confirmed.
+formation-delivery-reason-unavailable = The recipient's window could not accept the delivery.
+formation-delivery-action-wait = No action now. Azami keeps the original pending.
+formation-delivery-action-window = Ask the recipient to check their seat. Leave the original pending.
+formation-delivery-action-confirm = Ask the recipient whether it arrived. Do not resend yet.
+formation-delivery-action-shorter = Send a shorter Message only after confirming the original did not arrive and is no longer pending.
+formation-delivery-action-resolved = The original has since reached the window. No action needed.
+
 formation-notice-member-window-missing = Azami: The seated window for { $member } could not be found. Remaining Tasks ({ $count }): { $tasks }{ $more }. To continue: { $command }
 formation-notice-member-window-missing-more = , and { $remaining } more
+
+herdr-picker-connected = Worker connected
+herdr-picker-window = Window
+herdr-picker-agent = Agent
+herdr-picker-state = Status
+herdr-picker-window-count = { $n } windows
+herdr-picker-window-position = { $shown } of { $n } windows
+herdr-picker-seat-count = { $n } seats
+herdr-picker-planned-count = { $n } planned
+herdr-picker-count = { $n } teams
+herdr-picker-current-team = Current Team
+herdr-picker-active-teams = Active Teams
+herdr-picker-self = you
+herdr-picker-settings-connection = Connection and display
+herdr-picker-readonly = Read-only
+herdr-picker-setting = Setting
+herdr-picker-value = Current value
+herdr-picker-setting-source = Source
+herdr-picker-shortcuts = Launch shortcuts
+herdr-picker-blocked-badge = Human approval
+herdr-picker-open = Open
+herdr-picker-session-badge = Session changed
+herdr-picker-repo-badge = Repo unverified
+herdr-picker-close-ready = Ready to close
+herdr-picker-close-blocked = Cannot close yet
+herdr-picker-own-team = Your Team
+herdr-picker-current-seat = Current seat
+herdr-picker-reading-teams = Reading active Teams…
+herdr-picker-settings-context = Effective settings and launch keys
+herdr-picker-shortcut-set = Configured
+herdr-picker-explain-settings = Inspect settings

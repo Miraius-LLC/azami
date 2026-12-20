@@ -43,6 +43,7 @@ use crate::{
 
 /// Data the product assembly uses to render a Formation notice.
 pub enum FormationNoticeCopy<'a> {
+    NonDelivery(&'a azami_storage::messages::DirectDeliveryNotice),
     Coordinator {
         team: &'a str,
         coordinator: &'a str,
@@ -53,6 +54,10 @@ pub enum FormationNoticeCopy<'a> {
         team: &'a str,
         role: &'a str,
         coordinator: &'a str,
+    },
+    Closure {
+        team: &'a str,
+        canceled: bool,
     },
 }
 
@@ -762,12 +767,13 @@ async fn read_picker_view(
             .map_err(authorization_error)?;
         Some(picker_seating(&run))
     } else if let Some(run_id) = request.run_id {
-        let run = lifecycle
-            .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
-            .await
-            .map_err(load_error)?
-            .ok_or_else(run_not_found)?;
-        Some(picker_seating(&run))
+        Some(
+            lifecycle
+                .read_picker_seating(&principal, &RunId(run_id), picker_seating)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(run_not_found)?,
+        )
     } else {
         if !matches!(principal, RunPrincipal::Operator { .. }) {
             return Err(authorization_error(RunAuthorizationError::Denied));
@@ -1640,8 +1646,9 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    let response = end_run_with_authority(lifecycle, &principal, request, None).await?;
-    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    let response = end_run_with_authority(lifecycle, &principal, request, None, transport).await?;
+    if let Some(transport) = transport {
         transport
             .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
             .await;
@@ -1654,24 +1661,97 @@ pub(crate) async fn end_run_with_authority(
     principal: &RunPrincipal,
     request: EndRunRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    transport: Option<&crate::workers::WorkerTransport>,
 ) -> ServiceResult<EndRunResponse> {
     let run = explicit_team_id(request.run_id)?;
-    lifecycle
-        .end_with_entry(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            principal,
-            admission,
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
+    let mut unconfirmed_notice_roles = Vec::new();
+    let mut closure_notices_reported = None;
+    if let (Some(transport), Some(language)) =
+        (transport, request.closure_notice_language.as_deref())
+        && let Some(renderer) = transport.formation_notice_renderer
+    {
+        let recipients = lifecycle
+            .register_end_notices(
+                &command,
+                principal,
+                request.confirmed_seating_revision,
+                |team| render_end_notice(renderer, team, language, false),
+                admission,
+            )
+            .await
+            .map_err(command_error)?;
+        closure_notices_reported = Some(recipients.is_some());
+        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        if let Some(recipients) = &recipients {
+            unconfirmed_notice_roles = transport
+                .announce_closure(&run, &request.command_id, recipients.clone(), deadline)
+                .await;
+        }
+        let closing = RunCommand {
+            occurred_at: now()?,
+            ..command
+        };
+        if let Err(error) = lifecycle
+            .end_with_entry(&closing, principal, admission, recipients.as_deref())
+            .await
+        {
+            if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
+                && !matches!(
+                    &error,
+                    RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
+                )
+            {
+                let unconfirmed_correction_roles = transport
+                    .cancel_closure_notices(
+                        &run,
+                        command.command_id,
+                        &recipients,
+                        deadline,
+                        |team| render_end_notice(renderer, team, language, true),
+                    )
+                    .await;
+                return Err(command_error(error).with_detail(ErrorDetail::from_message(
+                    "azami.v1.ClosureNoticeRefusal",
+                    &azami_protocol::azami::v1::ClosureNoticeRefusal {
+                        unconfirmed_correction_roles,
+                        ..Default::default()
+                    },
+                )));
+            }
+            return Err(command_error(error));
+        }
+    } else {
+        lifecycle
+            .end_with_entry(&command, principal, admission, None)
+            .await
+            .map_err(command_error)?;
+    }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
+        unconfirmed_notice_roles,
+        closure_notices_reported,
         ..Default::default()
     }))
+}
+
+fn render_end_notice(
+    render: FormationNoticeRenderer,
+    run: &azami_formation::Run,
+    actor_language: &str,
+    canceled: bool,
+) -> Option<String> {
+    render(
+        run.communication_tag().unwrap_or(actor_language),
+        FormationNoticeCopy::Closure {
+            team: run.name().map_or("", |name| name.as_str()),
+            canceled,
+        },
+    )
 }
 
 async fn abandon_delivery_input(
@@ -1864,6 +1944,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenTasks
+        | LedgerError::ClosureSeatsChanged
         | LedgerError::ManagedRestartPending
         | LedgerError::ManagedChildRunning
         | LedgerError::ManagedParentUnavailable

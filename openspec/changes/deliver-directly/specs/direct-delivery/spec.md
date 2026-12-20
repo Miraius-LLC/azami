@@ -32,6 +32,12 @@ its stored body expires.
 - **THEN** the coordinator's conversation receives the whole body without a wait command
 - **AND** a Result includes a close command on the first line
 
+#### Scenario: Guide a coordinator waiting for Reports
+
+- **WHEN** the coordinator can receive Reports in their conversation
+- **THEN** the guidance tells them to end their turn while waiting
+- **AND** the guidance keeps explicit wait available for scripts and seats without direct delivery
+
 #### Scenario: An explicit wait overlaps automatic Report delivery
 
 - **WHEN** the coordinator is waiting for that Task with `azami task wait`
@@ -81,7 +87,10 @@ told once with the reason.
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail
-- **THEN** the sender's conversation receives the reason without asking for it
+- **THEN** the sender's conversation receives a notice in its Team language
+  with both seats, the original time, a bounded first-line preview, the reason,
+  and what to do next
+- **AND** the guidance distinguishes waiting from an unconfirmed outcome
 - **AND** the item is sent again when the recipient's window returns
 
 #### Scenario: The outcome is lost

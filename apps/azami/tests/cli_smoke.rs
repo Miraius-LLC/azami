@@ -637,12 +637,20 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         (
             &["--lang", "en", "task", "wait", "--help"][..],
             "ja",
-            &["azami task wait -p", "--after=0", "A new conversation"][..],
+            &[
+                "azami task wait -p",
+                "--after=0",
+                "end your turn while waiting",
+            ][..],
         ),
         (
             &["--lang", "ja", "task", "wait", "--help"][..],
             "en",
-            &["azami task wait -p", "--after=0", "新しい会話"][..],
+            &[
+                "azami task wait -p",
+                "--after=0",
+                "待つ間はターンを終えてください",
+            ][..],
         ),
         (
             &["--lang", "en", "task", "read", "--help"][..],
@@ -4797,10 +4805,12 @@ mod worker_connection {
                 .to_owned();
         let test_pending_seats = popup.is_none();
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingLanguage));
+        let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
         if localized_pending
+            || disband
             || matches!(
                 popup,
                 Some(picker::Scenario::Create("en", picker::Guide::Supported))
@@ -4850,7 +4860,7 @@ mod worker_connection {
             } else {
                 client
             };
-            let client = if localized_pending {
+            let client = if localized_pending || disband {
                 client.with_direct_delivery().with_seating_notices()
             } else {
                 client
@@ -4984,7 +4994,7 @@ mod worker_connection {
                             "workspaces":[{"workspace_id":"work","number":1,"label":"Work"}],
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
-                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
+                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":disband.then_some("fixture-lead-terminal"),"agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
                                 {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
@@ -5044,6 +5054,9 @@ mod worker_connection {
                 }
                 picker::Scenario::PendingLanguage => {
                     picker::exercise_pending_language(&fixture, &socket, &operator, &worker).await;
+                }
+                picker::Scenario::Disband(missing) => {
+                    picker::exercise_disband(&fixture, &socket, &operator, &worker, missing).await;
                 }
                 picker::Scenario::ReadGuards => {
                     picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {

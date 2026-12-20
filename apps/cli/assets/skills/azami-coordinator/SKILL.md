@@ -27,14 +27,11 @@ azami --json task create --team '[TEAM ID]' --member '[MEMBER ID]' --summary 'Re
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
 allowed edits in `--touching`. Leave stdin empty.
 
-## Watch and read
+## Receive Reports
 
-```sh
-azami --json task wait -p
-```
-
-Review Results and close accepted Tasks. Use `--team` when ambiguous. Follow
-`result.body_read_command`. New seat bindings replay Reports. After restarting Codex, replay with `--after=0`.
+If Reports arrive automatically, end your turn while waiting.
+Elsewhere or in scripts, use `azami --json task wait -p`.
+Use `azami task read TASK` to reread or check uncertain delivery.
 
 Before retrying, verify the original Receipt in `azami team show`. Ask the
 owning Operator if uncertain. A Report cannot substitute for a Receipt.

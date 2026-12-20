@@ -3755,6 +3755,11 @@ async fn check_announcement_entry(database: Option<&str>) {
             )
             .await;
         assert!(closed, "{result}");
+        assert_eq!(
+            count_messages().await,
+            before + 1,
+            "only the closing Team's notice was recorded"
+        );
         trace.take();
         trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedRefusal, false, 0);
         resume.send(()).unwrap();
@@ -3805,7 +3810,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert_eq!(lookup["code"], "message_not_recorded");
     assert_eq!(lookup["retry_safe"], true);
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
-    assert_eq!(count_messages().await, before);
+    assert_eq!(count_messages().await, before + 1);
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
@@ -8228,11 +8233,20 @@ async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
             .lines()
             .any(|line| { line.contains("thread/queue/add") && line.contains(independent) })
     );
-    assert!(
-        !while_busy
-            .lines()
-            .any(|line| { line.contains("thread/queue/add") && line.contains("busy reviewer") })
-    );
+    for line in while_busy.lines() {
+        let request: serde_json::Value = serde_json::from_str(line).unwrap();
+        if request["method"] != "thread/queue/add" {
+            continue;
+        }
+        let params = &request["params"];
+        let notification = params["clientUserMessageId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("non-delivery:"));
+        assert!(
+            notification || !line.contains("busy reviewer"),
+            "a busy-window Message was queued instead of steered: {line}"
+        );
+    }
 
     timeout(Duration::from_secs(12), async {
         loop {
