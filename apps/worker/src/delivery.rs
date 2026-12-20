@@ -8672,7 +8672,7 @@ pub mod hook_receipts {
                 let saved_late = fs::read(key.with_extension(LATE_RECEIPT_EXTENSION)).unwrap();
 
                 assert_eq!(store.load().unwrap(), [late.clone(), ordinary.clone()]);
-                store.settle(&late, false).unwrap();
+                store.settle(&late, true).unwrap();
                 assert_eq!(fs::read(&ordinary_path).unwrap(), saved_ordinary);
                 assert_eq!(
                     fs::read(key.with_extension("late-rejected")).unwrap(),
@@ -8682,7 +8682,7 @@ pub mod hook_receipts {
 
                 assert_eq!(store.load().unwrap(), [ordinary.clone()]);
                 assert_eq!(ordinary.command_id, late.command_id);
-                store.settle(&ordinary, accepted).unwrap();
+                store.settle(&ordinary, !accepted).unwrap();
                 assert!(store.load().unwrap().is_empty());
                 assert!(!ordinary_path.exists());
                 let ordinary_rejection = key.with_extension("rejected");
