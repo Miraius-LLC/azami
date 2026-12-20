@@ -58,6 +58,7 @@
 - **Keep the reason a Team command was waiting.** When preparation reaches its original deadline while waiting for the Worker to see your session, the command still reports that observation is unavailable and keeps `retry_safe: true` in JSON.
 
 - **Rebind a Member to its new conversation**: `member rebind MEMBER [TARGET]` keeps the same Member, Role, and Tasks when its agent conversation changed in the same pane. Without a target it lists verified candidates.
+- **Reconnect a seat after Claude restarts in the same pane**: `azami member reconnect` lets the new Claude Code conversation restore its own coordinator or Member seat without Operator credentials, on macOS and Linux.
 - **Recover a coordinator seat as the owning Operator**: `member rebind --operator` restores a lost coordinator seat and carries pending private Message notices forward once.
 - **Clean up verified skill backups**: `skills install` removes backups that exactly match a previously bundled revision and keeps edited, interrupted, or unknown ones.
 - **Read the Herdr picker settings in your language**: The picker names the display language, shows the assigned `azami.open` key, explains how to set up Operator access, and still opens when the Herdr settings cannot be read.
