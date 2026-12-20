@@ -94,3 +94,84 @@ updates use their existing path.
 Repeat with the same 30-pane, one-move fixture if the candidate sends more
 than one additional report for an isolated move. Use a larger fixture if
 the observed window count itself becomes a traffic concern.
+
+## Follow-up: Move, close, and activity change
+
+### Preregistration
+
+Use the same transport counter with baseline `a31f0daa` and candidate
+`32de5f17`, built in separate targets. On each fresh 30-window fixture,
+change one idle agent to working without changing its session, move that
+window to another workspace, then close the moved window. Require 30
+projected windows before each operation. After the operations the expected
+counts are 30, 30, and 29, respectively. Sample the operations separately
+with a quiet interval so reports do not cross sample boundaries.
+
+Count requests and encoded request body bytes. Register no increase in
+either metric for the activity-only transition. For move and close,
+check whether the added requests consist of one complete layout snapshot.
+Run a baseline A/A first and two A/B pairs in alternating order, without
+timing the operations. Exclude and repeat samples when unrelated windows
+appear or disappear, a request fails, or an operation cannot be verified.
+
+### Conditions
+
+The development machine, Rust version and transport boundary are as above.
+The initial attempts with Herdr 0.9.5 used 30 non-login shells with mocked
+agent reports. Herdr reset the synthetic activity to `unknown`, so none
+of the three attempts met the activity criterion. Discarded attempts are
+listed with the raw observations.
+
+For the matched comparison, use the same line-delimited Unix socket
+messages as the Herdr adapter's observation tests. The fixture serves
+`events.subscribe` and `session.snapshot` with fixed pane IDs, terminal IDs,
+labels, and distinct synthetic Codex session UUIDs. It changes the final
+pane's activity from `idle` to `working`, changes only that pane's address
+while retaining its terminal ID, then removes that pane, with a separate
+event and snapshot response for each operation. The actual Herdr adapter,
+Worker, Connect client and Server run on both revisions. Each sample starts
+with a fresh Worker connection and disposable SQLite ledger. No model is
+invoked.
+
+The instrumented Worker logs the report kind, observed activity for pane
+updates, and window count for snapshots. The transport logs request body
+size and HTTP status. The activity criterion requires an accepted
+`working` update with the same pane address. For move and close, the harness
+checks the resulting pane addresses and count through the Server projection.
+
+### Results
+
+| Operation | Baseline RPCs | Baseline bytes | Candidate RPCs | Candidate bytes | Increase |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Move one window | 2 | 315 | 3 | 5,429 | 1 RPC, 5,114 B |
+| Close one window | 1 | 76 | 2 | 5,019 | 1 RPC, 4,943 B |
+| Change activity only | 1 | 239 | 1 | 239 | 0 RPCs, 0 B |
+
+Totals are uncompressed encoded request bodies. HTTP headers, framing, and
+response body sizes are outside the count. In the candidate, the added
+snapshot has 30 windows after a move and 29 after a close. Pane IDs and
+observed activity differ from the earlier real Herdr run. The byte totals
+apply to this fixture's payloads. A/A and both A/B pairs were valid, with
+four baseline and two candidate samples for every operation. Within each
+revision, the results were identical across samples. All counted RPCs
+received HTTP 200. The [raw trace](window-layout-observation-samples.txt)
+includes the three excluded startup traces and the accepted samples.
+Its SHA-256 is
+`17ba8264f37cf854396507796e616e69aee71572ace6ac9bbafa99ef5c58c4a5`. Full local logs retain the unfiltered command output.
+
+Instrumented binary SHA-256 digests:
+
+- Baseline `3116a0fecd06a22b4468847bb6674f85923be5c26610633c9dbe32d62e74b78b`
+- Candidate `ccd8a028004462a0286e7b8e4d90c3da5e9513a6ce52b6dc3a2a156d66034f63`
+
+### Decision and revisit conditions
+
+Keep the complete layout confirmation. Each observed topology change
+adds roughly 5 KB at 30 windows, while an activity-only change adds
+nothing. If larger layouts or frequent changes make that cost material,
+send each coherent layout delta as one atomic batch tied to the Server's
+last accepted view. Apply all updates and removals in the batch before
+evaluating loss. Request a full snapshot after a continuity gap or
+generation change. This would keep normal move and close payloads
+proportional to the changed panes. The alternative was left unimplemented
+and its size was not measured.
