@@ -25,6 +25,8 @@ pub(crate) enum DirectInput {
     Window(DirectWindowError),
     #[cfg(unix)]
     Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
+    #[cfg(unix)]
+    CodexRecheckOnReconnect,
 }
 
 #[cfg(unix)]
@@ -894,7 +896,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        deadline: Instant,
+        (deadline, reconcile, codex_unconfirmed): (Instant, bool, bool),
         watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
     ) -> DirectInput {
         try_direct_input_with(
@@ -903,7 +905,7 @@ pub mod native_input {
             offer,
             target,
             text,
-            deadline,
+            (deadline, reconcile, codex_unconfirmed),
             (codex_queue, watch),
         )
         .await
@@ -916,7 +918,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        deadline: Instant,
+        (deadline, reconcile, codex_unconfirmed): (Instant, bool, bool),
         (find_queue, watch): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -930,27 +932,50 @@ pub mod native_input {
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
         let verify_window = || verify_direct_window(host, target, expected_window, deadline);
+        let unobserved = || {
+            if codex_unconfirmed {
+                DirectInput::CodexRecheckOnReconnect
+            } else {
+                DirectInput::Unobserved
+            }
+        };
         let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
-            return Ok(DirectInput::Unobserved);
+            return Ok(unobserved());
         };
         let mut sessions = sessions
             .into_iter()
             .filter(|session| session.target == *target);
         let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
-            return Ok(DirectInput::Unobserved);
+            return Ok(unobserved());
         };
         if identity.agent_label.is_empty() {
-            return Ok(DirectInput::Unobserved);
+            return Ok(unobserved());
         }
-        let Some(route) = agents
+        let route = agents
             .resolve(&identity.agent_label)
-            .and_then(|agent| agent.native_routes.first())
-        else {
+            .and_then(|agent| agent.native_routes.first());
+        if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
+            return Ok(DirectInput::CodexRecheckOnReconnect);
+        }
+        let Some(route) = route else {
             verify_window().await?;
             return Ok(DirectInput::Terminal);
         };
         match route {
             NativeRoute::SessionQueue => {
+                if reconcile
+                    && (offer.expected_session_id != identity.id
+                        || offer.short_reference.is_empty())
+                {
+                    return Ok(DirectInput::CodexRecheckOnReconnect);
+                }
+                if !offer.expected_session_id.is_empty() && offer.expected_session_id != identity.id
+                {
+                    return Ok(DirectInput::Native(
+                        Route::SessionQueue,
+                        SubmissionOutcome::Unavailable,
+                    ));
+                }
                 let outcome = match find_queue(&identity.id, deadline).await {
                     Ok(endpoint)
                         if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
@@ -967,9 +992,11 @@ pub mod native_input {
                                 text,
                                 deadline,
                             },
-                            (|| !watch(&identity.id, Route::SessionQueue), async {
-                                verify_window().await.map_err(DirectQueueError::Window)
-                            }),
+                            (
+                                || !watch(&identity.id, Route::SessionQueue),
+                                async { verify_window().await.map_err(DirectQueueError::Window) },
+                                reconcile.then_some(offer.short_reference.as_str()),
+                            ),
                         )
                         .await
                         {
@@ -988,6 +1015,9 @@ pub mod native_input {
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
+                if reconcile && !matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_)) {
+                    return Ok(DirectInput::CodexRecheckOnReconnect);
+                }
                 Ok(DirectInput::Native(Route::SessionQueue, outcome))
             }
             NativeRoute::SessionSocket => {
@@ -2365,7 +2395,7 @@ pub mod native_input {
             delivery_id,
             None,
             request,
-            (permit_expired, async { Ok(()) }),
+            (permit_expired, async { Ok(()) }, None),
         )
         .await
         {
@@ -2380,7 +2410,11 @@ pub mod native_input {
         delivery_id: &str,
         client_message_id: Option<&str>,
         request: Submission<'_>,
-        (permit_expired, verify_window): (impl Fn() -> bool, impl Future<Output = Result<(), E>>),
+        (permit_expired, verify_window, reconcile_reference): (
+            impl Fn() -> bool,
+            impl Future<Output = Result<(), E>>,
+            Option<&str>,
+        ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
             if Instant::now() >= request.deadline || permit_expired() {
@@ -2398,6 +2432,20 @@ pub mod native_input {
         let Some(Some(mut connection)) = ready else {
             return Err(before_input().into());
         };
+        if let Some(reference) = reconcile_reference {
+            let found = until(
+                request.deadline,
+                codex::find_submission(&mut connection, session, delivery_id, reference),
+            )
+            .await
+            .flatten();
+            match found {
+                Some(true) => return Ok(codex::QueueReply::Accepted),
+                // An isolated stdio App Server cannot prove that the live queue is empty.
+                Some(false) if endpoint.socket.is_some() => {}
+                _ => return Ok(codex::QueueReply::Uncertain),
+            }
+        }
         let message_id = match client_message_id {
             Some(id) => std::borrow::Cow::Borrowed(id),
             None => correlation_token()
@@ -3382,7 +3430,7 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
-        async fn direct_codex_uses_the_current_thread_and_submits_the_whole_body() {
+        async fn direct_codex_uses_the_pinned_thread_and_submits_the_whole_body() {
             let directory = tempfile::tempdir().unwrap();
             let executable = queue_fixture(directory.path());
             let host = Host {
@@ -3395,7 +3443,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             };
             let offer = Delivery {
                 action: DeliveryAction::DirectHandOff.into(),
-                expected_session_id: "previous-thread".into(),
+                expected_session_id: SESSION.into(),
                 window_id: Some(WINDOW.into()),
                 ..offer()
             };
@@ -3408,7 +3456,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     &offer,
                     &TargetId(offer.pane_id.clone()),
                     text,
-                    Instant::now() + Duration::from_secs(5),
+                    (Instant::now() + Duration::from_secs(5), false, false),
                     (
                         async |session: &str, _: Instant| {
                             assert_eq!(session, SESSION);
@@ -3452,10 +3500,14 @@ printf '%s\n' '{"id":2,"result":{}}'
                     text: "Do not send to the replacement.",
                     deadline: Instant::now() + Duration::from_secs(5),
                 },
-                (|| false, async {
-                    assert!(directory.path().join("initializing").exists());
-                    Err(DirectQueueError::Window(DirectWindowError::Changed))
-                }),
+                (
+                    || false,
+                    async {
+                        assert!(directory.path().join("initializing").exists());
+                        Err(DirectQueueError::Window(DirectWindowError::Changed))
+                    },
+                    None,
+                ),
             )
             .await;
             assert!(matches!(
@@ -3463,6 +3515,125 @@ printf '%s\n' '{"id":2,"result":{}}'
                 Err(DirectQueueError::Window(DirectWindowError::Changed))
             ));
             assert!(!directory.path().join("transcript").exists());
+        }
+
+        #[tokio::test]
+        async fn direct_codex_reconciles_a_lost_reply_before_retrying() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            let delivery = "delivery:lost-reply";
+            let reference = "1234abcd";
+            let text = DeliveryFrame::append_reference("Message body.", reference);
+            let empty = json!({"data": [], "nextCursor": null});
+            let no_history = json!({"thread": {"id": SESSION, "turns": []}});
+            let queued = json!({"data": [{"clientUserMessageId": delivery, "input": []}]});
+            let in_history = json!({"thread": {"id": SESSION, "turns": [{
+                "itemsView": "full",
+                "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
+            }]}});
+            for (reads, resend, confirmed) in [
+                (vec![queued.clone()], false, true),
+                (vec![empty.clone(), in_history], false, true),
+                (
+                    vec![empty.clone(), no_history.clone(), queued.clone()],
+                    false,
+                    true,
+                ),
+                (
+                    vec![json!({"data": [], "nextCursor": "second-page"}), queued],
+                    false,
+                    true,
+                ),
+                (
+                    vec![empty.clone(), Value::Null, empty.clone()],
+                    false,
+                    false,
+                ),
+                (vec![empty.clone(), no_history, empty], true, true),
+            ] {
+                let directory = tempfile::tempdir_in("/tmp").unwrap();
+                let path = directory.path().join("codex.sock");
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                let server = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    assert!(socket.next().await.unwrap().is_ok());
+                    socket
+                        .send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                        .await
+                        .unwrap();
+                    assert!(socket.next().await.unwrap().is_ok());
+                    let mut method = "thread/queue/list";
+                    let mut cursor = Value::Null;
+                    for result in reads {
+                        let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                        let request: Value = serde_json::from_str(&request).unwrap();
+                        assert_eq!(request["method"], method);
+                        assert_eq!(request["params"]["threadId"], SESSION);
+                        if method == "thread/read" {
+                            assert_eq!(request["params"]["includeTurns"], true);
+                            method = "thread/queue/list";
+                        } else {
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            cursor = result["nextCursor"].clone();
+                            if cursor.is_null() {
+                                method = "thread/read";
+                            }
+                        }
+                        let reply = if result.is_null() {
+                            json!({"id": request["id"], "error": {"code": -32603}})
+                        } else {
+                            json!({"id": request["id"], "result": result})
+                        };
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    if resend {
+                        let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                        let request: Value = serde_json::from_str(&request).unwrap();
+                        assert_eq!(request["method"], "thread/queue/add");
+                        assert_eq!(request["params"]["clientUserMessageId"], delivery);
+                        assert_eq!(request["params"]["input"][0]["text"], text);
+                        socket
+                            .send(Message::Text(r#"{"id":2,"result":{}}"#.into()))
+                            .await
+                            .unwrap();
+                    }
+                    assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                };
+                let endpoint = CodexQueue {
+                    executable: PathBuf::new(),
+                    socket: Some(path),
+                };
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let submit = queue_codex::<NonSubmissionReason>(
+                    &endpoint,
+                    SESSION,
+                    delivery,
+                    Some(delivery),
+                    Submission {
+                        target: &target,
+                        expected_session: &session,
+                        text: &text,
+                        deadline: Instant::now() + Duration::from_secs(5),
+                    },
+                    (|| false, async { Ok(()) }, Some(reference)),
+                );
+                let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(submit, server)
+                })
+                .await
+                .unwrap();
+                assert_eq!(
+                    matches!(outcome.unwrap(), codex::QueueReply::Accepted),
+                    confirmed
+                );
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -3515,7 +3686,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         &offer,
                         &target,
                         text,
-                        Instant::now() + Duration::from_secs(5),
+                        (Instant::now() + Duration::from_secs(5), false, false),
                         |session, route| {
                             assert_eq!(session, SESSION);
                             assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
@@ -3549,7 +3720,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         &offer,
                         &target,
                         text,
-                        Instant::now() + Duration::from_secs(5),
+                        (Instant::now() + Duration::from_secs(5), false, false),
                         |_, _| true,
                     ),
                     async {

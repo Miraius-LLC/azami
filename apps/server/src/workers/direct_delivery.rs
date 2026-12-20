@@ -249,7 +249,7 @@ impl WorkerTransport {
                 self.connections.send_direct(
                     node,
                     &generation,
-                    wire_offer(message, reference, retransmission),
+                    wire_offer(message, session, reference, retransmission),
                 );
             } else {
                 match self
@@ -284,13 +284,19 @@ fn preferred_reference(item: &DirectMessage) -> String {
     )
 }
 
-fn wire_offer(item: DirectMessage, short_reference: String, retransmission: bool) -> Delivery {
+fn wire_offer(
+    item: DirectMessage,
+    session: &str,
+    short_reference: String,
+    retransmission: bool,
+) -> Delivery {
     let operator_sender = item.source_team.is_empty() && item.message_id.starts_with("message:");
     Delivery {
         delivery_id: item.delivery_id,
         run_id: item.recipient.team.0,
         member_id: item.recipient.member.0,
         pane_id: item.pane_id,
+        expected_session_id: session.into(),
         window_id: item.window_id,
         purpose: DeliveryPurpose::TeamMessage.into(),
         action: DeliveryAction::DirectHandOff.into(),
@@ -359,20 +365,23 @@ impl DirectDeliveryService for WorkerTransport {
             .await
             .map_err(team_messages::message_error)?;
         if recorded {
-            let route = match request.route.as_known() {
+            let reported_route = request.route.as_known();
+            let route = match reported_route {
                 Some(DirectDeliveryRoute::SessionQueue) => "session_queue",
                 Some(DirectDeliveryRoute::SessionSocket) => "session_socket",
                 Some(DirectDeliveryRoute::Terminal) => "terminal",
                 _ => "unknown",
             };
             tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
-            self.connections.finish_direct_offer(
-                &node,
-                generation,
-                delivery,
-                window,
-                failure.is_some(),
-            );
+            if !input_unknown || reported_route != Some(DirectDeliveryRoute::SessionQueue) {
+                self.connections.finish_direct_offer(
+                    &node,
+                    generation,
+                    delivery,
+                    window,
+                    failure.is_some(),
+                );
+            }
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;

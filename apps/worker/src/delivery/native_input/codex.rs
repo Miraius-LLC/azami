@@ -108,6 +108,137 @@ pub(super) enum QueueReply {
     Uncertain,
 }
 
+/// Read the live queue on both sides of history, so a submission moving
+/// from the queue into a turn can be recognized in either place.
+pub(super) async fn find_submission(
+    connection: &mut super::CodexConnection,
+    session: &str,
+    delivery: &str,
+    reference: &str,
+) -> Option<bool> {
+    let mut request_id = 3;
+    let mut incomplete = false;
+    for read_history in [false, true, false] {
+        if read_history {
+            let result = read(
+                connection,
+                &mut request_id,
+                "thread/read",
+                json!({"threadId": session, "includeTurns": true}),
+            )
+            .await;
+            match result
+                .and_then(|result| history_has_submission(&result, session, delivery, reference))
+            {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => incomplete = true,
+            }
+        } else {
+            match queue_has_submission(connection, &mut request_id, session, delivery, reference)
+                .await
+            {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => incomplete = true,
+            }
+        }
+    }
+    (!incomplete).then_some(false)
+}
+
+async fn read(
+    connection: &mut super::CodexConnection,
+    request_id: &mut u64,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    let id = *request_id;
+    *request_id += 1;
+    connection
+        .send(&json!({"id": id, "method": method, "params": params}).to_string())
+        .await?;
+    let mut reply = connection.reply(id).await?;
+    if reply.get("error").is_some() {
+        return None;
+    }
+    reply.as_object_mut()?.remove("result")
+}
+
+async fn queue_has_submission(
+    connection: &mut super::CodexConnection,
+    request_id: &mut u64,
+    session: &str,
+    delivery: &str,
+    reference: &str,
+) -> Option<bool> {
+    let mut cursor = Value::Null;
+    let mut cursors = std::collections::HashSet::new();
+    loop {
+        let result = read(
+            connection,
+            request_id,
+            "thread/queue/list",
+            json!({"threadId": session, "cursor": cursor}),
+        )
+        .await?;
+        for entry in result.get("data")?.as_array()? {
+            if entry.get("clientUserMessageId").and_then(Value::as_str) == Some(delivery)
+                || content_has_reference(entry.get("input")?, reference)?
+            {
+                return Some(true);
+            }
+        }
+        cursor = match result.get("nextCursor") {
+            None | Some(Value::Null) => return Some(false),
+            Some(Value::String(next)) if cursors.insert(next.clone()) => {
+                Value::String(next.clone())
+            }
+            _ => return None,
+        };
+    }
+}
+
+fn history_has_submission(
+    result: &Value,
+    session: &str,
+    delivery: &str,
+    reference: &str,
+) -> Option<bool> {
+    let thread = result.get("thread")?;
+    if thread.get("id")?.as_str()? != session {
+        return None;
+    }
+    let mut partial = false;
+    for turn in thread.get("turns")?.as_array()? {
+        if turn.get("itemsView").is_some_and(|view| view != "full") {
+            partial = true;
+        }
+        for item in turn.get("items")?.as_array()? {
+            if item.get("type")?.as_str()? == "userMessage"
+                && (item.get("clientId").and_then(Value::as_str) == Some(delivery)
+                    || content_has_reference(item.get("content")?, reference)?)
+            {
+                return Some(true);
+            }
+        }
+    }
+    (!partial).then_some(false)
+}
+
+fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {
+    for input in content.as_array()? {
+        if input.get("type")?.as_str()? == "text"
+            && !reference.is_empty()
+            && azami_message::DeliveryFrame::reference(input.get("text")?.as_str()?)
+                == Some(reference)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {
     let refused = reply.as_ref().is_some_and(|reply| {
         reply.get("result").is_none() && reply.get("error").is_some_and(Value::is_object)

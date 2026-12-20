@@ -8,6 +8,7 @@
 - [ ] 1.4 Submit from the Worker without bind and admission writes
 - [ ] 1.5 Write into the window from the Herdr plugin when the native route fails
 - [ ] 1.6 Tell the sender about non-delivery
+- [x] 1.7 Reconcile unconfirmed Codex input with the live queue and thread history before resubmitting
 
 ## 2. Tasks and Reports
 

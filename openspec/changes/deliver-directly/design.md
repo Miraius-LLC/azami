@@ -42,11 +42,15 @@ item at a time per window, and different windows proceed independently.
   once, with the reason, through the same path. A failed notice does not
   create another notice.
 - **Unknown**: the connection ended before an outcome arrived. The Server
-  sends the item again when the Worker returns.
+  offers the item again when the Worker returns.
 
-An unknown outcome can cause a duplicate. Each input carries a short delivery
-reference so the recipient can recognize one. A duplicate costs less than a
-Message that never arrives.
+For Codex, an offer whose previous submission was unconfirmed carries the
+thread and the existing short delivery reference. The Worker reads that
+thread's queue, history, and queue again before retrying. A matching client
+message ID or a delivery reference in user input establishes handoff. Only
+complete reads of the live queue and history allow one new submission. If
+the reads are inconclusive or that submission is unconfirmed, the outcome
+remains unknown. A fresh Worker connection can check the same evidence.
 
 ## What remains checked
 

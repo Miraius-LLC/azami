@@ -233,7 +233,7 @@ async fn direct_delivery(url: &str) {
     );
     assert_eq!(original.pane_id, "run:b");
     assert_eq!(original.window_id.as_deref(), Some("recipient-window"));
-    assert!(original.expected_session_id.is_empty());
+    assert_eq!(original.expected_session_id, "new-conversation");
     assert_eq!(original.message.message_id, message);
     assert_eq!(original.message.body, "全文が届きます。\nSecond line.");
     assert!(!original.short_reference.is_empty());
@@ -268,6 +268,8 @@ async fn direct_delivery(url: &str) {
     let retry = next(&mut replacement).await;
     assert_eq!(retry.delivery_id, original.delivery_id);
     assert_eq!(retry.short_reference, original.short_reference);
+    assert_eq!(retry.expected_session_id, original.expected_session_id);
+    assert!(retry.retransmission);
     assert_eq!(retry.message.body, original.message.body);
     assert_eq!(next(&mut replacement).await.message.message_id, later);
     assert!(

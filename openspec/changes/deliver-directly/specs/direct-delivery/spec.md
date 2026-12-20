@@ -80,9 +80,15 @@ told once with the reason.
 #### Scenario: The outcome is lost
 
 - **WHEN** the Worker disconnects before reporting an outcome
-- **THEN** the Server sends the item again after the Worker returns
-- **AND** both inputs use the same delivery ID
-- **AND** retries on the same Codex thread use the same client message ID
+- **THEN** the Server offers the same delivery ID after the Worker returns
+
+#### Scenario: A Codex submission reply is lost
+
+- **WHEN** a direct submission to a Codex thread may have been accepted
+- **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
+- **AND** matching evidence establishes handoff without a second submission
+- **AND** complete live reads with no matching evidence permit one submission with the original client message ID
+- **AND** an inconclusive read or second unconfirmed reply leaves the outcome unknown so a fresh connection can check again
 
 #### Scenario: Handoff and turn start are separate evidence
 
