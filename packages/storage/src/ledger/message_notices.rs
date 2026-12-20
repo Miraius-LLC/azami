@@ -980,7 +980,7 @@ impl Storage {
         tx.finish(result).await
     }
 
-    /// Read a small, live Message for the private route of an admitted Delivery.
+    /// Read a live Message for the private route of an admitted Delivery.
     ///
     /// # Errors
     /// Returns a Ledger read failure.
@@ -992,20 +992,14 @@ impl Storage {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             let now = transaction_time_ms(&mut tx.0).await?;
-            let body_limit = match tx.connection() {
-                LedgerConnection::Sqlite(_) => "length(CAST(body AS BLOB))",
-                LedgerConnection::Postgres(_) => "octet_length(body)",
-            };
-            let sql = format!(
-                "SELECT body, n.deadline_ms, m.expires_ms FROM azami_message_notices n
+            let sql = "SELECT body, n.deadline_ms, m.expires_ms FROM azami_message_notices n
                 JOIN azami_messages m USING (command_id)
                 JOIN azami_message_bodies b ON b.sequence = m.sequence
                 WHERE n.delivery_id = $1 AND n.node_id = $2 AND n.state = 'admitted'
-                  AND n.deadline_ms > $3 AND m.expires_ms > $3 AND {body_limit} <= 2048"
-            );
+                  AND n.deadline_ms > $3 AND m.expires_ms > $3";
             let body = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (Vec<u8>, i64, i64)>(sqlx::AssertSqlSafe(sql.as_str()))
+                |c| sqlx::query_as::<_, (Vec<u8>, i64, i64)>(sql)
                     .bind(&delivery.0)
                     .bind(node)
                     .bind(now)

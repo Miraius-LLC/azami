@@ -2787,7 +2787,15 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     let pending = send(storage, &member, MessageRoute::OwnCoordinator, "Pending").await;
     let expired = send(storage, &member, MessageRoute::OwnCoordinator, "Expired").await;
     let bodyless = send(storage, &member, MessageRoute::OwnCoordinator, "Bodyless").await;
-    let admitted = send(storage, &member, MessageRoute::OwnCoordinator, "Admitted").await;
+    // Use a multibyte body at the Message size limit.
+    let admitted_body = "é".repeat(azami_formation::message::MESSAGE_BODY_LIMIT / 2);
+    let admitted = send(
+        storage,
+        &member,
+        MessageRoute::OwnCoordinator,
+        &admitted_body,
+    )
+    .await;
     let delivery = |message: &MessageReceipt| DeliveryId(format!("delivery:{}", message.id));
     let pending_id = delivery(&pending);
     let admitted_id = delivery(&admitted);
@@ -2924,7 +2932,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .unwrap()
             .map(|(body, _)| body)
             .as_deref(),
-        Some("Admitted")
+        Some(admitted_body.as_str())
     );
     assert_eq!(
         storage
