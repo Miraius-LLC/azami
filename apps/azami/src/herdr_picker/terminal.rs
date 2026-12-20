@@ -542,10 +542,11 @@ pub(super) fn draw(
         selected: false,
     };
     header(&mut canvas, popup, width, height, style, &t)?;
+    let margin = if width < 40 { 1 } else { 2 };
     let p = Panel {
-        x: 2,
+        x: margin,
         y: 3,
-        w: width - 4,
+        w: width - 2 * margin,
         h: height - 5,
     };
     let help = match popup.tab {
@@ -1450,11 +1451,17 @@ fn teams(
         .then(|| count_label(catalog, "herdr-picker-count", teams.rows.len(), 0))
         .unwrap_or_default();
     canvas.panel(list, &t("herdr-picker-active-teams"), &count)?;
-    if teams.rows.is_empty() {
-        let key = if teams.loaded {
-            "herdr-picker-empty-teams"
-        } else {
-            "herdr-picker-teams-unavailable"
+    let warning: Vec<_> = popup
+        .message
+        .into_iter()
+        .flat_map(|key| wrap(&t(key), list.w - 4))
+        .take(usize::from(list.h - 2).min(2))
+        .collect();
+    if teams.rows.is_empty() && warning.is_empty() {
+        let key = match (teams.loaded, popup.team_load.is_some()) {
+            (true, _) => "herdr-picker-empty-teams",
+            (_, true) => "herdr-picker-reading-teams",
+            _ => "herdr-picker-teams-unavailable",
         };
         for (i, text) in wrap(&t(key), list.w - 4)
             .iter()
@@ -1464,11 +1471,11 @@ fn teams(
             canvas.line(list, list.y + 1 + i as u16, text, Ink::Muted)?;
         }
     }
-    if list.h >= 5 && !teams.rows.is_empty() {
+    let header_rows = u16::from(list.h >= 5 && !teams.rows.is_empty());
+    if header_rows != 0 {
         canvas.line(list, list.y + 1, &t("herdr-picker-name"), Ink::Muted)?;
     }
-    let header_rows = u16::from(list.h >= 5);
-    let capacity = usize::from(list.h - 2 - header_rows);
+    let capacity = usize::from(list.h - 2 - header_rows).saturating_sub(warning.len());
     let start = teams.focus.saturating_sub(capacity.saturating_sub(1));
     for (i, team) in teams.rows.iter().enumerate().skip(start).take(capacity) {
         let y = list.y + 1 + header_rows + (i - start) as u16;
@@ -1502,6 +1509,10 @@ fn teams(
             },
         )?;
         canvas.selected = false;
+    }
+    for (i, line) in warning.iter().enumerate() {
+        let y = list.y + list.h - 1 - warning.len() as u16 + i as u16;
+        canvas.line(list, y, line, Ink::Yellow)?;
     }
     if let (Some(d), Some(status)) = (detail, &teams.detail) {
         let count = count_label(catalog, "herdr-picker-seat-count", status.seated_roles, 0);

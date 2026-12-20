@@ -499,6 +499,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         popup.read_teams(false);
         assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));
+        popup.tab = Tab::Teams;
+        assert!(frame(&popup).contains(expected));
         popup.message = None;
         popup.tab = Tab::Settings;
         let mut output = Vec::new();
