@@ -255,7 +255,10 @@ without waiting for A2 or changing what existing installations do.
     optional stage, deselection, explicit disablement preserved,
     and `--yes` matching each initial selection. Cover partial
     registration or skill effects and retry, conflicts and removed
-    owned files. Confirm the core Worker can run without an adapter.
+    owned files. On disable or removal with a locally edited skill in
+    one agent and an unchanged copy in another, verify that setup
+    reports the edited conflict and the outcome of the unchanged copy.
+    Confirm the core Worker can run without an adapter.
   - **Shared edits** 1.1 owns the earlier setup UI split; 1.2 and 4.1
     share public registration. 4.4 consumes the same operation
     implementation. Align CLI diagnostic edits with 5.1.
@@ -271,8 +274,11 @@ without waiting for A2 or changing what existing installations do.
   - **Verify** Named operation affects only the selected integration
     and skill. Disable then general setup preserves disablement.
     Explicit enable reuses the managed registration; remove and retry
-    preserve edits and unrelated core components. Check diagnostics
-    and completion commands.
+    preserve edits and unrelated core components. Repeat the mixed
+    edited/unchanged agent case from 4.3 and verify that the command
+    identifies any unchanged copy still present after the conflict.
+    Keep core skill removal's existing all-target preflight. Check
+    diagnostics and completion commands.
   - **Shared edits** 3.3, 3.4 and 5.1 share executable dispatch.
     Integrate narrowly and land 4.4 before the public migration in 5.1.
 
