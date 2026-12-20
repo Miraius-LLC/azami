@@ -51,6 +51,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Diagnosis | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md) |
 | 2026-12-16 | CPU | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. Page-local restoration was adopted in the separate follow-up. Terminal-history filtering remains open. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | Latency | Measure Ledger writer contention with eight seated callers | On hold | The separate read snapshot trial adopted removing writer locks from status and discovery. Task append replay and the Message sweep remain open. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | Latency | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Idle history replay was identified and addressed first. Deployment TCP timings weaken the case for large network RTT as the cause of the observed latency. | [Record](../storage/live-read-latency.md#results) |
@@ -76,6 +77,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Attribute concurrent Message write deadlines** — Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes. ([Record](../storage/message-write-burst.md))
 - **Attribute idle PostgreSQL reads and CPU by Server loop** — Measure residual restoration after the adopted page reuse before considering terminal-registration filtering. ([Record](../storage/idle-history-reads.md#results))
 - **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline. ([Record](../storage/ledger-lock-contention.md))
