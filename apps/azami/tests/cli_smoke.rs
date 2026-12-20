@@ -10319,11 +10319,23 @@ mod worker_connection {
         *assign_input.last_mut().unwrap() = "assign-input-fixture";
         let assigned = invoke("lead-pane", &assign_input, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        let offer = timeout(Duration::from_secs(2), offers.receive())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let is_formation_notice = |offer: &azami_client::Delivery| {
+            offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage)
+                && offer
+                    .delivery_id
+                    .starts_with("delivery:message:formation-notice:")
+        };
+        let offer = timeout(Duration::from_secs(2), async {
+            loop {
+                let offer = offers.receive().await.unwrap().unwrap();
+                // Reconnecting can offer an outstanding seating Message alongside the Task.
+                if !is_formation_notice(&offer) {
+                    break offer;
+                }
+            }
+        })
+        .await
+        .unwrap();
         let delivery = offer.delivery_id.as_str();
         assert_eq!(delivery, "delivery:assign-input-fixture");
 
@@ -10700,7 +10712,9 @@ mod worker_connection {
             loop {
                 let offer = offers.receive().await.unwrap().unwrap();
                 // The earlier cancellation notice is independent of this Task's offer.
-                if offer.delivery_id != "delivery:cancel:cancel-input-fixture" {
+                if !is_formation_notice(&offer)
+                    && offer.delivery_id != "delivery:cancel:cancel-input-fixture"
+                {
                     break offer;
                 }
             }
