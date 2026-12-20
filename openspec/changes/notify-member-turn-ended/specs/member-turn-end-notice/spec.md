@@ -1,17 +1,45 @@
 ## Purpose
 
-Give the current coordinator a timely signal when a Member ends a turn
-with an open Task and leaves no new Azami Report.
+Give the current coordinator a timely signal when a Member's seated
+window disappears with unfinished work. A verified turn end without a
+Report is a separate follow-up.
 
 ## ADDED Requirements
 
+### Requirement: Notify on confirmed loss of a seated window
+
+In the first stage, Azami SHALL record one direct Message for the current
+coordinator when continuous observations from the same live Worker
+generation confirm that a still-current seated window disappeared and
+the Member has unfinished Tasks. The message SHALL use the Team's language
+and identify the Member, remaining Tasks and existing rebind command.
+It SHALL describe the missing window without claiming that the process
+died or the work stopped.
+
+#### Scenario: A continuously observed window disappears
+
+- **WHEN** a current observation no longer contains the previously observed seated window at any pane on the Node
+- **AND** the placement is still current, has unfinished Tasks, and its loss has no previously recorded notice
+- **THEN** Azami records and sends one Message to the coordinator by the existing direct route
+
+#### Scenario: An observation baseline changes
+
+- **WHEN** observation continuity is lost or restored, or the Worker or Server is replaced
+- **THEN** Azami establishes a baseline and records no window-loss notices for missing windows in that baseline
+
+#### Scenario: The seat has already changed
+
+- **WHEN** the window moves to another pane, or when the prior placement or Team was removed before the notice decision
+- **THEN** Azami records no window-loss notice
+
 ### Requirement: Notify on verified turn evidence
 
-Azami SHALL record one direct Message for a verified main turn with one
-unambiguous open Task at its start and end and no committed Progress or
-Result for that Task by the assigned Member during the observed turn.
-The recipient SHALL be the current coordinator of that Team. The line
-SHALL identify the Member, Task, and observed end time.
+In the second stage, Azami SHALL record one direct Message for a verified
+main turn with one unambiguous open Task at its start and end and no
+committed Progress or Result for that Task by the assigned Member during
+the observed turn. The recipient SHALL be the current coordinator of
+that Team. The line SHALL identify the Member, Task, and observed end
+time.
 
 #### Scenario: A Member ends a turn without reporting
 
@@ -24,22 +52,27 @@ SHALL identify the Member, Task, and observed end time.
 - **WHEN** the same turn-end signal is repeated or the acknowledgement of the Message write is lost
 - **THEN** Azami uses the same Message identity and records no second Message
 
+#### Scenario: Another qualifying turn ends without a new Report
+
+- **WHEN** Azami already recorded a notice for the same Team and Task since its latest committed Progress or Result, or before its first Report
+- **THEN** Azami records no new notice until the next Progress or Result
+
 #### Scenario: The turn or assignment no longer qualifies
 
 - **WHEN** a matching Report committed before the notice decision, the Task was closed, cancelled or reassigned, the Team ended, the seat changed, or the turn evidence is incomplete or superseded
 - **THEN** Azami records no notice and leaves the Task and seats as they are
 
-### Requirement: Describe only observed activity
+### Requirement: Describe only observed turn activity
 
 Azami SHALL omit the notice when structured evidence shows pending human
 input, approval, background work, or a scheduled continuation. When the
 reason cannot be established, the line SHALL describe only the turn-end
 signal and the lack of a Report as of that observation.
 
-#### Scenario: Activity alone is inconclusive
+#### Scenario: Activity alone is inconclusive for turn notices
 
 - **WHEN** a window becomes idle, disappears, or loses its observation without verified turn-end evidence
-- **THEN** Azami sends no notice and starts no periodic check
+- **THEN** Azami sends no turn-end notice and starts no periodic check
 
 #### Scenario: A turn ends while an external process may still be running
 

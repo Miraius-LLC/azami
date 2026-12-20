@@ -1,6 +1,39 @@
-# Observe a turn ending without a Report
+# Notice a lost window before observing unreported turns
 
-## Context
+## Stage 1: Notify on confirmed window loss
+
+Compare the current view immediately before and after an accepted
+observation on the same live Worker generation. The prior view must have
+contained the window and the new view must exclude that window throughout
+the Node. Pane numbers can change while a window survives. An initial
+snapshot, a snapshot that restores continuity, and a Worker or Server
+replacement establish a baseline.
+
+Only a placement that still owns the disappeared window and has open
+Tasks qualifies. Recheck its placement and the active Team as part of the
+existing Message write, and give the notice a stable identity for that
+placement and window. Send it to the current coordinator using the
+existing direct Message path and the Team language. Include the Member,
+the remaining Tasks and the existing rebind command. The notice describes
+the missing window. The work and its process may continue elsewhere.
+
+A rebind, vacate, or Team end already committed at the notice decision
+makes the old placement ineligible. The existing rebind operation needs
+evidence that the source is gone before it can commit. A planned close
+followed by a rebind and an accidental close therefore have identical
+evidence before the rebind. The rule for that interval needs a decision
+before implementing the notification. Observable options are to allow a
+single bounded grace period for the existing operation or to record an
+explicit move intent in advance. A grace period only covers operations
+committed within that period.
+
+## Stage 2: Observe a turn ending without a Report
+
+This is follow-up work. Limit notices to the first qualifying turn end
+since the latest committed Progress or Result for the same Team and Task.
+Before the first Report, allow at most one qualifying turn-end notice.
+
+### Context
 
 | Signal at the inspected baseline | What it establishes |
 | --- | --- |
@@ -15,7 +48,7 @@ question in ordinary text cannot distinguish a wait for a person from a
 normal turn ending. Runtime-reported background work is useful positive
 evidence. A build launched outside that runtime may be invisible.
 
-## Decisions
+### Decisions
 
 1. Extend the existing local hook ingress with start and end evidence only.
    Forward identifiers and structured flags, omitting prompt, transcript,
@@ -42,7 +75,8 @@ evidence. A build launched outside that runtime may be invisible.
    suppresses the notice, including a Report from a parallel process on
    the same seat. An earlier turn's Report does not suppress it.
 4. Record an ordinary one-line Message with a Server-derived Command ID
-   keyed by the original turn evidence, Team, placement and Task.
+   keyed by the Team, Task and latest committed Report, or the absence of
+   a Report. Verify the original turn evidence and current placement.
    Bind the source to the verified Member, clearly label the text as
    automatic, and allow only the Server-generated line and same-Team
    coordinator destination. Reuse the Message commit, retention and
@@ -57,7 +91,7 @@ still describes the observed time. This gives the coordinator a fact
 they can act on while allowing for a detached build, a question in chat,
 or another provider hook continuing the turn.
 
-## Alternatives considered
+### Alternatives considered
 
 - Derive a stop from `working` → `idle` or from a disappeared window.
   These signals cannot tie a Report to a turn or distinguish reader
@@ -66,7 +100,7 @@ or another provider hook continuing the turn.
   That expands data access and cost without reliably discovering why a
   turn ended, especially for detached or remote work.
 
-## Compatibility
+### Compatibility
 
 Use the existing direct Message route once a provider can prove the native
 attachment and deliver to the coordinator without Herdr. The inspected
