@@ -107,9 +107,10 @@ Then read the references for the work you are doing.
 - Define public plugin contracts in [`azami-plugin`](packages/plugin/) and keep hook
   execution in [core](packages/core/). Plugins use the declared hooks
   to extend behavior. Keep the core independent of plugin implementations.
-- Azami must work from the CLI without a host plugin such as Herdr. Ask
-  whether a capability should work without the host. If so, Azami owns it.
-  If it cannot, the plugin owns it, including its skill and settings. Keep
+- Azami must work from the CLI without a host plugin such as Herdr. Split
+  a feature into its parts and ask whether each should work without the
+  host. If so, Azami owns it. If it cannot, the plugin owns it, including
+  its skill and settings. Keep
   host names and pane assumptions out of the core and the public contract.
   Follow [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
 - Derive CLI help and completion from clap. Keep one intent per invocation

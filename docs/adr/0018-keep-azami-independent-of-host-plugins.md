@@ -12,9 +12,12 @@ together with Herdr.
 
 ## Decision
 
-Azami works as a command-line product without any host plugin. A host
-plugin, such as the bundled Herdr integration, adds a place to work from
-and is never a prerequisite. Azami and a plugin do not depend on each
+This section describes the boundary that Azami commits to reach.
+[Scope and current state](#scope-and-current-state) describes what remains.
+
+Azami works as a command-line product without any host plugin. A *host* in
+this record is a terminal host, such as Herdr, where agents run. A host
+plugin adds a place to work from and is never a prerequisite. Azami and a plugin do not depend on each
 other. Both depend on the public contract in `packages/plugin`.
 
 ### Decide ownership with one question
@@ -24,6 +27,16 @@ other. Both depend on the public contract in `packages/plugin`.
 - If it should, Azami owns it. Provide it through CLI commands or services
   that the CLI starts.
 - If it cannot work without the host, the plugin owns it.
+
+Many features have both parts. Split the feature first, then ask the
+question of each part. Observing, operating and displaying in the host
+belong to the plugin. Decisions, recorded state and the CLI entry belong
+to Azami.
+
+| Feature | Azami | Plugin |
+| --- | --- | --- |
+| Choosing a Member in a picker | Eligible targets, authorization and seating | Host panes, keys and rendering |
+| Starting Codex | Launch, conversation and proof of ownership | Opening a pane and reporting its foreground process |
 
 ### Rules
 
@@ -46,9 +59,10 @@ other. Both depend on the public contract in `packages/plugin`.
    directory and is installed with the plugin. Core skills do not teach
    host operations.
 7. **Setup offers, the user chooses.** Interactive setup lists a plugin as
-   an optional item. A detected host is preselected, and the user can clear
-   it. Manage it later with `azami config plugin enable`, `disable` and
-   `remove`.
+   an optional item. For a new installation, a detected and usable host is
+   preselected. Clearing it skips the plugin in this run. A plugin that the
+   user disabled is offered unselected. The planned `azami config plugin` commands
+   manage it later. See [ADR 0006](0006-plugins.md#loading-and-activation).
 
 When a change needs an exception, amend this ADR first and explain why
 neither owner can provide the behavior through the contract.

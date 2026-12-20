@@ -14,8 +14,11 @@ conversation a separate terminal UI is using.
 On every OS, Codex Member work requires an Azami-owned conversation.
 Antigravity uses the same ownership model. A foreground client owns one
 provider child, one stdio connection and one conversation. Use Codex App
-Server or Antigravity ACP v1 respectively. Herdr presents the interaction
-and the Worker publishes verified launch evidence for seating.
+Server or Antigravity ACP v1 respectively. The CLI presents the interaction
+in the terminal where it was launched. A host plugin such as Herdr can
+present the same conversation without owning it. See
+[ADR 0018](0018-keep-azami-independent-of-host-plugins.md). The Worker
+publishes verified launch evidence for seating.
 
 Use a nonreusable launch generation in the opaque seat identity. The Server
 requires positive current ownership evidence and retains control of
