@@ -618,7 +618,7 @@ impl WorkerTransport {
         };
         if let Some(message) = request.message_write.into_option() {
             use super::team_messages::{message_destination, message_error};
-            use azami_storage::messages::MessageEntryIntent;
+            use azami_storage::messages::{AnnouncementAudience, MessageEntryIntent};
 
             let body = message
                 .body_sha256
@@ -628,9 +628,16 @@ impl WorkerTransport {
             if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
                 return Err(EntryError::InvalidScope.rpc_error());
             }
+            let seat_absent = |binding: &SeatBinding| self.announcement_seat_absent(binding);
             let intent = match &scope.command_id {
                 Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
-                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
+                None => MessageEntryIntent::Fresh(message_destination(
+                    message.destination,
+                    AnnouncementAudience {
+                        response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                        seat_absent: &seat_absent,
+                    },
+                )?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return self
@@ -1233,7 +1240,10 @@ impl WorkerTransport {
                 &operator_id,
                 scope.command_id.as_deref(),
                 body,
-                connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                azami_storage::messages::AnnouncementAudience {
+                    response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                    seat_absent: &|binding| self.announcement_seat_absent(binding),
+                },
                 |id| issue(Some(id)),
             )
             .await

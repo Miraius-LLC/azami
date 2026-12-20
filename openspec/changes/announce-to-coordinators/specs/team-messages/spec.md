@@ -205,6 +205,15 @@ Operator on the connected Server. Other Members SHALL receive no Message.
 - **THEN** it excludes ended Teams, vacant or unbound coordinator seats, and seats without a valid Worker registration
 - **AND** a coordinator send excludes every seat sharing the sender's verified Node, pane, and session, while an Operator send includes every eligible seat
 - **AND** a disconnected but still registered Worker does not disqualify an eligible seat
+- **AND** a current Worker observation of a missing pane, empty session, or different session excludes the old seat, while an observation gap leaves it eligible
+
+#### Scenario: An announcement skips a Team without a seated coordinator
+
+- **WHEN** an announcement records Messages for eligible seats and skips active Teams without a seated coordinator
+- **THEN** it records nothing for those Teams and lists their IDs on one line or in the JSON field `skipped_unseated_teams`
+- **AND** a lookup returns the same skipped IDs even if the seats change later
+- **AND** an empty audience retains its existing refusal and reports any skipped IDs
+- **AND** an explicit Message to a Team continues to use the existing delivery rules
 
 #### Scenario: Render an announcement notice
 

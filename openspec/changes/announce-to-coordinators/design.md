@@ -49,8 +49,9 @@ event rows.
 
 Replay only the selected active Teams. Reuse the existing directory and
 Message eligibility rules. Exclude vacant or unbound coordinator roles and
-revoked or missing Worker registrations. A disconnected registered
-Worker remains eligible. Exclude the acting coordinator's seat for a
+revoked or missing Worker registrations. A current Worker observation
+can also rule out the previous coordinator session. A disconnected
+registered Worker remains eligible when the current placement is unknown. Exclude the acting coordinator's seat for a
 coordinator send. An Operator includes every eligible seat. Sort by
 immutable Team ID and refuse an empty audience with zero Messages. If a
 coordinator is the only eligible seat, explain that no other coordinator
@@ -79,7 +80,8 @@ from hold time, which includes transaction completion.
 ## Commit and reconcile
 
 Prepare pins the source, digest, deadline, recipient Team and Member IDs,
-and placement epochs. A fresh Prepare whose response did not reach the
+and placement epochs, along with the IDs skipped for missing coordinator
+seats. Send and lookup report the same skipped IDs. A fresh Prepare whose response did not reach the
 CLI may resolve again. Once the CLI learns the ID, Execute and any
 recovery use the pinned set. At Execute, recheck each pinned seat in
 the writer transaction. New Teams do not join. A Team that ended or a

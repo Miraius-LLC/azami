@@ -230,6 +230,9 @@ async fn prepare_entry(
         .map_err(|error| {
             use azami_cli::{member_selection, task_selection};
             match error.code() {
+                "message_audience_empty" => {
+                    super::team_messages::empty_announcement(candidates, false)
+                }
                 "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
                 "member_selection_no_match" => {
@@ -378,6 +381,7 @@ impl MessageSender<'_> {
         command_id: Option<&str>,
         message: Option<PrepareTeamMessage>,
         deadline: Instant,
+        skipped_teams: impl FnMut(Vec<String>) + Send,
     ) -> Result<PreparedFormationEntry, MessageCallError> {
         let is_write = message.is_some();
         let proof = client
@@ -393,7 +397,7 @@ impl MessageSender<'_> {
                     ..Default::default()
                 },
                 deadline,
-                |_| {},
+                skipped_teams,
             )
             .await
             .map_err(MessageCallError::from_shared)?
@@ -433,6 +437,7 @@ impl MessageSender<'_> {
                     None,
                     None,
                     deadline,
+                    |_| {},
                 )
                 .await?;
                 proof
@@ -503,7 +508,7 @@ impl MessageSender<'_> {
             .map_err(|_| Error::Unknown)?
             .ok_or(Error::Unknown)?,
             Self::Operator(client) => {
-                Self::prepare_operator(client, intent, Some(id), Some(request), deadline)
+                Self::prepare_operator(client, intent, Some(id), Some(request), deadline, |_| {})
                     .await
                     .map_err(|_| Error::Unknown)?
             }

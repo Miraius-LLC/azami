@@ -50,7 +50,9 @@ mod sent;
 pub use sent::SentMessagePage;
 #[cfg(test)]
 pub(crate) mod tests;
-pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
+pub use announcements::{
+    AnnouncementAudience, AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope,
+};
 pub use direct::{
     DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, MalformedDirectDelivery,
     WaitingDirectMessages,
@@ -76,7 +78,7 @@ pub enum MessageError {
     #[error("the announcement has too many active Teams or eligible coordinators")]
     AudienceLimit,
     #[error("there are no eligible coordinator recipients")]
-    EmptyAudience,
+    EmptyAudience(Vec<String>),
     #[error("the announcement preparation expired and was closed")]
     AnnouncementExpired,
     #[error("the announcement receipt cannot fit the transport response")]
@@ -185,13 +187,13 @@ struct PinnedName {
 }
 
 /// A requested destination before it is pinned inside the ledger writer fence.
-pub enum MessageDestination {
+pub enum MessageDestination<'a> {
     Route(MessageRoute),
     TeamName(TeamName),
-    AllCoordinators { response_limit: usize },
+    AllCoordinators(AnnouncementAudience<'a>),
 }
 
-impl From<MessageRoute> for MessageDestination {
+impl From<MessageRoute> for MessageDestination<'_> {
     fn from(route: MessageRoute) -> Self {
         Self::Route(route)
     }
@@ -611,8 +613,8 @@ async fn remove_preparation(tx: &mut LedgerWriteTx, command: &str) -> Result<(),
 }
 
 /// Fresh preparation carries a destination. Renewal only carries an existing ID.
-pub enum MessageEntryIntent {
-    Fresh(MessageDestination),
+pub enum MessageEntryIntent<'a> {
+    Fresh(MessageDestination<'a>),
     Resume(String),
 }
 
@@ -698,11 +700,11 @@ async fn reserve_preparation(
 async fn reserve_message(
     tx: &mut LedgerWriteTx,
     actor: &MessagePlacement,
-    address: MessageDestination,
+    address: MessageDestination<'_>,
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
     let (route, name, recipient) = match address {
-        MessageDestination::AllCoordinators { .. } => {
+        MessageDestination::AllCoordinators(_) => {
             return Err(MessageError::DestinationUnavailable);
         }
         MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
@@ -794,7 +796,7 @@ impl Storage {
         &self,
         query: crate::MemberEntryQuery<'_>,
         credential: (&str, &[u8; 32]),
-        intent: MessageEntryIntent,
+        intent: MessageEntryIntent<'_>,
         body_sha256: [u8; 32],
         select: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(crate::MemberPlacement, V), E>
         + Send,
@@ -804,7 +806,7 @@ impl Storage {
         let result = async {
             let announcement = matches!(
                 intent,
-                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(_))
             );
             let mut owners = std::collections::HashMap::new();
             let placements = if !announcement
@@ -846,9 +848,7 @@ impl Storage {
                 epoch: placement.event_id.clone(),
             };
             let (command_id, announcement) = match intent {
-                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
-                    response_limit,
-                }) => {
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(audience)) => {
                     let owner = owners.get(&actor.epoch).ok_or(MessageError::Source)?;
                     let id = announcements::reserve(
                         &mut tx,
@@ -856,7 +856,7 @@ impl Storage {
                         owner,
                         Some(query.binding),
                         body_sha256,
-                        response_limit,
+                        audience,
                     )
                     .await?;
                     (id, true)
@@ -893,10 +893,10 @@ impl Storage {
     /// # Errors
     /// Returns an authority, quota, or storage error without recording text.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub async fn prepare_message(
+    pub async fn prepare_message<'a>(
         &self,
         scope: MessageScope<'_>,
-        address: impl Into<MessageDestination> + Send,
+        address: impl Into<MessageDestination<'a>> + Send,
         body_sha256: [u8; 32],
     ) -> Result<MessagePreparation, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;

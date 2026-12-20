@@ -551,6 +551,7 @@ async fn operator_message(
     } else {
         let body = body.ok_or(Failure::InvalidArguments)?.into_bytes();
         let digest: [u8; 32] = Sha256::digest(&body).into();
+        let mut skipped = Vec::new();
         let proof = MessageSender::prepare_operator(
             &client,
             Intent::MessageWrite(digest),
@@ -561,10 +562,12 @@ async fn operator_message(
                 ..Default::default()
             }),
             deadline,
+            |ids| skipped = ids,
         )
         .await
-        .map_err(|error| {
-            write_failure(error, "azami team list --operator", false, None).for_operator()
+        .map_err(|error| match error {
+            MessageCallError::EmptyAudience => empty_announcement(skipped, true),
+            _ => write_failure(error, "azami team list --operator", false, None).for_operator(),
         })?;
         let id = proof.scope.message_command_id.clone();
         let outcome = sender.send(proof, &id, digest, body, deadline).await;
@@ -695,6 +698,24 @@ fn write_failure(
         next: next.into(),
         lookup: false,
         candidates: Vec::new(),
+        skipped_unseated_teams: Vec::new(),
+    })
+}
+
+#[cfg(unix)]
+pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: bool) -> Failure {
+    Failure::Message(MessageFailure {
+        error: MessageCallError::EmptyAudience,
+        next: if operator {
+            "azami team list --operator"
+        } else {
+            "azami team list"
+        }
+        .into(),
+        lookup: false,
+        team_address: false,
+        candidates: Vec::new(),
+        skipped_unseated_teams,
     })
 }
 
@@ -722,6 +743,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         next: next.into(),
         lookup: true,
         candidates: Vec::new(),
+        skipped_unseated_teams: Vec::new(),
         team_address: false,
     })
 }
@@ -939,6 +961,9 @@ fn render_announcement(
             "command_id": command, "recorded": recipients.len(), "recipients": recipients,
             "lookup_command": recovery,
         });
+        if !receipt.skipped_unseated_teams.is_empty() {
+            result["skipped_unseated_teams"] = json!(receipt.skipped_unseated_teams);
+        }
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -975,6 +1000,12 @@ fn render_announcement(
                 recipient.member_id.escape_debug(),
                 label
             )?;
+        }
+        if let Some(skipped) = azami_cli::team_messages::announcement_skipped_line(
+            language,
+            &receipt.skipped_unseated_teams,
+        ) {
+            writeln!(output, "{skipped}")?;
         }
         if let Some(next) = next {
             writeln!(output, "{next}")?;
@@ -1397,18 +1428,20 @@ mod tests {
     fn announcement_text_uses_short_states_and_one_read_hint() {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
-        for (language, received, deferred, no_notice) in [
+        for (language, received, deferred, no_notice, skipped) in [
             (
                 Language::English,
                 "Handed off",
                 "Could not notify",
                 "Message recorded. No separate notice. Read it in this Team.",
+                "Teams skipped because no coordinator was seated: run:vacant-a, run:vacant-b",
             ),
             (
                 Language::Japanese,
                 "引き渡し済み",
                 "通知不可",
                 "Message 記録済み。個別通知なし（この Team で読めます）。",
+                "司令塔の席が無いので送らなかった Team: run:vacant-a, run:vacant-b",
             ),
         ] {
             for states in [
@@ -1416,7 +1449,10 @@ mod tests {
                 ["received", "deferred", "expired"],
                 ["received", "not_registered", "turn_started"],
             ] {
-                let mut receipt = CoordinatorAnnouncementReceipt::default();
+                let mut receipt = CoordinatorAnnouncementReceipt {
+                    skipped_unseated_teams: vec!["run:vacant-a".into(), "run:vacant-b".into()],
+                    ..Default::default()
+                };
                 receipt
                     .recipients
                     .resize_with(states.len(), Default::default);
@@ -1435,6 +1471,11 @@ mod tests {
                     output
                         .lines()
                         .any(|line| line == format!("run:fixture-0 / lead: {received}"))
+                );
+                assert_eq!(
+                    output.lines().filter(|line| *line == skipped).count(),
+                    1,
+                    "{output}"
                 );
                 assert_eq!(
                     output.matches("azami message read").count(),
