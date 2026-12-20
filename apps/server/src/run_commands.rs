@@ -767,12 +767,13 @@ async fn read_picker_view(
             .map_err(authorization_error)?;
         Some(picker_seating(&run))
     } else if let Some(run_id) = request.run_id {
-        let run = lifecycle
-            .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
-            .await
-            .map_err(load_error)?
-            .ok_or_else(run_not_found)?;
-        Some(picker_seating(&run))
+        Some(
+            lifecycle
+                .read_picker_seating(&principal, &RunId(run_id), picker_seating)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(run_not_found)?,
+        )
     } else {
         if !matches!(principal, RunPrincipal::Operator { .. }) {
             return Err(authorization_error(RunAuthorizationError::Denied));

@@ -488,6 +488,31 @@ pub(super) async fn record_window(
 }
 
 impl crate::Storage {
+    /// Count current seats per Team for one Node, without reading Ledger Events.
+    ///
+    /// # Errors
+    /// Returns an error if the seat projection cannot be read.
+    pub async fn worker_enrollment_teams(
+        &self,
+        node: &str,
+    ) -> Result<Vec<(String, u64)>, LedgerError> {
+        const SQL: &str = "SELECT team_id, COUNT(*) FROM azami_delivery_seats
+            WHERE node_id = $1 GROUP BY team_id ORDER BY team_id";
+        let counts: Vec<(String, i64)> = match &self.pool {
+            crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).bind(node).fetch_all(pool).await,
+            crate::Pool::Postgres(pool) => sqlx::query_as(SQL).bind(node).fetch_all(pool).await,
+        }
+        .map_err(|_| LedgerError::Read)?;
+        counts
+            .into_iter()
+            .map(|(team, count)| {
+                u64::try_from(count)
+                    .map(|count| (team, count))
+                    .map_err(|_| LedgerError::Read)
+            })
+            .collect()
+    }
+
     /// List the current window placements that still need a conversation on this Node.
     ///
     /// # Errors

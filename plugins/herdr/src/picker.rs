@@ -138,14 +138,20 @@ async fn read_from_worker(
     let socket = host.socket_path();
     let matches = timeout_at(deadline, same_socket(&opening.socket_path(), &socket))
         .await
-        .map_err(|_| PickerSnapshotError::Unavailable)??;
+        .map_err(|_| PickerSnapshotError::TimedOut)??;
     if !matches {
         return Err(PickerSnapshotError::DifferentHost);
     }
     timeout_at(deadline, picker_snapshot(&socket, deadline, seats))
         .await
-        .map_err(|_| PickerSnapshotError::Unavailable)?
-        .map_err(|_| PickerSnapshotError::Unavailable)
+        .map_err(|_| PickerSnapshotError::TimedOut)?
+        .map_err(|_| {
+            if Instant::now() >= deadline {
+                PickerSnapshotError::TimedOut
+            } else {
+                PickerSnapshotError::Unavailable
+            }
+        })
 }
 
 async fn picker_snapshot(
@@ -181,6 +187,8 @@ async fn picker_snapshot(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PickerSnapshotError {
+    #[error("Herdr window list could not be read before the deadline")]
+    TimedOut,
     #[error("Herdr window list is unavailable")]
     Unavailable,
     #[error("The launching Herdr session differs from the Worker's session")]

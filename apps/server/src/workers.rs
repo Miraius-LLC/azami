@@ -935,28 +935,16 @@ impl WorkerService for WorkerTransport {
         use azami_protocol::azami::v1::{InspectWorkerEnrollmentResponse, WorkerEnrollmentTeam};
 
         let node_id = self.authenticate(&ctx).await?;
-        let snapshot = self
+        let teams = self
             .storage
-            .read_team_directory_snapshot()
+            .worker_enrollment_teams(&node_id)
             .await
-            .map_err(|_| registry_unavailable())?;
-        let teams = snapshot
-            .iter()
-            .filter(|team| !team.is_ended())
-            .filter_map(|team| {
-                let seat_count = team
-                    .effective_roles()
-                    .filter(|role| {
-                        team.occupant(&role.id)
-                            .and_then(|member| team.seat_binding(member))
-                            .is_some_and(|binding| binding.node_id == node_id)
-                    })
-                    .count() as u64;
-                (seat_count > 0).then(|| WorkerEnrollmentTeam {
-                    run_id: team.id().0.clone(),
-                    seat_count,
-                    ..Default::default()
-                })
+            .map_err(|_| registry_unavailable())?
+            .into_iter()
+            .map(|(run_id, seat_count)| WorkerEnrollmentTeam {
+                run_id,
+                seat_count,
+                ..Default::default()
             })
             .collect();
         Ok(Response::new(InspectWorkerEnrollmentResponse {

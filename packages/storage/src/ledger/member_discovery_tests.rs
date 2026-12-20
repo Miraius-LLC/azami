@@ -777,6 +777,8 @@ async fn team_directory_contract(storage: Storage) {
         3
     );
 
+    worker_enrollment_team_counts(&storage, &binding).await;
+
     replace_discovery_payload(&storage, "a-0", "{").await;
     // A fresh Storage must reject corrupt persisted history before it can cache it.
     let reopened = Storage::from_pool(match &storage.pool {
@@ -790,6 +792,119 @@ async fn team_directory_contract(storage: Storage) {
             .unwrap_err(),
         LedgerError::InvalidEvent
     );
+}
+
+async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding) {
+    let team = RunId("b".into());
+    let coordinator = MemberId("member".into());
+    let reviewer = MemberId("reviewer".into());
+    let role = RoleId("worker".into());
+    let append = |command: &'static str, transition| {
+        let team = &team;
+        async move {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            let mut events = Vec::new();
+            if matches!(transition, RunTransition::ChangeSeat(_)) {
+                events.push(RunTransition::SeatingPlanApplied { entries: 1 });
+            }
+            events.push(transition);
+            append_placement_history(&mut writer, team, command, events).await;
+            writer.finish(Ok(())).await.unwrap();
+        }
+    };
+    let counts = |node| async move {
+        let (actual, rows) =
+            directory_trial::counted_streamed_rows(storage.worker_enrollment_teams(node)).await;
+        assert_eq!(
+            rows, 0,
+            "enrollment count must not stream any Ledger Events"
+        );
+        let actual = actual.unwrap();
+        let expected: Vec<_> = storage
+            .read_team_directory_snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|run| !run.is_ended())
+            .filter_map(|run| {
+                let seats = run
+                    .effective_roles()
+                    .filter(|role| {
+                        run.occupant(&role.id)
+                            .and_then(|member| run.seat_binding(member))
+                            .is_some_and(|binding| binding.node_id == node)
+                    })
+                    .count();
+                (seats > 0).then(|| (run.id().0.clone(), u64::try_from(seats).unwrap()))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        actual
+    };
+    assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 1)]);
+    append(
+        "enrollment-extra",
+        RunTransition::ChangeSeat(SeatingChange::Add {
+            role: role.clone(),
+            member: reviewer.clone(),
+            binding: SeatBinding {
+                pane_id: "second-window".into(),
+                ..binding.clone()
+            },
+        }),
+    )
+    .await;
+    assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 2)]);
+
+    let (_, before) =
+        directory_trial::counted_streamed_rows(storage.read_team_directory_snapshot()).await;
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut writer,
+        &team,
+        "enrollment-history",
+        std::iter::repeat_n(
+            RunTransition::RecordMessage {
+                by: coordinator.clone(),
+            },
+            128,
+        ),
+    )
+    .await;
+    writer.finish(Ok(())).await.unwrap();
+    let (_, after) =
+        directory_trial::counted_streamed_rows(storage.read_team_directory_snapshot()).await;
+    assert_eq!(after, before + 128);
+    assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 2)]);
+
+    append(
+        "enrollment-vacate",
+        RunTransition::ChangeSeat(SeatingChange::Vacate {
+            role,
+            member: reviewer,
+        }),
+    )
+    .await;
+    assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 1)]);
+    append(
+        "enrollment-move",
+        RunTransition::MemberRebound {
+            member: coordinator,
+            previous_placement: "b-1".into(),
+            coordinator_placement: "b-1".into(),
+            destination: SeatBinding {
+                pane_id: "moved-window".into(),
+                ..binding.clone()
+            },
+            binding_revision: "enrollment-moved".into(),
+        },
+    )
+    .await;
+    assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 1)]);
+    assert_eq!(counts("node-b").await, [("c".into(), 1)]);
+    append("enrollment-end", RunTransition::End).await;
+    assert_eq!(counts("node-a").await, [("a".into(), 1)]);
+    assert!(counts("missing-node").await.is_empty());
 }
 
 async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, digest: &[u8; 32]) {

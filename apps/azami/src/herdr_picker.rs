@@ -1263,55 +1263,108 @@ impl PaneRead {
             Err(PickerSnapshotError::DifferentHost) => {
                 return Self::failed("herdr-picker-herdr-mismatch");
             }
+            Err(PickerSnapshotError::TimedOut) => return Self::failed(READ_TIMEOUT),
             Err(PickerSnapshotError::Unavailable) => {
                 return Self::failed("herdr-picker-herdr-unavailable");
             }
         };
         let session = snapshot.source_session().cloned();
-        let worker = async {
-            let Some(session) = session else {
-                return Self::failed("herdr-picker-source-unavailable");
-            };
-            let Ok(enrolled) = Enrolled::connect(source, &session, host, &settings).await else {
-                return Self::failed("herdr-picker-create-connect");
-            };
-            let view = match enrolled.panes().await {
-                Ok(view) => view,
-                Err(error) => return Self::failed(create::refusal(error)),
-            };
-            let server_panes = observations(view);
-            let vacant_source = server_panes
-                .iter()
-                .filter_map(|pane| pane.binding.as_ref())
-                .any(|binding| enrolled.is_source(binding));
-            let (seats, message) = if vacant_source {
-                (Vec::new(), None)
-            } else {
-                match enrolled.seats().await {
-                    Ok(seats) if !seats.is_empty() => (seats, None),
-                    _ => (Vec::new(), Some("herdr-picker-source-unavailable")),
-                }
-            };
-            let team = match seats.get(team_index.min(seats.len().saturating_sub(1))) {
-                Some(seat) => seats::Team::read(&enrolled, &settings, seat).await,
-                None => None,
-            };
-            Self {
-                team,
-                server_panes,
-                enrolled: Some(enrolled),
-                seats,
-                message,
-                ..Self::default()
-            }
-        };
-        let (windows, worker) =
-            tokio::join!(snapshot.windows(deadline), timeout_at(deadline, worker));
-        let mut read = worker.unwrap_or_else(|_| Self::failed("herdr-picker-create-connect"));
+        let (windows, mut read) = tokio::join!(
+            snapshot.windows(deadline),
+            Self::load_server(session, source, host, &settings, team_index, deadline)
+        );
         if read.message.is_none() && windows.iter().any(|window| window.repo_unverified) {
             read.message = Some("herdr-picker-repo-unverified-help");
         }
         read.windows = windows;
+        read
+    }
+
+    async fn load_server(
+        session: Option<azami_plugin::SessionId>,
+        source: String,
+        host: azami_plugin_herdr::HerdrWorkerHost,
+        settings: &azami_config::ResolvedSettings<'_>,
+        team_index: usize,
+        deadline: Instant,
+    ) -> Self {
+        let Some(session) = session else {
+            return Self::failed("herdr-picker-source-unavailable");
+        };
+        let enrolled = match timeout_at(
+            deadline,
+            Enrolled::connect(source, &session, host, settings),
+        )
+        .await
+        {
+            Ok(Ok(enrolled)) => enrolled,
+            Ok(Err(error)) => return Self::failed(picker_connection_error(&error)),
+            Err(_) => return Self::failed(READ_TIMEOUT),
+        };
+
+        let mut read = Self::default();
+        {
+            let panes = timeout_at(deadline, enrolled.panes());
+            let seats = timeout_at(deadline, enrolled.seats());
+            tokio::pin!(panes, seats);
+            let (view, discovered) = tokio::select! {
+                biased;
+                view = &mut panes => (view, None),
+                discovered = &mut seats => (panes.await, Some(discovered)),
+            };
+            match view {
+                Ok(Ok(view)) => read.server_panes = observations(view),
+                Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => {
+                    read.message = Some(READ_TIMEOUT);
+                }
+                Ok(Err(error)) => read.message = Some(create::refusal(error)),
+            }
+            let vacant_source = read
+                .server_panes
+                .iter()
+                .filter_map(|pane| pane.binding.as_ref())
+                .any(|binding| enrolled.is_source(binding));
+            if !vacant_source {
+                let discovered = match discovered {
+                    Some(discovered) => discovered,
+                    None => seats.await,
+                };
+                match discovered {
+                    Ok(Ok(seats)) if !seats.is_empty() => read.seats = seats,
+                    Err(_)
+                    | Ok(Err(
+                        azami_worker::MemberCredentialExchangeError::ObservationTimedOut
+                        | azami_worker::MemberCredentialExchangeError::Client(
+                            azami_client::ClientError::DeadlineExceeded,
+                        ),
+                    )) => read.message = Some(READ_TIMEOUT),
+                    _ => {
+                        read.message
+                            .get_or_insert("herdr-picker-source-unavailable");
+                    }
+                }
+            }
+        }
+
+        if let Some(seat) = read
+            .seats
+            .get(team_index.min(read.seats.len().saturating_sub(1)))
+        {
+            match seats::Team::read(&enrolled, settings, seat, deadline).await {
+                Ok((team, timed_out)) => {
+                    read.team = team;
+                    if timed_out {
+                        read.message = Some(READ_TIMEOUT);
+                    }
+                }
+                Err(key) => {
+                    if read.message != Some(READ_TIMEOUT) {
+                        read.message = Some(key);
+                    }
+                }
+            }
+        }
+        read.enrolled = Some(enrolled);
         read
     }
 }
@@ -1361,12 +1414,24 @@ async fn recheck_local_seats<'a>(
         Ok(false) => Err(changed),
         Err(PickerSnapshotError::DifferentHost) => Err("herdr-picker-herdr-mismatch"),
         Err(PickerSnapshotError::Unavailable) => Err("herdr-picker-herdr-unavailable"),
+        Err(PickerSnapshotError::TimedOut) => Err(READ_TIMEOUT),
+    }
+}
+
+const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
+
+fn picker_connection_error(error: &Failure) -> &'static str {
+    match error {
+        Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
+        | Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
+        _ => "herdr-picker-create-connect",
     }
 }
 
 fn read_error(error: &azami_client::ClientError) -> &'static str {
     use azami_client::ClientError;
     match error {
+        ClientError::DeadlineExceeded => READ_TIMEOUT,
         ClientError::ProtocolIncompatible => "herdr-picker-incompatible",
         ClientError::AuthenticationFailed
         | ClientError::RemoteAuthenticationRejected

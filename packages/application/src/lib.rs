@@ -513,6 +513,26 @@ impl RunLifecycle {
         Ok(current)
     }
 
+    /// Read the current seating projection using the committed history snapshot.
+    ///
+    /// # Errors
+    /// Returns a ledger error or a seating authorization failure.
+    pub async fn read_picker_seating<T: Send>(
+        &self,
+        principal: &RunPrincipal,
+        run: &RunId,
+        view: impl FnOnce(&Run) -> T + Send,
+    ) -> Result<Option<T>, LoadRunError> {
+        principal.check_run_scope(run)?;
+        self.storage
+            .with_run_history(run, |current, _| {
+                principal.authorize(current, RunIntent::Seat)?;
+                Ok(view(current))
+            })
+            .await?
+            .transpose()
+    }
+
     /// Reconstructs a Run from its committed Events.
     ///
     /// Server entry points use [Self::load_authorized_run] for caller access.
