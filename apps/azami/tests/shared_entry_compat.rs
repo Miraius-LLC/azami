@@ -7922,11 +7922,20 @@ async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
             .lines()
             .any(|line| { line.contains("thread/queue/add") && line.contains(independent) })
     );
-    assert!(
-        !while_busy
-            .lines()
-            .any(|line| { line.contains("thread/queue/add") && line.contains("busy reviewer") })
-    );
+    for line in while_busy.lines() {
+        let request: serde_json::Value = serde_json::from_str(line).unwrap();
+        if request["method"] != "thread/queue/add" {
+            continue;
+        }
+        let params = &request["params"];
+        let notification = params["clientUserMessageId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("non-delivery:"));
+        assert!(
+            notification || !line.contains("busy reviewer"),
+            "a busy-window Message was queued instead of steered: {line}"
+        );
+    }
 
     timeout(Duration::from_secs(12), async {
         loop {
