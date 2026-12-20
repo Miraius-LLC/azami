@@ -98,6 +98,43 @@ pub(in crate::ledger) async fn register_report(
     Ok(())
 }
 
+/// Move undelivered Reports under the same write fence as the coordinator's placement.
+pub(in crate::ledger) async fn retarget_waiting_reports(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+) -> Result<(), LedgerError> {
+    let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
+        return Err(LedgerError::InvalidEvent);
+    };
+    // Keep the digest reserved so a late hook cannot match a fresh offer,
+    // even if the Team returns to an earlier window.
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_delivery_references SET direct_reference = NULL
+             WHERE direct_reference IS NOT NULL AND delivery_id IN (
+                 SELECT delivery_id FROM azami_direct_deliveries
+                 WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'
+             )",
+        )
+        .bind(&run.id().0)
+        .execute(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_direct_deliveries
+             SET member_id = $2, offer_route = NULL, reason = NULL, outcome_ms = NULL,
+                 input_unknown = 0
+             WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'",
+        )
+        .bind(&run.id().0)
+        .bind(&coordinator.0)
+        .execute(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    Ok(())
+}
+
 pub(super) async fn has_window(
     tx: &mut LedgerWriteTx,
     recipient: &MessageEndpoint,
@@ -175,6 +212,31 @@ impl Storage {
             .collect())
     }
 
+    /// Read the recipient and offer state of each waiting Report in the Team.
+    ///
+    /// # Errors
+    /// Returns a storage error if the waiting rows cannot be read.
+    pub async fn waiting_report_recipients(
+        &self,
+        team: &RunId,
+    ) -> Result<HashMap<String, (String, bool)>, MessageError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = query!(&mut read, |conn| {
+            sqlx::query_as::<_, (String, String, bool)>(
+                "SELECT delivery_id, member_id, offer_route IS NOT NULL
+                 FROM azami_direct_deliveries
+                 WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'",
+            )
+            .bind(&team.0)
+            .fetch_all(conn)
+        });
+        read.finish(Ok(())).await?;
+        Ok(result?
+            .into_iter()
+            .map(|(id, member, offered)| (id, (member, offered)))
+            .collect())
+    }
+
     /// Apply a late start hook to its original direct offer, independent of
     /// the Worker's current connection generation or the recipient's current seat.
     ///
@@ -230,13 +292,17 @@ impl Storage {
                     "UPDATE azami_direct_deliveries
                      SET state = 'handed_off', started_ms = COALESCE(started_ms, $2),
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
-                     WHERE delivery_id = $1 AND offer_route = 'direct' RETURNING delivery_id",
+                     WHERE delivery_id = $1 AND offer_route = 'direct'
+                       AND EXISTS (SELECT 1 FROM azami_delivery_references r
+                                   WHERE r.digest = $3 AND r.direct_reference IS NOT NULL)
+                     RETURNING delivery_id",
                 )
                 .bind(delivery)
                 .bind(now)
+                .bind(reference.as_slice())
                 .fetch_optional(conn)
             })?;
-            found.map(Some).ok_or(MessageError::NotRecorded)
+            Ok(found)
         }
         .await;
         finish(tx, result, true).await
@@ -253,6 +319,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
+        member: &MemberId,
         preferred_reference: &str,
     ) -> Result<Option<(String, bool)>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -265,7 +332,7 @@ impl Storage {
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d SET offer_route = 'direct'
-                     WHERE d.delivery_id = $1 AND d.state = 'waiting'
+                     WHERE d.delivery_id = $1 AND d.state = 'waiting' AND d.member_id = $8
                        AND (d.offer_route = 'direct' OR (d.offer_route IS NULL
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
                              WHERE event_id >= $5 AND event_id < $6 AND causation_id = d.delivery_id)
@@ -281,7 +348,7 @@ impl Storage {
                            WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7))",
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
-                .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).execute(conn)
+                .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -698,6 +765,7 @@ impl Storage {
                          input_unknown = CASE
                              WHEN $2 = 'waiting' AND (input_unknown <> 0 OR $7) THEN 1 ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
+                       AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6)

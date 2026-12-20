@@ -747,3 +747,247 @@ async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
         .unwrap()
         .unwrap()
 }
+
+#[tokio::test]
+async fn report_responds_while_the_direct_dispatch_gate_is_held() {
+    report_handover_with_locked_dispatch("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    report_handover_with_locked_dispatch(&url).await;
+}
+
+async fn report_handover_with_locked_dispatch(url: &str) {
+    use azami_application::{RunCommand, RunPrincipal};
+    use azami_formation::{Task, TaskId};
+    use azami_protocol::azami::v1::{ReportKind, SubmitReportRequest};
+
+    let fixture = Fixture::with_database(url).await;
+    let transport = &fixture.transport;
+    let team = RunId("reports".into());
+    let operator = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let make_seat = |pane: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: pane.into(),
+        session_id: pane.into(),
+        window_id: None,
+    };
+    let lead = make_seat("lead");
+    let author = make_seat("author");
+    let successor = make_seat("successor");
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand { run: &team, command_id: "start-reports", occurred_at: 1, actor: &operator },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'author'\n[[roles]]\nid = 'former'\n",
+                ).unwrap(),
+                definition_digest: "reports".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create: None,
+            },
+            operator_id: "owner".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: [&lead, &author].into_iter().map(|binding| SeatingChange::Add {
+                role: RoleId(binding.pane_id.clone()),
+                member: MemberId(binding.pane_id.clone()),
+                binding: binding.clone(),
+            }).collect(),
+        },
+        |_| true,
+    ).await.unwrap();
+    let task = TaskId("task:report-task".into());
+    transport
+        .lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "report-task",
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                run: team.clone(),
+                member: MemberId("lead".into()),
+                role: RoleId("lead".into()),
+                binding: lead.clone(),
+                placement_event: None,
+            },
+            Task {
+                id: task.clone(),
+                member: MemberId("author".into()),
+                summary: "Report".into(),
+                touching: vec![],
+                acceptance: vec!["Write a report".into()],
+            },
+        )
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "node",
+        "reports",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+        ],
+    );
+    let mut subscription = transport.connections.subscribe("node", "reports").unwrap();
+    let snapshot = ObservationSnapshot {
+        panes: [&lead, &author, &successor]
+            .into_iter()
+            .map(|seat| ObservedPane {
+                pane_id: seat.pane_id.clone(),
+                window_id: Some(format!("window-{}", seat.pane_id)),
+                session: ObservedSession {
+                    session_id: seat.session_id.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                sequence: 1,
+                connection_generation: "reports".into(),
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    snapshot,
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let body = "Committed without waiting for dispatch.";
+    let command = "blocked-dispatch-report";
+    let intent = Intent::TaskWrite {
+        task: Some(&task.0),
+        kind: ReportKind::Progress,
+        body: body.as_bytes(),
+    };
+    let prepared = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: author.pane_id.clone(),
+                session_id: author.session_id.clone(),
+                target_ids: vec![task.0.clone()],
+                command_id: command.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+    let (_, gate) = transport.connections.direct_gate("node").unwrap();
+    let dispatch = gate.lock().await;
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::WriteTask(Box::new(SubmitReportRequest {
+                        command_id: command.into(),
+                        assignment_id: task.0,
+                        kind: ReportKind::Progress.into(),
+                        body: body.into(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send(),
+    )
+    .await
+    .expect("report reply must not wait for the locked dispatcher")
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let waiting = transport
+        .storage
+        .waiting_direct_messages("node", Some("lead"))
+        .await
+        .unwrap();
+    assert_eq!(waiting[0].body, body);
+
+    // No worker can receive an offer while the gate is held. Make the
+    // previously occupied window a different Role before allowing dispatch.
+    let changes = [
+        SeatingChange::Reseat {
+            source: RoleId("lead".into()),
+            destination: RoleId("former".into()),
+            member: MemberId("lead".into()),
+            binding: lead.clone(),
+        },
+        SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("successor".into()),
+            binding: successor.clone(),
+        },
+    ];
+    let projection = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+    let revision = projection.seating_revision(&changes);
+    transport
+        .lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                run: &team,
+                command_id: "report-handover",
+                occurred_at: 3,
+                actor: &operator,
+            },
+            &revision,
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    drop(dispatch);
+
+    transport.withdraw_moved_direct_offers(&team).await;
+    transport.push_direct_node("node", Some("successor")).await;
+    let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.delivery_id, format!("delivery:report:{command}"));
+    assert_eq!(offer.pane_id, "successor");
+    assert_eq!(offer.member_id, "successor");
+    assert!(offer.message.body.contains(body));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), subscription.next())
+            .await
+            .is_err()
+    );
+}

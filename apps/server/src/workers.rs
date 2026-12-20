@@ -368,7 +368,8 @@ impl WorkerTransport {
             router
                 .route_service("/azami.v1.DirectDeliveryService/{method}", service.clone())
                 .route_service("/azami.v1.WorkerService/{method}", service)
-                .merge(manager),
+                .merge(manager)
+                .layer(axum::Extension(self)),
             tls,
         )
     }

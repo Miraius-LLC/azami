@@ -79,7 +79,7 @@ impl Fixture {
         };
         let start = RunStart {
             definition: FormationDefinition::from_toml(
-                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n",
+                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'former'\n",
             ).unwrap(),
             definition_digest: "fixture-digest".into(),
             azami_version: env!("CARGO_PKG_VERSION").into(),
@@ -1199,6 +1199,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .unwrap(),
         [(sequences[1], "retained body".into())].into()
     );
+    report_follows_coordinator(f).await;
 }
 
 #[tokio::test]
@@ -3590,4 +3591,313 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
         Some(&MemberId("replacement".into()))
     );
     assert_eq!(run.seat_binding(&f.worker), None);
+}
+
+async fn report_follows_coordinator(f: Fixture) {
+    use sha2::{Digest, Sha256};
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut event = f.event(
+        "handover-report",
+        "handover-report",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: TaskId("assignment".into()),
+            report: Report {
+                id: ReportId("report:handover".into()),
+                kind: ReportKind::Progress,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    event.occurred_at = timestamp;
+    let initial = f
+        .storage
+        .append_bound_member_report(&event, &f.worker_binding, "report for the coordinator")
+        .await
+        .unwrap();
+    let report = "delivery:report:handover";
+    let lookup = async |seat: &SeatBinding| {
+        f.storage
+            .waiting_direct_messages(&seat.node_id, Some(&seat.pane_id))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == report)
+    };
+    let window = "lead-window";
+    f.storage
+        .remember_direct_window(
+            &f.lead_binding.node_id,
+            &f.lead_binding.pane_id,
+            &f.lead_binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    let offered = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &f.lead_binding.node_id,
+            window,
+            &f.lead_binding.session_id,
+            &f.lead,
+            "0123abcd",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lookup(&f.lead_binding).await.is_some());
+
+    let successor = MemberId("successor".into());
+    let destination = binding("successor");
+    let coordinator = RoleId("coordinator".into());
+    let changes = [
+        SeatingChange::Reseat {
+            source: coordinator.clone(),
+            destination: RoleId("former".into()),
+            member: f.lead.clone(),
+            binding: f.lead_binding.clone(),
+        },
+        SeatingChange::Add {
+            role: coordinator.clone(),
+            member: successor.clone(),
+            binding: destination.clone(),
+        },
+    ];
+    let revision = initial.projection.seating_revision(&changes);
+    let mut entries = vec![f.event(
+        "handover",
+        "handover",
+        LedgerActor::default(),
+        RunTransition::SeatingPlanApplied {
+            entries: changes.len(),
+        },
+    )];
+    entries.extend(changes.into_iter().enumerate().map(|(i, change)| {
+        f.event(
+            &format!("handover-{i}"),
+            "handover",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(change),
+        )
+    }));
+    let moved = f
+        .storage
+        .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(moved.projection.occupant(&coordinator), Some(&successor));
+    assert_eq!(
+        moved.projection.seat_binding(&f.lead),
+        Some(&f.lead_binding)
+    );
+    assert!(
+        lookup(&f.lead_binding).await.is_none(),
+        "the former coordinator's window must have no waiting Report"
+    );
+    let waiting = lookup(&destination)
+        .await
+        .expect("Report follows the coordinator");
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.body, "report for the coordinator");
+    assert!(
+        f.storage
+            .claim_direct_offer(
+                report,
+                &f.lead_binding.node_id,
+                window,
+                &f.lead_binding.session_id,
+                &f.lead,
+                &offered.0,
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A late start from the original window cannot complete the successor's Report.
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(offered.0.as_bytes()).into(),
+                &f.lead_binding.node_id,
+                &f.lead_binding.session_id,
+                ("fixture", &[0; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    let origin = "http://127.0.0.1:54123";
+    f.storage
+        .create_worker_pairing(
+            &destination.node_id,
+            origin,
+            &[5; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[5; 32], &[6; 32])
+        .await
+        .unwrap();
+    let old_window = "successor-old-window";
+    f.storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            old_window,
+        )
+        .await
+        .unwrap();
+    let old_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &destination.node_id,
+            old_window,
+            &destination.session_id,
+            &successor,
+            &offered.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(old_offer.0, offered.0);
+    assert!(
+        f.storage
+            .record_direct_message_outcome(
+                report,
+                &destination.node_id,
+                old_window,
+                (origin, &[6; 32]),
+                Some("unknown"),
+                true,
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let rebound = SeatBinding {
+        window_id: Some("successor-new-window".into()),
+        session_id: "new-session".into(),
+        ..destination.clone()
+    };
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, &successor)
+        .await
+        .unwrap();
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &f.run,
+                member: &successor,
+                previous_placement: &previous,
+                destination: &rebound,
+                binding_revision: "fixture-rebind",
+                command_id: "move-current",
+                occurred_at: timestamp,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    f.storage
+        .remember_direct_window(
+            &rebound.node_id,
+            &rebound.pane_id,
+            &rebound.session_id,
+            "successor-new-window",
+        )
+        .await
+        .unwrap();
+    let waiting = lookup(&rebound).await.unwrap();
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.window_id.as_deref(), Some("successor-new-window"));
+    let moved_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &rebound.node_id,
+            "successor-new-window",
+            &rebound.session_id,
+            &successor,
+            &old_offer.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !moved_offer.1,
+        "the Report must be submitted to the new window"
+    );
+    assert_ne!(moved_offer.0, old_offer.0);
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(old_offer.0.as_bytes()).into(),
+                &destination.node_id,
+                &destination.session_id,
+                (origin, &[6; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+
+    let next = MemberId("next-coordinator".into());
+    let next_seat = binding("next-coordinator");
+    let change = SeatingChange::Transfer {
+        role: coordinator,
+        outgoing: successor,
+        successor: next.clone(),
+        binding: next_seat.clone(),
+        tasks: vec![],
+    };
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    let events = rows
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect::<Vec<_>>();
+    let projection = Run::replay(&events).unwrap();
+    let revision = projection.seating_revision(std::slice::from_ref(&change));
+    f.storage
+        .append_seating_command(
+            &[
+                f.event(
+                    "new-lead",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                ),
+                f.event(
+                    "new-lead-seat",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::ChangeSeat(change),
+                ),
+            ],
+            &f.operator,
+            Some(&revision),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert!(lookup(&rebound).await.is_none());
+    let waiting = lookup(&next_seat)
+        .await
+        .expect("Report follows the replacement Member");
+    assert_eq!(waiting.recipient.member, next);
+    assert_eq!(waiting.body, "report for the coordinator");
 }

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1383,15 +1384,18 @@ impl WorkerTransport {
         let Some(pending) = pending else {
             return Err(self.reject_formation_proof(origin, &digest).await);
         };
+        let dispatcher = ctx.extensions().get::<Arc<Self>>();
         let result = if RequestedEntry::spends_write_proof_on_refusal(pending.request.route) {
-            self.execute_single_use_write(command, &pending, token, origin, &digest)
+            self.execute_single_use_write(command, &pending, token, origin, &digest, dispatcher)
                 .await?
         } else {
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             match pending.request.route {
                 Route::TaskCreate | Route::TaskWrite => {
-                    self.execute_prepared_write(command, &pending, token, origin, &digest)
-                        .await?
+                    self.execute_prepared_write(
+                        command, &pending, token, origin, &digest, dispatcher,
+                    )
+                    .await?
                 }
                 Route::MessageRead | Route::MessageWrite => WireResult::Message(Box::new(
                     self.execute_prepared_message(command, &pending, token)
@@ -1417,10 +1421,11 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
+        dispatcher: Option<&Arc<Self>>,
     ) -> Result<WireResult, ConnectError> {
         let result = match command {
             Some(command) => {
-                self.execute_prepared_write(command, pending, token, origin, digest)
+                self.execute_prepared_write(command, pending, token, origin, digest, dispatcher)
                     .await
             }
             None => Err(EntryError::InvalidScope.rpc_error()),
@@ -1469,6 +1474,7 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
+        dispatcher: Option<&Arc<Self>>,
     ) -> Result<WireResult, ConnectError> {
         use crate::run_commands::{
             cancel_task_with_authority, close_task_with_authority, create_task_with_authority,
@@ -1706,8 +1712,8 @@ impl WorkerTransport {
                     &self.connections,
                 )
                 .await?;
-                if let Some(recipient) = recipient {
-                    self.push_direct_to(&recipient).await;
+                if let (Some(recipient), Some(dispatcher)) = (recipient, dispatcher) {
+                    dispatcher.wake_report(recipient);
                 }
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
             }

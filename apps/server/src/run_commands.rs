@@ -1016,9 +1016,11 @@ async fn submit_report(
     let (response, recipient) =
         submit_report_with_authority(lifecycle, principal, request, None, workers).await?;
     if let Some(recipient) = recipient
-        && let Ok(transport) = crate::workers_for_member(context.extensions())
+        && let Some(transport) = context
+            .extensions()
+            .get::<Arc<crate::workers::WorkerTransport>>()
     {
-        transport.push_direct_to(&recipient).await;
+        transport.wake_report(recipient);
     }
     Ok(response)
 }

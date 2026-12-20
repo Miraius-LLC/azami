@@ -20,18 +20,25 @@ impl WorkerTransport {
             return;
         }
         let _dispatch = Self::lock_direct_dispatch(gates).await;
-        match self.storage.direct_seats_for_team(team).await {
-            Ok(seats) => self
-                .connections
-                .withdraw_direct_where(|_, node, run, member, pane| {
-                    run == team.0
-                        && !seats
-                            .get(member)
-                            .is_some_and(|(current_node, current_pane)| {
-                                current_node == node && current_pane == pane
-                            })
-                }),
-            Err(error) => {
+        let (seats, reports) = tokio::join!(
+            self.storage.direct_seats_for_team(team),
+            self.storage.waiting_report_recipients(team),
+        );
+        match (seats, reports) {
+            (Ok(seats), Ok(reports)) => {
+                self.connections
+                    .withdraw_direct_where(|id, node, run, member, pane| {
+                        run == team.0
+                            && (reports.get(id).is_some_and(|(recipient, offered)| {
+                                recipient != member || !offered
+                            }) || !seats.get(member).is_some_and(
+                                |(current_node, current_pane)| {
+                                    current_node == node && current_pane == pane
+                                },
+                            ))
+                    })
+            }
+            (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }
         }
@@ -161,6 +168,13 @@ impl WorkerTransport {
         }
     }
 
+    pub(crate) fn wake_report(self: &Arc<Self>, recipient: MessageEndpoint) {
+        let transport = Arc::clone(self);
+        tokio::spawn(async move {
+            transport.push_direct_to(&recipient).await;
+        });
+    }
+
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
         match self.storage.direct_message_seat(recipient).await {
             Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,
@@ -235,7 +249,14 @@ impl WorkerTransport {
                 let reference = preferred_reference(&message);
                 let (reference, retransmission) = match self
                     .storage
-                    .claim_direct_offer(&message.delivery_id, node, window, session, &reference)
+                    .claim_direct_offer(
+                        &message.delivery_id,
+                        node,
+                        window,
+                        session,
+                        &message.recipient.member,
+                        &reference,
+                    )
                     .await
                 {
                     Ok(Some(claim)) => claim,

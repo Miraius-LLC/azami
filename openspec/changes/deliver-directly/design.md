@@ -38,8 +38,15 @@ item at a time per window, and different windows proceed independently.
 Save the Report Event, its body, and a direct delivery to the coordinator
 in one transaction. The delivery references the Event sequence and uses
 the body retained under that sequence. A Report never creates a Message
-record. The same reference can identify a Task or cancellation Event in a
-later implementation.
+record. A seating change retargets pending Reports to the current
+coordinator in the same writer transaction. It invalidates old offer
+references and preserves completed Reports. If an old offer has already
+entered its window before withdrawal, the new coordinator still receives the
+Report. A successful Report write returns after the commit independently
+of the dispatch queue.
+
+The same reference can identify a Task or cancellation Event in a later
+implementation.
 
 Render a single header with the Task, author and Progress or Result in the
 Team language. Add the close command for a Result. Older Teams without a

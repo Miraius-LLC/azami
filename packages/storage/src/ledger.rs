@@ -3803,6 +3803,14 @@ async fn append_in_transaction(
         None
     };
 
+    let coordinator = &projection.start_facts().definition.coordinator;
+    let moves_coordinator = entries.iter().any(|entry| {
+        match &entry.event.transition {
+            RunTransition::ChangeSeat(change) => change.ordering_role() == coordinator
+                || matches!(change, SeatingChange::Reseat { destination, .. } if destination == coordinator),
+            _ => false,
+        }
+    }) && matches!(first.event.transition, RunTransition::SeatingPlanApplied { .. });
     let entries = if formation_order {
         in_formation_order(entries, &projection)
     } else {
@@ -3841,6 +3849,9 @@ async fn append_in_transaction(
             }
         }
         sequences.push(sequence);
+    }
+    if moves_coordinator {
+        messages::direct::retarget_waiting_reports(transaction, &projection).await?;
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
     Ok(CommandAppend::Recorded(
