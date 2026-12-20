@@ -2086,7 +2086,7 @@ impl Storage {
                 transaction.finish(outcome).await
             }
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if let Ok(events) = &result {
             crate::test_fixtures::record_run_event_read(events.len());
         }
