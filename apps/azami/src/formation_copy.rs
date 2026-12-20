@@ -113,6 +113,7 @@ pub(super) fn delivery_reason(issue: DeliveryIssue) -> &'static str {
         DeliveryIssue::Window => "formation-delivery-reason-window",
         DeliveryIssue::Checking => "formation-delivery-reason-checking",
         DeliveryIssue::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
+        DeliveryIssue::CodexHoldExpired => "formation-delivery-reason-codex-hold-expired",
         DeliveryIssue::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
         DeliveryIssue::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
         DeliveryIssue::TooLarge => "formation-delivery-reason-size",
@@ -129,6 +130,9 @@ pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'
         (_, true) => "formation-delivery-action-confirm",
         (Some(DeliveryIssue::WaitingForWindow), false) => {
             "formation-delivery-action-wait-for-window"
+        }
+        (Some(DeliveryIssue::CodexHoldExpired), false) => {
+            "formation-delivery-action-message-status"
         }
         (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
         _ => "formation-delivery-action-window",
@@ -173,6 +177,8 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
         "cli-message-delivery-handed-off"
     } else if unknown {
         "cli-message-delivery-unknown"
+    } else if matches!(issue, Some(DeliveryIssue::CodexHoldExpired)) {
+        "cli-message-notice-short-expired"
     } else {
         "cli-message-delivery-waiting"
     };

@@ -1117,7 +1117,7 @@ cli-option-rebind-operator = Recover the coordinator as the Operator who owns th
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch Claude Code under Azami in this terminal. Without a verified Worker observation, only local launch is available.
+cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
@@ -1387,6 +1387,7 @@ formation-delivery-preview-empty = No preview
 formation-delivery-reason-window = Azami could not verify the recipient's window.
 formation-delivery-reason-checking = Azami is still checking the recipient's window.
 formation-delivery-reason-codex-awaiting-pickup = Codex queued the delivery, but Azami has not confirmed that the conversation started reading it.
+formation-delivery-reason-codex-hold-expired = The Message expired before Azami could verify the recipient’s Codex conversation.
 formation-delivery-reason-legacy-timeout = The previous route timed out before confirming delivery.
 formation-delivery-reason-waiting-for-window = The Message has not reached the recipient’s window yet.
 formation-delivery-reason-size = The previous route could not accept the Message size.

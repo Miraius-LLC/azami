@@ -151,6 +151,8 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
+    codex_heartbeat_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
@@ -184,6 +186,8 @@ impl WorkerTransport {
             before_message_observation_recheck: Mutex::default(),
             #[cfg(test)]
             fail_next_direct_claim: Arc::default(),
+            #[cfg(test)]
+            codex_heartbeat_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
@@ -654,6 +658,7 @@ fn worker_peer(
     ];
     if member_credentials_supported {
         capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY.to_owned());
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
@@ -999,6 +1004,7 @@ impl WorkerService for WorkerTransport {
         drop(admission);
         self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
             .await;
+        self.check_waiting_codex(&node, &generation).await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
 

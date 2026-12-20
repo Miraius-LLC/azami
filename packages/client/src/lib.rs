@@ -55,6 +55,7 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
 };
+pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{
     DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
@@ -843,6 +844,7 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     direct_delivery_supported: bool,
+    codex_delivery_checks_supported: bool,
     codex_awaiting_pickup_supported: bool,
     direct_receipts: Arc<Mutex<Vec<DirectReceiptWatch>>>,
     delivery_payload_size_supported: bool,
@@ -1054,6 +1056,10 @@ impl ConnectedWorker {
     /// Whether both peers support Messages sent directly to the current pane.
     pub const fn supports_direct_delivery(&self) -> bool {
         self.direct_delivery_supported
+    }
+
+    pub const fn supports_codex_delivery_checks(&self) -> bool {
+        self.codex_delivery_checks_supported
     }
 
     /// Whether the Server can record queue evidence without settling the offer.
@@ -2175,6 +2181,7 @@ impl Client {
             capabilities.push(direct);
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
+            capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY);
             if self.seating_notices {
                 capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
             }
@@ -2245,6 +2252,10 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == direct),
+            codex_delivery_checks_supported: capabilities.contains(&direct)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
+                }),
             codex_awaiting_pickup_supported: response
                 .peer
                 .capabilities

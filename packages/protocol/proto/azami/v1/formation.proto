@@ -110,11 +110,26 @@ message ReportDirectDeliveryOutcomeRequest {
   DirectDeliveryRoute route = 5;
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
+  CodexDeliveryCheck codex_check = 7;
+}
+
+message CodexDeliveryCheck {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_HELD_BEFORE_INPUT = 1;
+    STATE_LOADED = 2;
+    STATE_STILL_UNLOADED = 3;
+  }
+  State state = 1;
+  // The expected session in the read-only offer. Omitted for the initial refusal.
+  string session_id = 2;
 }
 
 message ReportDirectDeliveryOutcomeResponse {}
 
 enum DirectDeliveryOutcome {
+  // Retired draft outcomes for the unloaded, ready, and still-unloaded checks.
+  reserved 4 to 6;
   DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
@@ -715,6 +730,7 @@ message Delivery {
   // The target session verified when the Delivery was registered.
   string expected_session_id = 8;
 
+  // Identifies a read-only recovery check or a direct Codex offer after a hold.
   string recovery_check_id = 9;
   DeliveryPurpose purpose = 10;
   // Monotonic within one optional Team Message notice. Zero for other offers.

@@ -1117,7 +1117,7 @@ cli-option-rebind-operator = チームを所有する Operator としてコー�
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下に Claude Code を起動します。 Worker が現在の会話を確認できない場合は起動のみです。
+cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
@@ -1387,6 +1387,7 @@ formation-delivery-preview-empty = 本文の抜粋なし
 formation-delivery-reason-window = 宛先の窓を確認できませんでした。
 formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
 formation-delivery-reason-codex-awaiting-pickup = Codex の列に入りましたが、会話が読み始めたことは確認できていません。
+formation-delivery-reason-codex-hold-expired = 宛先の Codex の会話を確認できないまま、便りの期限が切れました。
 formation-delivery-reason-legacy-timeout = 以前の配送経路は、届いたことを確かめる前に時間切れになりました。
 formation-delivery-reason-waiting-for-window = 便りはまだ受け手の窓に届いていません。
 formation-delivery-reason-size = 以前の配送経路では、この長さの便りを送れませんでした。

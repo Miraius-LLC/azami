@@ -212,7 +212,21 @@ subject to the existing reconciliation.
 Before adding to the queue, the Worker checks whether the selected App Server
 reports that conversation as active. For active conversations, keep the distinct
 queue acceptance route and the previous handoff stage for JSON consumers. An
-idle, unloaded, or unverified conversation stays unconfirmed after queue
+idle or unverified conversation stays unconfirmed after queue
 acceptance until the existing start Receipt or history confirms pickup. The
 sender can ask the recipient to reopen the original conversation and check the
 existing delivery before resending.
+
+When a Unix App Server reports the exact thread as unloaded before Message
+input, the Worker ends the offer without submitting. The Server keeps the
+waiting row and sends a bodyless recovery check on the existing heartbeat,
+with one read per window and conversation. The Worker runs the check
+independently of the input queue, even when the same Message has a fresh
+body offer. The `worker.codex-delivery-checks-v2` capability selects the
+`codex_check` outcome field. If the thread is loaded, the
+Server claims a fresh offer in ledger order before the Worker attempts input. If the
+thread is still unloaded, the Server records the existing sender notice once.
+The Worker leaves thread resumption to the recipient's Codex client. The
+loaded-socket requirement survives reoffers and definitive pre-input failures.
+The existing Message sweep registers any missing sender notice when a held
+Message expires.

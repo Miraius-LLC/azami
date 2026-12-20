@@ -37,6 +37,7 @@ pub enum DeliveryIssue {
     Window,
     Checking,
     CodexAwaitingPickup,
+    CodexHoldExpired,
     LegacyTimeout,
     WaitingForWindow,
     TooLarge,
@@ -63,6 +64,7 @@ impl DeliveryIssue {
             | "legacy_pending"
             | "awaiting_first_turn" => Self::Checking,
             "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
+            messages::CODEX_HOLD_EXPIRED => Self::CodexHoldExpired,
             LEGACY_EXPIRED_UNCONFIRMED => Self::LegacyTimeout,
             LEGACY_EXPIRED_WAITING => Self::WaitingForWindow,
             "The previous delivery route could not accept the Message size." => Self::TooLarge,

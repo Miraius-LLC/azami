@@ -254,6 +254,65 @@ impl WorkerTransport {
         guards
     }
 
+    pub(super) async fn check_waiting_codex(&self, node: &str, generation: &str) {
+        let Ok(now) = now_ms() else {
+            return;
+        };
+        self.check_waiting_codex_at(node, generation, now).await;
+    }
+
+    pub(super) async fn check_waiting_codex_at(&self, node: &str, generation: &str, now: i64) {
+        let waiting = self.connections.codex_waits(node, generation, now);
+        if waiting.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        self.codex_heartbeat_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let checks = match self.storage.codex_delivery_checks(node).await {
+            Ok(checks) => checks,
+            Err(error) => {
+                tracing::debug!(%error, "Could not read waiting Codex checks");
+                return;
+            }
+        };
+        if checks.iter().any(|(id, _)| !waiting.contains_key(id))
+            && waiting
+                .keys()
+                .any(|id| !checks.iter().any(|(eligible, _)| eligible == id))
+        {
+            // An expired head may have kept a later Message from being offered.
+            self.direct_dispatcher().retry_node(node, generation, None);
+        }
+        let observed = self.connections.direct_windows(node).unwrap_or_default();
+        let mut sent = std::collections::HashSet::new();
+        for (delivery, _) in checks {
+            let Some((pane, window, session)) = waiting.get(&delivery) else {
+                continue;
+            };
+            if observed.get(pane).is_some_and(|active| {
+                active.window_id.as_ref() == Some(window)
+                    && active.session.as_ref() == Some(session)
+            }) && sent.insert((pane, window, session))
+            {
+                self.connections.send_codex_check(
+                    node,
+                    generation,
+                    Delivery {
+                        recovery_check_id: delivery.clone(),
+                        delivery_id: delivery,
+                        action: DeliveryAction::CheckRecovery.into(),
+                        purpose: DeliveryPurpose::TeamMessage.into(),
+                        pane_id: pane.clone(),
+                        window_id: Some(window.clone()),
+                        expected_session_id: session.clone(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
     pub(super) async fn retry_pending_window_sessions(
         &self,
         node: &str,
@@ -672,10 +731,17 @@ impl DirectDispatcher {
         self.connections
             .forget_completed_direct(node, generation, pane, &waiting_ids);
         let mut notices = Vec::new();
+        let mut blocked_codex = std::collections::HashSet::new();
+        let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);
         for mut message in waiting.ready {
             let Some(window) = message.window_id.as_deref() else {
                 continue;
             };
+            let blocked =
+                message.message_id.starts_with("message:") && blocked_codex.contains(window);
+            if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
+                blocked_codex.insert(window.to_owned());
+            }
             let mut matching = windows
                 .iter()
                 .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
@@ -687,6 +753,22 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
+                if message.require_loaded_codex
+                    && (!self
+                        .connections
+                        .supports_codex_delivery_checks(node, generation)
+                        || (message.waiting_for_codex_load
+                            && !self.connections.codex_ready_to_claim(
+                                (node, generation),
+                                &message,
+                                (pane, window, session),
+                            )))
+                {
+                    continue;
+                }
+                if blocked {
+                    continue;
+                }
                 if !self.connections.needs_direct_offer(
                     node,
                     generation,
@@ -776,12 +858,14 @@ impl DirectDispatcher {
                 {
                     message.body = body;
                 }
+                let expires_ms = message.expires_ms;
                 self.connections.send_direct(
                     node,
                     generation,
                     wire_offer(message, session, reference, retransmission),
+                    expires_ms,
                 );
-            } else {
+            } else if !blocked {
                 let notice = async {
                     #[cfg(test)]
                     if self
@@ -864,6 +948,11 @@ fn wire_offer(
         window_id: item.window_id,
         purpose: DeliveryPurpose::TeamMessage.into(),
         action: DeliveryAction::DirectHandOff.into(),
+        recovery_check_id: if item.require_loaded_codex {
+            short_reference.clone()
+        } else {
+            String::new()
+        },
         short_reference,
         retransmission,
         message: Message {
@@ -880,6 +969,66 @@ fn wire_offer(
     }
 }
 
+impl WorkerTransport {
+    async fn notice_unloaded_codex(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        session: &str,
+        credential: (&str, &[u8; 32]),
+    ) -> Result<(), ConnectError> {
+        use azami_storage::messages::DirectMessageOutcome;
+        let Some((current, gate)) = self.connections.direct_gate(node) else {
+            return Ok(());
+        };
+        let held = gate.lock_owned().await;
+        if current != generation
+            || !self
+                .connections
+                .is_waiting_codex(node, generation, delivery, window, session)
+        {
+            return Ok(());
+        }
+        let mut senders = Vec::new();
+        for (id, needs_notice) in self
+            .storage
+            .codex_delivery_checks(node)
+            .await
+            .map_err(team_messages::message_error)?
+        {
+            if needs_notice
+                && self
+                    .connections
+                    .is_waiting_codex(node, generation, &id, window, session)
+            {
+                let (_, sender) = self
+                    .storage
+                    .record_direct_message_outcome(
+                        &id,
+                        node,
+                        window,
+                        credential,
+                        DirectMessageOutcome::CodexStillNotLoaded,
+                    )
+                    .await
+                    .map_err(team_messages::message_error)?;
+                if let Some(sender) = sender
+                    && !senders.contains(&sender)
+                {
+                    senders.push(sender);
+                }
+            }
+        }
+        drop(held);
+        for sender in senders {
+            self.push_direct_to(&sender).await;
+        }
+        Ok(())
+    }
+}
+
 impl DirectDeliveryService for WorkerTransport {
     async fn report_direct_delivery_outcome<'a>(
         &'a self,
@@ -892,7 +1041,67 @@ impl DirectDeliveryService for WorkerTransport {
         use azami_storage::messages::DirectMessageOutcome;
         let reported_route = request.route.as_known();
         let message = request.delivery_id.starts_with("delivery:message:");
+        use azami_protocol::azami::v1::codex_delivery_check::State;
+        let check = request.codex_check.as_option();
+        let state = check.and_then(|check| check.state.as_known());
+        if check.is_some()
+            && (!message
+                || reported_route != Some(DirectDeliveryRoute::SessionQueue)
+                || !self
+                    .connections
+                    .supports_codex_delivery_checks(&node, &request.connection_generation))
+        {
+            return Err(ConnectError::invalid_argument(
+                "direct_delivery_outcome_invalid",
+            ));
+        }
+        let window = request
+            .window_id
+            .as_deref()
+            .filter(|window| !window.is_empty() && window.len() <= 256)
+            .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
+        let generation = &request.connection_generation;
+        let delivery = &request.delivery_id;
+        if let Some(check) = check {
+            match state {
+                Some(State::Loaded) => {
+                    if self.connections.retry_loaded_codex(
+                        &node,
+                        generation,
+                        delivery,
+                        window,
+                        &check.session_id,
+                    ) {
+                        self.direct_dispatcher().retry_node(&node, generation, None);
+                    }
+                    return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+                }
+                Some(State::StillUnloaded) => {
+                    self.notice_unloaded_codex(
+                        &node,
+                        generation,
+                        delivery,
+                        window,
+                        &check.session_id,
+                        (origin, &digest),
+                    )
+                    .await?;
+                    return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+                }
+                Some(State::HeldBeforeInput)
+                    if request.outcome.as_known() == Some(DirectDeliveryOutcome::NotHandedOff) => {}
+                _ => {
+                    return Err(ConnectError::invalid_argument(
+                        "direct_delivery_outcome_invalid",
+                    ));
+                }
+            }
+        }
+        let codex_waiting = state == Some(State::HeldBeforeInput);
         let outcome = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::NotHandedOff) if codex_waiting => {
+                DirectMessageOutcome::CodexNotLoaded
+            }
             Some(DirectDeliveryOutcome::HandedOff)
                 if request.reason.is_empty()
                     && reported_route == Some(DirectDeliveryRoute::CodexQueued) =>
@@ -929,19 +1138,16 @@ impl DirectDeliveryService for WorkerTransport {
                 ));
             }
         };
-        let failed = matches!(
+        let failed = !matches!(
             outcome,
-            DirectMessageOutcome::InputUnknown(_) | DirectMessageOutcome::NotHandedOff(_)
+            DirectMessageOutcome::HandedOff | DirectMessageOutcome::CodexQueued
         );
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
-        let refused = message && matches!(outcome, DirectMessageOutcome::NotHandedOff(_));
-        let generation = &request.connection_generation;
-        let delivery = &request.delivery_id;
-        let window = request
-            .window_id
-            .as_deref()
-            .filter(|window| !window.is_empty() && window.len() <= 256)
-            .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
+        let refused = message
+            && matches!(
+                outcome,
+                DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
+            );
         if !self
             .connections
             .is_current_direct_offer(&node, generation, delivery, window)?
@@ -975,7 +1181,7 @@ impl DirectDeliveryService for WorkerTransport {
                 generation,
                 delivery,
                 window,
-                (failed, observed.as_deref()),
+                (failed, observed.as_deref(), codex_waiting),
             ) {
                 self.direct_dispatcher().retry_node(&node, generation, None);
             }

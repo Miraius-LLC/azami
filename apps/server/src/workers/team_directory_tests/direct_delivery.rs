@@ -144,29 +144,41 @@ async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
 
 #[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    direct_delivery("sqlite://:memory:", false).await;
+    direct_delivery("sqlite://:memory:", false, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    direct_delivery(&url, false).await;
+    direct_delivery(&url, false, false).await;
 }
 
 #[tokio::test]
 async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
-    direct_delivery("sqlite://:memory:", true).await;
+    direct_delivery("sqlite://:memory:", true, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
     let url = azami_storage::test_fixtures::direct_delivery_fault_fixture_url().await;
-    direct_delivery(&url, true).await;
+    direct_delivery(&url, true, false).await;
 }
 
-async fn direct_delivery(url: &str, failures: bool) {
+#[tokio::test]
+async fn sqlite_unloaded_codex_needs_a_new_offer_before_input() {
+    direct_delivery("sqlite://:memory:", false, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_unloaded_codex_needs_a_new_offer_before_input() {
+    let url = azami_storage::test_fixtures::direct_codex_fixture_url().await;
+    direct_delivery(&url, false, true).await;
+}
+
+async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let fixture = Fixture::with_database(url).await;
     for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
@@ -183,6 +195,9 @@ async fn direct_delivery(url: &str, failures: bool) {
         }
         if generation != "generation" && !generation.starts_with("old-worker") {
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into());
+            if codex {
+                capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY.into());
+            }
         }
         fixture.transport.connections.connect(
             "node",
@@ -441,6 +456,268 @@ async fn direct_delivery(url: &str, failures: bool) {
             .await
             .unwrap()
     };
+
+    if codex {
+        use azami_protocol::azami::v1::{
+            CodexDeliveryCheck, DirectDeliveryRoute, WorkerHeartbeatRequest,
+            codex_delivery_check::State,
+        };
+        use futures_util::FutureExt as _;
+        let outcome = async |generation: &str, offer: &Delivery, state: State, session: &str| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: offer.delivery_id.clone(),
+                        connection_generation: generation.into(),
+                        window_id: offer.window_id.clone(),
+                        outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                        route: DirectDeliveryRoute::SessionQueue.into(),
+                        codex_check: CodexDeliveryCheck {
+                            state: state.into(),
+                            session_id: session.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let heartbeat = async |generation: &str| {
+            fixture
+                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: generation.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let mut worker = connect("codex-worker");
+        observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
+        let first_id = send("run:b", "First Message").await;
+        let first = next(&mut worker).await;
+        let second_id = send("run:b", "Second Message").await;
+        let second = next(&mut worker).await;
+        for offer in [&first, &second] {
+            outcome("codex-worker", offer, State::HeldBeforeInput, "").await;
+        }
+        assert!(worker.next().now_or_never().is_none());
+        observe("codex-worker", 2, "run:b", "run:b", "recipient-window").await;
+        assert!(
+            worker.next().now_or_never().is_none(),
+            "same observation does not trigger reoffer"
+        );
+        heartbeat("codex-worker").await;
+        let check = next(&mut worker).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert!(check.message.as_option().is_none());
+        assert!(
+            worker.next().now_or_never().is_none(),
+            "one check for two Messages"
+        );
+
+        outcome(
+            "codex-worker",
+            &check,
+            State::Loaded,
+            "previous-conversation",
+        )
+        .await;
+        outcome(
+            "codex-worker",
+            &check,
+            State::StillUnloaded,
+            "previous-conversation",
+        )
+        .await;
+        assert!(worker.next().now_or_never().is_none());
+        outcome("codex-worker", &check, State::StillUnloaded, "run:b").await;
+        for _ in 0..2 {
+            let notice = next(&mut worker).await;
+            assert_eq!(notice.pane_id, "a");
+            report(
+                "codex-worker",
+                &notice.delivery_id,
+                "sender-window",
+                DirectDeliveryOutcome::HandedOff,
+                "",
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+        }
+        outcome("codex-worker", &check, State::StillUnloaded, "run:b").await;
+        assert!(worker.next().now_or_never().is_none());
+
+        // A replacement Worker starts with no readiness for these held Messages.
+        drop(worker);
+        let mut worker = connect("codex-replacement");
+        observe("codex-replacement", 1, "run:b", "run:b", "recipient-window").await;
+        assert!(
+            worker.next().now_or_never().is_none(),
+            "no input offer before the loaded check"
+        );
+        heartbeat("codex-replacement").await;
+        let check = next(&mut worker).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        outcome("codex-replacement", &check, State::Loaded, "run:b").await;
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, first_id);
+        assert!(!fresh.retransmission);
+        assert!(!fresh.recovery_check_id.is_empty());
+        assert!(worker.next().now_or_never().is_none());
+        // The original readiness is stale when the socket disappears before input.
+        outcome("codex-replacement", &fresh, State::HeldBeforeInput, "").await;
+        heartbeat("codex-replacement").await;
+        let check = next(&mut worker).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        outcome("codex-replacement", &check, State::Loaded, "run:b").await;
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, first_id);
+        assert!(!fresh.recovery_check_id.is_empty());
+        // A generic definitive refusal must preserve the socket condition too.
+        report(
+            "codex-replacement",
+            &fresh.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::NotHandedOff,
+            "Fixture refused before input.",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        fixture
+            .transport
+            .push_direct_node("node", Some("run:b"))
+            .await;
+        heartbeat("codex-replacement").await;
+        let check = next(&mut worker).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        outcome("codex-replacement", &check, State::Loaded, "run:b").await;
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, first_id);
+        assert!(!fresh.recovery_check_id.is_empty());
+        assert!(worker.next().now_or_never().is_none());
+        report(
+            "codex-replacement",
+            &fresh.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::CodexAwaitingPickup,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let pending = lookup(&first_id).await;
+        assert_eq!(pending.delivery_stage.as_deref(), Some("waiting"));
+        assert_eq!(pending.notice_reason.as_deref(), Some("codex_queued"));
+        assert!(worker.next().now_or_never().is_none());
+        report(
+            "codex-replacement",
+            &fresh.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, second_id);
+        assert!(!fresh.retransmission);
+        drop(worker);
+        let mut replacement = connect("codex-after-input");
+        observe("codex-after-input", 1, "run:b", "run:b", "recipient-window").await;
+        let interrupted = next(&mut replacement).await;
+        assert_eq!(interrupted.delivery_id, fresh.delivery_id);
+        assert!(
+            interrupted.retransmission,
+            "a second Worker can only reconcile"
+        );
+        report(
+            "codex-after-input",
+            &interrupted.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+
+        let expired_id = send("run:b", "No check arrives before expiry").await;
+        let expired = next(&mut replacement).await;
+        assert_eq!(expired.message.message_id, expired_id);
+        outcome("codex-after-input", &expired, State::HeldBeforeInput, "").await;
+        assert!(replacement.next().now_or_never().is_none());
+        let original_deadline = azami_storage::test_fixtures::expire_fixture_message(
+            &fixture.transport.storage,
+            &expired.delivery_id,
+        )
+        .await
+        .unwrap();
+        use std::sync::atomic::Ordering;
+        let reads = fixture
+            .transport
+            .codex_heartbeat_reads
+            .load(Ordering::Relaxed);
+        fixture
+            .transport
+            .check_waiting_codex_at("node", "codex-after-input", original_deadline)
+            .await;
+        assert_eq!(
+            fixture
+                .transport
+                .codex_heartbeat_reads
+                .load(Ordering::Relaxed),
+            reads
+        );
+        assert!(replacement.next().now_or_never().is_none());
+
+        let (_, wake) = fixture
+            .transport
+            .storage
+            .sweep_messages_with_notices()
+            .await
+            .unwrap();
+        assert!(wake.iter().any(|endpoint| endpoint.team.0 == "a"));
+        for endpoint in wake {
+            fixture.transport.push_direct_to(&endpoint).await;
+        }
+        let notice = next(&mut replacement).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:{}", expired.delivery_id)
+        );
+        assert!(notice.message.body.contains("expired before the recipient"));
+        let (_, wake) = fixture
+            .transport
+            .storage
+            .sweep_messages_with_notices()
+            .await
+            .unwrap();
+        assert!(
+            wake.is_empty(),
+            "a repeated sweep never queues the notice again"
+        );
+        return;
+    }
 
     let mut first = connect("generation");
     observe("generation", 1, "run:b", "run:b", "recipient-window").await;
@@ -1187,7 +1464,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     fixture
         .transport
         .connections
-        .send_direct("node", "unrelated", reoffered);
+        .send_direct("node", "unrelated", reoffered, None);
     let reassigned = next(&mut unrelated).await;
     assert_eq!(reassigned.delivery_id, adopted.delivery_id);
     assert_eq!(reassigned.window_id.as_deref(), Some("reassigned-window"));
@@ -1225,7 +1502,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     fixture
         .transport
         .connections
-        .send_direct("node", "unrelated", adopted.clone());
+        .send_direct("node", "unrelated", adopted.clone(), None);
     assert_eq!(
         next(&mut unrelated).await.window_id.as_deref(),
         Some("legacy-window")

@@ -125,6 +125,15 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Find a listener specific to a verified window and session, if the provider owns one.
+    fn native_socket_for_window<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+        _window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Capture the session marker and process ancestry while the hook is connected.
     fn capture_claude_hook_caller<'a>(
         &'a self,
@@ -312,6 +321,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions_at(target)
+    }
+
+    fn native_socket_for_window<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        (**self).native_socket_for_window(identity, window_id)
     }
 
     fn capture_claude_hook_caller<'a>(

@@ -277,6 +277,14 @@ foreground attachment before using a prompt.
 [Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
 
 
+## Start Codex with a dedicated App Server
+
+On macOS or Linux, run `azami agent run codex` in a foreground terminal.
+Use `azami agent run codex -- resume THREAD_ID` to reopen a conversation.
+Azami starts a private listener and closes it with the terminal session.
+Herdr is optional for launch. Azami currently uses Herdr observation to
+route Messages to this listener, including while a Codex turn is active.
+
 ## Start a fresh Claude Code conversation in the same terminal
 
 Start the terminal with `azami agent run claude`, or use the Azami Herdr

@@ -192,6 +192,16 @@ told once with the reason.
 - **WHEN** Codex accepts other direct input into the queue after confirming an active conversation
 - **THEN** queue acceptance SHALL retain its separate queued status
 
+#### Scenario: The selected Codex App Server reports the thread as unloaded
+
+- **WHEN** the exact destination thread is unloaded before queue input
+- **THEN** the Worker SHALL keep the delivery waiting in Azami without enqueuing it
+- **AND** the Worker SHALL end the offer as a definitive refusal before input
+- **AND** the existing heartbeat SHALL ask for a read-only check while a Message is waiting
+- **AND** the Server SHALL create the existing notice only after another explicit unloaded result
+- **AND** a loaded result SHALL trigger a fresh Server offer before the Worker attempts input
+- **AND** the Worker SHALL leave resuming the thread to the recipient's Codex client
+
 ### Requirement: Show how far each item got
 
 The sender SHALL see waiting, handed off to the window, started, or unknown.
