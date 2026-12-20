@@ -4,7 +4,11 @@ use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
 use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
+mod waiting_tests;
+
 #[derive(sqlx::FromRow)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct WaitingRow {
     delivery_id: String,
     team_id: String,
@@ -1258,72 +1262,8 @@ impl Storage {
         let now = transaction_time_ms(&mut tx.0).await?;
         let report_cutoff =
             crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
-        // Look up only the original of a selected notice. Keep PostgreSQL
-        // from turning the optional lookup into a scan of all delivery rows.
         let postgres = matches!(tx.0.connection(), LedgerConnection::Postgres(_));
-        let original = if postgres {
-            "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason
-                FROM azami_direct_deliveries WHERE delivery_id =
-                    CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
-                OFFSET 0) original ON TRUE"
-        } else {
-            "azami_direct_deliveries original ON original.delivery_id =
-                CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
-        };
-        let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
-        let sql = format!(
-                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, s.placement_event_id, d.kind,
-                        COALESCE(m.command_id, '') AS command_id,
-                        COALESCE(m.source_team, e.run_id, '') AS source_team,
-                        COALESCE(m.source_member, e.actor_member_id, '') AS source_member,
-                        COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,
-                        r.body AS report_body, e.transition AS report_event,
-                        (SELECT first.transition FROM azami_ledger_events first
-                         WHERE first.run_id = CASE WHEN d.kind = 'non_delivery'
-                             THEN d.team_id ELSE e.run_id END
-                         ORDER BY first.sequence LIMIT 1) AS team_start,
-                        original.team_id AS original_team, original.member_id AS original_member,
-                        (SELECT name FROM azami_active_team_names WHERE run_id = original.team_id)
-                            AS original_team_name,
-                        (SELECT name FROM azami_active_team_names WHERE run_id =
-                            CASE WHEN d.kind = 'non_delivery' THEN d.team_id END)
-                            AS sender_team_name,
-                        COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
-                        (original.input_unknown = 1 OR (original.input_unknown = 0
-                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
-                            AS original_unknown,
-                        COALESCE(original.offer_route = 'direct' OR ({direct_waiting}), FALSE)
-                            AS legacy_expiry_waiting,
-                        COALESCE(original.reason = $7 AND m.expires_ms <= $3, FALSE)
-                            AS codex_body_expired,
-                        (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
-                            AS original_delivered,
-                        (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
-                        (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        m.expires_ms
-                 FROM azami_delivery_seats s
-                 JOIN azami_direct_deliveries d USING (team_id, member_id)
-                 LEFT JOIN {original}
-                 LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
-                 LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence
-                 LEFT JOIN azami_report_content r ON r.event_sequence = d.event_sequence
-                 LEFT JOIN azami_ledger_events e ON e.sequence = d.event_sequence
-                 WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
-                   AND d.state = 'waiting' AND s.session_id <> ''
-                   AND NOT COALESCE(original.kind = 'message'
-                       AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
-                   AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
-                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
-                     OR (d.kind = 'non_delivery' AND original.reason = $7 AND m.expires_ms > $5)
-                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
-                         AND e.occurred_at > $5))
-                   AND (d.offer_route IS NULL OR d.offer_route = 'direct')
-                   AND (d.kind <> 'message' OR NOT EXISTS (
-                       SELECT 1 FROM azami_message_notices n
-                       WHERE n.command_id = m.command_id AND n.state = 'admitted'
-                   ))
-                 ORDER BY COALESCE(d.message_sequence, d.event_sequence), d.delivery_id",
-        );
+        let sql = waiting_statement(postgres);
         let result: Vec<WaitingRow> = query!(&mut tx, |conn| {
             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(node)
@@ -1771,4 +1711,73 @@ async fn register_non_delivery(
         team: RunId(team),
         member: MemberId(member),
     }))
+}
+
+fn waiting_statement(postgres: bool) -> String {
+    // Look up only the original of a selected notice. Keep PostgreSQL
+    // from turning the optional lookup into a scan of all delivery rows.
+    let original = if postgres {
+        "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason
+                FROM azami_direct_deliveries WHERE delivery_id =
+                    CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
+                OFFSET 0) original ON TRUE"
+    } else {
+        "azami_direct_deliveries original ON original.delivery_id =
+                CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
+    };
+    let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
+    format!(
+                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, s.placement_event_id, d.kind,
+                        COALESCE(m.command_id, '') AS command_id,
+                        COALESCE(m.source_team, e.run_id, '') AS source_team,
+                        COALESCE(m.source_member, e.actor_member_id, '') AS source_member,
+                        COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,
+                        r.body AS report_body, e.transition AS report_event,
+                        CASE WHEN d.kind = 'non_delivery' OR e.run_id IS NOT NULL THEN
+                         (SELECT first.transition FROM azami_ledger_events first
+                         WHERE first.run_id = CASE WHEN d.kind = 'non_delivery'
+                             THEN d.team_id ELSE e.run_id END
+                         ORDER BY first.sequence LIMIT 1) END AS team_start,
+                        original.team_id AS original_team, original.member_id AS original_member,
+                        (SELECT name FROM azami_active_team_names WHERE run_id = original.team_id)
+                            AS original_team_name,
+                        (SELECT name FROM azami_active_team_names WHERE run_id =
+                            CASE WHEN d.kind = 'non_delivery' THEN d.team_id END)
+                            AS sender_team_name,
+                        COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
+                        (original.input_unknown = 1 OR (original.input_unknown = 0
+                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
+                            AS original_unknown,
+                        COALESCE(original.offer_route = 'direct' OR ({direct_waiting}), FALSE)
+                            AS legacy_expiry_waiting,
+                        COALESCE(original.reason = $7 AND m.expires_ms <= $3, FALSE)
+                            AS codex_body_expired,
+                        (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
+                            AS original_delivered,
+                        (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
+                        (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
+                        m.expires_ms
+                 FROM azami_delivery_seats s
+                 JOIN azami_direct_deliveries d USING (team_id, member_id)
+                 LEFT JOIN {original}
+                 LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
+                 LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence
+                 LEFT JOIN azami_report_content r ON r.event_sequence = d.event_sequence
+                 LEFT JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+                 WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
+                   AND d.state = 'waiting' AND s.session_id <> ''
+                   AND NOT COALESCE(original.kind = 'message'
+                       AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
+                   AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
+                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
+                     OR (d.kind = 'non_delivery' AND original.reason = $7 AND m.expires_ms > $5)
+                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
+                         AND e.occurred_at > $5))
+                   AND (d.offer_route IS NULL OR d.offer_route = 'direct')
+                   AND (d.kind <> 'message' OR NOT EXISTS (
+                       SELECT 1 FROM azami_message_notices n
+                       WHERE n.command_id = m.command_id AND n.state = 'admitted'
+                   ))
+                 ORDER BY COALESCE(d.message_sequence, d.event_sequence), d.delivery_id",
+        )
 }
