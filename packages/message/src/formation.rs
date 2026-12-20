@@ -124,7 +124,6 @@ pub fn is_terminal_member_notice(body: &str) -> bool {
 
 fn terminal_label(value: &str) -> Option<&str> {
     (!value.trim().is_empty()
-        && value.len() <= 63
         && value.chars().all(|character| {
             !shell_special(character) && (!character.is_whitespace() || character == ' ')
         }))

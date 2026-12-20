@@ -119,14 +119,13 @@ mod tests {
         for body in [japanese, english] {
             assert!(!body.contains(['\n', '\r', '\u{2028}', '$', '\'', '"']));
         }
-        let valid_role = "A".repeat(63);
-        let invalid_coordinator = "B".repeat(64);
+        let valid_role = ["選択 review_linux.v2"; 4].join(" ");
         let partial = for_server(
             "en",
             FormationNoticeCopy::Member {
                 team: "invalid;name",
                 role: &valid_role,
-                coordinator: &invalid_coordinator,
+                coordinator: "Lead\u{00a0}v2",
             },
         )
         .unwrap();
@@ -135,6 +134,19 @@ mod tests {
             format!(
                 "azami: You joined a team. Your role is {valid_role}. Wait for work from the coordinator. No reply needed."
             ),
+        );
+        let blank = for_server(
+            "en",
+            FormationNoticeCopy::Member {
+                team: "example",
+                role: "   ",
+                coordinator: "Lead.v2",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            blank,
+            "azami: You joined Team example. Your coordinator is Lead.v2. Wait for work from the coordinator. No reply needed."
         );
     }
 
