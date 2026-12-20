@@ -659,7 +659,8 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入�
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
-cli-member-message-recipients = メッセージの宛先に使える Member ID
+cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
+cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
@@ -853,8 +854,8 @@ cli-example-message-write =
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全コーディネーターへ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
-    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。azami message write member MEMBER_ID < reply.txt
-    宛先の ID は azami member list で確認できます。返信には azami message read に表示される送信元 ID を使えます。
+    同じ稼働中の Team の役名または Member ID で送信できます。azami message write member lead < reply.txt
+    宛先の役名と Member ID は azami member list --team TEAM で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
@@ -865,7 +866,8 @@ cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
 cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
-cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
+cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
+cli-option-message-member = 宛先を正確な役名または Member ID で指定します。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
 cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =

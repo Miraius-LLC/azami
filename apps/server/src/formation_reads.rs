@@ -169,14 +169,31 @@ pub(super) async fn read_status_with_entry(
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
         let id = run_id(request.run_id)?;
-        let member_ids = lifecycle
-            .read_message_recipient_ids(principal, &id, entry)
+        let seats = lifecycle
+            .read_message_recipients(principal, &id, entry)
             .await
             .map_err(read_error)?;
+        let member_ids = seats
+            .iter()
+            .map(|(member, _, _)| member.0.clone())
+            .collect();
+        let recipients = seats
+            .into_iter()
+            .map(|(member, role, binding)| {
+                let observed = connections.member_observation(Some(&binding), false);
+                azami_protocol::azami::v1::MessageRecipient {
+                    member_id: member.0,
+                    role_id: role.0,
+                    window_label: observed.label.filter(|_| observed.continuity == "current"),
+                    ..Default::default()
+                }
+            })
+            .collect();
         return Response::ok(ReadRunStatusResponse {
             run_id: id.0,
             message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
                 member_ids,
+                recipients,
                 ..Default::default()
             })
             .into(),

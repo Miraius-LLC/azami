@@ -195,6 +195,22 @@ pub struct SeatingPlanError {
 }
 
 impl Run {
+    /// Resolve a selector against this Run's occupied seats.
+    #[must_use]
+    pub fn select_seated_member(&self, selector: &str) -> Option<&MemberId> {
+        if let Some((member, _)) = self.seat_bindings.get_key_value(&MemberId(selector.into())) {
+            return Some(member);
+        }
+        crate::select_member(
+            selector,
+            self.effective_roles().filter_map(|role| {
+                let member = self.occupant(&role.id)?;
+                self.seat_binding(member)?;
+                Some((member.0.as_str(), role.id.0.as_str(), member))
+            }),
+        )
+    }
+
     /// Whether an explicit fresh restart can leave this seat without work or
     /// an unresolved input admission.
     #[must_use]

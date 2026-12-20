@@ -273,7 +273,21 @@ pub fn select_overview(
             } else {
                 target
             };
-            overview.members.retain(|row| row.member_id == target);
+            let selected = azami_formation::select_member(
+                target,
+                overview.members.iter().map(|row| {
+                    let role = if row.seat.is_set() {
+                        row.role_id.as_str()
+                    } else {
+                        ""
+                    };
+                    (row.member_id.as_str(), role, row.member_id.as_str())
+                }),
+            )
+            .map(str::to_owned);
+            overview
+                .members
+                .retain(|row| selected.as_deref() == Some(row.member_id.as_str()));
         }
         if overview.members.len() != 1 {
             return Err(Failure::MemberConnection(

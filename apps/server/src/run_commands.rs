@@ -900,7 +900,6 @@ pub(super) async fn create_task_with_authority(
     }
     let occurred_at = now()?;
     let summary = task.summary.clone();
-    let member = task.member.0.clone();
     let mut reservation = None;
     let command = RunCommand {
         run: &run,
@@ -948,11 +947,17 @@ pub(super) async fn create_task_with_authority(
     let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
+        let member = &result
+            .projection
+            .task(&TaskId(id.clone()))
+            .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+            .task()
+            .member;
         let mut offer = task_offer(
             &run,
             &request.command_id,
             &id,
-            &member,
+            &member.0,
             &destination,
             summary,
         );
@@ -961,12 +966,7 @@ pub(super) async fn create_task_with_authority(
             .name()
             .map_or_else(String::new, |name| name.as_str().to_owned());
         offer.short_reference = lifecycle
-            .task_delivery_reference(
-                &run,
-                &TaskId(id.clone()),
-                &MemberId(member.clone()),
-                &destination,
-            )
+            .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await
             .map_or_else(String::new, |reference| reference.to_string());
         Some(

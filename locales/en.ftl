@@ -659,7 +659,8 @@ cli-command-team-abandon-input = Record an unknown Delivery input outcome after 
 cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
-cli-member-message-recipients = Message recipient IDs
+cli-member-message-recipients = Message recipients (Member | Role | Window)
+cli-message-recipient-candidates = Available recipients (Member | Role)
 
 cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 
@@ -853,8 +854,8 @@ cli-example-message-write =
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
-    Any seated Member can send to another seated Member on the same active Team: azami message write member MEMBER_ID < reply.txt
-    Use azami member list to find recipient IDs, or use the sender ID shown by azami message read for a reply.
+    Send to a Role or Member ID on the same active Team: azami message write member lead < reply.txt
+    Use azami member list --team TEAM to find recipient Roles and Member IDs, or use the sender ID shown by azami message read.
     Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
@@ -865,7 +866,8 @@ cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
-cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Member ID.
+cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
+cli-option-message-member = Choose a recipient by exact Role or Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
 cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =

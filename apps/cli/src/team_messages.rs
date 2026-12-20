@@ -22,7 +22,7 @@ pub struct MessageWriteArgs {
     /// Choose a Team name or ID, coordinator, or member with --member.
     #[arg(value_name = "DESTINATION", required_unless_present_any = ["command_id", "all_coordinators"])]
     pub destination: Option<String>,
-    /// Select the Member when the destination is member.
+    /// Select the recipient by Member ID or Role ID when the destination is member.
     #[arg(value_name = "MEMBER", requires = "destination")]
     pub member_target: Option<String>,
     /// Send to the active coordinators.
@@ -34,7 +34,7 @@ pub struct MessageWriteArgs {
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
-    /// Select a seated recipient Member in your active Team.
+    /// Select a seated recipient by Member ID or Role ID in your active Team.
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
@@ -144,6 +144,7 @@ pub struct MessageFailure {
     pub next: String,
     pub lookup: bool,
     pub team_address: bool,
+    pub candidates: Vec<(String, String)>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -152,6 +153,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
         next: next.into(),
         lookup: false,
         team_address: false,
+        candidates: Vec::new(),
     })
 }
 
@@ -273,7 +275,17 @@ impl MessageFailure {
             let advice = render(language, "cli-message-team-address-advice", &[]);
             return format!("{message} {advice}");
         }
-        message
+        if self.candidates.is_empty() {
+            return message;
+        }
+        let heading = render(language, "cli-message-recipient-candidates", &[]);
+        let rows = self
+            .candidates
+            .iter()
+            .map(|(member, role)| format!("{} | {}", member.escape_debug(), role.escape_debug()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{message}\n{heading}\n{rows}")
     }
 }
 
@@ -431,6 +443,7 @@ mod tests {
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
             assert!(help.contains("message write run:target"));
+            assert!(help.contains("message write member lead"));
             let read_help = command
                 .find_subcommand_mut("message")
                 .unwrap()
@@ -441,11 +454,13 @@ mod tests {
             assert!(read_help.contains("message write run:original-source"));
             if language == Language::Japanese {
                 assert!(help.contains("宛先の Team 名か ID"));
+                assert!(help.contains("正確な役名または Member ID"));
                 assert!(help.contains("新規送信では --command-id を外してください"));
                 assert!(read_help.contains("完全な Message ID"));
             } else {
                 assert!(help.contains("Look up an earlier write using its original Command ID"));
                 assert!(help.contains("Choose a recipient Team name or ID"));
+                assert!(help.contains("exact Role or Member ID"));
                 assert!(read_help.contains("Read one full Message ID or eight hex digits"));
             }
             let team_help = command

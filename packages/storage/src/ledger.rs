@@ -3879,6 +3879,30 @@ async fn append_in_transaction(
 
     let mut adjusted;
     let entries = match &first.event.transition {
+        RunTransition::IssueTask { by, task } if write.reserves_delivery() => {
+            let cached;
+            let projection = if let Some((projection, _)) = &admitted_history {
+                projection.as_ref()
+            } else {
+                cached = transaction.0.current_writer_history(run).await?;
+                cached.projection()?
+            };
+            if projection.occupant(&projection.start_facts().definition.coordinator) != Some(by) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            let member = projection.select_seated_member(&task.member.0).ok_or(
+                LedgerError::DeliveryTransition(TransitionError::MemberNotSeated),
+            )?;
+            if member == &task.member {
+                entries
+            } else {
+                adjusted = first.clone();
+                if let RunTransition::IssueTask { task, .. } = &mut adjusted.event.transition {
+                    task.member = member.clone();
+                }
+                std::slice::from_ref(&adjusted)
+            }
+        }
         RunTransition::AbandonDeliveryInput { .. } => {
             let now = database_time_ms(transaction).await?;
             adjusted = first.clone();
@@ -4779,6 +4803,16 @@ async fn replay_result(
         ) && requested.id.0 == format!("task:{command}")
         {
             requested.id = original.id.clone();
+            if requested.member != original.member {
+                let original_seats =
+                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
+                if original_seats.select_seated_member(&requested.member.0)
+                    != Some(&original.member)
+                {
+                    return Err(LedgerError::CommandConflict);
+                }
+                requested.member = original.member.clone();
+            }
         }
         if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
