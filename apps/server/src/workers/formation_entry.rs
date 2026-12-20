@@ -484,14 +484,24 @@ impl WorkerTransport {
     pub(super) async fn prepare_formation_scope(
         &self,
         ctx: &RequestContext,
-        request: PrepareFormationEntryRequest,
+        mut request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
+        let placement_only =
+            request.version == azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+        if placement_only {
+            if request.owned_actor.as_option().is_none() {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            request.version = 1;
+        }
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
         if request.session_id.starts_with("owned:")
             || request.owned_actor.as_option().is_some()
             || !request.owned_generation.is_empty()
         {
-            return self.prepare_owned_scope(ctx, request, scope).await;
+            return self
+                .prepare_owned_scope(ctx, request, scope, placement_only)
+                .await;
         }
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
@@ -824,6 +834,7 @@ impl WorkerTransport {
         ctx: &RequestContext,
         request: PrepareFormationEntryRequest,
         mut scope: RequestedEntry,
+        placement_only: bool,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let Some(actor) = request.owned_actor.into_option() else {
             return Err(EntryError::Rejected.rpc_error());
@@ -841,6 +852,7 @@ impl WorkerTransport {
             || request.team_name.is_some()
             || request.operator_message
             || scope.reconcile_only
+            || (placement_only && scope.route != Route::TaskList)
         {
             return Err(EntryError::Rejected.rpc_error());
         }
@@ -887,6 +899,17 @@ impl WorkerTransport {
                         .owned_revision(&binding)
                         .filter(|(generation, _)| generation == &request.owned_generation)
                         .ok_or(LedgerError::SeatBindingChanged)?;
+                    if placement_only {
+                        return Ok(Ok(Response::new(PrepareFormationEntryResponse {
+                            version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                            actors: vec![formation_entry_actor(placement)],
+                            ..Default::default()
+                        })
+                        .with_header(
+                            header::CACHE_CONTROL,
+                            HeaderValue::from_static("no-store"),
+                        )));
+                    }
                     scope.team = Some(placement.seat.run.0.clone());
                     Ok(self.prepare_observed_scope(
                         scope,
@@ -911,20 +934,7 @@ impl WorkerTransport {
         binding: &SeatBinding,
         observation: (String, String),
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        let actors = placements
-            .iter()
-            .map(|placement| FormationEntryActor {
-                team_id: placement.seat.run.0.clone(),
-                team_name: placement
-                    .seat
-                    .team_name
-                    .as_ref()
-                    .map(|name| name.as_str().to_owned()),
-                member_id: placement.seat.member.0.clone(),
-                placement_event_id: placement.event_id.clone(),
-                ..Default::default()
-            })
-            .collect();
+        let actors = placements.iter().map(formation_entry_actor).collect();
         let (proof, issuer) = {
             let mut preparations = self
                 .formation_preparations
@@ -967,6 +977,20 @@ impl WorkerTransport {
                 ..Default::default()
             },
         )
+    }
+}
+
+fn formation_entry_actor(placement: &MemberPlacement) -> FormationEntryActor {
+    FormationEntryActor {
+        team_id: placement.seat.run.0.clone(),
+        team_name: placement
+            .seat
+            .team_name
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
+        member_id: placement.seat.member.0.clone(),
+        placement_event_id: placement.event_id.clone(),
+        ..Default::default()
     }
 }
 

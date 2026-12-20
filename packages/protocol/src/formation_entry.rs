@@ -548,3 +548,5 @@ mod tests {
         assert_ne!(create(&[a.clone(), b.clone()], &[]), create(&[a], &[b]));
     }
 }
+/// An owned placement lookup using the Prepare shape without issuing a proof.
+pub const OWNED_PLACEMENT_READ_VERSION: u32 = 2;

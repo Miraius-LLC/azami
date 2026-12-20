@@ -195,7 +195,8 @@ async fn verify_owned_delivery_receipt(
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-    );
+    )
+    .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::AUTHORIZATION,
@@ -388,6 +389,46 @@ async fn verify_owned_delivery_receipt(
             ..Default::default()
         })
         .unwrap();
+    let list = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let placement_request = |version, actor: FormationEntryActor| PrepareFormationEntryRequest {
+        version,
+        route: i32::from(list.route() as u8).into(),
+        team_id: team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        payload_digest: list.payload_digest().to_vec(),
+        owned_actor: actor.into(),
+        owned_generation: GENERATION.into(),
+        ..Default::default()
+    };
+    let read_placement = async |actor| {
+        let read = transport
+            .prepare_formation_scope(
+                &ctx,
+                placement_request(
+                    azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                    actor,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(!read.headers.contains_key(FORMATION_PREPARATION_HEADER));
+        assert!(
+            transport
+                .formation_preparations
+                .lock()
+                .unwrap()
+                .proofs
+                .is_empty()
+        );
+        let [actor] = read.body.actors.as_slice() else {
+            panic!("expected one owned placement")
+        };
+        actor.clone()
+    };
     if matches!(boundary, OwnedDeliveryBoundary::Replacement) {
         let before = storage.read_run_events(&team).await.unwrap();
         let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
@@ -413,6 +454,12 @@ async fn verify_owned_delivery_receipt(
         assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
         return;
     }
+    let pinned = read_placement(FormationEntryActor {
+        team_id: team.0.clone(),
+        member_id: "actor".into(),
+        ..Default::default()
+    })
+    .await;
     transport
         .begin_delivery_input(
             ctx.clone(),
@@ -420,6 +467,43 @@ async fn verify_owned_delivery_receipt(
         )
         .await
         .unwrap();
+    assert_eq!(read_placement(pinned.clone()).await, pinned);
+    let prepared = transport
+        .prepare_formation_scope(&ctx, placement_request(1, pinned))
+        .await
+        .unwrap();
+    let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let pending = {
+        let preparations = transport.formation_preparations.lock().unwrap();
+        assert_eq!(preparations.proofs.len(), 1);
+        preparations.inspect(proof, Instant::now()).unwrap()
+    };
+    let listed = transport
+        .execute_prepared_read(
+            WireCommand::ListTasks(Box::new(ReadInboxRequest {
+                run_id: team.0.clone(),
+                open_only: true,
+                ..Default::default()
+            })),
+            pending,
+            proof,
+        )
+        .await
+        .unwrap();
+    let Some(WireResult::TaskList(inboxes)) = listed.body.result else {
+        panic!("expected Task list")
+    };
+    let [inbox] = inboxes.contexts.as_slice() else {
+        panic!("expected the scoped Team")
+    };
+    assert!(
+        inbox
+            .entries
+            .iter()
+            .any(|entry| entry.assignment_id == format!("task:{created}"))
+    );
     let before = storage.read_run_events(&team).await.unwrap();
     let admitted = before.last().unwrap();
     assert!(matches!(

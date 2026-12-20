@@ -7,7 +7,7 @@ use azami_protocol::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
     },
-    formation_entry::Route,
+    formation_entry::{OWNED_PLACEMENT_READ_VERSION, Route},
 };
 
 use super::*;
@@ -277,6 +277,39 @@ impl Client {
             deadline,
             false,
         )
+    }
+
+    /// Read the scope of this owned launch without reserving an execution proof.
+    ///
+    /// # Errors
+    /// Returns an error for an unavailable or ambiguous placement or a Server
+    /// that does not understand this read.
+    pub async fn read_owned_placement(
+        &self,
+        mut request: PrepareFormationEntryRequest,
+    ) -> Result<FormationEntryActor, ClientError> {
+        request.version = OWNED_PLACEMENT_READ_VERSION;
+        let deadline = self.formation_entry_deadline()?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = WorkerServiceClient::new(transport, config);
+        let options = outer_deadline_call_options(&bearer, deadline)?;
+        let reply = timeout_at(
+            deadline,
+            client.prepare_formation_entry_with_options(request, options),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| {
+            self.classify_formation_read_error(error, Some(MemberObservationStage::ServerPrepare))
+        })?;
+        let (headers, mut scope, _) = reply.into_owned_parts();
+        if scope.version != OWNED_PLACEMENT_READ_VERSION
+            || headers.contains_key(FORMATION_PREPARATION_HEADER)
+            || scope.actors.len() != 1
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(scope.actors.remove(0))
     }
 
     fn finish_formation_preparation(

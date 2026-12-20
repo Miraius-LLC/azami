@@ -38,6 +38,7 @@ pub(super) struct OwnedSeat {
     selection: FormationEntryActor,
     authority: Arc<LaunchAuthority>,
     pinned: tokio::sync::Mutex<Option<MemberTools>>,
+    read_placement: bool,
 }
 
 impl OwnedSeat {
@@ -47,8 +48,7 @@ impl OwnedSeat {
         session_id: String,
         generation: String,
         selection: FormationEntryActor,
-        live: watch::Receiver<bool>,
-        verifier: Verifier,
+        (live, verifier, read_placement): (watch::Receiver<bool>, Verifier, bool),
     ) -> Self {
         Self::checked(
             worker,
@@ -56,7 +56,7 @@ impl OwnedSeat {
             session_id,
             generation,
             selection,
-            live,
+            (live, read_placement),
             move || {
                 let verifier = verifier.clone();
                 Box::pin(async move { verifier.verify().await })
@@ -70,7 +70,7 @@ impl OwnedSeat {
         session_id: String,
         generation: String,
         selection: FormationEntryActor,
-        live: watch::Receiver<bool>,
+        (live, read_placement): (watch::Receiver<bool>, bool),
         foreground: impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -85,6 +85,7 @@ impl OwnedSeat {
                 revoked: AtomicBool::new(false),
             }),
             pinned: tokio::sync::Mutex::new(None),
+            read_placement,
         }
     }
 
@@ -106,6 +107,7 @@ impl OwnedSeat {
             self.generation.clone(),
             selection.clone(),
             self.authority.clone(),
+            self.read_placement,
         )
         .await
     }
@@ -207,6 +209,7 @@ impl MemberTools {
         generation: String,
         selection: FormationEntryActor,
         authority: Arc<LaunchAuthority>,
+        read_placement: bool,
     ) -> Result<Self, Rejection> {
         if !session_id.starts_with("owned:") || pane_id.is_empty() || !authority.is_live() {
             return Err(Rejection::Unavailable);
@@ -215,23 +218,32 @@ impl MemberTools {
             cursor: None,
             open_only: true,
         };
-        let prepared = worker
-            .clone()
-            .prepare_owned_formation_entry(PrepareFormationEntryRequest {
-                version: 1,
-                route: i32::from(intent.route() as u8).into(),
-                team_id: selection.team_id.clone(),
-                pane_id: pane_id.clone(),
-                session_id: session_id.clone(),
-                payload_digest: intent.payload_digest().to_vec(),
-                owned_actor: selection.clone().into(),
-                owned_generation: generation.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|_| Rejection::Unavailable)?;
-        let [seat] = prepared.scope.actors.as_slice() else {
-            return Err(Rejection::Unavailable);
+        let request = PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: selection.team_id.clone(),
+            pane_id: pane_id.clone(),
+            session_id: session_id.clone(),
+            payload_digest: intent.payload_digest().to_vec(),
+            owned_actor: selection.clone().into(),
+            owned_generation: generation.clone(),
+            ..Default::default()
+        };
+        let seat = if read_placement {
+            worker
+                .read_owned_placement(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?
+        } else {
+            let prepared = worker
+                .clone()
+                .prepare_owned_formation_entry(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?;
+            let [seat] = prepared.scope.actors.as_slice() else {
+                return Err(Rejection::Unavailable);
+            };
+            seat.clone()
         };
         if seat.team_id.is_empty()
             || seat.member_id.is_empty()
@@ -246,7 +258,7 @@ impl MemberTools {
             pane_id,
             session_id,
             generation,
-            seat: seat.clone(),
+            seat,
             authority,
         };
         tools.ensure_live()?;
@@ -624,7 +636,12 @@ pub(crate) async fn serve_verified(
     serve_seat(
         stream,
         &OwnedSeat::verified(
-            worker, pane_id, session_id, generation, selection, live, verifier,
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            (live, verifier, false),
         ),
     )
     .await
@@ -646,7 +663,13 @@ async fn serve_checked(
     serve_seat(
         stream,
         &OwnedSeat::checked(
-            worker, pane_id, session_id, generation, selection, live, foreground,
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            (live, false),
+            foreground,
         ),
     )
     .await
@@ -1037,7 +1060,7 @@ mod tests {
     async fn automatic_delivery_uses_the_mcp_placement_even_when_the_pane_has_other_seats() {
         use axum::{Router, body::Body, response::Response, routing::post};
         use azami_client::{Credential, formation_entry::PrepareFormationEntryResponse};
-        use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
+        use azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
         let changed = Arc::new(AtomicBool::new(false));
         let router = Router::new().route(
             "/azami.v1.WorkerService/PrepareFormationEntry",
@@ -1055,14 +1078,12 @@ mod tests {
                         ..Default::default()
                     };
                     let reply = PrepareFormationEntryResponse {
-                        version: 1,
+                        version: OWNED_PLACEMENT_READ_VERSION,
                         actors: vec![actor],
-                        capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
                         ..Default::default()
                     };
                     Response::builder()
                         .header("content-type", "application/proto")
-                        .header(FORMATION_PREPARATION_HEADER, "fixture-proof")
                         .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
                         .unwrap()
                 }
@@ -1084,7 +1105,7 @@ mod tests {
             "owned:codex:fixture".into(),
             "generation".into(),
             FormationEntryActor::default(),
-            active,
+            (active, true),
             {
                 let foreground = Arc::clone(&foreground);
                 move || Box::pin(std::future::ready(foreground.load(Ordering::SeqCst)))
