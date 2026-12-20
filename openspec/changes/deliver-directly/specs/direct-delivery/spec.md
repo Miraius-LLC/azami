@@ -46,9 +46,10 @@ its stored body expires.
 
 ### Requirement: Fall back to the window
 
-The Worker SHALL try the agent's native route first. When that route is
-missing or refuses the input, the Worker SHALL ask the terminal host to write
-the text into the window. The terminal plugin SHALL contain the whole fallback.
+The Worker SHALL use a native route for agents with native Delivery support.
+For an observed terminal-only agent, the Worker SHALL ask the terminal host
+to submit the input. Native route failures SHALL follow the native outcome and
+recovery rules.
 
 #### Scenario: Deliver without a native route
 
@@ -227,7 +228,7 @@ current turn to end.
 
 #### Scenario: Codex accepts a Message into its queue
 
-- **WHEN** Codex accepts the Message into its queue
+- **WHEN** Codex accepts the Message into its queue after an active conversation was confirmed
 - **THEN** the sender sees that Codex accepted the queue entry
 - **AND** the compatible JSON delivery stage remains `handed_off`
 - **AND** a verified start supersedes the queue detail

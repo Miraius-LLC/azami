@@ -59,8 +59,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   credential from the Operator's normal terminal.
 - [ ] Report the Herdr popup border gap with wide characters upstream.
   Close when Herdr fixes it or the report is answered.
-- [ ] Seat a fresh Codex pane without pane input. Close when the first turn
-  can start through a native route. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
+- [ ] Start the first turn in a freshly seated Codex pane through a native
+  route. Close when the first Delivery can start that turn without pane input. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
 - [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
   on a live deployment.
 - [ ] Revisit Task titles, Worker rename, and selection by machine name in
