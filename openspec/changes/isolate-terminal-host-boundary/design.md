@@ -29,6 +29,25 @@ Preserve authorization checks, recorded identities, wire
 compatibility and Ledger replay. Enable a new way to verify a Member
 seat after it has qualified.
 
+## Minimum release condition for v0.0.3
+
+The end state above is a minimum condition for releasing v0.0.3.
+Before considering release:
+
+- Core owns seat verification, provider supervision and the Worker
+  lifecycle. The shipped Herdr integration supplies terminal facts,
+  guarded actions, picker, setup, connection settings and its bundled
+  skill from the plugin through the public contracts. The temporary
+  adapter and branded core aliases have completed their migration.
+- The product CLI builds without the plugin and completes the qualified
+  CLI workflow. Run the bundled integration checks separately, including
+  picker and setup, skill enablement and removal, and the existing seat
+  and Delivery rejection cases. Verify the core vocabulary check in
+  both product configurations.
+- Carry forward the recorded verification of supported configurations
+  and the remaining release checks. Completing this boundary makes
+  the candidate eligible for further release review.
+
 ## Context
 
 At `b5b8373e`, `azami-plugin-herdr` depends only on `azami-plugin`
@@ -471,7 +490,7 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
 | 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
-Stage 1a is the release dependency. Completing the mechanical moves in
+Stage 1a is the prerequisite for enabling automatic Delivery. Completing the mechanical moves in
 1b, moving Claude's host queries and migrating public commands can proceed
 after the owned route is connected. If the route still needs a concrete
 terminal adapter, has two sources of launch proof or cannot observe

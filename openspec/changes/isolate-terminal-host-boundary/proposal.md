@@ -8,6 +8,9 @@ while the executable's native agent modules import concrete Herdr types.
 Changing terminal adapters therefore reaches code that authorizes seats
 and orders Delivery with the lifetime of an agent conversation.
 
+The completed boundary is a minimum condition for releasing v0.0.3.
+The staged work can land incrementally before release qualification.
+
 ## What Changes
 
 - Make the core vocabulary independent of terminal implementations.
@@ -33,7 +36,7 @@ and orders Delivery with the lifetime of an agent conversation.
   native and Worker modules. Preserve current seat and Delivery
   guarantees during extraction. Qualify any additional terminal-free
   authority path separately before enabling it.
-- Propose a build and smoke test with the Herdr adapter absent. The
+- Require a product build and CLI smoke test with the Herdr adapter excluded. The
   refactor keeps current RPCs, saved identities and Ledger records
   compatible.
 
