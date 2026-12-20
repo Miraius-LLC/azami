@@ -349,7 +349,6 @@ pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
         return ReceiptHookCaller::Unknown;
     };
     let mut pid = peer;
-    let mut codex_can_match = true;
     for _ in 0..8 {
         if pid <= 1 {
             break;
@@ -365,8 +364,9 @@ pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
             process_arguments(pid).and_then(|args| args.into_iter().next())
         };
         match args.as_deref().and_then(|arg| Path::new(arg).file_name()) {
-            Some(name) if name == "claude" => codex_can_match = false,
-            Some(name) if name == "codex" && codex_can_match => return ReceiptHookCaller::Codex,
+            // An unregistered Claude still bounds the ancestry of its own hook.
+            Some(name) if name == "claude" => break,
+            Some(name) if name == "codex" => return ReceiptHookCaller::Codex,
             _ => {}
         }
         let Some(parent) = parent_process(pid) else {

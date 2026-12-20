@@ -1986,7 +1986,7 @@ mod tests {
         symlink(shell, &codex).unwrap();
         symlink(shell, &claude).unwrap();
         let outer_script = r#"
-            if [ "$CLAUDE_POSITION" = outer ]; then
+            if [ "$CLAUDE_POSITION" = outer ] || [ "$CLAUDE_POSITION" = outer-only ]; then
                 printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
             fi
             "$@"
@@ -1996,6 +1996,8 @@ mod tests {
         let inner_script = r#"
             if [ "$CLAUDE_POSITION" = inner ]; then
                 printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
+            elif [ "$CLAUDE_POSITION" = outer-only ]; then
+                printf '{' > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
             fi
             printf '%s\n' "$$"
             read -r line || :
@@ -2012,6 +2014,12 @@ mod tests {
             (
                 "unregistered",
                 codex.as_path(),
+                claude.as_path(),
+                ReceiptHookCaller::Unknown,
+            ),
+            (
+                "outer-only",
+                claude.as_path(),
                 claude.as_path(),
                 ReceiptHookCaller::Unknown,
             ),
