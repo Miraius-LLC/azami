@@ -1,3 +1,5 @@
+Superseded by [Task cancellation and its notice contract](../../deliver-task-cancellation/proposal.md) and the [current cancellation handler](../../../../apps/server/src/run_commands.rs).
+
 ## Why
 
 An Assignment can become unnecessary or impossible to finish. Accepting a result

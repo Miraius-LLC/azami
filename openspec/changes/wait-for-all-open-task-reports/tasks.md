@@ -79,3 +79,5 @@ fast path and the 32-waiter drain on SQLite.
   skill focused on assigned work.
 - [x] 3.4 Run OpenSpec strict, tracked documentation and the command surface
   check after the implementation and documentation updates.
+
+- [ ] Complete the remaining held-wait measurements in task 2.5 for long idle, large histories, and mixed Reports, and record the results.

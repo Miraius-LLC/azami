@@ -127,7 +127,7 @@ The controlled measurements are specified in the
 This change introduces `formation-run-lifecycle`. Once its acceptance
 criteria are satisfied, archive it before changes that add, modify, or
 remove requirements for that capability. For example,
-[`cancel-formation-assignments`](../cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
+[`cancel-formation-assignments`](../archive/2026-12-21-cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
 adds requirements and follows this change in the archive order.
 
 During the `5b1e5050` audit, strict validation passed for the historical
