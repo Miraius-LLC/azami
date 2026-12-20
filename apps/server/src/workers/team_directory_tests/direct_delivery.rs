@@ -452,7 +452,8 @@ async fn direct_delivery(url: &str, failures: bool) {
     .error_for_status()
     .unwrap();
     let later = send("run:b", "Second waiting Message").await;
-    assert_eq!(next(&mut first).await.message.message_id, later);
+    let later_offer = next(&mut first).await;
+    assert_eq!(later_offer.message.message_id, later);
     drop(first);
     let disconnected = lookup(&message).await;
     assert_eq!(disconnected.notice_state, "pending");
@@ -518,7 +519,12 @@ async fn direct_delivery(url: &str, failures: bool) {
     }
     let failure = next(&mut replacement).await;
     assert_eq!(failure.pane_id, "a");
+    assert_eq!(
+        failure.delivery_id,
+        format!("non-delivery:{}", retry.delivery_id)
+    );
     assert!(failure.message.body.contains("could not be confirmed"));
+    assert!(failure.message.body.contains("azami message list --sent"));
     assert!(failure.message.body.contains(reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 
@@ -689,6 +695,15 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert!(notices.iter().all(|notice| {
         notice.pane_id == "a" && notice.window_id.as_deref() == Some("sender-window")
     }));
+    assert_eq!(
+        notices
+            .iter()
+            .filter(
+                |notice| notice.delivery_id == format!("non-delivery:{}", later_offer.delivery_id)
+            )
+            .count(),
+        1
+    );
     assert!(
         notices
             .iter()
@@ -750,18 +765,19 @@ async fn direct_delivery(url: &str, failures: bool) {
         .error_for_status()
         .unwrap();
     }
-    let confirmed = next(&mut unrelated).await;
-    assert_eq!(
-        confirmed.delivery_id,
-        format!("confirmed:{}", returned.delivery_id)
-    );
-    assert_eq!(confirmed.pane_id, "a");
-    assert!(confirmed.message.body.contains("now been confirmed"));
     assert!(
         tokio::time::timeout(Duration::from_millis(50), unrelated.next())
             .await
             .is_err(),
-        "the duplicate outcome must leave exactly one confirmation"
+        "settlement must not enqueue another notice"
+    );
+    assert!(
+        list_sent("a", false)
+            .await
+            .messages
+            .iter()
+            .any(|row| row.receipt.message_id == message
+                && row.receipt.delivery_stage.as_deref() == Some("handed_off"))
     );
 
     let legacy_message = send(
@@ -1109,7 +1125,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     let unknown = next(&mut restarted).await;
     assert_eq!(
         unknown.delivery_id,
-        format!("unknown:{}", previous.delivery_id)
+        format!("non-delivery:{}", previous.delivery_id)
     );
     assert_eq!(unknown.pane_id, "a");
     let team = RunId("run:move".into());
@@ -1173,12 +1189,6 @@ async fn direct_delivery(url: &str, failures: bool) {
         Some(DeliveryAction::WithdrawDirect)
     );
     assert_eq!(withdrawal.delivery_id, previous.delivery_id);
-    let confirmed = next(&mut restarted).await;
-    assert_eq!(
-        confirmed.delivery_id,
-        format!("confirmed:{}", previous.delivery_id)
-    );
-    assert_eq!(confirmed.pane_id, "a");
     hook(&previous, "run:move")
         .await
         .error_for_status()
@@ -1187,11 +1197,19 @@ async fn direct_delivery(url: &str, failures: bool) {
         tokio::time::timeout(Duration::from_millis(50), restarted.next())
             .await
             .is_err(),
-        "the confirmed delivery must not enter the replacement window"
+        "the late hook must not enqueue another notice or input"
     );
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
+    );
+    assert!(
+        list_sent("a", false)
+            .await
+            .messages
+            .iter()
+            .any(|row| row.receipt.message_id == message
+                && row.receipt.delivery_stage.as_deref() == Some("started"))
     );
 }
 

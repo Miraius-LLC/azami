@@ -1865,18 +1865,15 @@ impl WorkerService for WorkerTransport {
                 )
                 .await
             {
-                Ok(Some((delivery, true, sender))) => {
+                Ok(Some((delivery, true))) => {
                     self.withdraw_started_direct_offer(&delivery).await;
-                    if let Some(sender) = sender {
-                        self.push_direct_to(&sender).await;
-                    }
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {
                         event_id: format!("direct-started:{delivery}"),
                         ..Default::default()
                     });
                 }
-                Ok(Some((delivery, false, _))) => {
+                Ok(Some((delivery, false))) => {
                     return Response::ok(RecordDeliveryReceiptResponse {
                         event_id: format!("direct-superseded:{delivery}"),
                         ..Default::default()

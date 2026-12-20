@@ -88,8 +88,8 @@ outcomes. Historical Reports do not produce new offers at upgrade.
   create another notice.
 - **Unknown**: input may have reached the recipient. The Server can offer
   a check of the original window on a new subscription or changed observation.
-  The sender receives one unknown notice and one confirmation if evidence
-  later becomes available.
+  The sender can receive one unknown notice through the existing
+  non-delivery path and check the current stage with `azami message list --sent`.
 
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that

@@ -121,7 +121,8 @@ stage separately.
 
 - **WHEN** a direct offer loses its Worker connection before a conclusive outcome
 - **THEN** the sender sees unknown until the outcome is confirmed
-- **AND** the sender receives at most one unknown notice and at most one later confirmation for the same delivery
+- **AND** the sender receives at most one notice for the same delivery with instructions to check `azami message list --sent`
+- **AND** later confirmation updates the recorded stage without sending another notice
 
 #### Scenario: List sent Messages
 
