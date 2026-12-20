@@ -136,6 +136,7 @@ impl TrustFailure {
 pub enum Failure {
     Reconnect {
         error: crate::member_current::ReconnectFailure,
+        no_response: bool,
         command: String,
         next: Vec<String>,
     },
@@ -1806,7 +1807,15 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
-        if let Self::Reconnect { error, .. } = self {
+        if let Self::Reconnect {
+            error, no_response, ..
+        } = self
+        {
+            if *no_response
+                && let Some(message) = product_message(language, "cli-error-reconnect-no-response")
+            {
+                return message;
+            }
             return product_message(
                 language,
                 &format!("cli-error-{}", error.code().replace('_', "-")),

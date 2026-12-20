@@ -28,6 +28,74 @@ use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
 use azami_worker::DeliveryDisposition;
 use tokio::{sync::oneshot, task::JoinHandle};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn member_reconnect_guides_open_tasks_and_a_silent_worker() {
+    use azami_worker::{
+        hook_receipts::{Listener, LocalHookReport},
+        reconnect::{REQUEST_BUDGET, Reply, reply},
+    };
+
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = runtime.path().join("azami-hooks/receipt.sock");
+    let listener = Listener::bind(&socket).unwrap();
+    for (language, moved, expected) in [
+        (
+            "en",
+            false,
+            "Update the Worker and restart its managed service",
+        ),
+        ("ja", false, "Worker を更新して管理サービスを再起動"),
+        ("en", true, "azami task list --team 'run:sample'"),
+    ] {
+        let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
+        cli.env_clear()
+            .env("HOME", runtime.path())
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .args(["--lang", language, "--json", "member", "reconnect"])
+            .kill_on_drop(true);
+        let (output, command) = tokio::join!(cli.output(), async {
+            let (report, peer) = listener.receive_hook(REQUEST_BUDGET).await.unwrap();
+            let LocalHookReport::Reconnect(request) = report else {
+                panic!("expected reconnect request");
+            };
+            assert!(!request.lookup);
+            if moved {
+                reply(
+                    peer,
+                    Reply::Moved {
+                        team: "run:sample".into(),
+                        member: "member".into(),
+                    },
+                )
+                .await;
+            }
+            request.command
+        });
+        let output = output.unwrap();
+        if moved {
+            assert!(output.status.success(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                report["result"]["next_commands"],
+                serde_json::json!([expected])
+            );
+        } else {
+            assert!(!output.status.success(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(report["code"], "reconnect_cannot_confirm");
+            assert_eq!(report["command_id"], command);
+            assert!(report["message"].as_str().unwrap().contains(expected));
+            assert!(
+                report["next_commands"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains(&command)
+            );
+        }
+    }
+}
+
 use support::ServerListeners;
 
 #[cfg(unix)]

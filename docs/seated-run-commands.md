@@ -116,8 +116,11 @@ seat, including its retained Messages and coordinator authority.
 
 If the command gives an uncertain result, use
 `azami member reconnect --command-id COMMAND-ID` to inspect the original
-write. For lost Worker history, unsupported providers, or a changed Herdr
-instance, follow the authorized recovery steps below.
+write. If the local listener closes without a reply, update the Worker
+and restart its managed service before inspecting the original Command
+ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
+read the Team's open Tasks. For lost Worker history, unsupported providers,
+or a changed Herdr instance, follow the authorized recovery steps below.
 
 ## Restore a Member's seat
 

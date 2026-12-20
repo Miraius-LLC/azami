@@ -409,11 +409,28 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         child_version(Some("3".as_ref())).unwrap(),
         CONTINUATION_CHILD_VERSION
     );
-    assert_eq!(child_version(Some("4".as_ref())).unwrap(), CHILD_VERSION);
+    assert_eq!(child_version(Some("5".as_ref())).unwrap(), CHILD_VERSION);
     assert!(matches!(
-        child_version(Some("5".as_ref())),
+        child_version(Some("4".as_ref())),
         Err(Error::ChildProtocolMismatch)
     ));
+}
+
+#[tokio::test]
+async fn host_falls_back_to_v3_for_a_v4_child_without_attempt_numbers() {
+    let fixture = Fixture::new();
+    let candidate = &fixture.plan.executable;
+    std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        candidate,
+        format!(
+            "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  4|3) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    let target = fingerprint(candidate).unwrap();
+    let image = pin_image(&fixture.plan, &target).await.unwrap();
+    assert_eq!(image.protocol_version, CONTINUATION_CHILD_VERSION);
 }
 
 #[tokio::test]

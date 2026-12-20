@@ -67,6 +67,7 @@ pub enum Reply {
 
 pub enum CallError {
     BeforeSend,
+    NoResponse,
     Uncertain,
 }
 
@@ -89,11 +90,17 @@ pub async fn call(path: &Path, request: &Request) -> Result<Reply, CallError> {
         if response.len() > 128 * 1024 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        serde_json::from_slice(&response).map_err(io::Error::other)
+        if response.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_slice(&response)
+            .map(Some)
+            .map_err(io::Error::other)
     })
     .await
     .map_err(|_| CallError::Uncertain)?
-    .map_err(|_| CallError::Uncertain)
+    .map_err(|_| CallError::Uncertain)?
+    .ok_or(CallError::NoResponse)
 }
 
 pub async fn reply(mut peer: UnixStream, reply: Reply) {
@@ -280,7 +287,7 @@ mod tests {
         let client = async {
             assert!(matches!(
                 call(&path, &request).await,
-                Err(CallError::Uncertain)
+                Err(CallError::NoResponse)
             ));
             let lookup = Request {
                 command: request.command.clone(),

@@ -137,3 +137,18 @@ history is gone. Lookup SHALL write no placement or Delivery.
 
 - **WHEN** the caller is not the current recorded successor or the ID refers to a different intent
 - **THEN** lookup reveals no outcome
+
+#### Scenario: A managed Worker returns a delayed reply
+
+- **WHEN** the host has stopped waiting for a write and a lookup with the same Command ID is waiting
+- **THEN** the delayed write reply cannot complete the lookup, which receives only the reply for its own generation and attempt
+
+#### Scenario: The local listener closes without a reply
+
+- **WHEN** the CLI sends the request but the local listener closes without replying
+- **THEN** the CLI keeps the result uncertain and advises updating the Worker and restarting its managed service before looking up the original Command ID
+
+#### Scenario: Reconnect confirms a seat
+
+- **WHEN** reconnect confirms the restored Team and Member
+- **THEN** the CLI shows `azami task list --team TEAM-ID` for reading the open Tasks in that Team

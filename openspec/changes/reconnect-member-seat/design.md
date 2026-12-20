@@ -132,6 +132,12 @@ to another caller's outcome or another intent. Lookup creates no
 placement or notice.
 [Command record and lookup](../../../packages/storage/src/ledger/reconnect.rs).
 
+The managed host assigns a local attempt number to each request and
+matches replies by Worker generation and attempt. The Command ID
+continues to identify the Ledger command. Managed child protocol version
+5 carries the attempt. A mixed host and child can use version 3 for
+existing operations without managed reconnect.
+
 ### Return the reason and the next action
 
 Use the existing typed CLI failure contract in English and Japanese.
@@ -139,6 +145,10 @@ The [reconnect scenarios](specs/coordinator-seat-recovery/spec.md)
 define the next action for each refusal and for an uncertain reply.
 Use the existing [manual recovery commands](../../../docs/seated-run-commands.md)
 when the required proof is unavailable.
+If the local listener closes before sending a reply, retain the
+uncertain result and advise updating the Worker and restarting its
+managed service before inspecting the original ID. After success, show
+`azami task list --team TEAM-ID` for the restored Team.
 [CLI failures](../../specs/cli-failures/spec.md).
 
 ## Risks / Trade-offs

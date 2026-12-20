@@ -1079,10 +1079,15 @@ async fn reconnect_member(
     if !request.valid() {
         return Err(Failure::InvalidArguments);
     }
+    let mut no_response = false;
     let result = match azami_worker::hook_receipts::socket_path() {
         Ok(path) => match reconnect::call(&path, &request).await {
             Ok(result) => result,
             Err(CallError::BeforeSend) => Reply::WorkerUnavailable,
+            Err(CallError::NoResponse) => {
+                no_response = true;
+                Reply::CannotConfirm
+            }
             Err(CallError::Uncertain) => Reply::CannotConfirm,
         },
         Err(_) => Reply::WorkerUnavailable,
@@ -1107,12 +1112,17 @@ async fn reconnect_member(
     };
     let (error, next) = match result {
         Reply::Moved { team, member } => {
+            let tasks = format!(
+                "azami task list --team {}",
+                azami_cli::quote_shell_word(&team)
+            );
             let result = if json {
                 azami_cli::write_json(
                     output,
                     &azami_cli::SuccessReport {
                         result: serde_json::json!({
                             "team_id": team, "member_id": member, "command_id": request.command,
+                            "next_commands": [tasks],
                         }),
                     },
                 )
@@ -1121,11 +1131,13 @@ async fn reconnect_member(
                     output,
                     "{}
 Member: {} | Team: {}
-command_id: {}",
+command_id: {}
+{} {tasks}",
                     azami_cli::service_message(language, "member-reconnect-recorded"),
                     member.escape_debug(),
                     team.escape_debug(),
                     request.command,
+                    azami_cli::service_message(language, "member-reconnect-list-tasks"),
                 )
             };
             return result.map_err(|error| Failure::RecordedOutput {
@@ -1164,6 +1176,7 @@ command_id: {}",
     };
     Err(Failure::Reconnect {
         error,
+        no_response,
         command: request.command,
         next,
     })
@@ -1178,6 +1191,7 @@ async fn reconnect_member(
 ) -> Result<(), Failure> {
     Err(Failure::Reconnect {
         error: azami_cli::member_current::ReconnectFailure::Unsupported,
+        no_response: false,
         command: args.request_id(),
         next: vec!["azami member rebind --help".into()],
     })

@@ -1242,8 +1242,9 @@ cli-error-client-self-revocation-unknown = The server may have revoked this Clie
 cli-client-self-revoked = Revoked Client credential
 
 cli-service-member-reconnect-recorded = Member seat restored.
+cli-service-member-reconnect-list-tasks = List open Tasks with
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
-cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. Ask the current coordinator to rebind a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to rebind a Member, or the owning Operator to recover the coordinator.
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Run the command inside that conversation once it is visible to the Worker.
 cli-error-reconnect-destination-pending = The Server does not yet have a current observation of the replacement binding. Retry once the Worker has verified it.
 cli-error-reconnect-source-alive = A Claude process for the old binding is still alive. Exit that process before trying again.
@@ -1253,3 +1254,4 @@ cli-error-reconnect-different-herdr = The original and current Herdr instances c
 cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID or ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
 cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intended Team from the commands below.
 cli-error-reconnect-cannot-confirm = The result could not be confirmed. Inspect the original Command ID without repeating the write.
+cli-error-reconnect-no-response = The Worker closed the connection without a reply. An older Worker or managed service may be running. Update the Worker and restart its managed service, then inspect the original Command ID without repeating the write.

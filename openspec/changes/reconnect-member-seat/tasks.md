@@ -11,6 +11,7 @@
 - [x] 2.1 Add a dedicated reconnect entry to the shared writer, limited to one seat on the same Node and pane. Pin the old Event and current destination revision and connection through commit. SQLite and PostgreSQL each passed 1 contract test, exit 0, covering competing claims, cross-pane refusal, notice handoff and input fencing.
 - [ ] 2.2 Use the current authenticated Worker's retained launch history. Test a successful Server reconnect with the same Worker process and refusal after Worker replacement or eviction leaves no old observation.
 - [x] 2.3 Add the CLI and typed reason-specific guidance. The lost Worker-to-CLI reply test passed within the 10 Worker checks on each platform, exit 0. Both Ledger contract tests passed successor lookup by the original Command ID and refused another caller and intent.
+- [ ] 2.4 Verify managed host reply correlation with a delayed write and a lookup using the same Command ID. Check mixed managed protocol versions, the CLI's guidance after an empty local reply, and open Task guidance after success.
 
 ## 3. Verify the public workflow
 

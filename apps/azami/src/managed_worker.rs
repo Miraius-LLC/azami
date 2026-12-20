@@ -54,7 +54,9 @@ const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
 const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
 const CONTINUATION_CHILD_VERSION: u32 = 3;
-const CHILD_VERSION: u32 = 4;
+// Version 4 keyed reconnect replies by Command ID. Skip that version when
+// negotiating so mixed builds cannot use its reconnect framing.
+const CHILD_VERSION: u32 = 5;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -74,7 +76,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
         Some(value) if value == "3" => Ok(CONTINUATION_CHILD_VERSION),
-        Some(value) if value == "4" => Ok(CHILD_VERSION),
+        Some(value) if value == "5" => Ok(CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -151,7 +153,10 @@ enum ToChild {
         receipt: ReceiptPayload,
     },
     Continuation(Box<VerifiedContinuationUse>),
-    Reconnect(Box<VerifiedReconnect>),
+    Reconnect {
+        attempt: u64,
+        evidence: Box<VerifiedReconnect>,
+    },
     Stop,
 }
 
@@ -183,7 +188,7 @@ enum FromChild {
         refusal: Option<WorkerRetirementReason>,
     },
     Reconnected {
-        command: String,
+        attempt: u64,
         generation: String,
         reply: ReconnectReply,
     },
@@ -684,8 +689,7 @@ pub(crate) struct HostPlan {
     pub working_directory: PathBuf,
 }
 
-type ReconnectReplies =
-    std::collections::BTreeMap<(String, String), oneshot::Sender<ReconnectReply>>;
+type ReconnectReplies = std::collections::BTreeMap<(String, u64), oneshot::Sender<ReconnectReply>>;
 
 struct DeliveryChild {
     reconnects: Arc<Mutex<ReconnectReplies>>,
@@ -779,14 +783,14 @@ fn host_child_link(
             None
         }
         FromChild::Reconnected {
-            command,
+            attempt,
             generation,
             reply,
         } => {
             if let Some(waiting) = incoming_reconnects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&(generation, command))
+                .remove(&(generation, attempt))
             {
                 let _ = waiting.send(reply);
             }
@@ -1634,6 +1638,7 @@ async fn serve_host(
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let mut recovery = None;
+    let mut reconnect_attempt = 0_u64;
     if let Some(child) = child.as_ref() {
         activation
             .status
@@ -1724,19 +1729,15 @@ async fn serve_host(
                     (LocalSeatRequest::Reconnect(evidence, reply), Some(current))
                         if current.protocol_version >= CHILD_VERSION =>
                     {
-                        let key = (evidence.generation.clone(), evidence.command.clone());
-                        let queued = {
+                        reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
+                        let attempt = reconnect_attempt;
+                        let key = (evidence.generation.clone(), attempt);
+                        {
                             let mut reconnects = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             reconnects.retain(|_, waiting| !waiting.is_closed());
-                            if let std::collections::btree_map::Entry::Vacant(entry) = reconnects.entry(key.clone()) {
-                                entry.insert(reply);
-                                true
-                            } else {
-                                let _ = reply.send(ReconnectReply::CannotConfirm);
-                                false
-                            }
-                        };
-                        if queued && current.link.send(&ToChild::Reconnect(Box::new(evidence))).await.is_err() {
+                            reconnects.insert(key.clone(), reply);
+                        }
+                        if current.link.send(&ToChild::Reconnect { attempt, evidence: Box::new(evidence) }).await.is_err() {
                             current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                         }
                     }
@@ -1954,8 +1955,8 @@ async fn child_bridge(
                 pending_open = Some((connection, open, opened));
             }
             result = uses.join_next(), if !uses.is_empty() => {
-                if let Some(Ok(Some((generation, command, reply)))) = result {
-                    link.send(&FromChild::Reconnected { generation, command, reply }).await?;
+                if let Some(Ok(Some((generation, attempt, reply)))) = result {
+                    link.send(&FromChild::Reconnected { generation, attempt, reply }).await?;
                 }
             },
             command = link.incoming.recv() => match command {
@@ -1984,9 +1985,8 @@ async fn child_bridge(
                         });
                     }
                 }
-                Some(ToChild::Reconnect(evidence)) => {
+                Some(ToChild::Reconnect { attempt, evidence }) => {
                     let generation = evidence.generation.clone();
-                    let command = evidence.command.clone();
                     if version >= CHILD_VERSION
                         && uses.len() < 8
                         && let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation)
@@ -1995,11 +1995,11 @@ async fn child_bridge(
                         let provider = Arc::clone(&provider);
                         uses.spawn(async move {
                             let reply = evidence.submit(&connection, provider.as_ref()).await;
-                            Some((generation, command, reply))
+                            Some((generation, attempt, reply))
                         });
                     } else {
                         link.send(&FromChild::Reconnected {
-                            generation, command, reply: ReconnectReply::WorkerUnavailable,
+                            generation, attempt, reply: ReconnectReply::WorkerUnavailable,
                         }).await?;
                     }
                 }
