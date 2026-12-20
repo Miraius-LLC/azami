@@ -12,7 +12,11 @@ use azami_plugin::{
     WorkerHost, WorkerProvider, worker::OwnedLaunch,
 };
 
-use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
+use crate::{
+    activate_provider,
+    connection::next_retry_delay,
+    observations::{NATIVE_LAUNCH_TARGET_PREFIX, WorkerObservations},
+};
 
 /// An active provider and its initial local observation subscription.
 pub struct ActiveHost {
@@ -366,23 +370,6 @@ pub enum IndependentLaunchChange {
     },
 }
 
-// Reserve this namespace before either source publishes, including after a process restart.
-const NATIVE_LAUNCH_TARGET_PREFIX: &str = "cli:";
-
-fn terminal_target_allowed(id: &str) -> bool {
-    if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
-        return true;
-    }
-    crate::diagnostics::emit(
-        crate::diagnostics::Priority::Important,
-        format_args!(
-            "Worker rejected a terminal observation using the reserved target ID prefix \
-             {NATIVE_LAUNCH_TARGET_PREFIX:?}"
-        ),
-    );
-    false
-}
-
 type AdapterPoll =
     HostFuture<'static, Result<(WorkerObservations, Option<ObservationChange>), ContinuityLost>>;
 
@@ -586,7 +573,6 @@ impl MixedObservations {
                 let panes = observations
                     .current_panes()
                     .expect("fresh adapter snapshot")
-                    .filter(|pane| terminal_target_allowed(&pane.target.0))
                     .map(|pane| (pane.target.0.clone(), project(pane)))
                     .collect();
                 if self.adapter == panes {
@@ -595,9 +581,7 @@ impl MixedObservations {
                 self.adapter = panes;
                 Some(self.snapshot())
             }
-            Some(ObservationChange::PaneUpdated(pane))
-                if terminal_target_allowed(&pane.target.0) =>
-            {
+            Some(ObservationChange::PaneUpdated(pane)) => {
                 let observed = project(&pane);
                 if self.adapter.get(&pane.target.0) == Some(&observed) {
                     return None;
@@ -605,11 +589,10 @@ impl MixedObservations {
                 self.adapter.insert(pane.target.0, observed.clone());
                 Some(ObservationPayload::PaneUpdated(Box::new(observed)))
             }
-            Some(ObservationChange::PaneRemoved(target)) if terminal_target_allowed(&target.0) => {
-                self.adapter
-                    .remove(&target.0)
-                    .map(|_| ObservationPayload::PaneRemoved(target.0))
-            }
+            Some(ObservationChange::PaneRemoved(target)) => self
+                .adapter
+                .remove(&target.0)
+                .map(|_| ObservationPayload::PaneRemoved(target.0)),
             Some(_) => None,
         }
     }
@@ -1016,8 +999,19 @@ mod tests {
     async fn reports_snapshot_updates_and_refresh_in_connection_order() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
             subscription(
-                vec![pane("z", "unknown"), pane("a", "claude")],
+                vec![
+                    pane("z", "unknown"),
+                    pane("a", "claude"),
+                    pane("cli:reserved", "unknown"),
+                ],
                 [
+                    Ok(ObservationChange::PaneUpdated(pane(
+                        "cli:reserved",
+                        "unknown",
+                    ))),
+                    Ok(ObservationChange::PaneRemoved(TargetId(
+                        "cli:reserved".into(),
+                    ))),
                     Ok(ObservationChange::PaneUpdated(pane("a", "codex"))),
                     Ok(ObservationChange::PaneRemoved(TargetId("z".into()))),
                     Err(ContinuityLost::Gap),
