@@ -1428,6 +1428,18 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await
         .unwrap();
 
+    // The rebind committed both notices even though transport has not processed it yet.
+    let waiting = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    for offer in [&previous, &unnotified] {
+        let id = format!("non-delivery:{}", offer.delivery_id);
+        assert!(waiting.iter().any(|notice| notice.delivery_id == id));
+    }
+
     // The old RPC cannot credit a replacement seat. A late hook with the
     // original reference can still confirm that this Message was received.
     report(
@@ -1457,18 +1469,21 @@ async fn direct_delivery(url: &str, failures: bool) {
         );
         assert_eq!(&withdrawal.delivery_id, id);
     }
-    let notice = next(&mut restarted).await;
-    assert_eq!(
-        notice.delivery_id,
-        format!("non-delivery:{}", unnotified.delivery_id)
-    );
-    assert_eq!(notice.pane_id, "a");
+    let mut notices = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let notice = next(&mut restarted).await;
+        assert_eq!(notice.pane_id, "a");
+        assert!(
+            notices
+                .insert(notice.delivery_id, notice.message.body.clone())
+                .is_none()
+        );
+    }
     assert!(
-        notice
-            .message
-            .body
+        notices[&format!("non-delivery:{}", unnotified.delivery_id)]
             .contains("delivery could not be confirmed")
     );
+    assert!(notices.contains_key(&format!("non-delivery:{}", previous.delivery_id)));
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     observe(
         "restarted",

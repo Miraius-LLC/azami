@@ -547,6 +547,13 @@ pub(super) async fn append_rebind(
     };
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
+    messages::direct::record_moved_message_notices(
+        tx,
+        request.run,
+        request.member,
+        request.destination.window_id.as_deref(),
+    )
+    .await?;
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
         messages::direct::retarget_waiting_reports(tx, run).await?;
     }

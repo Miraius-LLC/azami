@@ -219,16 +219,15 @@ impl WorkerTransport {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }
         }
-        let notices = self.storage.record_moved_message_notices(team).await;
         drop(dispatch);
-        match notices {
+        match self.storage.pending_moved_message_senders(team).await {
             Ok(recipients) => {
                 for recipient in recipients {
                     self.push_direct_to(&recipient).await;
                 }
             }
             Err(error) => {
-                tracing::warn!(%error, "Could not record notices for changed Message seats")
+                tracing::warn!(%error, "Could not read committed notices for changed Message seats")
             }
         }
     }
