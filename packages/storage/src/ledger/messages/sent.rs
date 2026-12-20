@@ -104,7 +104,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    CASE n.state
                        WHEN 'pending' THEN 'legacy_pending'
                        WHEN 'expired' THEN CASE WHEN ({direct_waiting})
-                           THEN '{LEGACY_EXPIRED_WAITING}' ELSE 'expired' END
+                           THEN 'legacy_expired_waiting' ELSE 'expired' END
                        WHEN 'skipped_capacity' THEN 'skipped_capacity'
                        WHEN 'suppressed' THEN 'suppressed'
                        WHEN 'admitted' THEN 'unconfirmed'
@@ -129,7 +129,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
-                       WHEN legacy_reason IN ('legacy_pending', '{LEGACY_EXPIRED_WAITING}') THEN 'waiting'
+                       WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'
                        ELSE 'waiting'
                    END AS stage
@@ -149,7 +149,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
                     WHEN expires_ms <= $3 THEN 'expired'
-                    WHEN legacy_reason = '{LEGACY_EXPIRED_WAITING}' THEN legacy_reason
+                    WHEN legacy_reason = 'legacy_expired_waiting' THEN '{LEGACY_EXPIRED_WAITING}'
                     ELSE COALESCE(direct_reason, legacy_reason,
                         CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)
                 END AS reason

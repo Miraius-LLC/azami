@@ -26,10 +26,56 @@ pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
 
-/// Reason shared by the sender notice and the sent list while direct delivery is still possible.
+/// Compatibility reason for expired legacy notices that can still be delivered directly.
 pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
 pub(super) const LEGACY_EXPIRED_UNCONFIRMED: &str =
     "The previous delivery route timed out before confirming input.";
+
+/// A delivery issue selected from recorded delivery facts and legacy reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryIssue {
+    Window,
+    Checking,
+    CodexAwaitingPickup,
+    LegacyTimeout,
+    WaitingForWindow,
+    TooLarge,
+    Unconfirmed,
+}
+
+impl DeliveryIssue {
+    /// Interprets reasons persisted or returned by older senders.
+    pub fn from_legacy_reason(reason: &str) -> Option<Self> {
+        Some(match reason {
+            "The recipient's seated window is no longer available."
+            | "The recipient's seat changed before delivery was confirmed."
+            | "The recipient's window changed before input."
+            | "The Worker could not identify the recipient's current window."
+            | "The previous delivery route found a different conversation."
+            | "The previous delivery route could not verify the recipient's conversation."
+            | "The previous delivery route could no longer verify the recipient's seat."
+            | "The recipient's Codex conversation could not be verified." => Self::Window,
+            "Codex is still working in the recipient's thread. The Worker will check again."
+            | "Codex was idle and the Worker will check again before resending."
+            | "Codex could not confirm delivery. The Worker will check after reconnecting."
+            | "Could not confirm input while the Codex endpoint was unavailable."
+            | "Delivery cannot be checked until the recipient's Worker is updated."
+            | "legacy_pending"
+            | "awaiting_first_turn" => Self::Checking,
+            "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
+            LEGACY_EXPIRED_UNCONFIRMED => Self::LegacyTimeout,
+            LEGACY_EXPIRED_WAITING => Self::WaitingForWindow,
+            "The previous delivery route could not accept the Message size." => Self::TooLarge,
+            "Could not confirm delivery. The body may already be in the recipient's window."
+            | "Codex did not confirm input."
+            | "Could not confirm input in the original conversation."
+            | "The agent's native route did not confirm input."
+            | "expired"
+            | "unconfirmed" => Self::Unconfirmed,
+            _ => return None,
+        })
+    }
+}
 
 // Older builds could reserve the legacy offer without setting offer_route.
 pub(super) fn direct_waiting_after_legacy_expiry(postgres: bool, delivery: &str) -> String {

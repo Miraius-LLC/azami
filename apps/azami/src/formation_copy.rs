@@ -4,7 +4,7 @@ use azami_cli::team_messages::{escape_body, render as render_message};
 use azami_i18n::{Catalog, Language, MessageValue};
 use azami_message::formation::{self, Activity, Seat};
 use azami_server::FormationNoticeCopy;
-use azami_storage::messages::{DirectDeliveryNotice, LEGACY_EXPIRED_WAITING};
+use azami_storage::messages::{DeliveryIssue, DirectDeliveryNotice};
 
 const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/formation_catalogs.rs"));
 
@@ -108,59 +108,15 @@ fn render(catalog: &Catalog, key: &str, fields: &[(&str, &str)]) -> Option<Strin
     catalog.render(key, &values).ok()
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum DeliveryIssue {
-    Window,
-    Checking,
-    CodexAwaitingPickup,
-    LegacyTimeout,
-    WaitingForWindow,
-    TooLarge,
-    Unconfirmed,
-}
-
-impl DeliveryIssue {
-    pub(super) fn from_reason(reason: &str) -> Option<Self> {
-        Some(match reason {
-            "The recipient's seated window is no longer available."
-            | "The recipient's seat changed before delivery was confirmed."
-            | "The recipient's window changed before input."
-            | "The Worker could not identify the recipient's current window."
-            | "The previous delivery route found a different conversation."
-            | "The previous delivery route could not verify the recipient's conversation."
-            | "The previous delivery route could no longer verify the recipient's seat."
-            | "The recipient's Codex conversation could not be verified." => Self::Window,
-            "Codex is still working in the recipient's thread. The Worker will check again."
-            | "Codex was idle and the Worker will check again before resending."
-            | "Codex could not confirm delivery. The Worker will check after reconnecting."
-            | "Could not confirm input while the Codex endpoint was unavailable."
-            | "Delivery cannot be checked until the recipient's Worker is updated."
-            | "legacy_pending"
-            | "awaiting_first_turn" => Self::Checking,
-            "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
-            "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,
-            LEGACY_EXPIRED_WAITING => Self::WaitingForWindow,
-            "The previous delivery route could not accept the Message size." => Self::TooLarge,
-            "Could not confirm delivery. The body may already be in the recipient's window."
-            | "Codex did not confirm input."
-            | "Could not confirm input in the original conversation."
-            | "The agent's native route did not confirm input."
-            | "expired"
-            | "unconfirmed" => Self::Unconfirmed,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn reason(self) -> &'static str {
-        match self {
-            Self::Window => "formation-delivery-reason-window",
-            Self::Checking => "formation-delivery-reason-checking",
-            Self::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
-            Self::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
-            Self::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
-            Self::TooLarge => "formation-delivery-reason-size",
-            Self::Unconfirmed => "formation-delivery-reason-unconfirmed",
-        }
+pub(super) fn delivery_reason(issue: DeliveryIssue) -> &'static str {
+    match issue {
+        DeliveryIssue::Window => "formation-delivery-reason-window",
+        DeliveryIssue::Checking => "formation-delivery-reason-checking",
+        DeliveryIssue::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
+        DeliveryIssue::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
+        DeliveryIssue::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
+        DeliveryIssue::TooLarge => "formation-delivery-reason-size",
+        DeliveryIssue::Unconfirmed => "formation-delivery-reason-unconfirmed",
     }
 }
 
@@ -198,7 +154,7 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
     use azami_i18n::MessageValue::Text;
 
     let language = Language::from_locale(tag).unwrap_or_default();
-    let issue = match DeliveryIssue::from_reason(&notice.reason) {
+    let issue = match notice.issue {
         Some(DeliveryIssue::WaitingForWindow) if notice.input_unknown => {
             Some(DeliveryIssue::Unconfirmed)
         }
@@ -248,10 +204,7 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
     } else {
         preview
     };
-    let reason = issue.map_or(
-        "formation-delivery-reason-unavailable",
-        DeliveryIssue::reason,
-    );
+    let reason = issue.map_or("formation-delivery-reason-unavailable", delivery_reason);
     let mut action = render_message(language, action, &[]);
     if !notice.report && unknown && !notice.delivered {
         action.push(' ');
@@ -295,6 +248,7 @@ mod tests {
             report: false,
             excerpt: format!("{}\nHidden second line", "文".repeat(100)),
             reason: "The previous delivery route timed out before confirming input.".into(),
+            issue: Some(DeliveryIssue::LegacyTimeout),
             input_unknown: false,
             delivered: false,
         };
@@ -341,6 +295,7 @@ mod tests {
             reason:
                 "Codex is still working in the recipient's thread. The Worker will check again."
                     .into(),
+            issue: Some(DeliveryIssue::Checking),
             input_unknown: true,
             delivered: false,
         };
@@ -349,8 +304,7 @@ mod tests {
             waiting.contains("· Report ·") && waiting.contains("No action now"),
             "{waiting}"
         );
-        notice.reason =
-            "Could not confirm delivery. The body may already be in the recipient's window.".into();
+        notice.issue = Some(DeliveryIssue::Unconfirmed);
         let unknown = for_server("ja", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
         assert!(
             unknown.contains("報告") && unknown.contains("送り直さず"),
@@ -368,7 +322,7 @@ mod tests {
             let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
             assert!(rendered.contains("azami message list --sent"), "{rendered}");
         }
-        notice.reason = "Codex queued the delivery but its start is unconfirmed.".into();
+        notice.issue = Some(DeliveryIssue::CodexAwaitingPickup);
         for (locale, reason, action) in [
             (
                 "en",
@@ -387,7 +341,8 @@ mod tests {
                 "{rendered}"
             );
         }
-        notice.reason = LEGACY_EXPIRED_WAITING.into();
+        notice.issue = Some(DeliveryIssue::WaitingForWindow);
+        notice.reason = azami_storage::messages::LEGACY_EXPIRED_WAITING.into();
         for (locale, waiting, reconnects, no_resend, urgent, unknown) in [
             (
                 "en",
@@ -408,6 +363,15 @@ mod tests {
         ] {
             notice.input_unknown = false;
             let text = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            let original_reason = std::mem::replace(
+                &mut notice.reason,
+                "A different description of the recorded outcome.".into(),
+            );
+            assert_eq!(
+                for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).as_deref(),
+                Some(text.as_str())
+            );
+            notice.reason = original_reason;
             for expected in [waiting, reconnects, no_resend, urgent] {
                 assert!(text.contains(expected), "{text}");
             }
@@ -417,7 +381,7 @@ mod tests {
             assert!(!text.contains(reconnects), "{text}");
         }
         notice.input_unknown = false;
-        notice.reason = "The previous delivery route could not accept the Message size.".into();
+        notice.issue = Some(DeliveryIssue::TooLarge);
         let shorter = for_server("en", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
         assert!(
             shorter.contains("Send a shorter Message only after"),

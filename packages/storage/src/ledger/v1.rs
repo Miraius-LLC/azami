@@ -405,7 +405,34 @@ struct Start {
     azami_version: String,
     policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    enrolled_create: Option<azami_formation::EnrolledCreate>,
+    enrolled_create: Option<EnrolledCreateV1>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct EnrolledCreateV1 {
+    node_id: String,
+    pane_id: String,
+    intent_digest: [u8; 32],
+}
+
+impl From<&azami_formation::EnrolledCreate> for EnrolledCreateV1 {
+    fn from(create: &azami_formation::EnrolledCreate) -> Self {
+        Self {
+            node_id: create.node_id.clone(),
+            pane_id: create.pane_id.clone(),
+            intent_digest: create.intent_digest,
+        }
+    }
+}
+
+impl From<EnrolledCreateV1> for azami_formation::EnrolledCreate {
+    fn from(create: EnrolledCreateV1) -> Self {
+        Self {
+            node_id: create.node_id,
+            pane_id: create.pane_id,
+            intent_digest: create.intent_digest,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -481,7 +508,7 @@ impl From<&RunStart> for Start {
             azami_version: start.azami_version.clone(),
             policy_version: start.policy_version.clone(),
 
-            enrolled_create: start.enrolled_create.clone(),
+            enrolled_create: start.enrolled_create.as_ref().map(Into::into),
         }
     }
 }
@@ -509,7 +536,7 @@ impl From<Start> for RunStart {
             azami_version: start.azami_version,
             policy_version: start.policy_version,
 
-            enrolled_create: start.enrolled_create,
+            enrolled_create: start.enrolled_create.map(Into::into),
         }
     }
 }
@@ -1068,6 +1095,56 @@ impl Payload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enrolled_create_preserves_v1_start_bytes() {
+        let prefix = concat!(
+            r#"{"run_started_with_communication":{"start":{"definition":{"id":"formation-1","coordinator":"lead","#,
+            r#""roles":[{"id":"lead"}],"assignment_defaults":{"touching":[],"acceptance":[]}},"#,
+            r#""definition_digest":"definition-digest","azami_version":"0.0.2","policy_version":"1""#,
+        );
+        let enrolled = concat!(
+            r#","enrolled_create":{"node_id":"node-1","pane_id":"pane-2","intent_digest":"#,
+            "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]}",
+        );
+        let suffix = r#"},"operator_id":"operator-1","communication_tag":"ja","source_run_id":null,"initial_seats":1}}"#;
+        for (create, stored) in [
+            (None, ""),
+            (
+                Some(azami_formation::EnrolledCreate {
+                    node_id: "node-1".into(),
+                    pane_id: "pane-2".into(),
+                    intent_digest: std::array::from_fn(|index| u8::try_from(index).unwrap()),
+                }),
+                enrolled,
+            ),
+        ] {
+            let transition = RunTransition::StartWithSeating {
+                start: Box::new(RunStart {
+                    definition: FormationDefinition {
+                        id: FormationId("formation-1".into()),
+                        coordinator: RoleId("lead".into()),
+                        roles: vec![Role {
+                            id: RoleId("lead".into()),
+                        }],
+                        task_defaults: TaskDefaults::default(),
+                    },
+                    definition_digest: "definition-digest".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: create,
+                }),
+                operator_id: "operator-1".into(),
+                communication_tag: Some("ja".into()),
+                source_run: None,
+                seats: 1,
+                name: None,
+            };
+            let json = format!("{prefix}{stored}{suffix}");
+            assert_eq!(encode(&transition).unwrap(), json);
+            assert_eq!(decode(&json).unwrap(), transition);
+        }
+    }
 
     #[test]
     fn delivery_deferral_preserves_v1_payloads() {

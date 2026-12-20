@@ -1,7 +1,7 @@
 //! Waiting deliveries joined to their recipient's current pane.
 use super::*;
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
-use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
+use message_notices::direct_waiting_after_legacy_expiry;
 use std::collections::{HashMap, HashSet};
 
 #[derive(sqlx::FromRow)]
@@ -57,6 +57,7 @@ pub struct DirectDeliveryNotice {
     pub report: bool,
     pub excerpt: String,
     pub reason: String,
+    pub issue: Option<DeliveryIssue>,
     pub input_unknown: bool,
     pub delivered: bool,
 }
@@ -164,7 +165,13 @@ impl WaitingRow {
                 .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
                 .strip_suffix(NON_DELIVERY_STATUS_HINT)
         })?;
-        let reason = if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
+        let issue = match DeliveryIssue::from_legacy_reason(reason) {
+            Some(DeliveryIssue::LegacyTimeout) if self.legacy_expiry_waiting => {
+                Some(DeliveryIssue::WaitingForWindow)
+            }
+            issue => issue,
+        };
+        let reason = if issue == Some(DeliveryIssue::WaitingForWindow) {
             LEGACY_EXPIRED_WAITING
         } else {
             reason
@@ -200,6 +207,7 @@ impl WaitingRow {
                 .take(81)
                 .collect(),
             reason: reason.to_owned(),
+            issue,
             input_unknown: self.original_unknown.unwrap_or(true),
             delivered: self.original_delivered.unwrap_or(false),
         })
