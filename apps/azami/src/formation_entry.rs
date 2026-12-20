@@ -541,6 +541,13 @@ fn same_seats(current: &[FormationEntryActor], previous: &[FormationEntryActor])
         })
 }
 
+fn same_write_scope(
+    current: &PrepareFormationEntryResponse,
+    original: &PrepareFormationEntryResponse,
+) -> bool {
+    same_seats(&current.actors, &original.actors) && current.target_ids == original.target_ids
+}
+
 pub(super) fn incompatible() -> Failure {
     Failure::MemberConnection(ClientError::ProtocolIncompatible)
 }
@@ -589,10 +596,7 @@ async fn execute_write(
                     _ => ClientError::MemberCredentialRejected,
                 })?;
                 prepared = fresh
-                    .filter(|proof| {
-                        same_seats(&proof.scope.actors, &original.actors)
-                            && proof.scope.target_ids == original.target_ids
-                    })
+                    .filter(|proof| same_write_scope(&proof.scope, &original))
                     .ok_or(ClientError::MemberCredentialRejected)?;
             }
             Err(ClientError::OutcomeUnknown) if !reconcile_only => break,
@@ -611,10 +615,7 @@ async fn execute_write(
     )
     .await
     {
-        Ok(Ok(Some(proof)))
-            if same_seats(&proof.scope.actors, &original.actors)
-                && proof.scope.target_ids == original.target_ids =>
-        {
+        Ok(Ok(Some(proof))) if same_write_scope(&proof.scope, &original) => {
             match proof.execute(command.clone()).await {
                 Ok(response) => return Ok(response),
                 Err(error) if error.code() == "ledger_command_conflict" => return Err(error),
@@ -656,9 +657,7 @@ async fn repeat_prepared_write(
     let Ok(Ok(Some(proof))) = fresh else {
         return Err(ClientError::OutcomeUnknown);
     };
-    if !same_seats(&proof.scope.actors, &original.actors)
-        || proof.scope.target_ids != original.target_ids
-    {
+    if !same_write_scope(&proof.scope, original) {
         return Err(ClientError::OutcomeUnknown);
     }
     proof
@@ -1367,6 +1366,31 @@ fn publish_single_member_result(
         .map_err(&output_failure)?;
         stdout.write_all(output).map_err(output_failure)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn write_recovery_keeps_the_original_placement_and_targets() {
+    let original = PrepareFormationEntryResponse {
+        actors: vec![FormationEntryActor {
+            team_id: "run:fixture".into(),
+            member_id: "member-1".into(),
+            placement_event_id: "original-placement".into(),
+            ..Default::default()
+        }],
+        target_ids: vec!["task:first".into(), "task:second".into()],
+        ..Default::default()
+    };
+    let mut fresh = original.clone();
+    fresh.actors[0].team_name = Some("Renamed Team".into());
+    assert!(same_write_scope(&fresh, &original));
+
+    fresh.target_ids.swap(0, 1);
+    assert!(!same_write_scope(&fresh, &original));
+
+    fresh = original.clone();
+    fresh.actors[0].placement_event_id = "new-placement".into();
+    assert!(!same_write_scope(&fresh, &original));
 }
 
 #[cfg(test)]
