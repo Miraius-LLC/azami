@@ -28,7 +28,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        Self::with_database("sqlite://:memory:").await
+    }
+
+    async fn with_database(url: &str) -> Self {
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
