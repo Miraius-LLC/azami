@@ -83,7 +83,7 @@ without waiting for A2 or changing what existing installations do.
     3.4 follow this bridge. 4.2 shares managed-child status only if the
     bridge needs a status integration.
 
-- [ ] **2.2 Move Unix owned launch verification into the native owner.**
+- [x] **2.2 Move Unix owned launch verification into the native owner.**
   Move rendezvous, OS and lifetime verification from the adapter and
   preserve both foreground and managed bundled routes with the existing
   terminal facts.
