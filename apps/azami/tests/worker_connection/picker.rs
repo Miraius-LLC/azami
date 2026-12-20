@@ -296,7 +296,7 @@ pub(super) async fn exercise(
     (language, guide): (&str, Guide),
     worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
-    change_window: impl AsyncFnOnce(),
+    (change_window, change_addition_window): (impl AsyncFnOnce(), impl Fn(bool)),
 ) {
     let ja = language == "ja";
     let mut popup = Popup::open(fixture, socket, language);
@@ -582,6 +582,25 @@ pub(super) async fn exercise(
             review.contains("チーム「demo」に席を追加しました"),
             "{review}"
         );
+        change_addition_window(true);
+        seated.press(b"c");
+        tokio::task::block_in_place(|| {
+            seated.frame("A selected window or the seating plan changed.")
+        });
+        let after_refusal = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_refusal.seated_roles, 2);
+        assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
+        change_addition_window(false);
+        seated.press(b"r");
+        tokio::task::block_in_place(|| seated.frame("test desk  ·  Ready"));
+        seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
+        tokio::task::block_in_place(|| seated.frame("Review seats to add"));
         seated.press(b"c");
         tokio::task::block_in_place(|| seated.frame("Seats added."));
         let mut added_seats =

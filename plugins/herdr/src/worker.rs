@@ -1845,9 +1845,10 @@ mod tests {
                     }
                     "session.snapshot" => serde_json::json!({
                         "type": "session_snapshot",
-                        "snapshot": {"panes": [{"pane_id": "pane", "agent_session": {
-                            "source": "herdr:claude", "agent": "claude", "kind": "id", "value": "native-session"
-                        }}]}
+                        "snapshot": {
+                            "panes": [{"pane_id": "pane", "workspace_id": "work", "tab_id": "tab", "label": "Claude"}],
+                            "tabs": [], "workspaces": []
+                        }
                     }),
                     other => panic!("unexpected Herdr request: {other}"),
                 };
@@ -1886,6 +1887,25 @@ mod tests {
                         selected = Some(seen);
                     }
                     let selected = selected.expect("fixture has a registration");
+                    if !close_socket {
+                        let root = root.clone();
+                        let config = directory.path().to_path_buf();
+                        let window = crate::picker::native_window_fixture(
+                            &herdr_path,
+                            move |herdr, target, raw| {
+                                assert!(raw.is_none());
+                                let root = root.clone();
+                                let config = config.clone();
+                                async move {
+                                    resolve_claude_at(&herdr, &target, &root, move |_| Some(config))
+                                        .await.ok().filter(|observed| !observed.continuity_only)
+                                        .map(|observed| observed.identity.binding)
+                                }
+                            },
+                        ).await;
+                        assert_eq!(window.name, "Claude");
+                        assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
+                    }
                     if close_socket {
                         sockets.clear();
                         let config = directory.path().to_path_buf();

@@ -78,21 +78,8 @@ impl Team {
         self.revision.is_some()
     }
 
-    pub(super) fn review_is_current(
-        &self,
-        current: &Self,
-        addition: &Addition,
-        panes: &[Pane],
-    ) -> bool {
-        self.origin == current.origin
-            && self.actor.run == current.actor.run
-            && self.actor.as_member == current.actor.as_member
-            && current.revision.as_deref() == Some(&addition.request.seating_plan_revision)
-            && self.choices.iter().all(|(binding, _)| {
-                panes
-                    .iter()
-                    .any(|pane| pane.binding.as_ref() == Some(binding))
-            })
+    pub(super) fn selected_bindings(&self) -> impl Iterator<Item = &Binding> {
+        self.choices.iter().map(|(binding, _)| binding)
     }
 
     pub(super) fn selected(&self, binding: &Binding) -> Option<&str> {

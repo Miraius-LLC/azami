@@ -4949,11 +4949,15 @@ mod worker_connection {
             Some(picker::Scenario::ReadGuards)
         )));
         let herdr_verify_changed = verify_changed.clone();
+        let addition_window_changed =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let herdr_addition_window_changed = addition_window_changed.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let cwd = cwd.clone();
                 let verify_changed = herdr_verify_changed.clone();
+                let addition_window_changed = herdr_addition_window_changed.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -4974,7 +4978,10 @@ mod worker_connection {
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }},
                                 {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
-                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"test-session"}},
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{
+                                    "source":"fixture","agent":"codex","kind":"id",
+                                    "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
+                                }},
                                 {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
                                 {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
                             ]
@@ -5002,10 +5009,16 @@ mod worker_connection {
                         (language, guide),
                         &worker,
                         proxy.as_ref(),
-                        || async {
-                            verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            report_panes(2, Some("replacement-session"), false).await;
-                        },
+                        (
+                            || async {
+                                verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                report_panes(2, Some("replacement-session"), false).await;
+                            },
+                            |changed| {
+                                addition_window_changed
+                                    .store(changed, std::sync::atomic::Ordering::Relaxed)
+                            },
+                        ),
                     )
                     .await;
                 }

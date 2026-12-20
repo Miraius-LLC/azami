@@ -118,6 +118,30 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
     assert!(!popup.key(KeyCode::Esc).await);
 }
 
+#[tokio::test]
+async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
+    let mut popup = popup();
+    popup.pane_load = Some(Box::pin(std::future::pending()));
+    assert!(popup.key(KeyCode::Tab).await);
+    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
+    assert!(popup.pane_load.is_none());
+    assert!(popup.key(KeyCode::BackTab).await);
+    assert!(popup.pane_load.is_some());
+}
+
+#[test]
+fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
+    let mut popup = popup();
+    popup.draft.cycle(&popup.panes, true);
+    popup.finish_panes(PaneRead::failed("herdr-picker-herdr-unavailable"));
+    let shown = frame(&popup);
+    assert!(
+        shown.contains("Could not read the Herdr window list"),
+        "{shown}"
+    );
+    assert!(!shown.contains("A selected binding changed."), "{shown}");
+}
+
 fn frame(popup: &Popup) -> String {
     let catalog = product_catalog(Language::English).unwrap();
     let mut output = Vec::new();
