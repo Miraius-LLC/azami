@@ -485,6 +485,11 @@ pub enum Failure {
         command_id: Option<String>,
         inspect_command: Option<String>,
     },
+    SameCommandRetry {
+        error: Box<Self>,
+        command: String,
+        original_stdin: bool,
+    },
     RunStatus {
         error: ClientError,
         command: String,
@@ -523,6 +528,9 @@ pub struct FailureReport<'a> {
     pub cause: Option<&'static str>,
     /// Whether the failed operation is eligible for automatic retry.
     pub retry_safe: bool,
+    /// Exact Command ID and input for a safe repeat of an uncertain write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_same_command: Option<&'a str>,
     /// Suggested recovery commands. Their presence does not authorize automatic retry.
     pub next_commands: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -590,6 +598,18 @@ impl Failure {
         Self::TaskWaitTimeout {
             command,
             open: None,
+        }
+    }
+
+    /// Preserve the unknown-outcome classification while supplying an exact repeat.
+    pub fn with_same_command_retry(self, command: String, original_stdin: bool) -> Self {
+        if self.report().code != "client_outcome_unknown" {
+            return self;
+        }
+        Self::SameCommandRetry {
+            error: Box::new(self),
+            command,
+            original_stdin,
         }
     }
 
@@ -754,6 +774,26 @@ impl Failure {
             report.next_commands.push("azami member rebind --help");
             return report;
         }
+        if let Self::SameCommandRetry {
+            error,
+            command,
+            original_stdin,
+        } = self
+        {
+            let mut report = error.terminal_report(language);
+            let key = if *original_stdin {
+                "cli-error-retry-same-command-stdin"
+            } else {
+                "cli-error-retry-same-command"
+            };
+            if let Some(message) =
+                product_message(language, key).or_else(|| product_message(Language::English, key))
+            {
+                report.message = message;
+            }
+            report.retry_same_command = Some(command);
+            return report;
+        }
         if let Self::SelectedActor { mode, error } = self {
             let mut report = error.terminal_report(language);
             report.actor = Some(serde_json::json!({"mode": mode}));
@@ -796,6 +836,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::SameCommandRetry { .. } => unreachable!("handled above"),
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)
             }
@@ -1459,6 +1500,7 @@ impl Failure {
                 _ => None,
             },
             retry_safe,
+            retry_same_command: None,
             next_commands: match self {
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
@@ -2224,6 +2266,9 @@ impl fmt::Display for FailureReport<'_> {
                 run.escape_debug(),
                 member.escape_debug()
             )?;
+        }
+        if let Some(command) = self.retry_same_command {
+            write!(formatter, "\nnext: {command}")?;
         }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;

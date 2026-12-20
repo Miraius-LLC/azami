@@ -4,9 +4,11 @@
 
 During an approved single-Server development replacement, every Formation
 entry SHALL retain the original deadline, authority, target and input.
-A write SHALL keep its original Command ID. The client SHALL resubmit a
-write only after definitive evidence of non-execution. A possibly dispatched
-create or write SHALL reconcile through the existing recorded-command path.
+A write SHALL keep its original Command ID. A possibly dispatched create
+or write SHALL reconcile through the recorded-command path. An eligible
+write already attempted in this invocation may repeat under the
+requirements of settle-unknown-writes. A lookup-only invocation SHALL
+remain read-only.
 
 #### Scenario: Resume a read at the original position
 
@@ -82,7 +84,7 @@ create or write SHALL reconcile through the existing recorded-command path.
 
 - **WHEN** a write may have committed but its response was not observed
 - **THEN** the client resolves the matching recorded result with the original Command ID, intent and authority
-- **AND** an inconclusive lookup or generic unavailability leaves the result unknown without submitting another write
+- **AND** an inconclusive lookup leaves the result unknown unless the original write can be settled by an exact repeat within the invocation deadline
 
 #### Scenario: Recover a Message send using its recorded preparation
 
