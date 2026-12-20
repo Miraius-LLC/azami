@@ -15,6 +15,9 @@ this contract to register a server startup action. The Herdr UI manifest,
 activation and installation lifecycle, and external plugin wire protocol
 remain planned.
 
+[ADR 0018](0018-keep-azami-independent-of-host-plugins.md) decides which
+capabilities belong to a host plugin and which to Azami.
+
 ### Hooks and manifest
 
 The design has two kinds of named hooks, following the WordPress model.

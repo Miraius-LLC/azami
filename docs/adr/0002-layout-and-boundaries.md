@@ -133,5 +133,7 @@ and terminal integration outside its boundary.
 
 ### Initial priority
 
-Build the core Formation capabilities first, prioritizing Herdr
+Build the core Formation capabilities first, prioritizing agent
 orchestration and agent-to-agent messaging.
+[ADR 0018](0018-keep-azami-independent-of-host-plugins.md) keeps them
+usable without a host plugin.
