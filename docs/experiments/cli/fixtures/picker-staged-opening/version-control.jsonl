@@ -1,0 +1,6 @@
+{"sample": 1, "launch": "first", "version_ms": 7.7, "exit": 0}
+{"sample": 1, "launch": "second", "version_ms": 5.7, "exit": 0}
+{"sample": 2, "launch": "first", "version_ms": 8.3, "exit": 0}
+{"sample": 2, "launch": "second", "version_ms": 5.3, "exit": 0}
+{"sample": 3, "launch": "first", "version_ms": 8.0, "exit": 0}
+{"sample": 3, "launch": "second", "version_ms": 5.3, "exit": 0}
