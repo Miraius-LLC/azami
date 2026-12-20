@@ -243,6 +243,10 @@ and the Claude attachment cases remain open in their respective work.
 
 ## 3. Retire the stock Codex path and qualify the release
 
+Enable retirement only after
+[automatic Task Delivery to owned Codex](../deliver-tasks-to-owned-codex/tasks.md)
+has passed qualification.
+
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks
   activation while it can present legacy terminal observations. Retire
   its generation and prove it cannot reconnect into the enabled mode.
@@ -263,11 +267,10 @@ and the Claude attachment cases remain open in their respective work.
   lost-continuity test requires withdrawal and explicit reseating. It
   cannot pass the normal replacement release check.
 - [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
-  status. State that the owned pane is Member-only, Tasks and
-  notifications do not arrive automatically, and the user asks for
-  Task list and Result in the owned pane. Use a separate supported
-  coordinator seat for read and close. Confirm the release decision on
-  automatic owned Delivery and document the chosen flow. Follow
+  status. State that the owned pane is Member-only. Explain automatic
+  Task Delivery on qualified Codex panes and the manual Task list and
+  Result flow for manual panes. Use a separate supported coordinator
+  seat for read and close. Follow
   [the Windows tasks](../support-native-windows-worker/tasks.md#3-publish-the-manual-workflow-through-winget)
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on

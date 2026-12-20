@@ -64,8 +64,10 @@ seat again. [Codex App Server](https://learn.chatgpt.com/docs/app-server) ·
 
 The pane displays live responses, accepts user prompts and offers explicit
 approval, denial, interruption and exit. Preserve provider policy and show
-the request being approved. Do not simulate assent, replay a pending
-approval or automatically start a turn. Process terminal/provider EOF,
+the request being approved. Do not simulate assent or replay a pending
+approval. Automatic Task turns follow the
+[owned Codex Delivery gate](../deliver-tasks-to-owned-codex/design.md#use-one-input-boundary).
+Process terminal/provider EOF,
 quit and cancellation while an approval is pending. Revoke the launch and
 close the tool path first, discard queued input and deny or cancel pending
 requests. Close stdio, give the child a bounded chance to stop, terminate
@@ -302,18 +304,23 @@ to inspect the Task. A withdrawn launch cannot recover access.
    Ledger, or use the existing authorized seat replacement only where
    the deployment has explicitly approved Ledger reuse. Never transfer
    the prior launch identity or auto-repeat unresolved work.
-4. Before the upgrade, tell macOS users that Tasks and notifications will
-   not arrive automatically on the manual route. Show the same status in
-   the running owned pane and on a manual deferral. Ask the Member in that
-   pane to run Task list and write a Result. The coordinator reads the
-   Result and closes the Task from a separate supported seat. Put these
-   steps in the update notice, onboarding and installed role guides.
+4. Before the upgrade, explain automatic Task Delivery for qualified
+   Codex panes and the manual fallback. Show the route in the running
+   owned pane and on a manual deferral. On the manual route, ask the
+   Member to list Tasks and write a Result in the pane. The coordinator
+   reads the Result and closes the Task from a separate supported seat.
+   Put these steps in the update notice, onboarding and installed role
+   guides.
 
 ### Release choice and mixed Nodes
 
+The release follows the automatic Delivery option below. Implement and
+qualify [automatic Task Delivery to owned Codex](../deliver-tasks-to-owned-codex/design.md)
+before activating stock Codex retirement.
+
 | Option | Benefit | Cost and release effect |
 | --- | --- | --- |
-| Manual on owned seats for v0.0.3 (recommended) | Qualifies ownership, permissions and authorized work without needing a new Delivery sender. Windows and Antigravity can use the same flow. | Existing Codex users ask their Member to check Tasks themselves. Label the manual path clearly and defer Codex automatic handoff. The existing native Delivery and Receipt acceptance still runs on eligible Claude Code seats. |
+| Manual on owned seats for v0.0.3 | Qualifies ownership, permissions and authorized work without needing a new Delivery sender. Windows and Antigravity can use the same flow. | Existing Codex users ask their Member to check Tasks themselves. Label the manual path clearly and defer Codex automatic handoff. The existing native Delivery and Receipt acceptance still runs on eligible Claude Code seats. |
 | Rebuild automatic Delivery on the owned Codex connection before v0.0.3 | Retains automatic handoff for users who move to the new client. | Requires a separate reviewed design and qualification. Order launch invalidation and human turns or drafts with input acceptance in the owner. Reuse the one-time permit, original Delivery identity, correlated turn-start Receipt and uncertain-outcome recovery. Prove no input during disconnection or expired lease, and no duplicate input after response loss. This work would gate release. |
 
 Either option retires stock Codex authority and automatic input on all

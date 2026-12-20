@@ -40,8 +40,13 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   [Windows Worker checks](openspec/changes/support-native-windows-worker/tasks.md) · [ADR 0016](docs/adr/0016-native-windows-worker.md)
 - [ ] Close when a macOS Antigravity Member can list Tasks and submit a Result from an Azami-owned conversation.
   [Antigravity checks](openspec/changes/support-antigravity-manual-members/tasks.md) · [Owned Member checks](openspec/changes/own-member-sessions/tasks.md)
-- [ ] Retire stock Codex seating after the capability transition and
-  mixed-Node deferral checks pass and the release guidance is ready.
+- [ ] Qualify [automatic Task Delivery to owned Codex](openspec/changes/deliver-tasks-to-owned-codex/tasks.md)
+  on Linux, macOS and Windows. Close when the first Task starts a turn
+  without a human prompt and produces one correlated Receipt, and an
+  uncertain attempt cannot send input twice.
+- [ ] Retire stock Codex seating after automatic owned Codex Delivery is
+  qualified, the capability transition and mixed-Node deferral checks
+  pass, and the release guidance is ready.
   [Owned Member stage 3](openspec/changes/own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
 - [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
@@ -66,10 +71,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   `member restart --fresh` for Claude Code without pane input.
 - [ ] Report the Herdr popup border gap with wide characters upstream.
   Close when Herdr fixes it or the report is answered.
-- [ ] Qualify automatic Delivery to an owned Codex conversation. Close
-  when qualified input targets a live owned launch and produces one
-  correlated Receipt. See the
-  [release choice](openspec/changes/own-member-sessions/design.md#release-choice-and-mixed-nodes).
 - [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
   on a live deployment.
 - [ ] Revisit Task titles, Worker rename, and selection by machine name in
