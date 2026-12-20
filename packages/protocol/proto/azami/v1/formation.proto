@@ -108,6 +108,8 @@ message ReportDirectDeliveryOutcomeRequest {
   string reason = 4;
   // Route selected by the Worker, when it could identify the agent.
   DirectDeliveryRoute route = 5;
+  // Identity from the offer whose outcome this request reports.
+  optional string window_id = 6;
 }
 
 message ReportDirectDeliveryOutcomeResponse {}
