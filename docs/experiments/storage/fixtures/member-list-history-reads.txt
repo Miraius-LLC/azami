@@ -1,0 +1,914 @@
+
+## baseline-census/pg-baseline-count
+original-sha256 ba03e7c33e7650ce3ea915be24f66e745974cd58d4767445f5b28a7087383fea
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 476.133 1534.299
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END list-implicit 1 576.173 1142.637
+BEGIN list-explicit 0 prepare
+ROWS streamed 46526
+BEGIN list-explicit 0 execute
+ROWS range 46526
+END list-explicit 0 579.668 1176.047
+BEGIN list-explicit 1 prepare
+ROWS streamed 46526
+BEGIN list-explicit 1 execute
+ROWS range 46526
+END list-explicit 1 533.146 1075.881
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 529.656 989.371
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 424.721 1060.018
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 7.85s
+
+## baseline-census/sqlite-baseline-count
+original-sha256 5a1e88127adf9528c214670a63ea26d1d33ed0d2a5b65e7863c177dd7e62f012
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 1719.115 4715.181
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END list-implicit 1 1569.664 3516.945
+BEGIN list-explicit 0 prepare
+ROWS streamed 46526
+BEGIN list-explicit 0 execute
+ROWS range 46526
+END list-explicit 0 1759.247 2681.841
+BEGIN list-explicit 1 prepare
+ROWS streamed 46526
+BEGIN list-explicit 1 execute
+ROWS range 46526
+END list-explicit 1 1688.119 2544.341
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 1888.625 3624.890
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 1567.951 3311.110
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 20.96s
+
+## excluded-timestamp/sqlite-before-count
+original-sha256 c93b74b13c58a439aec567a80efae072171f37375963020db84c9dcb97f53aeb
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 1639.686 4561.143
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+fixture error; see the exclusion reason in the experiment record
+fixture error; see the exclusion reason in the experiment record
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 118 filtered out; finished in 8.96s
+
+## excluded-lease/sqlite-a1
+original-sha256 61ea42ccdd2b553f4da5a31bf3357f570ce4a93af03726651d6ea3499d99e015
+BEGIN list-implicit 0 prepare
+BEGIN list-implicit 0 execute
+END list-implicit 0 1471.491 4166.646
+BEGIN list-implicit 1 prepare
+BEGIN list-implicit 1 execute
+END list-implicit 1 1713.593 3141.646
+BEGIN list-implicit 2 prepare
+BEGIN list-implicit 2 execute
+END list-implicit 2 1481.591 3100.076
+BEGIN list-implicit 3 prepare
+BEGIN list-implicit 3 execute
+END list-implicit 3 1821.431 3259.836
+BEGIN list-implicit 4 prepare
+BEGIN list-implicit 4 execute
+END list-implicit 4 1530.400 3196.220
+BEGIN list-implicit 5 prepare
+BEGIN list-implicit 5 execute
+END list-implicit 5 1820.652 3157.457
+BEGIN list-implicit 6 prepare
+BEGIN list-implicit 6 execute
+END list-implicit 6 1351.249 3039.590
+BEGIN list-implicit 7 prepare
+BEGIN list-implicit 7 execute
+END list-implicit 7 1386.710 2899.078
+BEGIN list-implicit 8 prepare
+BEGIN list-implicit 8 execute
+END list-implicit 8 1768.821 3218.549
+BEGIN list-implicit 9 prepare
+fixture error; see the exclusion reason in the experiment record
+fixture error; see the exclusion reason in the experiment record
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 118 filtered out; finished in 31.40s
+
+## excluded-lease/sqlite-after-count
+original-sha256 597d5ca11d3596aa60182453cd07ac60c0c4def8bec31f50a9e77a06aaa6a78e
+BEGIN list-implicit 0 prepare
+ROWS range 46526
+ROWS cold_snapshot 46526
+BEGIN list-implicit 0 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 0 1056.815 1068.700
+BEGIN list-implicit 1 prepare
+ROWS range 0
+BEGIN list-implicit 1 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 1 2.519 12.374
+BEGIN list-explicit 0 prepare
+ROWS range 0
+BEGIN list-explicit 0 execute
+ROWS range 0
+END list-explicit 0 2.387 4.547
+BEGIN list-explicit 1 prepare
+ROWS range 0
+BEGIN list-explicit 1 execute
+ROWS range 0
+END list-explicit 1 2.383 4.538
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 1597.026 3095.275
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 1713.787 3169.348
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 7.97s
+
+## excluded-lease/sqlite-before-count
+original-sha256 3dea1c368e6bf15e47417cd4560779a7ca177a2273c1b6ecd880aa70044f7a54
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 1552.586 4369.964
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END list-implicit 1 1453.256 2934.180
+BEGIN list-explicit 0 prepare
+ROWS streamed 46526
+BEGIN list-explicit 0 execute
+ROWS range 46526
+END list-explicit 0 1491.959 2429.835
+BEGIN list-explicit 1 prepare
+ROWS streamed 46526
+BEGIN list-explicit 1 execute
+ROWS range 46526
+END list-explicit 1 1375.924 2374.443
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 1543.763 2963.647
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 1291.277 2912.336
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 18.50s
+
+## paired/pg-a1
+original-sha256 76840bb9a9dea3f1f47c1d0c218b2c210db9af069768476e8322de83a47d0c63
+END list-implicit 0 418.663 1286.265
+END list-implicit 1 511.815 922.712
+END list-implicit 2 416.184 855.567
+END list-implicit 3 430.006 900.557
+END list-implicit 4 495.760 1065.899
+END list-implicit 5 636.302 1273.393
+END list-implicit 6 632.054 1269.131
+END list-implicit 7 559.371 985.758
+END list-implicit 8 428.984 896.593
+END list-implicit 9 498.756 972.298
+END list-implicit 10 543.630 1013.498
+END list-implicit 11 415.039 848.409
+END list-implicit 12 468.943 889.283
+END list-explicit 0 368.337 721.664
+END list-explicit 1 366.282 717.114
+END list-explicit 2 388.033 743.052
+END list-explicit 3 417.914 744.378
+END list-explicit 4 361.595 698.374
+END list-explicit 5 358.903 708.795
+END list-explicit 6 395.046 730.949
+END list-explicit 7 362.303 679.119
+END list-explicit 8 363.909 680.502
+END list-explicit 9 344.554 672.044
+END list-explicit 10 340.627 657.556
+END list-explicit 11 347.778 674.887
+END list-explicit 12 385.263 731.038
+END show-implicit 0 342.979 703.684
+END show-implicit 1 328.694 688.638
+END show-implicit 2 359.702 708.390
+END show-implicit 3 329.765 694.344
+END show-implicit 4 342.568 679.705
+END show-implicit 5 330.420 659.536
+END show-implicit 6 300.062 608.141
+END show-implicit 7 307.080 626.289
+END show-implicit 8 299.686 609.669
+END show-implicit 9 288.653 588.110
+END show-implicit 10 283.257 574.572
+END show-implicit 11 279.128 560.208
+END show-implicit 12 290.295 588.510
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 31.42s
+
+## paired/pg-a2
+original-sha256 377fa3ccab3905626b4c7c2432fd73e12102fe7d20cbaf9b6aefb2147ce1d740
+END list-implicit 0 499.564 1333.310
+END list-implicit 1 411.989 921.085
+END list-implicit 2 469.364 981.993
+END list-implicit 3 620.092 1245.463
+END list-implicit 4 449.849 891.530
+END list-implicit 5 430.602 852.989
+END list-implicit 6 429.806 865.917
+END list-implicit 7 401.413 823.424
+END list-implicit 8 406.172 887.996
+END list-implicit 9 463.583 1017.862
+END list-implicit 10 614.866 1056.577
+END list-implicit 11 424.087 1006.198
+END list-implicit 12 482.518 1097.984
+END list-explicit 0 486.077 858.517
+END list-explicit 1 550.687 1017.323
+END list-explicit 2 631.637 1143.875
+END list-explicit 3 421.111 811.467
+END list-explicit 4 623.183 1143.483
+END list-explicit 5 489.258 1060.031
+END list-explicit 6 504.990 984.044
+END list-explicit 7 434.238 865.253
+END list-explicit 8 440.189 967.357
+END list-explicit 9 397.069 905.276
+END list-explicit 10 413.320 833.295
+END list-explicit 11 526.184 919.852
+END list-explicit 12 395.884 763.947
+END show-implicit 0 522.640 995.548
+END show-implicit 1 594.075 1164.811
+END show-implicit 2 477.211 1023.063
+END show-implicit 3 624.481 1197.191
+END show-implicit 4 398.132 914.766
+END show-implicit 5 438.939 886.074
+END show-implicit 6 424.534 868.166
+END show-implicit 7 472.599 988.454
+END show-implicit 8 417.278 846.675
+END show-implicit 9 518.318 1087.408
+END show-implicit 10 544.034 1101.527
+END show-implicit 11 476.551 948.175
+END show-implicit 12 444.329 1028.368
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 38.99s
+
+## paired/pg-after-count
+original-sha256 24fbc66ae77bc3335b36d28d4e67bc82d52aecadac69d62d7aa2963f1337f2fc
+BEGIN list-implicit 0 prepare
+ROWS range 46526
+ROWS cold_snapshot 46526
+BEGIN list-implicit 0 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 0 449.264 470.623
+BEGIN list-implicit 1 prepare
+ROWS range 0
+BEGIN list-implicit 1 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 1 3.387 14.561
+BEGIN list-explicit 0 prepare
+ROWS range 0
+BEGIN list-explicit 0 execute
+END list-explicit 0 2.922 18.787
+BEGIN list-explicit 1 prepare
+ROWS range 0
+BEGIN list-explicit 1 execute
+END list-explicit 1 3.195 16.705
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 416.478 854.970
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 442.241 915.461
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 2.96s
+
+## paired/pg-b1
+original-sha256 553d0d7f133f1d968955ab15624f775db9b00eb376b1de4992bbed2bb16c59cf
+END list-implicit 0 280.583 291.891
+END list-implicit 1 2.386 11.245
+END list-implicit 2 2.196 11.090
+END list-implicit 3 2.342 11.458
+END list-implicit 4 2.255 11.065
+END list-implicit 5 2.234 11.149
+END list-implicit 6 2.149 10.158
+END list-implicit 7 1.977 10.307
+END list-implicit 8 1.922 10.036
+END list-implicit 9 2.103 10.113
+END list-implicit 10 2.000 9.894
+END list-implicit 11 1.962 9.693
+END list-implicit 12 2.077 10.076
+END list-explicit 0 1.973 10.305
+END list-explicit 1 2.162 8.021
+END list-explicit 2 2.029 7.571
+END list-explicit 3 2.013 9.707
+END list-explicit 4 2.063 12.240
+END list-explicit 5 2.022 13.263
+END list-explicit 6 2.266 8.616
+END list-explicit 7 2.021 7.516
+END list-explicit 8 1.971 7.446
+END list-explicit 9 1.874 7.630
+END list-explicit 10 1.853 6.748
+END list-explicit 11 1.842 7.232
+END list-explicit 12 1.880 7.348
+END show-implicit 0 285.854 557.331
+END show-implicit 1 273.166 560.701
+END show-implicit 2 281.756 560.545
+END show-implicit 3 288.214 570.368
+END show-implicit 4 282.002 607.427
+END show-implicit 5 445.017 855.043
+END show-implicit 6 504.967 914.357
+END show-implicit 7 490.863 1017.849
+END show-implicit 8 436.728 909.490
+END show-implicit 9 460.591 1019.331
+END show-implicit 10 388.845 891.983
+END show-implicit 11 650.597 1131.953
+END show-implicit 12 527.619 1211.778
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 11.74s
+
+## paired/pg-b2
+original-sha256 83cf39c4aae5cf593d692186648edb0070a4223d0839120519e3dbafe666a6bd
+END list-implicit 0 435.706 456.576
+END list-implicit 1 4.688 24.038
+END list-implicit 2 3.867 15.793
+END list-implicit 3 3.870 20.763
+END list-implicit 4 3.902 24.135
+END list-implicit 5 3.281 14.899
+END list-implicit 6 2.844 19.687
+END list-implicit 7 3.556 20.539
+END list-implicit 8 3.645 23.216
+END list-implicit 9 4.421 22.476
+END list-implicit 10 3.753 21.819
+END list-implicit 11 4.077 22.204
+END list-implicit 12 3.787 15.632
+END list-explicit 0 3.136 15.426
+END list-explicit 1 4.796 15.037
+END list-explicit 2 4.378 18.204
+END list-explicit 3 3.980 17.759
+END list-explicit 4 3.810 17.785
+END list-explicit 5 3.808 16.528
+END list-explicit 6 3.992 16.792
+END list-explicit 7 4.509 18.289
+END list-explicit 8 3.883 16.719
+END list-explicit 9 3.790 17.261
+END list-explicit 10 3.751 16.980
+END list-explicit 11 3.825 16.708
+END list-explicit 12 4.107 18.037
+END show-implicit 0 540.718 1110.999
+END show-implicit 1 644.706 1291.303
+END show-implicit 2 443.419 973.422
+END show-implicit 3 607.519 1025.858
+END show-implicit 4 572.804 1158.142
+END show-implicit 5 497.558 1147.519
+END show-implicit 6 622.789 1118.502
+END show-implicit 7 503.779 970.192
+END show-implicit 8 568.099 1026.652
+END show-implicit 9 419.218 959.334
+END show-implicit 10 494.645 1031.749
+END show-implicit 11 582.127 1193.643
+END show-implicit 12 613.156 1200.499
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 15.87s
+
+## paired/pg-before-count
+original-sha256 ed84cf793bab9c706f522e09e757729cb031ffab870c83e6b49be255da57542f
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 434.746 1278.534
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END list-implicit 1 451.254 964.645
+BEGIN list-explicit 0 prepare
+ROWS streamed 46526
+BEGIN list-explicit 0 execute
+ROWS range 46526
+END list-explicit 0 417.054 862.600
+BEGIN list-explicit 1 prepare
+ROWS streamed 46526
+BEGIN list-explicit 1 execute
+ROWS range 46526
+END list-explicit 1 578.097 1153.525
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 500.488 918.647
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 422.786 998.749
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 6.79s
+
+## paired/sqlite-a1
+original-sha256 c86108758b932a4bfe6e352e29d8706355398e0fdd20b8c22c9eee465e11d129
+END list-implicit 0 1209.032 3047.620
+END list-implicit 1 1220.601 2244.187
+END list-implicit 2 1015.398 2006.173
+END list-implicit 3 913.046 1939.249
+END list-implicit 4 1101.473 2044.175
+END list-implicit 5 991.290 1994.946
+END list-implicit 6 1139.162 2366.114
+END list-implicit 7 1372.535 2844.096
+END list-implicit 8 1368.039 2616.243
+END list-implicit 9 1662.709 3340.968
+END list-implicit 10 1841.370 3173.836
+END list-implicit 11 1530.130 2855.306
+END list-implicit 12 1620.918 3023.962
+END list-explicit 0 1343.972 2362.674
+END list-explicit 1 1446.910 2478.230
+END list-explicit 2 1728.271 2808.852
+END list-explicit 3 1943.102 3096.425
+END list-explicit 4 1485.851 2453.021
+END list-explicit 5 1459.765 2504.072
+END list-explicit 6 1911.753 2992.891
+END list-explicit 7 1619.514 2363.530
+END list-explicit 8 1439.443 2335.776
+END list-explicit 9 1535.461 2560.835
+END list-explicit 10 1583.987 2558.515
+END list-explicit 11 1349.319 2424.135
+END list-explicit 12 1321.906 2463.438
+END show-implicit 0 1730.645 3118.193
+END show-implicit 1 1445.284 3087.288
+END show-implicit 2 1460.831 2991.736
+END show-implicit 3 1421.742 2723.686
+END show-implicit 4 1463.141 2822.908
+END show-implicit 5 1860.580 3567.836
+END show-implicit 6 1538.314 3017.862
+END show-implicit 7 1981.997 3763.185
+END show-implicit 8 1354.464 2783.845
+END show-implicit 9 1478.058 2798.394
+END show-implicit 10 1366.499 2618.841
+END show-implicit 11 1385.874 2690.634
+END show-implicit 12 1593.533 3126.680
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 106.48s
+
+## paired/sqlite-a2
+original-sha256 248d73ab9cdc3e3a810c0c093cd918a669b72249a92fa1a38ed895029471df37
+END list-implicit 0 1249.709 3831.686
+END list-implicit 1 1528.037 2897.953
+END list-implicit 2 1552.010 2955.928
+END list-implicit 3 1543.071 2946.236
+END list-implicit 4 1574.118 2865.492
+END list-implicit 5 1470.778 2772.485
+END list-implicit 6 1410.408 2763.672
+END list-implicit 7 1234.325 2565.725
+END list-implicit 8 1334.637 2551.000
+END list-implicit 9 1090.688 2125.319
+END list-implicit 10 1081.673 2108.930
+END list-implicit 11 1014.486 2064.633
+END list-implicit 12 1035.693 1945.123
+END list-explicit 0 991.089 1579.480
+END list-explicit 1 929.849 1493.375
+END list-explicit 2 916.280 1499.241
+END list-explicit 3 904.099 1486.325
+END list-explicit 4 937.499 1482.338
+END list-explicit 5 939.146 1563.466
+END list-explicit 6 1364.241 2164.356
+END list-explicit 7 1262.956 2313.450
+END list-explicit 8 1348.827 2251.439
+END list-explicit 9 1497.596 2724.517
+END list-explicit 10 1510.116 2650.482
+END list-explicit 11 1682.488 2791.776
+END list-explicit 12 1475.232 2505.918
+END show-implicit 0 1579.711 3173.555
+END show-implicit 1 1600.242 3185.315
+END show-implicit 2 1551.919 3070.786
+END show-implicit 3 1729.433 3155.390
+END show-implicit 4 1881.786 3548.238
+END show-implicit 5 1742.138 3101.028
+END show-implicit 6 1704.763 3543.052
+END show-implicit 7 1328.169 2782.723
+END show-implicit 8 1482.038 2984.609
+END show-implicit 9 1382.044 2963.180
+END show-implicit 10 1479.200 2747.352
+END show-implicit 11 1427.480 2777.239
+END show-implicit 12 1577.776 2663.302
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 101.15s
+
+## paired/sqlite-after-count
+original-sha256 701fc8dd78c45805aee2cafb2beec4133764fc7f3cbc1a039a95ace847c38c9a
+BEGIN list-implicit 0 prepare
+ROWS range 46526
+ROWS cold_snapshot 46526
+BEGIN list-implicit 0 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 0 1059.374 1070.990
+BEGIN list-implicit 1 prepare
+ROWS range 0
+BEGIN list-implicit 1 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 1 3.237 14.363
+BEGIN list-explicit 0 prepare
+ROWS range 0
+BEGIN list-explicit 0 execute
+END list-explicit 0 2.623 5.502
+BEGIN list-explicit 1 prepare
+ROWS range 0
+BEGIN list-explicit 1 execute
+END list-explicit 1 2.421 4.594
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 1395.916 2688.957
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 1257.237 2395.255
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 6.64s
+
+## paired/sqlite-b1
+original-sha256 856ce178bb9541bf069838df3fc8be8f2385ca6ffc273ce680a8d86b0e431cfd
+END list-implicit 0 853.026 863.366
+END list-implicit 1 2.586 17.239
+END list-implicit 2 2.772 11.805
+END list-implicit 3 2.305 11.896
+END list-implicit 4 2.103 10.781
+END list-implicit 5 1.962 10.888
+END list-implicit 6 1.863 10.409
+END list-implicit 7 2.178 12.252
+END list-implicit 8 2.465 12.605
+END list-implicit 9 2.416 13.303
+END list-implicit 10 2.572 12.378
+END list-implicit 11 2.821 12.711
+END list-implicit 12 2.366 11.148
+END list-explicit 0 2.134 4.327
+END list-explicit 1 2.070 3.733
+END list-explicit 2 1.962 3.598
+END list-explicit 3 2.117 3.740
+END list-explicit 4 3.168 5.236
+END list-explicit 5 2.233 4.041
+END list-explicit 6 2.291 4.081
+END list-explicit 7 2.260 3.961
+END list-explicit 8 2.090 3.808
+END list-explicit 9 1.930 3.611
+END list-explicit 10 2.066 3.812
+END list-explicit 11 2.064 3.696
+END list-explicit 12 2.116 3.838
+END show-implicit 0 1188.754 2381.614
+END show-implicit 1 1155.165 2420.749
+END show-implicit 2 1150.019 2348.316
+END show-implicit 3 1016.982 1977.892
+END show-implicit 4 960.014 2101.240
+END show-implicit 5 1595.487 3115.221
+END show-implicit 6 1833.420 3300.981
+END show-implicit 7 1727.109 3160.319
+END show-implicit 8 1599.897 3124.501
+END show-implicit 9 1964.893 4144.289
+END show-implicit 10 1835.874 3473.533
+END show-implicit 11 1765.561 3113.278
+END show-implicit 12 1518.344 2783.557
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 38.97s
+
+## paired/sqlite-b2
+original-sha256 98baa0c6f4fa382d84ee336f0a7a438dec941727708be0312663dbe18639f2e8
+END list-implicit 0 1408.232 1420.672
+END list-implicit 1 2.881 15.709
+END list-implicit 2 2.577 14.743
+END list-implicit 3 2.511 12.544
+END list-implicit 4 3.247 20.407
+END list-implicit 5 3.320 20.478
+END list-implicit 6 3.270 20.295
+END list-implicit 7 3.409 18.688
+END list-implicit 8 3.700 22.000
+END list-implicit 9 3.535 20.272
+END list-implicit 10 3.290 19.887
+END list-implicit 11 3.185 18.064
+END list-implicit 12 3.378 20.590
+END list-explicit 0 3.463 6.644
+END list-explicit 1 3.325 5.804
+END list-explicit 2 3.335 5.829
+END list-explicit 3 3.316 5.792
+END list-explicit 4 3.412 5.975
+END list-explicit 5 5.681 8.569
+END list-explicit 6 3.439 5.996
+END list-explicit 7 3.238 5.677
+END list-explicit 8 3.219 5.710
+END list-explicit 9 3.289 5.720
+END list-explicit 10 3.209 5.671
+END list-explicit 11 3.227 5.683
+END list-explicit 12 3.264 5.713
+END show-implicit 0 1827.835 3325.355
+END show-implicit 1 1900.320 3145.314
+END show-implicit 2 1379.042 2641.013
+END show-implicit 3 1540.192 3276.138
+END show-implicit 4 1628.018 3075.027
+END show-implicit 5 1451.079 3051.258
+END show-implicit 6 1539.187 3460.182
+END show-implicit 7 1743.315 3086.591
+END show-implicit 8 1326.369 3056.525
+END show-implicit 9 1597.573 2730.110
+END show-implicit 10 1535.550 2855.864
+END show-implicit 11 1243.381 2776.147
+END show-implicit 12 1825.087 3275.180
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 42.11s
+
+## paired/sqlite-before-count
+original-sha256 c925a06f12f6d7d4d5566c6781bd8cb7752c129e802139a0ce2665a42ee23b84
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 1267.302 4161.318
+BEGIN list-implicit 1 prepare
+ROWS streamed 46526
+BEGIN list-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END list-implicit 1 1824.371 3615.980
+BEGIN list-explicit 0 prepare
+ROWS streamed 46526
+BEGIN list-explicit 0 execute
+ROWS range 46526
+END list-explicit 0 1735.456 2758.320
+BEGIN list-explicit 1 prepare
+ROWS streamed 46526
+BEGIN list-explicit 1 execute
+ROWS range 46526
+END list-explicit 1 1449.805 2419.906
+BEGIN show-implicit 0 prepare
+ROWS streamed 46526
+BEGIN show-implicit 0 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 0 1675.065 3027.914
+BEGIN show-implicit 1 prepare
+ROWS streamed 46526
+BEGIN show-implicit 1 execute
+ROWS streamed 46526
+ROWS range 0
+END show-implicit 1 1526.323 3099.140
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 19.62s
+
+## post-write/pg-after-count
+original-sha256 ae255751d277eb9fd9194d3233aca4aa68f9535a5a47a42c9868670f10f858b1
+BEGIN list-implicit 0 prepare
+ROWS range 46526
+ROWS cold_snapshot 46526
+BEGIN list-implicit 0 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 0 473.417 487.181
+WRITE committed_message_event
+BEGIN list-implicit 1 prepare
+ROWS range 2
+BEGIN list-implicit 1 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 1 3.654 14.278
+BEGIN list-explicit 0 prepare
+ROWS range 0
+BEGIN list-explicit 0 execute
+END list-explicit 0 2.689 12.866
+BEGIN list-explicit 1 prepare
+ROWS range 0
+BEGIN list-explicit 1 execute
+END list-explicit 1 3.473 16.523
+BEGIN show-implicit 0 prepare
+ROWS streamed 46528
+BEGIN show-implicit 0 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 0 409.278 871.815
+BEGIN show-implicit 1 prepare
+ROWS streamed 46528
+BEGIN show-implicit 1 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 1 451.977 864.648
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 2.90s
+
+## post-write/pg-before-count
+original-sha256 4c83e0fc76d8e0149a30861f1eddaefe02cce34a2b1e6647646c2d97f02f3735
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 608.290 1655.659
+WRITE committed_message_event
+BEGIN list-implicit 1 prepare
+ROWS streamed 46528
+BEGIN list-implicit 1 execute
+ROWS streamed 46528
+ROWS range 2
+END list-implicit 1 424.694 833.185
+BEGIN list-explicit 0 prepare
+ROWS streamed 46528
+BEGIN list-explicit 0 execute
+ROWS range 46528
+END list-explicit 0 540.463 914.068
+BEGIN list-explicit 1 prepare
+ROWS streamed 46528
+BEGIN list-explicit 1 execute
+ROWS range 46528
+END list-explicit 1 462.046 819.936
+BEGIN show-implicit 0 prepare
+ROWS streamed 46528
+BEGIN show-implicit 0 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 0 508.464 1161.310
+BEGIN show-implicit 1 prepare
+ROWS streamed 46528
+BEGIN show-implicit 1 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 1 486.452 923.480
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 7.05s
+
+## post-write/sqlite-after-count
+original-sha256 c357eb9269dc271837263e25fefabd2d000eabba66560f172c66ad74e899d520
+BEGIN list-implicit 0 prepare
+ROWS range 46526
+ROWS cold_snapshot 46526
+BEGIN list-implicit 0 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 0 825.303 843.886
+WRITE committed_message_event
+BEGIN list-implicit 1 prepare
+ROWS range 2
+BEGIN list-implicit 1 execute
+ROWS range 0
+ROWS range 0
+END list-implicit 1 4.339 21.625
+BEGIN list-explicit 0 prepare
+ROWS range 0
+BEGIN list-explicit 0 execute
+END list-explicit 0 4.342 7.436
+BEGIN list-explicit 1 prepare
+ROWS range 0
+BEGIN list-explicit 1 execute
+END list-explicit 1 3.789 6.889
+BEGIN show-implicit 0 prepare
+ROWS streamed 46528
+BEGIN show-implicit 0 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 0 1580.512 3452.767
+BEGIN show-implicit 1 prepare
+ROWS streamed 46528
+BEGIN show-implicit 1 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 1 1690.346 2988.870
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 8.10s
+
+## post-write/sqlite-before-count
+original-sha256 72699c49dcc092fb3cdb8f199370dffc3066951eef3d13ca40cf2d31cdb17b8f
+BEGIN list-implicit 0 prepare
+ROWS streamed 46526
+BEGIN list-implicit 0 execute
+ROWS streamed 46526
+ROWS range 46526
+ROWS cold_snapshot 46526
+END list-implicit 0 1341.965 3753.400
+WRITE committed_message_event
+BEGIN list-implicit 1 prepare
+ROWS streamed 46528
+BEGIN list-implicit 1 execute
+ROWS streamed 46528
+ROWS range 2
+END list-implicit 1 1619.996 3162.170
+BEGIN list-explicit 0 prepare
+ROWS streamed 46528
+BEGIN list-explicit 0 execute
+ROWS range 46528
+END list-explicit 0 1803.173 2911.279
+BEGIN list-explicit 1 prepare
+ROWS streamed 46528
+BEGIN list-explicit 1 execute
+ROWS range 46528
+END list-explicit 1 1795.005 3064.162
+BEGIN show-implicit 0 prepare
+ROWS streamed 46528
+BEGIN show-implicit 0 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 0 2044.609 3652.359
+BEGIN show-implicit 1 prepare
+ROWS streamed 46528
+BEGIN show-implicit 1 execute
+ROWS streamed 46528
+ROWS range 0
+END show-implicit 1 2164.315 3744.727
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 20.95s
+
+## normalized response and probe digests
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-a1/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-a1/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-a1/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-a2/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-a2/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-a2/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-after-count/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-after-count/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-after-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-b1/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-b1/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-b1/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-b2/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-b2/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-b2/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/pg-before-count/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-before-count/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/pg-before-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-a1/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-a1/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-a1/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-a2/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-a2/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-a2/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-after-count/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-after-count/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-after-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-b1/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-b1/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-b1/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-b2/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-b2/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-b2/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 paired/sqlite-before-count/list-explicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-before-count/list-implicit.pb
+55a8dde9a79b5452742fb1410db06a2825d1477f5b6bf0d5694d960fb2f08d31 paired/sqlite-before-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 post-write/pg-after-count/list-explicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/pg-after-count/list-implicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/pg-after-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 post-write/pg-before-count/list-explicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/pg-before-count/list-implicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/pg-before-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 post-write/sqlite-after-count/list-explicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/sqlite-after-count/list-implicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/sqlite-after-count/show-implicit.pb
+b01bdbfec851cf621f22fd1b85d6baa1ecf3499127563d5453d5c91547f4ffd4 post-write/sqlite-before-count/list-explicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/sqlite-before-count/list-implicit.pb
+ffdfc52acb81605969ce40102a703041100c596b13c66dd7b009bc4a99d9debd post-write/sqlite-before-count/show-implicit.pb
+44dfdaef443d714abe8ee9b5bacd28bb9c65d44327ef75a78daba9b3a5b87e31 baseline-final-bin
+85304054a65afb710e23ece053c42d6171da5c95c68e98abea358f95e1d16f17 candidate-final-bin
+5487d87e3f2c5e2f3fa890c1562dc6a9762ba55826212f1ccab32c8602573552 baseline-write-bin
+a8b5dbc86ae2b44fda0d7faee1516491d1071efcec2e84b8294bb2cdc6208e33 candidate-write-bin

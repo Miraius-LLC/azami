@@ -540,7 +540,7 @@ async fn list_reports(
     request: ListAssignmentReportsRequest,
 ) -> ServiceResult<ListAssignmentReportsResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
-    list_reports_with_entry(&lifecycle, principal, request, None, false).await
+    list_reports_with_entry(&lifecycle, principal, request, None).await
 }
 
 pub(super) async fn list_reports_with_entry(
@@ -548,7 +548,6 @@ pub(super) async fn list_reports_with_entry(
     principal: &RunPrincipal,
     request: ListAssignmentReportsRequest,
     entry: Option<azami_storage::MemberReadScope<'_>>,
-    held_wait: bool,
 ) -> ServiceResult<ListAssignmentReportsResponse> {
     let id = run_id(request.run_id)?;
     let task = TaskId(request.assignment_id);
@@ -558,17 +557,7 @@ pub(super) async fn list_reports_with_entry(
             "invalid_task_report_page_token",
         ));
     }
-    let page = if let Some(scope) = entry.filter(|_| held_wait) {
-        lifecycle
-            .read_waited_task_reports(
-                principal,
-                &id,
-                &task,
-                (!request.latest).then_some((after, request.page_size as usize)),
-                scope,
-            )
-            .await
-    } else if request.latest {
+    let page = if request.latest {
         lifecycle
             .read_latest_task_report(principal, &id, &task, entry)
             .await
