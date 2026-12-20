@@ -265,6 +265,7 @@ fn wire_receipt(evidence: DeliveryReadReceipt) -> DeliveryReceipt {
     let source = match receipt.source {
         DeliveryReceiptSource::Worker => ReceiptSource::Worker,
         DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
+        DeliveryReceiptSource::OwnedProvider => ReceiptSource::OwnedProvider,
     };
     let mut wire = DeliveryReceipt {
         delivery_id: evidence.delivery.0,
@@ -376,6 +377,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         let route = match details.route {
             Route::SessionQueue => DeliveryNativeRoute::SessionQueue,
             Route::SessionSocket => DeliveryNativeRoute::SessionSocket,
+            Route::Owned => DeliveryNativeRoute::OwnedCodex,
         };
         let reason = match details.reason {
             Reason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,

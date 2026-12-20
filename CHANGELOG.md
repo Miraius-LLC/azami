@@ -15,6 +15,8 @@
 
 ### Progress
 
+- **Deliver Tasks to an owned Codex pane.** On macOS and Linux, a verified, seated Codex conversation can receive its assigned Tasks automatically when idle. Tasks wait while you type, run a turn, or answer an approval.
+
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 
 - **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. See [ADR 0016](docs/adr/0016-native-windows-worker.md).

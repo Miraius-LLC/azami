@@ -166,7 +166,7 @@ impl Run {
             return None;
         }
         if state.offered_generation.is_none() {
-            return state.hook.is_none().then_some(None);
+            return state.bound.is_none().then_some(None);
         }
         self.delivery_reoffer_target_for(delivery, generation)
             .map(|(_, prior)| Some(prior.to_owned()))
@@ -296,11 +296,11 @@ mod tests {
             run,
             RunTransition::BindDeliverySession {
                 delivery: id.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: DeliveryBindEvidence::NativeHook {
                     session_id: "worker".into(),
                     token_digest: [7; 32],
+                    native_session_id: Some("native".into()),
                 },
-                native_session_id: Some("native".into()),
             },
         )
         .unwrap();
@@ -456,6 +456,7 @@ mod tests {
                     source: DeliveryReceiptSource::AgentHook,
                     after_run_end: false,
                 },
+                owned_evidence: None,
                 hook_evidence: Some(DeliveryHookEvidence {
                     session_id: "native".into(),
                     token_digest: [7; 32],

@@ -50,14 +50,14 @@ impl DeliveryRecovery {
             }
             let Some(revision) = self
                 .connections
-                .recovery_binding(&offer.destination, &self.generation)
+                .native_recovery_binding(&offer.destination, &self.generation)
             else {
                 continue;
             };
             let confirm = || {
                 (self
                     .connections
-                    .recovery_binding(&offer.destination, &self.generation)
+                    .native_recovery_binding(&offer.destination, &self.generation)
                     .as_ref()
                     == Some(&revision))
                 .then_some(())

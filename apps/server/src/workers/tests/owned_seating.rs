@@ -37,12 +37,12 @@ async fn postgres_owned_seating_orders_withdrawal_and_commit() {
     owned_seating_contract(&url).await;
 }
 
-fn stock_pane(pane: &str, session: &str) -> ObservedPane {
+fn claude_pane(pane: &str, session: &str) -> ObservedPane {
     ObservedPane {
         pane_id: pane.into(),
         session: ObservedSession {
             session_id: session.into(),
-            agent_runtime_id: Some("codex".into()),
+            agent_runtime_id: Some("claude-code".into()),
             ..Default::default()
         }
         .into(),
@@ -210,8 +210,8 @@ async fn owned_seating_contract(url: &str) {
         SOURCE,
         "source",
         vec![
-            stock_pane("lead", "lead-session"),
-            stock_pane("review", "review-session"),
+            claude_pane("lead", "lead-session"),
+            claude_pane("review", "review-session"),
         ],
     );
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);

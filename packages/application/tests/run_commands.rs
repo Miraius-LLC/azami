@@ -1575,11 +1575,12 @@ async fn reserved_delivery_with_result(
                 command_id: "bind-input",
                 occurred_at: 2,
             },
-            azami_formation::DeliveryHookEvidence {
+            azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: "session-worker".into(),
                 token_digest: reference.map_or([7; 32], |value| Sha256::digest(value).into()),
+                native_session_id: Some("native-session".into()),
             },
-            (Some("native-session".into()), reference.is_some()),
+            reference.is_some(),
             Some("generation"),
             || Ok(()),
         )

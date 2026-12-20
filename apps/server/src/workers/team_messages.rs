@@ -274,6 +274,16 @@ impl WorkerTransport {
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
+            MessageNotice::Pending { destination, .. }
+                if !azami_protocol::owned_session::ExternalSession::classify(
+                    &destination.session_id,
+                )
+                .is_native()
+                    || (self.connections.stock_codex_retired()
+                        && azami_storage::is_stock_codex_session(&destination.session_id)) =>
+            {
+                "binding_changed"
+            }
             MessageNotice::Pending {
                 codex_thread_missing: true,
                 ..

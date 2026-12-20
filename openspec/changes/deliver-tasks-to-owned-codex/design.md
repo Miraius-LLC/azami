@@ -53,25 +53,32 @@ turn, or outstanding approval or question blocks automatic input. Preserve
 the interaction and defer through existing CheckRecovery and readiness
 rules. Keep one request in flight. There is no separate prompt queue.
 
-### Console input mode (decision pending)
+### Console input mode
 
-The current reader sees complete lines. It cannot infer a draft from
-silence. The contract below applies to whichever mode is chosen. Keep
-this decision independent of the Delivery and Receipt changes.
+Use an explicit typing mode in the installed client. A single key enters
+typing mode. Show the active mode and how to enter or leave it. Pause
+automatic Delivery before handing the terminal to the OS line editor.
+Preserve the draft during editing, paste, and provider output. Submitting
+the line hands the human prompt to the owner before automatic work can
+resume. Explicit cancellation discards the line and returns to automatic
+mode. Keys typed outside typing mode must receive visible handling. Show
+how to enter typing mode when a key has no action, and account for keys
+already received during the handoff so they are neither lost nor hidden
+in an untracked draft.
 
-| Mode | Work and risk |
-| --- | --- |
-| Edit inside the owned client | Largest. Reuse terminal key events, with a small editor for partial input, paste, delete and cancel. Must prove first-key ordering, draft preservation and rendering on three OSes. Defer history search and rich editing. |
-| Enter an explicit typing mode | Medium. Suspend Delivery before handing the terminal to normal OS line editing, then resume after submit or cancel. A visible mode and an atomic handoff are essential. A key received outside typing mode must not silently create an untracked draft. |
-| Dedicated automatic pane with a separate input window | Smallest. The automatic pane displays work and handles approval, denial, interruption and exit. Use a separate manual pane for human prompts. Confirm that users accept a separate conversation and no transfer of its draft or turn state. |
+Order terminal mode changes and automatic input in the existing owner
+loop. Handle a ready mode-entry event before the first provider write,
+and block that write throughout typing mode and the handoff. If a frame
+has already started, finish only that frame within its permit or close
+the stream on loss or expiry. Keep a single reader for terminal input
+during the handoff. The current complete-line reader cannot observe the
+mode-entry key or an in-progress draft. The installed client needs an
+explicit terminal event and coordinated transfer to OS line editing.
 
-Start the technical fixture in a dedicated automatic pane with no human
-prompt entry. This isolates the Delivery contract and does not select the
-installed UI. If a mode allows drafts on that pane, qualify real typing,
-editing, paste and cancellation without losing the draft. For the separate
-window option, verify that Delivery cannot touch the manual window's draft
-and that the automatic pane clearly shows replies, approvals and the
-result of an interruption.
+Keep the dedicated automatic pane fixture without human prompt entry for
+the first Delivery slice. Implement and qualify typing mode separately
+before installed acceptance. Revisit a built-in editor if entering
+typing mode adds friction in routine use.
 
 ### Carry the existing permit to the write
 
@@ -159,6 +166,52 @@ existing successor when the Task and destination still qualify. Missing
 responses, ambiguous provider errors, partial writes and lost launches
 after possible input remain unknown. A late valid Receipt reconciles
 only its original admission on its original Ledger.
+
+### Keep native and owned binding evidence distinct
+
+Formation models the evidence of a recorded Delivery Bind as
+`NativeHook { session_id, token_digest, native_session_id }` or
+`Owned { session_id, revision_digest }`. A legacy native Bind can lack a
+native session ID and replay as native evidence. It cannot authorize a new
+hook Receipt or Begin without the native proof required for that operation.
+Formation matches Begin and Receipt evidence against the recorded type,
+the original destination, and the admission. It treats the session ID as
+opaque. Provider names and external ID syntax stay outside Formation.
+
+The shared protocol adapter owns the construction and interpretation of
+external owned session IDs. It distinguishes a native session, a known
+owned identity, and an invalid reserved owned identity. Unknown providers
+and malformed reserved IDs stay ineligible. A valid owned ID only selects
+a candidate, and the current typed launch must still match it. The client
+re-exports that contract for the Worker and CLI. The terminal plugin
+supplies process and pane facts. Server checks use the current Worker
+generation, Member binding, placement event and observation revision.
+
+Before a Bind exists, the Server derives the route from the verified
+observation and the existing offer. It passes a typed route into the
+existing writer for pre-admission deferral, Worker Receipts and rebind
+eligibility. The writer rechecks the original destination before using
+that decision. Formation uses a provider-neutral owned route. Wire
+and Ledger codecs retain the existing `owned_codex` representation.
+
+Keep the wire fields and stored Event payloads unchanged. The Ledger
+codec maps Bind versions 1 and 2 to native evidence, and maps version 3 to
+owned evidence. Version 3 reads and writes the existing revision digest
+in the same stored field. The old field name exists only in the codec.
+New and replayed transitions use the typed evidence in both directions.
+A source mismatch, missing required evidence, or mismatched original
+admission remains invalid. Stage 3.1 interprets stored stock identifiers
+at its compatibility boundary and passes the classification into the
+writer for the same placement and eligibility checks. Its rejection
+before rebind and its late Receipt after rebind are separate cases. An old
+stock Receipt can reconcile only its recorded native Bind and admission.
+Storage does not depend on the protocol adapter. The Event Registry keeps
+all advertised versions.
+
+Verification covers replay of native Bind v1 with rejection of a new
+Begin, native Bind v2, owned Bind v3, and legacy Workers that continue to
+receive native offers only. Product code interprets the reserved owned
+prefix at the shared external ID boundary.
 
 ### Share behavior and qualify platform prerequisites
 
@@ -271,8 +324,8 @@ qualification, and stock retirement. Count a shared file once.
 | Qualification records and user documentation | 1–2 |
 
 Estimate 15–22 files for the delivery contract and dedicated-mode
-fixture. An explicit installed typing mode may add 1–3 files or an
-owner-managed editor 4–7, depending on existing terminal reuse.
+fixture. The installed typing mode may add 1–3 files, depending on
+existing terminal reuse.
 Stage 3.1 overlaps include `apps/server/src/workers.rs`,
 `apps/server/src/workers/registry.rs`,
 `apps/server/src/observations.rs`, the Server owned tests,
