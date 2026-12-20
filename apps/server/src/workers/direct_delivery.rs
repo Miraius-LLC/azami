@@ -356,10 +356,10 @@ impl WorkerTransport {
         }
     }
 
-    pub(crate) fn wake_report(self: &Arc<Self>, recipient: MessageEndpoint) {
-        let transport = Arc::clone(self);
+    pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
+        let dispatcher = self.direct_dispatcher();
         tokio::spawn(async move {
-            transport.push_direct_to(&recipient).await;
+            dispatcher.push_to(&recipient).await;
         });
     }
 

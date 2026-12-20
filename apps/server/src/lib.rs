@@ -388,13 +388,15 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages_with_notices()).await {
-            Ok(Ok(((sealed, deleted), senders))) => {
+        let sweep = storage.sweep_messages_dispatching(|senders| {
+            for sender in senders {
+                workers.wake_direct(sender);
+            }
+        });
+        match timeout(REPORT_PURGE_BUDGET, sweep).await {
+            Ok(Ok((sealed, deleted))) => {
                 if sealed != 0 || deleted != 0 {
                     tracing::debug!(sealed, deleted, "Expired Messages swept");
-                }
-                for sender in senders {
-                    workers.push_direct_to(&sender).await;
                 }
             }
             Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),

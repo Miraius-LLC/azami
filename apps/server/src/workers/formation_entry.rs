@@ -1771,7 +1771,7 @@ impl WorkerTransport {
                 )
                 .await?;
                 if let (Some(recipient), Some(dispatcher)) = (recipient, dispatcher) {
-                    dispatcher.wake_report(recipient);
+                    dispatcher.wake_direct(recipient);
                 }
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
             }

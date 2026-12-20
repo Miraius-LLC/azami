@@ -1169,7 +1169,7 @@ async fn submit_report(
             .extensions()
             .get::<Arc<crate::workers::WorkerTransport>>()
     {
-        transport.wake_report(recipient);
+        transport.wake_direct(recipient);
     }
     Ok(response)
 }

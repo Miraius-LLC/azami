@@ -989,7 +989,14 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
+    let mut notified = Vec::new();
+    let failed = message_notices::FAIL_NOTICE_SWEEP
+        .scope(
+            (),
+            storage.sweep_messages_dispatching(|senders| notified.extend(senders)),
+        )
+        .await;
+    assert!(failed.is_err());
     assert_eq!(
         notified,
         vec![MessageEndpoint {

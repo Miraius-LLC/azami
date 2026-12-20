@@ -1662,9 +1662,10 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a Storage error if the sweep cannot commit.
-    pub async fn sweep_messages_with_notices(
+    pub async fn sweep_messages_dispatching(
         &self,
-    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
+        mut dispatch: impl FnMut(Vec<MessageEndpoint>) + Send,
+    ) -> Result<(u64, u64), MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -1731,9 +1732,24 @@ impl Storage {
             Ok(((sealed, expired), senders))
         }
         .await;
-        let (expired, mut senders) = finish(tx, result, false).await?;
-        message_notices::sweep(self, &mut senders).await?;
-        Ok((expired, senders))
+        let (expired, senders) = finish(tx, result, false).await?;
+        dispatch(senders);
+        message_notices::sweep(self, &mut dispatch).await?;
+        Ok(expired)
+    }
+
+    /// Sweep expired Messages and collect their notification recipients.
+    ///
+    /// # Errors
+    /// Returns a storage error if the sweep fails.
+    pub async fn sweep_messages_with_notices(
+        &self,
+    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
+        let mut senders = Vec::new();
+        let counts = self
+            .sweep_messages_dispatching(|batch| senders.extend(batch))
+            .await?;
+        Ok((counts, senders))
     }
 }
 
