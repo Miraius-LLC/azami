@@ -752,14 +752,18 @@ async fn serve_connection(
     };
     tokio::pin!(renew, report, receipts);
     let mut queued = QueuedOffers::default();
+    let mut capacity_report = None;
     let result = loop {
+        let has_capacity_report = capacity_report.is_some();
+        let can_take_offer =
+            queued.work.is_some() || !queued.notices.is_empty() || !has_capacity_report;
         let offer = tokio::select! {
             biased;
             () = &mut shutdown => break Ok(()),
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
-            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some()) => {
+            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some() || has_capacity_report) => {
                 let committed = Arc::clone(&request.committed);
                 let retired = tokio::select! {
                     biased;
@@ -777,6 +781,12 @@ async fn serve_connection(
                     Err(error) => break Err(error),
                 }
             }
+            result = settle_capacity_report(&mut capacity_report), if has_capacity_report => {
+                if let Err(error) = result {
+                    break Err(error);
+                }
+                continue;
+            }
             offer = async {
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
@@ -785,7 +795,7 @@ async fn serve_connection(
                         None => pending().await,
                     },
                 }
-            } => offer,
+            }, if can_take_offer => offer,
         };
         let offer = match offer {
             Ok(Some(offer)) => offer,
@@ -822,6 +832,7 @@ async fn serve_connection(
             delivery.as_mut(),
             &input,
             &mut queued,
+            &mut capacity_report,
         )
         .await;
         match interrupted {
@@ -833,11 +844,7 @@ async fn serve_connection(
                 );
             }
             DeliveryStep::Completed(Err(error)) => break Err(error),
-            DeliveryStep::Interrupted {
-                reason,
-                completed,
-                capacity_report,
-            } => {
+            DeliveryStep::Interrupted { reason, completed } => {
                 *renewed = *renewed_rx.borrow();
                 if reason.is_ok() {
                     stop_receipts.notify_one();
@@ -849,12 +856,7 @@ async fn serve_connection(
                                     None => delivery.await,
                                 }
                             },
-                            async {
-                                match capacity_report {
-                                    Some(report) => report.await,
-                                    None => Ok(()),
-                                }
-                            }
+                            settle_capacity_report(&mut capacity_report)
                         );
                         delivery
                             .or_else(|error| {
@@ -874,6 +876,7 @@ async fn serve_connection(
                     )
                     .await;
                 }
+                drop(capacity_report.take());
                 return finish_delivery_interruption(reason, completed, delivery, subscription)
                     .await;
             }
@@ -885,7 +888,11 @@ async fn serve_connection(
         return finish_delivery_interruption(
             Ok(()),
             None,
-            drain_connection(std::future::ready(Ok(())), receipts, renew),
+            drain_connection(
+                settle_capacity_report(&mut capacity_report),
+                receipts,
+                renew,
+            ),
             subscription,
         )
         .await;
@@ -1349,9 +1356,20 @@ fn is_message_notice_offer(offer: &Delivery) -> bool {
     offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
 }
 
-// Hold one next work offer and a bounded FIFO of notices. Report overflow before
-// it reaches input admission. Probe the stream before giving the current
-// handler a turn so a ready EOF can close its gate first.
+async fn settle_capacity_report<F: Future<Output = Result<(), ClientError>>>(
+    report: &mut Option<Pin<Box<F>>>,
+) -> Result<(), ClientError> {
+    let result = match report {
+        Some(report) => report.as_mut().await,
+        None => return Ok(()),
+    };
+    *report = None;
+    result
+}
+
+// Hold one next work offer and a bounded FIFO of notices. While the one
+// connection-wide overflow report is pending, leave further offers in the
+// subscription. Keep polling the current handler and connection stop signal.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     mut receive: impl AsyncFnMut() -> Result<Option<Delivery>, ClientError>,
     mut defer_overflow: impl FnMut(Delivery) -> F,
@@ -1359,27 +1377,31 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     mut delivery: Pin<&mut impl Future<Output = Result<(), ClientError>>>,
     input: &DeliveryInputGate,
     queued: &mut QueuedOffers,
-) -> DeliveryStep<F> {
+    capacity_report: &mut Option<Pin<Box<F>>>,
+) -> DeliveryStep {
     tokio::pin!(stop);
     let mut completed = None;
-    let mut overflow = None;
-    let mut capacity_report = None;
+    let mut report_started = capacity_report.is_some();
     let interrupted = loop {
-        if let Some(offer) = overflow.take() {
-            let mut report = Box::pin(defer_overflow(offer));
-            let mut started = false;
+        if capacity_report.is_some() {
             let result = tokio::select! {
                 biased;
                 result = &mut stop => {
-                    if started && result.is_ok() {
-                        capacity_report = Some(report);
+                    if !report_started {
+                        *capacity_report = None;
                     }
                     break result;
                 }
-                result = poll_fn(|cx| {
-                    started = true;
-                    report.as_mut().poll(cx)
-                }) => result,
+                result = async {
+                    report_started = true;
+                    settle_capacity_report(capacity_report).await
+                } => result,
+                result = async {
+                    match completed {
+                        Some(result) => result,
+                        None => delivery.as_mut().await,
+                    }
+                } => return DeliveryStep::Completed(result),
             };
             if let Err(error) = result {
                 break Err(error);
@@ -1388,6 +1410,8 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
                 return DeliveryStep::Completed(result);
             }
 
+            // Probe for a ready EOF before giving the handler a turn. Give it
+            // that turn even if a steady stream would fill the queue again.
             let next = receive();
             tokio::pin!(next);
             let next = tokio::select! {
@@ -1396,14 +1420,19 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
                 next = poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx))) => next,
             };
             match next {
-                Poll::Ready(Ok(Some(offer))) => overflow = queued.push(offer),
+                Poll::Ready(Ok(Some(offer))) => {
+                    if let Some(offer) = queued.push(offer) {
+                        *capacity_report = Some(Box::pin(defer_overflow(offer)));
+                        report_started = false;
+                    }
+                }
                 Poll::Ready(Ok(None)) => break Err(ClientError::Unavailable),
                 Poll::Ready(Err(error)) => break Err(error),
                 Poll::Pending => {}
             }
             if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(delivery.as_mut().poll(cx))).await
             {
-                if overflow.is_none() {
+                if capacity_report.is_none() {
                     return DeliveryStep::Completed(result);
                 }
                 completed = Some(result);
@@ -1415,7 +1444,12 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
             biased;
             result = &mut stop => break result,
             next = receive() => match next {
-                Ok(Some(offer)) => overflow = queued.push(offer),
+                Ok(Some(offer)) => {
+                    if let Some(offer) = queued.push(offer) {
+                        *capacity_report = Some(Box::pin(defer_overflow(offer)));
+                        report_started = false;
+                    }
+                }
                 Ok(None) => break Err(ClientError::Unavailable),
                 Err(error) => break Err(error),
             },
@@ -1426,7 +1460,6 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     DeliveryStep::Interrupted {
         reason: interrupted,
         completed,
-        capacity_report,
     }
 }
 
@@ -1442,12 +1475,11 @@ fn interrupted_delivery_result(
     interruption
 }
 
-enum DeliveryStep<F> {
+enum DeliveryStep {
     Completed(Result<(), ClientError>),
     Interrupted {
         reason: Result<(), ClientError>,
         completed: Option<Result<(), ClientError>>,
-        capacity_report: Option<Pin<Box<F>>>,
     },
 }
 
