@@ -378,6 +378,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami-storage",
+        "ledger::messages::tests::writer_trial::shared_history_overlap_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::shared_history_overlap_postgres",
+    ),
+    (
+        "azami-storage",
         "ledger::messages::tests::writer_history_keeps_nine_teams_sqlite",
     ),
     (

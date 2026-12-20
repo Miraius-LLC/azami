@@ -266,7 +266,9 @@ async fn trial(storage: Storage, backend: &str) {
                             })
                             .await
                     }
-                    MemberEntryAccess::WriterFence => unreachable!(),
+                    MemberEntryAccess::WriterFence
+                    | MemberEntryAccess::SharedWriterFence
+                    | MemberEntryAccess::SharedReadSnapshot => unreachable!(),
                 }
                 .unwrap();
                 (teams, ROWS.with(Cell::get))
@@ -279,7 +281,7 @@ async fn trial(storage: Storage, backend: &str) {
             .collect();
         assert_eq!(visible, expected_ids.iter().collect::<Vec<_>>());
         let counts = if matches!(access, MemberEntryAccess::ActiveDirectory) {
-            (selected_rows, active_rows)
+            (selected_rows, active_rows - selected_rows)
         } else {
             (selected_rows, selected_rows + 71_091)
         };

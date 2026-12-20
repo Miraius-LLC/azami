@@ -504,7 +504,7 @@ pub(super) async fn read_holds(
 pub(super) async fn reject_held_delivery(
     tx: &mut LedgerWriteTx,
     run: &Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     delivery: &DeliveryId,
     holds: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
@@ -524,7 +524,7 @@ pub(super) async fn reject_held_delivery(
 pub(super) async fn reject_held_seat(
     tx: &mut LedgerWriteTx,
     run: &Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     member: &MemberId,
     reservations: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
@@ -532,13 +532,13 @@ pub(super) async fn reject_held_seat(
         return Ok(());
     }
     for reservation in reservations {
-        if placement_event_id(rows, member) == Some(reservation.placement.as_str())
+        if member_entry::placement_event_id_in(rows, member) == Some(reservation.placement.as_str())
             && (reservation.phase == "claimed"
                 || run
                     .occupant(&run.start_facts().definition.coordinator)
                     .is_some_and(|coordinator| {
                         coordinator.0 == reservation.coordinator_id
-                            && placement_event_id(rows, coordinator)
+                            && member_entry::placement_event_id_in(rows, coordinator)
                                 == Some(reservation.coordinator_placement.as_str())
                     })
                     && database_time_ms(tx).await? < reservation.expires_at)

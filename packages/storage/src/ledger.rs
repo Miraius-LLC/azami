@@ -49,6 +49,7 @@ pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
 pub(crate) mod writer_history;
+use writer_history::HistoryEvents;
 
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -92,6 +93,7 @@ struct LedgerTransaction {
     database: DatabaseTransaction,
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
+    committed_histories: writer_history::WriterHistories,
 }
 
 impl LedgerTransaction {
@@ -107,6 +109,7 @@ impl LedgerTransaction {
             database,
             writer,
             writer_history,
+            committed_histories: _,
         } = self;
         let finish = async move {
             match (database, commit) {
@@ -189,6 +192,7 @@ impl Storage {
             database,
             writer: None,
             writer_history: None,
+            committed_histories: self.writer_histories.clone(),
         }))
     }
 
@@ -257,6 +261,7 @@ impl Storage {
         Ok(LedgerWriteTx(LedgerTransaction {
             database,
             writer: Some(writer),
+            committed_histories: self.writer_histories.clone(),
             writer_history: Some(writer_history::WriterHistory::new(
                 self.writer_histories.clone(),
             )),
@@ -349,7 +354,8 @@ pub struct NewLedgerEvent {
 }
 
 /// A stored event with the sequence assigned by the ledger.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), derive(Clone))]
 pub struct LedgerEvent {
     pub sequence: i64,
     pub schema_version: i64,
@@ -363,6 +369,24 @@ pub struct LedgerEvent {
 /// Renders at most one Message per Member from the confirmed seating result.
 pub type FormationNotice =
     dyn Fn(&Run, &[NewLedgerEvent]) -> HashMap<MemberId, String> + Send + Sync;
+
+#[cfg(test)]
+impl Clone for LedgerEvent {
+    fn clone(&self) -> Self {
+        let _ = writer_history::TEST_EVENT_COPIES.try_with(|sample| {
+            let (copies, events) = sample.get();
+            sample.set((copies, events + 1));
+        });
+        Self {
+            sequence: self.sequence,
+            schema_version: self.schema_version,
+            entry: self.entry.clone(),
+            seating_actor: self.seating_actor.clone(),
+            report_body_digest: self.report_body_digest.clone(),
+            seating_intent_digest: self.seating_intent_digest,
+        }
+    }
+}
 
 /// Event sequences and Run state at the end of a committed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1868,7 +1892,7 @@ impl Storage {
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
             ).await?;
-            let bind_matches = active_delivery_bind(&history.rows, delivery).is_some_and(|bind| {
+            let bind_matches = active_delivery_bind(history.events(), delivery).is_some_and(|bind| {
                 bind.event_id == bind_event_id
                     && bind.node_id.as_deref() == Some(node)
                     && matches!(&bind.event.transition,
@@ -1920,7 +1944,7 @@ impl Storage {
                 },
             };
             let mut projection = history.projection()?.clone();
-            managed_restart::reject_held_delivery(&mut transaction, &projection, &history.rows, delivery, holds).await?;
+            managed_restart::reject_held_delivery(&mut transaction, &projection, history.events(), delivery, holds).await?;
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -2365,7 +2389,7 @@ async fn register_delivery_reference(
 }
 
 fn active_delivery_bind<'a>(
-    rows: &'a [LedgerEvent],
+    rows: HistoryEvents<'a>,
     delivery: &DeliveryId,
 ) -> Option<&'a NewLedgerEvent> {
     rows.iter().rev()
@@ -2378,7 +2402,7 @@ fn active_delivery_bind<'a>(
 
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     entry: &NewLedgerEvent,
     require_input_admission: bool,
 ) -> Result<(), LedgerError> {
@@ -3387,7 +3411,8 @@ async fn append_command_with_admission(
                         if team.id() == run
                             && let member_entry::PlacementHistory::Streamed(rows) = history
                         {
-                            admitted_history = Some((Box::new(team), std::mem::take(rows)));
+                            admitted_history =
+                                Some((Box::new(team.into_owned()), std::mem::take(rows)));
                         }
                     },
                 ))
@@ -3496,7 +3521,7 @@ async fn require_placement_event(
     expected: &str,
 ) -> Result<(), LedgerError> {
     let history = transaction.0.current_writer_history(run).await?;
-    if member_entry::placement_event_id(&history.rows, member) != Some(expected) {
+    if member_entry::placement_event_id_in(history.events(), member) != Some(expected) {
         return Err(LedgerError::SeatBindingChanged);
     }
     Ok(())
@@ -3598,7 +3623,7 @@ async fn append_in_transaction(
         managed_restart::reject_held_delivery(
             transaction,
             &projection,
-            &history.rows,
+            history.events(),
             delivery,
             holds,
         )
@@ -4025,13 +4050,13 @@ async fn project_command(
     let admitted_rows;
     let (rows, projection) = if let Some((projection, rows)) = admitted_history {
         admitted_rows = rows;
-        (admitted_rows.as_slice(), Some(*projection))
+        (HistoryEvents::from_slice(&admitted_rows), Some(*projection))
     } else {
         cached = match transaction.0.previously_read_writer_history(run) {
             Some(cached) => cached,
             None => transaction.0.current_writer_history(run).await?,
         };
-        (cached.rows.as_slice(), cached.run.clone())
+        (cached.events(), cached.run.as_deref().cloned())
     };
     if matches!(
         first.event.transition,
@@ -5151,20 +5176,30 @@ fn collect_discovery_seats(
 }
 
 macro_rules! read_range {
-    ($extra:expr) => {
+    ($transition:literal, $range:literal) => {
         concat!(
             "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-        command_id, causation_id, transition, actor_kind, actor_operator_id",
-            $extra,
-            " FROM azami_ledger_events
-     WHERE run_id = $1 AND sequence >= $2 AND sequence <= $3
-     ORDER BY sequence"
+        command_id, causation_id, ",
+            $transition,
+            " AS transition, actor_kind, actor_operator_id
+     FROM azami_ledger_events WHERE run_id = $1 AND ",
+            $range,
+            " ORDER BY sequence"
         )
     };
 }
 
-const READ_RANGE: &str = read_range!("");
+const READ_RANGE: &str = read_range!("transition", "sequence >= $2 AND sequence <= $3");
+
+// Return the prefix boundary without its payload, followed by new Events.
+// If the boundary is invisible to this snapshot, return the full visible history.
+const READ_VISIBLE_SUFFIX: &str = read_range!(
+    "CASE WHEN sequence = $2 THEN '' ELSE transition END",
+    "sequence >= COALESCE((
+        SELECT sequence FROM azami_ledger_events WHERE run_id = $1 AND sequence = $2
+    ), $3)"
+);
 
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
@@ -5245,23 +5280,44 @@ async fn read_run_events_range(
     first_sequence: i64,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
+    fetch_run_event_rows(connection, run, first_sequence, last_sequence)
+        .await
+        .and_then(decode_history)
+}
+
+async fn fetch_run_event_rows(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+    first: i64,
+    last: i64,
+) -> Result<Vec<EventRow>, LedgerError> {
+    fetch_history_rows(connection, READ_RANGE, run, first, last).await
+}
+
+async fn fetch_history_rows(
+    connection: LedgerConnection<'_>,
+    sql: &'static str,
+    run: &RunId,
+    first: i64,
+    last: i64,
+) -> Result<Vec<EventRow>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
-    match connection {
-        LedgerConnection::Sqlite(connection) => {
-            read(connection, run, first_sequence, last_sequence).await
-        }
-        LedgerConnection::Postgres(connection) => {
-            let rows = sqlx::query_as(READ_RANGE)
+    macro_rules! fetch {
+        ($conn:expr) => {
+            sqlx::query_as(sql)
                 .bind(&run.0)
-                .bind(first_sequence)
-                .bind(last_sequence)
-                .fetch_all(connection)
+                .bind(first)
+                .bind(last)
+                .fetch_all($conn)
                 .await
-                .map_err(|_| LedgerError::Read)?;
-            decode_history(rows)
-        }
+        };
     }
+    match connection {
+        LedgerConnection::Sqlite(connection) => fetch!(connection),
+        LedgerConnection::Postgres(connection) => fetch!(connection),
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {

@@ -921,16 +921,22 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
     ) -> Result<SeatingActor, RunCommandError> {
         principal.check_run_scope(run)?;
+        // Closure always requires the current coordinator, even for a retry.
+        if intent == RunIntent::CloseTask {
+            return Ok(self
+                .storage
+                .with_run_history(run, |current, _| principal.authorize(current, intent))
+                .await?
+                .ok_or(RunCommandError::MissingRun)??);
+        }
         let mut history = self.storage.read_run_events(run).await?;
         if history.is_empty() {
             return Err(RunCommandError::MissingRun);
         }
 
-        // Closure always requires the current coordinator, even for a retry.
         let recorded = history
             .iter()
-            .position(|record| record.entry.command_id.as_deref() == Some(command_id))
-            .filter(|_| !matches!(intent, RunIntent::CloseTask));
+            .position(|record| record.entry.command_id.as_deref() == Some(command_id));
 
         // A recorded seating plan can change its caller's own Role or binding.
         // Check the identity in the state preceding that plan. The ledger still

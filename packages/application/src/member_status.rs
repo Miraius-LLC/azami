@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use azami_formation::{
     MemberId, Report, ReportKind, RoleId, Run, RunTransition, SeatBinding, TaskId,
 };
-use azami_storage::LedgerEvent;
+use azami_storage::{HistoryEvents, LedgerEvent};
 
 use crate::RunPrincipal;
 
@@ -52,7 +52,7 @@ pub struct StatusCancellation {
 
 pub(crate) fn member_overview(
     run: &Run,
-    events: &[LedgerEvent],
+    events: HistoryEvents<'_>,
     principal: &RunPrincipal,
 ) -> MemberOverview {
     let definition = &run.start_facts().definition;
@@ -178,7 +178,11 @@ mod tests {
             }),
         }])
         .unwrap();
-        let overview = member_overview(&run, &[], &RunPrincipal::deployment_operator());
+        let overview = member_overview(
+            &run,
+            HistoryEvents::from_slice(&[]),
+            &RunPrincipal::deployment_operator(),
+        );
         assert_eq!(overview.scope, "run");
         assert!(overview.members.is_empty());
     }

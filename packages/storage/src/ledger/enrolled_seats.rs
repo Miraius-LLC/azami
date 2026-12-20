@@ -90,21 +90,63 @@ pub(super) async fn visit_target_histories(
 // decides whether the binding, session and role are current. A noncanonical
 // binding must reach the decoder instead of being filtered out by SQL. Check
 // for ended Teams once per candidate Team, before streaming its Event rows.
-macro_rules! binding_histories_sql {
-    ($parse:literal, $node:literal, $pane:literal $(,)?) => {
+macro_rules! binding_candidates_sql {
+    ($parse:literal, $node:literal, $pane:literal, $query:literal) => {
         concat!(
             "WITH seat_payloads AS (
-                 SELECT run_id, ", $parse, " AS binding
+                 SELECT run_id, ",
+            $parse,
+            " AS binding
                  FROM azami_ledger_events
                  WHERE event_type IN ('member_seated_with_actor', 'member_transferred',
                                       'member_reseated', 'member_rebound')
              ), seat_keys AS (
-                 SELECT run_id, ", $node, " AS node, ", $pane, " AS pane FROM seat_payloads
+                 SELECT run_id, ",
+            $node,
+            " AS node, ",
+            $pane,
+            " AS pane FROM seat_payloads
              ), candidate_runs AS MATERIALIZED (
                  SELECT DISTINCT run_id FROM seat_keys
                  WHERE node IS NULL OR pane IS NULL OR (node = $1 AND pane = $2)
-             )
-             SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+             ) ",
+            $query
+        )
+    };
+}
+
+macro_rules! sqlite_binding_candidates {
+    ($query:literal) => {
+        binding_candidates_sql!(
+            "CASE WHEN json_valid(transition) THEN
+                CASE WHEN json_type(transition, '$.' || event_type || '.binding') = 'object'
+                     THEN json_extract(transition, '$.' || event_type || '.binding') END
+             END",
+            "CASE WHEN json_type(binding, '$.node_id') = 'text'
+                  THEN json_extract(binding, '$.node_id') END",
+            "CASE WHEN json_type(binding, '$.pane_id') = 'text'
+                  THEN json_extract(binding, '$.pane_id') END",
+            $query
+        )
+    };
+}
+
+macro_rules! postgres_binding_candidates {
+    ($query:literal) => {
+        binding_candidates_sql!(
+            "CASE WHEN transition IS JSON OBJECT WITH UNIQUE KEYS
+                  THEN CAST(transition AS json) -> event_type -> 'binding' END",
+            "CASE WHEN json_typeof(binding -> 'node_id') = 'string' THEN binding ->> 'node_id' END",
+            "CASE WHEN json_typeof(binding -> 'pane_id') = 'string' THEN binding ->> 'pane_id' END",
+            $query
+        )
+    };
+}
+
+macro_rules! binding_history_query {
+    ($backend:ident) => {
+        $backend!(
+            "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
                     occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
                     command_id, causation_id, transition, actor_kind, actor_operator_id
              FROM azami_ledger_events
@@ -118,6 +160,25 @@ macro_rules! binding_histories_sql {
              ORDER BY run_id, sequence"
         )
     };
+}
+
+pub(super) async fn binding_snapshot_candidates(
+    connection: LedgerConnection<'_>,
+    binding: &azami_formation::SeatBinding,
+) -> Result<Vec<(String, i64)>, LedgerError> {
+    macro_rules! fetch {
+        ($conn:expr, $backend:ident) => {
+            sqlx::query_as($backend!("SELECT run_id,
+                (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = candidate_runs.run_id)
+                FROM candidate_runs ORDER BY run_id"))
+                .bind(&binding.node_id).bind(&binding.pane_id).fetch_all($conn).await
+        };
+    }
+    match connection {
+        LedgerConnection::Sqlite(conn) => fetch!(conn, sqlite_binding_candidates),
+        LedgerConnection::Postgres(conn) => fetch!(conn, postgres_binding_candidates),
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 pub(super) async fn visit_binding_histories(
@@ -142,16 +203,7 @@ pub(super) async fn visit_binding_histories(
                 .fetch(conn)
         }
         LedgerConnection::Sqlite(conn) => {
-            const SQL: &str = binding_histories_sql!(
-                "CASE WHEN json_valid(transition) THEN
-                    CASE WHEN json_type(transition, '$.' || event_type || '.binding') = 'object'
-                         THEN json_extract(transition, '$.' || event_type || '.binding') END
-                 END",
-                "CASE WHEN json_type(binding, '$.node_id') = 'text'
-                      THEN json_extract(binding, '$.node_id') END",
-                "CASE WHEN json_type(binding, '$.pane_id') = 'text'
-                      THEN json_extract(binding, '$.pane_id') END",
-            );
+            const SQL: &str = binding_history_query!(sqlite_binding_candidates);
             sqlx::query_as::<_, EventRow>(SQL)
                 .bind(&binding.node_id)
                 .bind(&binding.pane_id)
@@ -159,12 +211,7 @@ pub(super) async fn visit_binding_histories(
                 .fetch(conn)
         }
         LedgerConnection::Postgres(conn) => {
-            const SQL: &str = binding_histories_sql!(
-                "CASE WHEN transition IS JSON OBJECT WITH UNIQUE KEYS
-                      THEN CAST(transition AS json) -> event_type -> 'binding' END",
-                "CASE WHEN json_typeof(binding -> 'node_id') = 'string' THEN binding ->> 'node_id' END",
-                "CASE WHEN json_typeof(binding -> 'pane_id') = 'string' THEN binding ->> 'pane_id' END",
-            );
+            const SQL: &str = binding_history_query!(postgres_binding_candidates);
             sqlx::query_as::<_, EventRow>(SQL)
                 .bind(&binding.node_id)
                 .bind(&binding.pane_id)

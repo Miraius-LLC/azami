@@ -1,5 +1,6 @@
 use super::member_entry::{MemberEntryAccess, MemberEntryQuery, MemberReadScope};
 use super::*;
+use crate::MemberPlacement;
 
 pub(super) mod directory_trial;
 
@@ -159,6 +160,7 @@ async fn contract(storage: Storage) {
             .await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+    committed_history_snapshot_contract(&storage, origin, &digest).await;
     member_entry_placement_contract(&storage, origin, &digest).await;
     discovery_integrity_contract(&storage, &binding).await;
     let team = RunId("first".into());
@@ -321,6 +323,223 @@ async fn contract(storage: Storage) {
         read().await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+}
+
+async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {
+    let team = RunId("snapshot-race".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "snapshot-pane".into(),
+        session_id: "initial-session".into(),
+        window_id: None,
+    };
+    seed(storage, &team.0, &binding, false).await;
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: team.clone(),
+            team_name: None,
+            member: MemberId("member".into()),
+            role: RoleId("lead".into()),
+        },
+        event_id: "snapshot-race-1".into(),
+        ended: false,
+        inferred_task: None,
+    };
+    let scope = MemberReadScope {
+        placement: &placement,
+        binding: &binding,
+        credential: (origin, digest),
+        confirm_live: &|| Ok(()),
+        proof_access: None,
+    };
+    let inspect = |run: &Run, rows: HistoryEvents<'_>| {
+        (run.is_ended(), rows.iter().cloned().collect::<Vec<_>>())
+    };
+    let prepare = |binding, access| {
+        storage.with_member_entry_authority(
+            MemberEntryQuery {
+                binding,
+                team: Some(&team),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: true,
+                infer_task: false,
+            },
+            (origin, digest),
+            access,
+            false,
+            |_, _| true,
+            |placements, _, authorized| Ok((placements, authorized)),
+        )
+    };
+    let before = storage.read_run_events(&team).await.unwrap();
+    let (cold, _, cold_rows) =
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
+    assert_eq!(cold.unwrap(), (false, before.clone()));
+    assert_eq!(cold_rows, 2);
+    let (warm, statements, warm_rows) =
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
+    assert_eq!(warm.unwrap(), (false, before.clone()));
+    assert_eq!((statements, warm_rows), (1, 0));
+    let (cached, _, rows) =
+        counted_rows(prepare(&binding, MemberEntryAccess::SharedReadSnapshot)).await;
+    assert_eq!(rows, 0);
+    assert_eq!(
+        cached,
+        prepare(&binding, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert_eq!(cached.unwrap().0, std::slice::from_ref(&placement));
+
+    let mut older = storage.begin_ledger_read().await.unwrap();
+    let through = latest_run_sequence(older.connection(), &team)
+        .await
+        .unwrap()
+        .unwrap();
+    let moved = SeatBinding {
+        session_id: "next-session".into(),
+        ..binding.clone()
+    };
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    assert_eq!(
+        writer
+            .0
+            .current_writer_history(&team)
+            .await
+            .unwrap()
+            .events()
+            .iter()
+            .count(),
+        2
+    );
+    let (overlap, statements, rows) =
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
+    assert_eq!(overlap.unwrap(), (false, before.clone()));
+    assert_eq!(
+        (statements, rows),
+        (1, 0),
+        "a writer retains the committed prefix"
+    );
+    append_placement_history(
+        &mut writer,
+        &team,
+        "snapshot-move",
+        [RunTransition::MemberRebound {
+            member: placement.seat.member.clone(),
+            previous_placement: placement.event_id.clone(),
+            coordinator_placement: placement.event_id.clone(),
+            destination: moved.clone(),
+            binding_revision: "revision-next".into(),
+        }],
+    )
+    .await;
+    writer.finish(Ok(())).await.unwrap();
+
+    let (rejected, _, tail_rows) =
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
+    assert_eq!(rejected.unwrap_err(), LedgerError::SeatBindingChanged);
+    assert_eq!(tail_rows, 1);
+    let stale = prepare(&binding, MemberEntryAccess::SharedReadSnapshot).await;
+    assert_eq!(
+        stale,
+        prepare(&binding, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert!(stale.unwrap().0.is_empty());
+    let after_move = storage.read_run_events(&team).await.unwrap();
+    let updated = MemberPlacement {
+        event_id: "snapshot-move-0".into(),
+        ..placement.clone()
+    };
+    let moved_scope = MemberReadScope {
+        placement: &updated,
+        binding: &moved,
+        ..scope
+    };
+    let visible = storage
+        .with_member_read_history(&team, moved_scope, inspect)
+        .await
+        .unwrap();
+    assert_eq!(visible, (false, after_move.clone()));
+    let (warm_after_append, _, rows) =
+        counted_rows(storage.with_member_read_history(&team, moved_scope, inspect)).await;
+    assert_eq!(warm_after_append.unwrap(), (false, after_move));
+    assert_eq!(
+        rows, 0,
+        "a committed suffix is shared with subsequent readers"
+    );
+
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(&mut writer, &team, "snapshot-end", [RunTransition::End]).await;
+    assert!(
+        writer
+            .0
+            .current_writer_history(&team)
+            .await
+            .unwrap()
+            .projection()
+            .unwrap()
+            .is_ended()
+    );
+    writer.finish(Ok(())).await.unwrap();
+    for bound in [None, Some(through)] {
+        let (old, _, old_rows) = counted_rows(storage.writer_histories.read_snapshot(
+            &mut older.0,
+            &team,
+            bound,
+            |run, rows| Ok(inspect(run, rows)),
+        ))
+        .await;
+        assert_eq!(old.unwrap(), (false, before.clone()));
+        assert_eq!(old_rows, 2, "the cache is newer than this snapshot");
+    }
+    older.finish(Ok(())).await.unwrap();
+
+    let (closed, _, rows) =
+        counted_rows(storage.with_member_read_history(&team, moved_scope, inspect)).await;
+    assert_eq!(closed.unwrap_err(), LedgerError::SeatBindingChanged);
+    assert_eq!(
+        rows, 0,
+        "the older snapshot did not replace the committed cache"
+    );
+    let ended = prepare(&moved, MemberEntryAccess::SharedReadSnapshot).await;
+    assert_eq!(
+        ended,
+        prepare(&moved, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert!(ended.unwrap().0.is_empty());
+    let full_history = storage.read_run_events(&team).await.unwrap();
+    let (closed_run, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
+    assert_eq!(closed_run.unwrap(), Some((true, full_history.clone())));
+    assert_eq!(rows, 0);
+    storage.writer_histories.forget_fixture_prefixes();
+    let (cold_closed, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
+    let full_len = full_history.len();
+    assert_eq!(cold_closed.unwrap(), Some((true, full_history)));
+    assert_eq!(rows, full_len);
+    let directory = storage
+        .read_member_directory_snapshot(&moved, (origin, digest), |placements| {
+            assert!(placements.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(directory.iter().all(|run| run.id() != &team));
+
+    let invalid = RunId("snapshot-invalid".into());
+    seed(storage, &invalid.0, &moved, false).await;
+    let original = read_discovery_payload(storage, "snapshot-invalid-0").await;
+    replace_discovery_payload(storage, "snapshot-invalid-0", "{").await;
+    assert_eq!(
+        storage.read_run_events(&invalid).await.unwrap_err(),
+        LedgerError::InvalidEvent
+    );
+    assert_eq!(
+        storage
+            .with_run_history(&invalid, inspect)
+            .await
+            .unwrap_err(),
+        LedgerError::InvalidEvent
+    );
+    replace_discovery_payload(storage, "snapshot-invalid-0", &original).await;
 }
 
 pub(super) async fn seed(storage: &Storage, id: &str, binding: &SeatBinding, ended: bool) {
@@ -508,7 +727,17 @@ async fn team_directory_contract(storage: Storage) {
     replace_discovery_payload(&storage, "d-0", "{").await;
     assert!(storage.read_run_events(&RunId("d".into())).await.is_err());
     let (actual, history_statements) = counted(directory()).await;
-    assert_eq!(history_statements, 1);
+    assert_eq!(history_statements, 3, "one cold read per active Team");
+    let (warm, statements, rows) = counted_rows(directory()).await;
+    assert_eq!((statements, rows), (0, 0));
+    assert_eq!(
+        warm.unwrap()
+            .iter()
+            .map(Run::id)
+            .cloned()
+            .collect::<Vec<_>>(),
+        snapshot.iter().map(Run::id).cloned().collect::<Vec<_>>()
+    );
     assert_eq!(
         actual.unwrap().iter().map(Run::id).collect::<Vec<_>>(),
         snapshot.iter().map(Run::id).collect::<Vec<_>>()
@@ -519,7 +748,18 @@ async fn team_directory_contract(storage: Storage) {
     );
 
     replace_discovery_payload(&storage, "a-0", "{").await;
-    assert_eq!(directory().await.unwrap_err(), LedgerError::InvalidEvent);
+    // A fresh Storage must reject corrupt persisted history before it can cache it.
+    let reopened = Storage::from_pool(match &storage.pool {
+        Pool::Sqlite(pool) => Pool::Sqlite(pool.clone()),
+        Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
+    });
+    assert_eq!(
+        reopened
+            .read_member_directory_snapshot(&binding, (origin, &digest), |_| Ok(()))
+            .await
+            .unwrap_err(),
+        LedgerError::InvalidEvent
+    );
 }
 
 async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, digest: &[u8; 32]) {

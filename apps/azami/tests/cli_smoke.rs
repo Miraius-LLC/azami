@@ -6189,7 +6189,8 @@ mod worker_connection {
             let mut budgets = vec![
                 ("task create", 18, 2),
                 ("task write", 12, 2),
-                ("task read", 10, 4),
+                // A named Team resolves its visible sequence before reading the new Result.
+                ("task read", 11, 4),
                 ("task list", 7, 2),
                 ("member show", 9, 3),
                 ("team show", 5, 2),
