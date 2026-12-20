@@ -8014,6 +8014,74 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
     herdr.abort();
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
+async fn previous_worker_receives_a_task_cancellation_body() {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{MemberId, RoleId, RunId, Task, TaskId};
+    use azami_storage::Storage;
+
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_DIRECT_LEGACY_WORKER").unwrap());
+    let fixture = Fixture::start(Path::new(CURRENT), false).await;
+    let capture = fixture.directory.path().join("native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
+
+    // Seed an open Task with no previous input to settle before cancellation.
+    let storage = Arc::new(Storage::connect(&fixture.database_url).await.unwrap());
+    let lifecycle = RunLifecycle::new(storage);
+    let run = RunId(TEAM.into());
+    let leader = MemberId("leader".into());
+    let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+    let task = TaskId("task:cancellation-fixture".into());
+    lifecycle
+        .create_task(
+            &RunCommand {
+                run: &run,
+                command_id: "cancellation-fixture",
+                occurred_at: 1,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                role: RoleId("lead".into()),
+                binding: projection.seat_binding(&leader).unwrap().clone(),
+                member: leader,
+            },
+            Task {
+                id: task.clone(),
+                member: MemberId("reviewer".into()),
+                summary: "Read the fixture".into(),
+                touching: vec![],
+                acceptance: vec!["Give the fixture result".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let reason = "This fixture no longer needs a review.";
+    successful_member(
+        &fixture,
+        &old,
+        PANE,
+        &[
+            "task", "cancel", &task.0, "--team", TEAM, "--reason", reason,
+        ],
+        None,
+    )
+    .await;
+    await_fixture_native_input(&capture, reason).await;
+
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
 #[tokio::test]
 #[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
 async fn current_worker_delivers_on_the_previous_server() {

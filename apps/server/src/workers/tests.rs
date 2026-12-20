@@ -5171,22 +5171,29 @@ async fn postgres_task_reoffers_require_recovery_capability() {
 
 #[tokio::test]
 async fn replacement_server_discovers_unreserved_cancellation_notice() {
-    cancellation_notice_worker("sqlite://:memory:", true).await;
+    use azami_protocol::azami::v1::DeliveryAction;
+
+    for action in [DeliveryAction::FencedHandOff, DeliveryAction::HandOff] {
+        cancellation_notice_worker("sqlite://:memory:", Some(action)).await;
+    }
 }
 
 #[tokio::test]
 async fn cancellation_notice_is_deferred_for_an_older_worker() {
-    cancellation_notice_worker("sqlite://:memory:", false).await;
+    cancellation_notice_worker("sqlite://:memory:", None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
-    cancellation_notice_worker(&url, false).await;
+    cancellation_notice_worker(&url, None).await;
 }
 
-async fn cancellation_notice_worker(database_url: &str, supported: bool) {
+async fn cancellation_notice_worker(
+    database_url: &str,
+    expected_action: Option<azami_protocol::azami::v1::DeliveryAction>,
+) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
@@ -5312,24 +5319,28 @@ id = 'lead'
     reader.retire().await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let after = make_transport();
+    use azami_protocol::{
+        WORKER_CANCELLATION_NOTICE_CAPABILITY, WORKER_DIRECT_DELIVERY_CAPABILITY,
+        azami::v1::DeliveryAction,
+    };
+    let mut capabilities = vec![
+        WORKER_OBSERVATIONS_CAPABILITY,
+        WORKER_DELIVERY_REOFFER_CAPABILITY,
+        WORKER_DELIVERY_OFFERS_CAPABILITY,
+        WORKER_DELIVERY_INPUT_CAPABILITY,
+        WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    ];
+    if expected_action.is_some() {
+        capabilities.push(WORKER_CANCELLATION_NOTICE_CAPABILITY);
+    }
+    if expected_action == Some(DeliveryAction::HandOff) {
+        capabilities.push(WORKER_DIRECT_DELIVERY_CAPABILITY);
+    }
     after.connections.connect(
         node,
         "new-generation",
         WorkerResources::default(),
-        [
-            azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
-            WORKER_OBSERVATIONS_CAPABILITY,
-            WORKER_DELIVERY_REOFFER_CAPABILITY,
-            WORKER_DELIVERY_OFFERS_CAPABILITY,
-            WORKER_DELIVERY_INPUT_CAPABILITY,
-            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-        ]
-        .into_iter()
-        .filter(|capability| {
-            supported || *capability != azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY
-        })
-        .map(str::to_owned)
-        .collect(),
+        capabilities.into_iter().map(str::to_owned).collect(),
     );
     // Keep the normal subscription open while observing the recovery
     // stream separately, so EOF proves that recovery is exhausted.
@@ -5371,7 +5382,7 @@ id = 'lead'
         )
         .unwrap();
 
-    if !supported {
+    let Some(expected_action) = expected_action else {
         let before_refusal = storage.read_run_events(&run).await.unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), recovery.next())
@@ -5436,7 +5447,7 @@ id = 'lead'
                 .is_empty()
         );
         return;
-    }
+    };
     let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
         .await
         .unwrap()
@@ -5445,6 +5456,7 @@ id = 'lead'
     assert_eq!(offer.delivery_id, "delivery:cancel:cancel");
     assert_eq!(offer.pane_id, binding.pane_id);
     assert_eq!(offer.expected_session_id, binding.session_id);
+    assert_eq!(offer.action.as_known(), Some(expected_action));
     assert_eq!(
         offer.purpose.as_known(),
         Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)

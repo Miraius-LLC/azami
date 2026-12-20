@@ -357,6 +357,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
+        "previous_worker_receives_a_task_cancellation_body",
+    ),
+    (
+        "azami::shared_entry_compat",
         "current_worker_delivers_on_the_previous_server",
     ),
     (
