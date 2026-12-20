@@ -298,14 +298,18 @@ impl WorkerConnections {
         if generation_only {
             return Ok(());
         }
+        let active = self.owned_codex_active.load(Ordering::Acquire);
         if !has(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY) {
-            return if self.owned_codex_active.load(Ordering::Acquire) {
+            return if active {
                 Err(ConnectError::failed_precondition(
-                    "worker_owned_codex_upgrade_required",
+                    azami_protocol::WORKER_OWNED_CODEX_UPGRADE_REQUIRED,
                 ))
             } else {
                 Ok(())
             };
+        }
+        if active {
+            return Ok(());
         }
         let now = Instant::now();
         let mut blocked = false;
@@ -331,7 +335,7 @@ impl WorkerConnections {
         }
         if blocked {
             return Err(ConnectError::failed_precondition(
-                "worker_owned_codex_activation_blocked",
+                azami_protocol::WORKER_OWNED_CODEX_ACTIVATION_BLOCKED,
             ));
         }
         self.owned_codex_active.store(true, Ordering::Release);
@@ -1128,19 +1132,22 @@ impl WorkerConnections {
     ) -> Result<(), LedgerError> {
         let eligible = old.node_id == new.node_id
             && self.with_active_projection(&old.node_id, |_, projection| {
-                let old_is_gone = match projection.pane(&old.pane_id) {
-                    PaneView::Unavailable => projection.is_current(),
-                    PaneView::Current(pane) => {
-                        if let Some(launch) = pane.observation.owned_codex() {
-                            launch.session() != old.session_id
-                        } else {
-                            pane.observation.session.as_ref().is_some_and(|session| {
-                                session.is_stock_codex() || session.session_id != old.session_id
-                            })
+                let retired_stock = new.session_id.starts_with("owned:")
+                    && azami_storage::is_stock_codex_session(&old.session_id);
+                let old_is_gone = retired_stock
+                    || match projection.pane(&old.pane_id) {
+                        PaneView::Unavailable => projection.is_current(),
+                        PaneView::Current(pane) => {
+                            if let Some(launch) = pane.observation.owned_codex() {
+                                launch.session() != old.session_id
+                            } else {
+                                pane.observation.session.as_ref().is_some_and(|session| {
+                                    session.is_stock_codex() || session.session_id != old.session_id
+                                })
+                            }
                         }
-                    }
-                    PaneView::Stale(_) => false,
-                };
+                        PaneView::Stale(_) => false,
+                    };
                 old_is_gone
                     && projection
                         .current_seating_binding_revision(new)
@@ -2578,7 +2585,15 @@ mod tests {
             .into(),
             ..Default::default()
         });
-        send("current", 3, replacement_observation.clone()).unwrap();
+        let mut replacement_with_shell = replacement_observation.clone();
+        let Report::Snapshot(snapshot) = &mut replacement_with_shell else {
+            unreachable!();
+        };
+        snapshot.panes.push(ObservedPane {
+            pane_id: "shell".into(),
+            ..Default::default()
+        });
+        send("current", 3, replacement_with_shell).unwrap();
         let fresh = connections.owned_revision(&replacement).unwrap().1;
         assert_ne!(fresh, old);
         assert!(
@@ -2594,6 +2609,39 @@ mod tests {
         assert_eq!(
             connections.check_seating_bindings(&[(replacement.clone(), fresh.clone())]),
             Ok(())
+        );
+        let stock = SeatBinding {
+            pane_id: "shell".into(),
+            session_id: r#"["herdr:codex","codex","old-thread"]"#.into(),
+            ..replacement.clone()
+        };
+        let ordinary = SeatBinding {
+            session_id: "ordinary-session".into(),
+            ..stock.clone()
+        };
+        assert!(
+            connections
+                .check_rebind(&ordinary, &replacement, &fresh)
+                .is_err()
+        );
+        assert!(
+            connections
+                .check_rebind(&stock, &replacement, "stale")
+                .is_err()
+        );
+        let other_node = SeatBinding {
+            node_id: "another-node".into(),
+            ..stock.clone()
+        };
+        assert!(
+            connections
+                .check_rebind(&other_node, &replacement, &fresh)
+                .is_err()
+        );
+        assert!(
+            connections
+                .check_rebind(&stock, &replacement, &fresh)
+                .is_ok()
         );
         connect("next", true);
         assert!(connections.picker_observations().is_empty());

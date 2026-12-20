@@ -213,6 +213,8 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
                 .contains("worker_owned_codex_upgrade_required")
         );
     }
+    let reconnected = generation(NEW, &qualified).await;
+    assert!(worker.connections.renew(NEW, &reconnected).is_ok());
     assert!(worker.connections.renew(LIMITED, &limited).is_ok());
     server.abort();
 }

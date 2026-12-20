@@ -149,6 +149,8 @@ pub enum ClientError {
     FormationReportReaderExpired,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
+    /// The Server is waiting for legacy Worker generations to disconnect.
+    WorkerOwnedCodexActivationBlocked,
     /// The server negotiated a wire version but lacks support for adding Roles.
     RoleAdditionUnsupported,
     #[error("The peer does not support reporting an oversized Delivery payload")]
@@ -546,6 +548,9 @@ impl ClientError {
             | Self::RoleAdditionUnsupported
             | Self::DeliveryPayloadSizeUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
+            Self::WorkerOwnedCodexActivationBlocked => {
+                azami_protocol::WORKER_OWNED_CODEX_ACTIVATION_BLOCKED
+            }
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
             Self::MessageRateLimited(_) => "message_rate_limited",
@@ -573,6 +578,7 @@ impl ClientError {
                     | Self::Unavailable
                     | Self::LedgerReaderUnavailable
                     | Self::LedgerReaderDeadlineExceeded
+                    | Self::WorkerOwnedCodexActivationBlocked
             ),
         }
     }
@@ -585,7 +591,9 @@ impl ClientError {
             | Self::WaitPreparationDeadlineExceeded(_)
             | Self::LedgerReaderDeadlineExceeded
             | Self::FormationReportReaderExpired => 7,
-            Self::Unavailable | Self::LedgerReaderUnavailable => 8,
+            Self::Unavailable
+            | Self::LedgerReaderUnavailable
+            | Self::WorkerOwnedCodexActivationBlocked => 8,
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
@@ -625,7 +633,8 @@ impl ClientError {
             | Self::FormationReportReaderExpired
             | Self::Unavailable
             | Self::LedgerReaderUnavailable
-            | Self::LedgerReaderDeadlineExceeded => RecoveryAction::RetrySameOperation,
+            | Self::LedgerReaderDeadlineExceeded
+            | Self::WorkerOwnedCodexActivationBlocked => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
             Self::OutcomeUnknown | Self::WorkerRetirement(_) | Self::MessageRateLimited(_) => {
                 RecoveryAction::InspectOutcome
@@ -2715,6 +2724,7 @@ impl Client {
         optional_capabilities: &[&str],
     ) -> Result<(u32, HandshakeResponse), ClientError> {
         let options = call_options(bearer, deadline)?;
+        let is_worker = worker.is_some();
         let request = HandshakeRequest {
             peer: PeerCompatibility {
                 minimum_supported_version: MINIMUM_WIRE_VERSION,
@@ -2733,7 +2743,20 @@ impl Client {
         let response = timeout_at(deadline, client.handshake_with_options(request, options))
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| self.classify_rpc_error(error))?;
+            .map_err(|error| {
+                if is_worker && error.code == ErrorCode::FailedPrecondition {
+                    match error.message.as_deref() {
+                        Some(azami_protocol::WORKER_OWNED_CODEX_ACTIVATION_BLOCKED) => {
+                            return ClientError::WorkerOwnedCodexActivationBlocked;
+                        }
+                        Some(azami_protocol::WORKER_OWNED_CODEX_UPGRADE_REQUIRED) => {
+                            return ClientError::ProtocolIncompatible;
+                        }
+                        _ => {}
+                    }
+                }
+                self.classify_rpc_error(error)
+            })?;
         let response = response.into_owned();
         if matches!(
             &response.outcome,

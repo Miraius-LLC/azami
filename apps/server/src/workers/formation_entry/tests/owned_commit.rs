@@ -322,7 +322,55 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
             .confirm_input_binding(&replacement, GENERATION)
             .is_err()
     );
-    verify_retired_receipts(storage, &lifecycle, &team, &binding, &transport, &ctx).await;
+    let replacement = SeatBinding {
+        pane_id: "owned-recovery".into(),
+        ..replacement
+    };
+    observe(
+        &transport,
+        &ctx,
+        snapshot(
+            GENERATION,
+            3,
+            vec![
+                ObservedPane {
+                    pane_id: binding.pane_id.clone(),
+                    ..Default::default()
+                },
+                observed_owner(&replacement.pane_id, NEW_LAUNCH),
+                observed_coordinator(),
+            ],
+        ),
+    )
+    .await;
+
+    seed_retired_deliveries(storage, &lifecycle, &team, &binding, &transport, &ctx).await;
+    let coordinator = SeatBinding {
+        pane_id: "third".into(),
+        session_id: "third".into(),
+        ..binding.clone()
+    };
+    let member = MemberId("actor".into());
+    let scope = azami_storage::messages::MessageScope {
+        team: &team,
+        member: &MemberId("another".into()),
+        binding: &coordinator,
+        credential: (NAMED_ORIGIN, &credential),
+        confirm_live: &|_| Ok(()),
+    };
+    let message_body = "Keep the original Message after manual recovery";
+    let message = storage
+        .prepare_message(
+            scope,
+            azami_formation::message::MessageRoute::OwnMember(member.clone()),
+            Sha256::digest(message_body).into(),
+        )
+        .await
+        .unwrap();
+    let message = storage
+        .submit_entry_message(scope, &message.command_id, message_body, || Ok(()))
+        .await
+        .unwrap();
 
     let prepare = async |intent: Intent<'_>, command: &str| {
         let prepared = transport
@@ -385,7 +433,8 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         command_id,
     )
     .await;
-    transport
+    let before_recovery = storage.read_run_events(&team).await.unwrap();
+    let reply = transport
         .execute_prepared_write(
             WireCommand::RebindMember(Box::new(azami_protocol::azami::v1::RebindMember {
                 team_id: team.0.clone(),
@@ -401,16 +450,57 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         )
         .await
         .unwrap();
+    let WireResult::MemberRebound(result) = reply else {
+        panic!("expected a recovery result");
+    };
+    assert!(result.registered_deliveries.is_empty());
+    assert_eq!(
+        result.unsent_task_ids,
+        [
+            "task:retired-admitted",
+            "task:retired-non-submission",
+            "task:retired-unadmitted",
+        ]
+    );
+    let after_recovery = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(&after_recovery[..before_recovery.len()], &before_recovery);
+    let [rebound] = &after_recovery[before_recovery.len()..] else {
+        panic!("manual recovery must add only the seat change");
+    };
+    assert!(matches!(
+        rebound.entry.event.transition,
+        azami_formation::RunTransition::MemberRebound { .. }
+    ));
     let restored = lifecycle.load_run(&team).await.unwrap().unwrap();
     assert_eq!(
         restored.seat_binding(&MemberId("actor".into())),
         Some(&replacement)
     );
+    let received = storage
+        .read_message(
+            azami_storage::messages::MessageScope {
+                member: &member,
+                binding: &replacement,
+                ..scope
+            },
+            &message.receipt.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(received.receipt, message.receipt);
+    assert_eq!(received.body.as_deref(), Some(message_body));
+    verify_retired_receipts(storage, &transport, &team, &ctx).await;
 }
+
+const RETIRED_DELIVERIES: [(&str, &str, bool); 3] = [
+    ("retired-unadmitted", "d476d1a1", false),
+    ("retired-admitted", "d476d1a2", true),
+    ("retired-non-submission", "d476d1a3", true),
+];
 
 // These reservations and admissions model records left by the earlier matched
 // deployment. The migration does not create a session or an admission for them.
-async fn verify_retired_receipts(
+async fn seed_retired_deliveries(
     storage: &Storage,
     lifecycle: &RunLifecycle,
     team: &RunId,
@@ -418,9 +508,11 @@ async fn verify_retired_receipts(
     transport: &WorkerTransport,
     ctx: &RequestContext,
 ) {
-    use azami_application::{DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence};
+    use azami_application::DeliveryCommand;
     use azami_formation::{
-        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
     };
 
     let coordinator = RunPrincipal::Member {
@@ -434,7 +526,7 @@ async fn verify_retired_receipts(
             ..binding.clone()
         },
     };
-    for (command_id, admit) in [("retired-unadmitted", false), ("retired-admitted", true)] {
+    for (command_id, reference, admit) in RETIRED_DELIVERIES {
         lifecycle
             .create_task_with_fenced_delivery(
                 &RunCommand {
@@ -482,7 +574,7 @@ async fn verify_retired_receipts(
         );
         let evidence = DeliveryHookEvidence {
             session_id: binding.session_id.clone(),
-            token_digest: [17; 32],
+            token_digest: Sha256::digest(reference).into(),
         };
         let bind = lifecycle
             .bind_delivery_session_with_credential(
@@ -492,15 +584,15 @@ async fn verify_retired_receipts(
                     command_id: &format!("{command_id}-bind"),
                     occurred_at: 3,
                 },
-                evidence.clone(),
-                (Some("existing-thread".into()), false),
+                evidence,
+                (Some("existing-thread".into()), true),
                 Some("original-generation"),
                 || Ok(()),
             )
             .await
             .unwrap();
         if admit {
-            storage
+            let admission = storage
                 .append_delivery_input_admission(
                     &delivery,
                     &binding.node_id,
@@ -515,39 +607,102 @@ async fn verify_retired_receipts(
                 .await
                 .unwrap()
                 .unwrap();
+            if command_id == "retired-non-submission" {
+                lifecycle
+                    .defer_delivery(
+                        &binding.node_id,
+                        &DeliveryCommand {
+                            delivery: &delivery,
+                            command_id,
+                            occurred_at: 4,
+                        },
+                        "original-generation",
+                        DeliveryDeferralReason::NoEligibleNativeRoute,
+                        Some(DeliveryNonSubmissionReport {
+                            admission_event_id: Some(&admission),
+                            details: DeliveryNonSubmission {
+                                route: DeliveryNativeRoute::SessionQueue,
+                                reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                            },
+                        }),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+async fn verify_retired_receipts(
+    storage: &Storage,
+    transport: &WorkerTransport,
+    team: &RunId,
+    ctx: &RequestContext,
+) {
+    use azami_formation::RunTransition;
+    use azami_protocol::azami::v1::{
+        DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptRequestOwnedView,
+    };
+
+    for (delivery, reference, admitted) in RETIRED_DELIVERIES {
+        if delivery == "retired-non-submission" {
+            continue;
         }
         let before = storage.read_run_events(team).await.unwrap();
-        let command = DeliveryCommand {
-            delivery: &delivery,
-            command_id: &format!("{command_id}-receipt"),
-            occurred_at: super::super::super::now_ms().unwrap(),
-        };
-        let receipt = || {
-            lifecycle.record_delivery_receipt(
-                &binding.node_id,
-                &command,
-                None,
-                DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+        let command_id = format!("{delivery}-receipt");
+        let wire =
+            RecordDeliveryReceiptRequestOwnedView::from_owned(&RecordDeliveryReceiptRequest {
+                command_id: command_id.clone(),
+                connection_generation: Some(GENERATION.into()),
+                require_input_admission: true,
+                receipt: DeliveryReceipt {
+                    delivery_id: reference.into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }
+                .into(),
+                hook_evidence: DeliveryHookEvidence {
                     session_id: "existing-thread".into(),
-                    ..evidence.clone()
-                }),
+                    token_digest: Sha256::digest(reference).to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let receipt = || {
+            transport.record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(wire.view(), wire.bytes()),
             )
         };
         let result = receipt().await;
-        if admit {
-            let first = result.unwrap();
-            assert_eq!(receipt().await.unwrap(), first);
-            assert_eq!(
-                storage.read_run_events(team).await.unwrap().len(),
-                before.len() + 1
-            );
-        } else {
+        if admitted {
+            assert!(result.is_ok());
+            let rows = storage.read_run_events(team).await.unwrap();
+            assert_eq!(&rows[..before.len()], &before);
+            let [event] = &rows[before.len()..] else {
+                panic!("expected exactly one late Receipt");
+            };
+            assert_eq!(event.entry.command_id.as_deref(), Some(command_id.as_str()));
             assert!(matches!(
-                result,
-                Err(DeliveryReceiptError::Ledger(
-                    LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
-                ))
+                &event.entry.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery: id, .. }
+                    if id.0 == format!("delivery:{delivery}")
             ));
+            assert!(receipt().await.is_ok());
+            assert_eq!(storage.read_run_events(team).await.unwrap(), rows);
+        } else {
+            let Err(error) = result else {
+                panic!("accepted a Receipt without the original input admission");
+            };
+            assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
+            assert_eq!(
+                error.message.as_deref(),
+                Some("delivery_receipt_evidence_invalid")
+            );
             assert_eq!(storage.read_run_events(team).await.unwrap(), before);
         }
     }

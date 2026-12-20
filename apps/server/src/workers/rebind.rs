@@ -114,16 +114,6 @@ impl WorkerTransport {
             .map_err(rebind_error)?;
         let target = self.confirm_saved_target(saved).map_err(rebind_error)?;
         let destination = target.binding();
-        if destination.session_id.starts_with("owned:") {
-            let (run, _) = self
-                .storage
-                .read_rebind_placement(&team, &authority, &member)
-                .await
-                .map_err(rebind_error)?;
-            if run.member_role(&member) == Some(&run.start_facts().definition.coordinator) {
-                return Err(rebind_error(LedgerError::TargetSessionIneligible));
-            }
-        }
         let outcome = self
             .storage
             .rebind_member_with_reference(
