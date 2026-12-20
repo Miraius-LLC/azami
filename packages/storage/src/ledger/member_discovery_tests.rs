@@ -365,7 +365,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     let (warm, statements, warm_rows) =
         counted_rows(storage.with_member_wait_history(&team, scope, inspect)).await;
     assert_eq!(warm.unwrap(), (false, before.clone()));
-    assert_eq!((statements, warm_rows), (0, 0));
+    assert_eq!((statements, warm_rows), (1, 0));
 
     let mut older = storage.begin_ledger_read().await.unwrap();
     let through = latest_run_sequence(older.connection(), &team)
@@ -425,15 +425,17 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
             .is_ended()
     );
     writer.finish(Ok(())).await.unwrap();
-    let (old, _, old_rows) = counted_rows(storage.writer_histories.read_snapshot(
-        &mut older.0,
-        &team,
-        through,
-        |run, rows| Ok(inspect(run, rows)),
-    ))
-    .await;
-    assert_eq!(old.unwrap(), (false, before));
-    assert_eq!(old_rows, 2, "the cache is newer than this snapshot");
+    for bound in [None, Some(through)] {
+        let (old, _, old_rows) = counted_rows(storage.writer_histories.read_snapshot(
+            &mut older.0,
+            &team,
+            bound,
+            |run, rows| Ok(inspect(run, rows)),
+        ))
+        .await;
+        assert_eq!(old.unwrap(), (false, before.clone()));
+        assert_eq!(old_rows, 2, "the cache is newer than this snapshot");
+    }
     older.finish(Ok(())).await.unwrap();
 
     let (closed, _, rows) =

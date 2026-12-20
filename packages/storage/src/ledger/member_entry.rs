@@ -396,7 +396,7 @@ async fn read_placements(
         .await?;
         for (team, through) in teams {
             cache
-                .read_snapshot(transaction, &RunId(team), through, |run, rows| {
+                .read_snapshot(transaction, &RunId(team), Some(through), |run, rows| {
                     project(run.clone(), PlacementHistory::Snapshot(rows))
                 })
                 .await?;
@@ -684,12 +684,8 @@ impl Storage {
             if id != &scope.placement.seat.run {
                 return Err(LedgerError::SeatBindingChanged);
             }
-            let through = latest_run_sequence(transaction.connection(), id)
-                .await
-                .map_err(|_| LedgerError::SeatBindingChanged)?
-                .ok_or(LedgerError::SeatBindingChanged)?;
             self.writer_histories
-                .read_snapshot(&mut transaction.0, id, through, |run, rows| {
+                .read_snapshot(&mut transaction.0, id, None, |run, rows| {
                     check_member_read_placement(run, rows, scope)?;
                     (scope.confirm_live)()?;
                     Ok(inspect(run, rows))

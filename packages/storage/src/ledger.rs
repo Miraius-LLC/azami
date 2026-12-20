@@ -5057,20 +5057,30 @@ fn collect_discovery_seats(
 }
 
 macro_rules! read_range {
-    ($extra:expr) => {
+    ($transition:literal, $range:literal) => {
         concat!(
             "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-        command_id, causation_id, transition, actor_kind, actor_operator_id",
-            $extra,
-            " FROM azami_ledger_events
-     WHERE run_id = $1 AND sequence >= $2 AND sequence <= $3
-     ORDER BY sequence"
+        command_id, causation_id, ",
+            $transition,
+            " AS transition, actor_kind, actor_operator_id
+     FROM azami_ledger_events WHERE run_id = $1 AND ",
+            $range,
+            " ORDER BY sequence"
         )
     };
 }
 
-const READ_RANGE: &str = read_range!("");
+const READ_RANGE: &str = read_range!("transition", "sequence >= $2 AND sequence <= $3");
+
+// Return the prefix boundary without its payload, followed by new Events.
+// If the boundary is invisible to this snapshot, return the full visible history.
+const READ_VISIBLE_SUFFIX: &str = read_range!(
+    "CASE WHEN sequence = $2 THEN '' ELSE transition END",
+    "sequence >= COALESCE((
+        SELECT sequence FROM azami_ledger_events WHERE run_id = $1 AND sequence = $2
+    ), $3)"
+);
 
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
@@ -5162,11 +5172,21 @@ async fn fetch_run_event_rows(
     first: i64,
     last: i64,
 ) -> Result<Vec<EventRow>, LedgerError> {
+    fetch_history_rows(connection, READ_RANGE, run, first, last).await
+}
+
+async fn fetch_history_rows(
+    connection: LedgerConnection<'_>,
+    sql: &'static str,
+    run: &RunId,
+    first: i64,
+    last: i64,
+) -> Result<Vec<EventRow>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
     macro_rules! fetch {
         ($conn:expr) => {
-            sqlx::query_as(READ_RANGE)
+            sqlx::query_as(sql)
                 .bind(&run.0)
                 .bind(first)
                 .bind(last)

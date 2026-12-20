@@ -124,14 +124,31 @@ impl WriterHistories {
         &self,
         transaction: &mut LedgerTransaction,
         id: &RunId,
-        through: i64,
+        through: Option<i64>,
         inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
-        if let Some(sequence) = self.prefix_sequence(id, through) {
-            let suffix = if sequence == through {
-                Vec::new()
-            } else {
-                read_run_events_range(transaction.connection(), id, sequence + 1, through).await?
+        let last = through.unwrap_or(i64::MAX);
+        if let Some(sequence) = self.prefix_sequence(id, last) {
+            let suffix = match through {
+                Some(last) if sequence == last => Vec::new(),
+                Some(last) => {
+                    read_run_events_range(transaction.connection(), id, sequence + 1, last).await?
+                }
+                None => {
+                    let mut rows = fetch_history_rows(
+                        transaction.connection(),
+                        READ_VISIBLE_SUFFIX,
+                        id,
+                        sequence,
+                        i64::MIN,
+                    )
+                    .await?;
+                    if rows.first().is_none_or(|row| row.sequence != sequence) {
+                        return self.inspect_complete_snapshot(rows, inspect);
+                    }
+                    rows.remove(0);
+                    decode_history(rows)?
+                }
             };
             #[cfg(test)]
             member_discovery_tests::directory_trial::count_rows(suffix.len());
@@ -150,7 +167,15 @@ impl WriterHistories {
         // A newer prefix (or one a writer took while SQL was in flight)
         // cannot supply this snapshot. Publish only complete validated reads
         // and let the cache's sequence check keep any newer committed value.
-        let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, through).await?;
+        let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, last).await?;
+        self.inspect_complete_snapshot(rows, inspect)
+    }
+
+    fn inspect_complete_snapshot<T>(
+        &self,
+        rows: Vec<EventRow>,
+        inspect: impl FnOnce(&Run, [&[LedgerEvent]; 2]) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
         let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
         let rows = decode_history(rows)?;
         #[cfg(test)]
