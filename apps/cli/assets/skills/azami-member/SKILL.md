@@ -21,7 +21,7 @@ Use `azami member show` without a target to see your own seats. Match the delive
 
 ## Write actual evidence
 
-When blocked, promptly write Progress with what you tried and what is needed, then wait. If Azami reporting is unavailable, explain the blocker in this conversation.
+When blocked, promptly write Progress with what you tried and what is needed, then end your turn while waiting. If Azami reporting is unavailable, explain the blocker in this conversation.
 
 Before writing a Result, check the latest received Message with `azami message read --team '[TEAM ID]'`. Repeating a `--history` page shows its Messages again. Incorporate relevant instructions.
 

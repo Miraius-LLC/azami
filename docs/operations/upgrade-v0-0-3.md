@@ -218,12 +218,9 @@ artifact.
 deployment in every Worker and CLI context. Preserve the old credentials,
 Worker configuration, and launch environment for rollback.
 
-1. For HTTPS, follow the [Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
-   to verify the new name and port, import trust for a private CA, and
-   use code approval where supported. Use the initial Operator token configured when
-   creating the new server, kept in its protected location. In a requesting Operator
-   terminal, remove any old `AZAMI_TOKEN` override so the enrolled credential
-   can be selected after login.
+1. For code enrollment over HTTPS, follow the
+   [Server enrollment procedure](server.md#connect-a-worker-on-another-machine).
+   Use the deployment Operator token for approval.
 2. For HTTP loopback, a Server without code enrollment, or a Worker moving
    from a different saved origin, use the
    [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).

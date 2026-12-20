@@ -316,21 +316,7 @@ that will request or approve enrollment or connect to the Server.
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
 2. For a certificate issued by a trusted public CA, continue to enrollment.
-   For a private CA, set `tls_ca` to the PEM file containing the CA
-   certificate in the Server deployment configuration. On the Server host,
-   export the CA certificate with the canonical HTTPS origin.
-
-   ```sh
-   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
-   ```
-
-   Transfer the export over a trusted channel. Import it as each OS
-   account requesting or approving enrollment or connecting to the
-   Server, including the Worker service account.
-
-   ```sh
-   azami worker trust-import azami-trust.json
-   ```
+   For a private CA, [export and import the trust bundle](#provision-private-ca-trust).
 3. Prepare [the agent and Herdr](../getting-started.md). Clear any inherited
    `AZAMI_TOKEN` in the requesting terminal before enrollment so an
    Operator login can select the newly enrolled credential. To register a
@@ -350,6 +336,9 @@ that will request or approve enrollment or connect to the Server.
    ```sh
    AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example.com:7420
    ```
+
+   An enrolled Client credential can manage Teams. Use the deployment
+   Operator token to approve enrollment.
 
    Enter the code, review the origin and each requested effect, then read
    the verification phrase from the live screen of the verified requesting
@@ -374,6 +363,24 @@ pairing paths, see the
 
 After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
 so coordinators can identify the machine from an authorized Member seat.
+
+#### Provision private CA trust
+
+Set `tls_ca` to the PEM file containing the public CA certificate in the
+Server deployment configuration. On the Server host, export the
+certificate for the exact HTTPS origin, including any nondefault port.
+
+```sh
+azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
+```
+
+Transfer the bundle over a trusted channel. In each OS account requesting
+or approving enrollment or connecting to the Server, including the Worker
+service account, import it before starting enrollment.
+
+```sh
+azami worker trust-import azami-trust.json
+```
 
 #### Worker connection notices
 

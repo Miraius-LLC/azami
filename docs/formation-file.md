@@ -29,7 +29,8 @@ Either defaults array can be omitted. An omitted array is empty, including
 when the entire defaults table is omitted. Unknown keys are rejected at
 the root and in both kinds of table.
 
-The v0.0.3 CLI uses the arguments supplied to `azami task create`. Supply
+The CLI uses the arguments supplied to `azami task create`. Choose an
+explicit recipient by Role or Member ID. Supply
 `--acceptance` when creating every Task and repeat it for multiple
 criteria. Supply `--touching` for each editable path. Omitting
 `--touching` leaves the Task's edit scope empty, even if the
