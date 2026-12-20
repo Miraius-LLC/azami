@@ -1392,6 +1392,7 @@ pub(super) async fn wait_reader(
     let mut targets = args.tasks.clone();
     let mut pinned = None::<Vec<_>>;
     let mut retry = super::TaskWaitPolling::new(1);
+    let mut preparation_observation = None;
     while Instant::now() < wait_deadline {
         let deadline = super::wait_preparation_deadline(wait_deadline)?;
         let attempt = async {
@@ -1403,6 +1404,7 @@ pub(super) async fn wait_reader(
             let prepared = prepare(&selected, intent, None, false, binding, deadline)
                 .await?
                 .ok_or_else(incompatible)?;
+            preparation_observation = None;
             let current = actor(&prepared)?;
             // The first Prepare resolves short selectors. Every reprepare
             // sends and checks the already pinned canonical targets.
@@ -1478,6 +1480,11 @@ pub(super) async fn wait_reader(
             {
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
+            Err(Failure::MemberConnection(
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    Some(azami_client::MemberObservationStage::ServerPrepare),
+                )),
+            )) => preparation_observation = Some(error),
             Err(error) if report_observation_interrupted(&error) => {}
             Err(Failure::MemberConnection(
                 ClientError::FormationIssuerChanged | ClientError::Unavailable,
@@ -1486,9 +1493,19 @@ pub(super) async fn wait_reader(
                 Failure::MemberPreparationTimedOut { .. }
                 | Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(_)),
             ) if first => {}
+            Err(error @ Failure::TaskWaitTimeout { .. }) => {
+                return Err(preparation_observation.map_or(error, Failure::MemberConnection));
+            }
             Err(error) => return Err(error),
         }
-        tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline)).await;
+        let now = Instant::now();
+        if now >= wait_deadline {
+            break;
+        }
+        tokio::time::sleep_until((now + retry.delay(false)).min(wait_deadline)).await;
+    }
+    if let Some(error) = preparation_observation {
+        return Err(Failure::MemberConnection(error));
     }
     Err(Failure::task_wait_timeout(
         args.open_wait_command(args.after.as_deref(), false),

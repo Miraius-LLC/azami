@@ -4382,7 +4382,10 @@ async fn task_wait_read<C, T>(
         };
         match result {
             Ok(Some(value)) => return Ok(value),
-            Ok(None) => continue,
+            Ok(None) => {
+                reader_gated = false;
+                continue;
+            }
             Err(Failure::TaskWaitTimeout { .. }) => break,
             Err(Failure::TaskWaitReportsRead {
                 error:
@@ -5096,6 +5099,43 @@ mod task_wait_deadline_tests {
             } if command == "retry"));
             assert_eq!(started.elapsed(), Duration::from_millis(350));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_clears_the_reader_gate_after_successful_renewal() {
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_millis(350);
+        let renewed = Cell::new(false);
+        let mut cached = Some(());
+        let result = task_wait_step(
+            deadline,
+            task_wait_read(
+                &mut cached,
+                deadline,
+                "retry",
+                async || {
+                    assert!(!renewed.replace(true));
+                    Ok(())
+                },
+                async |_: &()| {
+                    if renewed.get() {
+                        std::future::pending::<Result<(), Failure>>().await
+                    } else {
+                        Err(Failure::TaskWaitReportsRead {
+                            error: ClientError::LedgerReaderUnavailable,
+                            command: "retry".into(),
+                        })
+                    }
+                },
+            ),
+            std::future::pending(),
+            "retry".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(renewed.get());
+        assert!(matches!(result, Failure::TaskWaitTimeout { .. }));
+        assert_eq!(started.elapsed(), Duration::from_millis(350));
     }
 
     #[tokio::test(start_paused = true)]

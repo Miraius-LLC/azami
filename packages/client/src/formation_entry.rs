@@ -357,7 +357,8 @@ impl Client {
         deadline: Instant,
         mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
     ) -> Result<Result<T, ConnectError>, ClientError> {
-        retry_unavailable(deadline, async |deadline| {
+        let mut rpc_deadline = None;
+        let result = retry_unavailable(deadline, async |deadline| {
             let options = outer_deadline_call_options(bearer, deadline)?;
             let reply = timeout_at(deadline, call(options))
                 .await
@@ -367,8 +368,11 @@ impl Client {
                     error.clone(),
                     Some(MemberObservationStage::ServerPrepare),
                 ) {
-                    // Preparation cannot dispatch the caller's command. Its
-                    // temporary infrastructure failures are safe to revisit.
+                    ClientError::DeadlineExceeded => {
+                        rpc_deadline = Some(error);
+                        Err(ClientError::DeadlineExceeded)
+                    }
+                    // Preparation cannot dispatch the caller's command.
                     failure @ (ClientError::Unavailable
                     | ClientError::LedgerReaderUnavailable
                     | ClientError::MemberBinding(
@@ -379,7 +383,12 @@ impl Client {
                 reply => Ok(reply),
             }
         })
-        .await
+        .await;
+        match (result, rpc_deadline) {
+            // A more specific refusal from the retry loop still takes precedence.
+            (Err(ClientError::DeadlineExceeded), Some(error)) => Ok(Err(error)),
+            (result, _) => result,
+        }
     }
 
     pub(super) fn classify_formation_read_error(
@@ -1030,6 +1039,61 @@ mod tests {
         ));
         assert_eq!(calls, 2);
         assert_eq!(Instant::now(), deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preparation_rpc_deadline_preserves_an_observed_refusal() {
+        let worker = Client::new(
+            "http://127.0.0.1:1",
+            500,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let bearer = HeaderValue::from_static("Bearer fixture");
+        let observation = azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE;
+        for (first, expected) in [
+            (
+                Some(observation),
+                Some(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable(Some(
+                        MemberObservationStage::ServerPrepare,
+                    )),
+                )),
+            ),
+            (
+                Some(azami_protocol::LEDGER_READER_UNAVAILABLE),
+                Some(ClientError::LedgerReaderDeadlineExceeded),
+            ),
+            (None, Some(ClientError::DeadlineExceeded)),
+            (Some(observation), None),
+        ] {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut calls = 0;
+            let result = worker
+                .retry_preparation(&bearer, deadline, async |_| {
+                    calls += 1;
+                    assert!(Instant::now() < deadline);
+                    Err::<(), _>(match (calls, first, expected) {
+                        (1, Some(reason), _) => ConnectError::unavailable(reason),
+                        (_, _, None) => ConnectError::permission_denied("explicit refusal"),
+                        _ => ConnectError::new(ErrorCode::DeadlineExceeded, "RPC deadline expired"),
+                    })
+                })
+                .await;
+            if first.is_none() {
+                assert_eq!(
+                    result.unwrap().unwrap_err().code,
+                    ErrorCode::DeadlineExceeded
+                );
+            } else if let Some(expected) = expected {
+                assert_eq!(result.unwrap_err(), expected);
+            } else {
+                let refusal = result.unwrap().unwrap_err();
+                assert_eq!(refusal.code, ErrorCode::PermissionDenied);
+                assert_eq!(refusal.message.as_deref(), Some("explicit refusal"));
+            }
+            assert_eq!(calls, if first.is_some() { 2 } else { 1 });
+        }
     }
 
     #[tokio::test]
