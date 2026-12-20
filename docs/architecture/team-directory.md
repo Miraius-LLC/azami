@@ -1,5 +1,8 @@
 # Active Team directory read API
 
+This page records the original API design and its implementation checks.
+For current CLI usage, see [Team discovery and selection](../conventions/cli.md#selectors-and-authority).
+
 `FormationService.ListActiveTeams` is an additive read gated by
 `formation.active-team-directory`. The shared client negotiates this capability
 before dispatch and reports protocol incompatibility on older servers, rather
@@ -52,7 +55,7 @@ items. Earlier attempts found test-only compile errors (a missing seat-vacate
 member and a Bytes/Vec conversion); both were fixed before the successful run.
 PostgreSQL tests were not run: the local Docker daemon was unavailable, and no
 existing service or user configuration was changed. SQLite directory coverage
-ran successfully. The full CLI integration remains a separate contribution.
+ran successfully. This check preceded the CLI integration.
 
 ### Directory regression coverage
 

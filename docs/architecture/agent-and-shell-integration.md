@@ -61,13 +61,19 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ## Codex Messages during a turn
 
-Azami can steer a working Codex thread when the window and Worker use the
-same local App Server. An ordinary Codex launch can discover the daemon
+The Worker sends Codex input through App Server requests, using `turn/steer`
+for Messages during an active turn on the shared server and `thread/queue/add`
+for queued input. For the process-argument exposure in the v0.0.2 route,
+see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
+
+An ordinary Codex launch can discover the daemon
 for the same Codex home. A window launched with --no-daemon runs its own
 embedded server and receives Messages through the queue after its current
-turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports the last verified
-handoff to the queue. The prompt submission hook confirms “Started
-reading.”
+turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports
+queue acceptance for an active conversation. When the App Server has not
+confirmed an active conversation, pickup stays unconfirmed until a matching
+Receipt or conversation history confirms it. The prompt submission hook
+confirms “Started reading.”
 
 ## Delivery receipt hooks
 
@@ -456,18 +462,18 @@ directories. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
-The bundled workflow uses the planned noun/Task commands. This candidate must ship
-only after that CLI cutover and Member identity support. Automated filesystem/CLI
-checks do not establish real-provider discovery, explicit activation, or seated
-workflow acceptance; those require separate disposable-provider trials before release.
+The bundled skills use the current Team and Task commands and expect a verified
+Member seat for seated operations. Filesystem and CLI checks cover installation
+and command discovery. Use separate disposable-provider trials for provider
+discovery, explicit activation, and seated workflow acceptance.
 
 ## Automatic recovery of deferred Task handoffs
 
 For a compatible server and Worker, transient pre-input deferrals (capacity,
 Worker availability, observation and a temporarily missing native endpoint)
 are checked automatically. The original Task stays open. Each actual retry
-has a new Delivery ID linked to the original Message; no retry command is
-required. The Worker uses the existing native Codex queue or Claude Code socket.
+has a new Delivery ID linked to the original Task Delivery. The Worker retries
+automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
 Use `azami team show --team <team> --json` or the corresponding

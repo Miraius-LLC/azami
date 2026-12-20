@@ -20,7 +20,7 @@
 | Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
-| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
+| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Direct Delivery](../openspec/changes/deliver-directly/specs/direct-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
 | Wait for Task reports | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |

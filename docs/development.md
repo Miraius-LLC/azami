@@ -211,10 +211,11 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL smoke tests covering
-reports, coordinator Role additions, cross-Team Messages, lists from
-Member seats, Task completion, Team changes, waits for open Tasks, and
-coordinator announcements.
+CI prepares separate, empty databases for PostgreSQL smoke tests and
+experiments. Use the [workspace job's database setup and environment](../.github/workflows/ci.yml)
+for the full list of targets. The round-trip trials use separate databases
+for empty, many-Team, and active-Team fixtures. The shared-entry lock tests
+and the Member and coordinator rebind smoke tests each have their own target.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
 fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
 origin recovery. Keep these targets separate from report fixtures that
@@ -247,8 +248,8 @@ for cross-Node Message and announcement notice delivery. Use
 `AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
 an unreadable Event. Its temporary schema version must stay outside the
 Team directory seen by other tests. Use `AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL`
-for the Message cleanup test. It holds the writer lock on purpose, which would
-time out tests that share its database.
+for the Message cleanup test. It deliberately locks the Event table and
+notice rows to verify that unrelated writes and expiry still make progress.
 Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
