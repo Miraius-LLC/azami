@@ -2242,7 +2242,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         ],
     );
     let mut subscription = transport.connections.subscribe("node", "reports").unwrap();
-    let snapshot = ObservationSnapshot {
+    let mut snapshot = ObservationSnapshot {
         panes: [&lead, &author, &successor]
             .into_iter()
             .map(|seat| ObservedPane {
@@ -2496,6 +2496,17 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         )
         .await
         .unwrap();
+    // A full snapshot must retain the unchanged panes for later Report writes.
+    snapshot
+        .panes
+        .iter_mut()
+        .find(|pane| pane.pane_id == "successor")
+        .unwrap()
+        .session = ObservedSession {
+        session_id: next_session.into(),
+        ..Default::default()
+    }
+    .into();
     transport
         .connections
         .report_observations(
@@ -2504,19 +2515,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 connection_generation: "reports".into(),
                 sequence: 2,
                 report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: "successor".into(),
-                            window_id: Some("window-successor".into()),
-                            session: ObservedSession {
-                                session_id: next_session.into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
+                    snapshot.clone(),
                 ))),
                 ..Default::default()
             },
@@ -2727,5 +2726,6 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         .unwrap();
     let offered = next_for(&mut subscription, &format!("delivery:report:{command}")).await;
     assert_eq!(offered.pane_id, "successor");
+    assert_eq!(offered.expected_session_id, next_session);
     assert!(offered.message.body.ends_with(body));
 }
