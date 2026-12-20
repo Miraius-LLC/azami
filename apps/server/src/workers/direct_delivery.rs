@@ -9,7 +9,13 @@ use azami_protocol::azami::v1::{
 use azami_storage::ClosureRecipient;
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
-use std::{collections::HashSet, future::Future, pin::Pin, sync::atomic::Ordering};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+};
 
 use super::registry::DirectWindow;
 
@@ -356,19 +362,35 @@ impl WorkerTransport {
         }
     }
 
-    pub(crate) fn wake_report(self: &Arc<Self>, recipient: MessageEndpoint) {
-        let transport = Arc::clone(self);
+    pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
+        self.wake_admitted_direct(recipient, None);
+    }
+
+    pub(crate) fn wake_admitted_direct(
+        &self,
+        recipient: MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) {
+        let dispatcher = self.direct_dispatcher();
         tokio::spawn(async move {
-            transport.push_direct_to(&recipient).await;
+            dispatcher.push_to(&recipient, admission).await;
         });
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
-        self.direct_dispatcher().push_to(recipient).await;
+        self.push_admitted_direct_to(recipient, None).await;
+    }
+
+    pub(super) async fn push_admitted_direct_to(
+        &self,
+        recipient: &MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) {
+        self.direct_dispatcher().push_to(recipient, admission).await;
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
-        self.direct_dispatcher().push_node(node, pane).await;
+        self.direct_dispatcher().push_node(node, pane, None).await;
     }
 
     fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -397,7 +419,8 @@ struct DirectDispatcher {
 
 #[derive(Default)]
 pub(super) struct DirectDispatchState {
-    pub(super) pending_recipients: Mutex<HashSet<(RunId, MemberId)>>,
+    pub(super) pending_recipients:
+        Mutex<HashMap<(RunId, MemberId), Option<crate::AdmittedRequest>>>,
     pub(super) logged_malformed: Mutex<HashSet<String>>,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
@@ -409,16 +432,23 @@ pub(super) struct DirectDispatchState {
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);
 const MAX_RETRY: Duration = Duration::from_secs(5);
-const RETRY_RUNNING: u8 = 1;
-const RETRY_REQUESTED: u8 = 2;
+#[derive(Default)]
+pub(super) struct DirectRetry {
+    pub(super) running: bool,
+    requested: bool,
+    admission: Option<crate::AdmittedRequest>,
+}
 
 impl DirectDispatcher {
     async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
         futures_util::future::join_all(recipients.iter().map(|seat| async move {
-            self.push_to(&MessageEndpoint {
-                team: team.clone(),
-                member: seat.member.clone(),
-            })
+            self.push_to(
+                &MessageEndpoint {
+                    team: team.clone(),
+                    member: seat.member.clone(),
+                },
+                None,
+            )
             .await;
         }))
         .await;
@@ -428,14 +458,15 @@ impl DirectDispatcher {
     fn push_to<'a>(
         &'a self,
         recipient: &'a MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             match self.recipient_seat(recipient).await {
-                Ok(Some((node, pane))) => self.push_node(&node, Some(&pane)).await,
+                Ok(Some((node, pane))) => self.push_node(&node, Some(&pane), admission).await,
                 Ok(None) => {}
                 Err(error) => {
                     tracing::debug!(%error, "Could not read the direct delivery seat");
-                    self.retry_recipient(recipient);
+                    self.retry_recipient(recipient, admission);
                 }
             }
         })
@@ -452,16 +483,25 @@ impl DirectDispatcher {
         self.storage.direct_message_seat(recipient).await
     }
 
-    fn retry_recipient(&self, recipient: &MessageEndpoint) {
+    fn retry_recipient(
+        &self,
+        recipient: &MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) {
         let key = (recipient.team.clone(), recipient.member.clone());
-        if !self
-            .state
-            .pending_recipients
-            .lock()
-            .expect("direct recipient retries")
-            .insert(key.clone())
         {
-            return;
+            let mut pending = self
+                .state
+                .pending_recipients
+                .lock()
+                .expect("direct recipient retries");
+            if let Some(current) = pending.get_mut(&key) {
+                if current.is_none() {
+                    *current = admission;
+                }
+                return;
+            }
+            pending.insert(key.clone(), admission);
         }
 
         let dispatcher = self.clone();
@@ -471,44 +511,61 @@ impl DirectDispatcher {
             #[cfg(test)]
             let _test_gate = dispatcher.state.seat_retry_gate.lock().await;
             let seat = dispatcher.recipient_seat(&recipient).await;
-            dispatcher
+            let admission = dispatcher
                 .state
                 .pending_recipients
                 .lock()
                 .expect("direct recipient retries")
-                .remove(&key);
+                .remove(&key)
+                .flatten();
             match seat {
-                Ok(Some((node, pane))) => dispatcher.push_node(&node, Some(&pane)).await,
+                Ok(Some((node, pane))) => dispatcher.push_node(&node, Some(&pane), admission).await,
                 Ok(None) => {}
                 Err(_) => {
                     // A failed seat read gives us no Node to associate with the
                     // recipient. Hand recovery to the active subscriptions once.
                     // Each subscription already retries only while it is live.
                     for (node, generation) in dispatcher.connections.live_direct_subscriptions() {
-                        dispatcher.retry_node(&node, &generation);
+                        dispatcher.retry_node(&node, &generation, admission.clone());
                     }
                 }
             }
         });
     }
 
-    async fn push_node(&self, node: &str, pane: Option<&str>) {
+    async fn push_node(
+        &self,
+        node: &str,
+        pane: Option<&str>,
+        admission: Option<crate::AdmittedRequest>,
+    ) {
         let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
             return;
         };
-        if !self.push_node_once(node, pane, &generation, dispatch).await {
-            self.retry_node(node, &generation);
+        if !self
+            .push_node_once(node, pane, &generation, dispatch, admission.as_ref())
+            .await
+        {
+            self.retry_node(node, &generation, admission);
         }
     }
 
-    fn retry_node(&self, node: &str, generation: &str) {
+    fn retry_node(&self, node: &str, generation: &str, admission: Option<crate::AdmittedRequest>) {
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
-        // An overlapping failure requests another pass without creating
-        // another timer. A successful pass releases the flag atomically.
-        if retry.fetch_or(RETRY_RUNNING | RETRY_REQUESTED, Ordering::AcqRel) & RETRY_RUNNING != 0 {
-            return;
+        // Keep one retry per subscription. An admitted wake can join a retry
+        // already scheduled by untracked subscription traffic.
+        {
+            let mut state = retry.lock().expect("direct subscription retry");
+            if state.admission.is_none() {
+                state.admission = admission;
+            }
+            state.requested = true;
+            if state.running {
+                return;
+            }
+            state.running = true;
         }
         let dispatcher = self.clone();
         let node = node.to_owned();
@@ -524,19 +581,22 @@ impl DirectDispatcher {
                     || dispatcher
                         .connections
                         .direct_retry(&node, &generation)
-                        .is_none()
+                        .is_none_or(|current| !Arc::ptr_eq(&current, &retry))
                 {
                     break;
                 }
-                retry.fetch_and(!RETRY_REQUESTED, Ordering::AcqRel);
+                let admission = {
+                    let mut state = retry.lock().expect("direct subscription retry");
+                    state.requested = false;
+                    state.admission.clone()
+                };
                 if dispatcher
-                    .push_node_once(&node, None, &generation, dispatch)
+                    .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
                     .await
                 {
-                    if retry
-                        .compare_exchange(RETRY_RUNNING, 0, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                    {
+                    let mut state = retry.lock().expect("direct subscription retry");
+                    if !state.requested {
+                        *state = DirectRetry::default();
                         return;
                     }
                     delay = FIRST_RETRY;
@@ -544,7 +604,7 @@ impl DirectDispatcher {
                     delay = (delay * 2).min(MAX_RETRY);
                 }
             }
-            retry.store(0, Ordering::Release);
+            *retry.lock().expect("direct subscription retry") = DirectRetry::default();
         });
     }
 
@@ -554,6 +614,7 @@ impl DirectDispatcher {
         pane: Option<&str>,
         generation: &str,
         dispatch: Arc<tokio::sync::Mutex<()>>,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> bool {
         let _dispatch = dispatch.lock().await;
         if self.connections.direct_retry(node, generation).is_none() {
@@ -754,7 +815,7 @@ impl DirectDispatcher {
         }
         drop(_dispatch);
         for recipient in notices {
-            self.push_to(&recipient).await;
+            self.push_to(&recipient, admission.cloned()).await;
         }
         !failed
     }
@@ -916,7 +977,7 @@ impl DirectDeliveryService for WorkerTransport {
                 window,
                 (failed, observed.as_deref()),
             ) {
-                self.direct_dispatcher().retry_node(&node, generation);
+                self.direct_dispatcher().retry_node(&node, generation, None);
             }
         }
         if let Some(recipient) = pending {

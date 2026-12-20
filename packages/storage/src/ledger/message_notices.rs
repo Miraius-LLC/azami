@@ -728,6 +728,7 @@ impl NoticeHistory {
 #[cfg(test)]
 tokio::task_local! {
     pub(in crate::ledger) static NOTICE_TEST_CLOCK: i64;
+    pub(in crate::ledger) static FAIL_NOTICE_SWEEP: ();
 }
 
 async fn notice_time(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
@@ -804,13 +805,17 @@ struct SweepCandidate {
 /// page, resume after that page and revisit it on the next pass.
 pub(super) async fn sweep(
     storage: &Storage,
-    senders: &mut Vec<MessageEndpoint>,
+    dispatch: &mut (impl FnMut(Vec<MessageEndpoint>) + Send),
 ) -> Result<(), LedgerError> {
+    #[cfg(test)]
+    if FAIL_NOTICE_SWEEP.try_with(|()| ()).is_ok() {
+        return Err(LedgerError::Read);
+    }
     let cursor = &storage.notice_history.sweep_after;
     loop {
         let after = cursor.lock().expect("Notice sweep cursor").clone();
-        let (end, mut notices) = sweep_page(storage, &after).await?;
-        senders.append(&mut notices);
+        let (end, notices) = sweep_page(storage, &after).await?;
+        dispatch(notices);
         if end {
             *cursor.lock().expect("Notice sweep cursor") = Default::default();
             return Ok(());

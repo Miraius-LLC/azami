@@ -71,6 +71,7 @@ impl WorkerTransport {
         command: Command,
         proof: &PreparedEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         let [placement] = proof.placements.as_slice() else {
             return Err(source_required());
@@ -110,8 +111,7 @@ impl WorkerTransport {
                         .uses_legacy_message_notice(&binding.node_id)
                 };
                 let receipt = if proof.request.announcement {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_announcement(
                             AnnouncementScope::Member(scope),
                             &request.command_id,
@@ -120,13 +120,9 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => Ok(self.push_announcement(receipt).await),
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Announcement)
                 } else {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_message(
                             scope,
                             &request.command_id,
@@ -135,21 +131,13 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => {
-                            self.push_direct_to(&receipt.receipt.recipient).await;
-                            Ok(WireResult::Recorded(Box::new(
-                                self.wire_write_receipt(receipt),
-                            )))
-                        }
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Recorded)
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                receipt.map_err(message_error)?
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -164,6 +152,7 @@ impl WorkerTransport {
         command: Command,
         proof: &OperatorEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         use azami_protocol::formation_entry::Route;
 
@@ -206,8 +195,8 @@ impl WorkerTransport {
                         &legacy,
                     )
                     .await
-                    .map_err(message_error)?;
-                self.push_announcement(receipt).await
+                    .map(MessageOutcome::Announcement);
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -330,7 +319,40 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
-    async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+    async fn finish_message_delivery(
+        &self,
+        receipt: Result<MessageOutcome, MessageError>,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> Result<WireResult, ConnectError> {
+        let receipt =
+            match receipt {
+                Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                    futures_util::future::join_all(recipients.iter().map(|recipient| {
+                        self.push_admitted_direct_to(recipient, admission.cloned())
+                    }))
+                    .await;
+                    return Err(message_error(MessageError::CommitUnknown));
+                }
+                other => other.map_err(message_error)?,
+            };
+        Ok(match receipt {
+            MessageOutcome::Recorded(receipt) => {
+                self.push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
+                    .await;
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+            }
+            MessageOutcome::Announcement(receipt) => {
+                self.push_announcement(receipt, admission).await
+            }
+            other => return self.wire_outcome(other),
+        })
+    }
+
+    async fn push_announcement(
+        &self,
+        receipt: AnnouncementReceipt,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> WireResult {
         futures_util::future::join_all(
             receipt
                 .recipients
@@ -338,7 +360,9 @@ impl WorkerTransport {
                 .filter(|recipient| {
                     !matches!(recipient.notice, MessageNotice::State("not_registered"))
                 })
-                .map(|recipient| self.push_direct_to(&recipient.endpoint)),
+                .map(|recipient| {
+                    self.push_admitted_direct_to(&recipient.endpoint, admission.cloned())
+                }),
         )
         .await;
         self.wire_announcement(receipt)
@@ -550,6 +574,8 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
         MessageError::Capacity => ConnectError::resource_exhausted("message_capacity_exhausted"),
         MessageError::Storage => registry_unavailable(),
-        MessageError::CommitUnknown => ConnectError::failed_precondition("message_commit_unknown"),
+        MessageError::CommitUnknown | MessageError::DeliveryCommitUnknown(_) => {
+            ConnectError::failed_precondition("message_commit_unknown")
+        }
     }
 }

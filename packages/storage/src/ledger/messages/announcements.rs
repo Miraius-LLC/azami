@@ -523,7 +523,17 @@ impl Storage {
             Ok(recorded)
         }
         .await;
-        finish(tx, result, true).await?
+        self.finish_message_submission(tx, result, |receipt| {
+            receipt
+                .recipients
+                .into_iter()
+                .filter(|recipient| {
+                    !matches!(recipient.notice, MessageNotice::State("not_registered"))
+                })
+                .map(|recipient| recipient.endpoint)
+                .collect()
+        })
+        .await
     }
 }
 

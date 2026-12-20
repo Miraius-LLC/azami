@@ -232,6 +232,23 @@ struct ApiAdmission {
     active: Arc<RwLock<()>>,
 }
 
+#[derive(Clone, Default)]
+struct AdmittedRequest {
+    _active: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
+    _slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+}
+
+fn hold_delivery_slot(
+    context: connectrpc::RequestContext,
+    slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+) -> connectrpc::RequestContext {
+    let mut extensions = context.extensions().clone();
+    let mut admission = extensions.remove::<AdmittedRequest>().unwrap_or_default();
+    admission._slot = slot;
+    extensions.insert(admission);
+    context.with_extensions(extensions)
+}
+
 fn api_router(
     workers: Arc<workers::WorkerTransport>,
     hashes: TokenHashes,
@@ -280,7 +297,7 @@ fn api_unavailable() -> Response {
 
 async fn admit_api(
     State(admission): State<ApiAdmission>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     use azami_protocol::azami::v1 as wire;
@@ -295,13 +312,16 @@ async fn admit_api(
         wire::WORKER_SERVICE_REPORT_DELIVERY_RECOVERY_SPEC.procedure,
     ]
     .contains(&procedure);
-    let _admitted = if worker_maintenance {
+    let admitted = if worker_maintenance {
         None
     } else {
-        let Ok(guard) = admission.active.try_read() else {
+        let Ok(guard) = admission.active.try_read_owned() else {
             return api_unavailable();
         };
-        Some(guard)
+        Some(AdmittedRequest {
+            _active: Some(Arc::new(guard)),
+            _slot: None,
+        })
     };
     let phase = *admission.phase.borrow();
     if !admission.reader.is_current()
@@ -322,6 +342,9 @@ async fn admit_api(
         command_entry,
         worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
     );
+    if let Some(active) = &admitted {
+        request.extensions_mut().insert(active.clone());
+    }
     next.run(request).instrument(span).await
 }
 
@@ -383,18 +406,55 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
     }
 }
 
+pub(crate) async fn run_delivery_write<T: Send + 'static>(
+    write: impl Future<Output = Result<T, connectrpc::ConnectError>> + Send + 'static,
+) -> Result<T, connectrpc::ConnectError> {
+    use tracing::Instrument as _;
+
+    // Dropping the response future drops only the join handle, not the work.
+    tokio::spawn(write.in_current_span())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Delivery write task did not complete");
+            connectrpc::ConnectError::internal("delivery_write_interrupted")
+        })?
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn disconnect_does_not_cancel_a_delivery_write_between_commit_and_wake() {
+    let (committed, confirmed) = tokio::sync::oneshot::channel();
+    let (release, paused) = tokio::sync::oneshot::channel();
+    let (wake, delivered) = tokio::sync::oneshot::channel();
+    let request = tokio::spawn(run_delivery_write(async move {
+        committed.send(()).unwrap();
+        paused.await.unwrap();
+        wake.send(()).unwrap();
+        Ok(())
+    }));
+    confirmed.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    release
+        .send(())
+        .expect("the committed write still owns its wake");
+    delivered.await.unwrap();
+}
+
 async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages_with_notices()).await {
-            Ok(Ok(((sealed, deleted), senders))) => {
+        let sweep = storage.sweep_messages_dispatching(|senders| {
+            for sender in senders {
+                workers.wake_direct(sender);
+            }
+        });
+        match timeout(REPORT_PURGE_BUDGET, sweep).await {
+            Ok(Ok((sealed, deleted))) => {
                 if sealed != 0 || deleted != 0 {
                     tracing::debug!(sealed, deleted, "Expired Messages swept");
-                }
-                for sender in senders {
-                    workers.push_direct_to(&sender).await;
                 }
             }
             Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
