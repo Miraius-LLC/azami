@@ -137,6 +137,7 @@ pub(super) async fn submit(
             outcome: outcome.into(),
             route: route.into(),
             reason,
+            window_id: offer.window_id,
             ..Default::default()
         })
         .await?;
@@ -606,6 +607,7 @@ mod tests {
             0x28,
             DirectDeliveryRoute::Terminal as u8,
         ]);
+        crate::delivery::tests::append_fixture_field(&mut expected, 0x32, b"current-window");
         assert_eq!(requests[0], expected);
     }
 
@@ -682,6 +684,7 @@ mod tests {
             None,
             Delivery {
                 delivery_id: "delivery".into(),
+                window_id: Some("offered-window".into()),
                 ..Default::default()
             },
             true,
@@ -695,12 +698,14 @@ mod tests {
         assert_eq!(result, AttemptOutcome::Complete);
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 3);
-        assert!(requests[2].ends_with(&[
+        let mut expected = vec![
             0x18,
             DirectDeliveryOutcome::HandedOff as u8,
             0x28,
-            route as u8
-        ]));
+            route as u8,
+        ];
+        crate::delivery::tests::append_fixture_field(&mut expected, 0x32, b"offered-window");
+        assert!(requests[2].ends_with(&expected));
     }
 
     #[cfg(unix)]
