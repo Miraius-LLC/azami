@@ -8,7 +8,7 @@ tokio::task_local! {
     pub(in crate::ledger) static TEST_EVENT_COPIES: std::cell::Cell<(u64, u64)>;
 }
 
-const MAX_WEIGHT: usize = 256 * 1024 * 1024;
+const MAX_WEIGHT: usize = 512 * 1024 * 1024;
 const COMPACT_CHUNKS: usize = 32;
 const SMALL_CHUNK: usize = 32;
 
@@ -37,6 +37,7 @@ impl WriterHistories {
         }
         let mut weight = history.weight + entries.iter().map(|entry| entry.weight).sum::<usize>();
         entries.push_front(history);
+        let mut evicted_active = false;
         while weight > MAX_WEIGHT {
             // Evict ended Teams first, then preserve costlier active histories.
             // Break ties by dropping the oldest.
@@ -48,10 +49,21 @@ impl WriterHistories {
             });
             let Some((index, entry)) = victim else { break };
             weight -= entry.weight;
+            evicted_active |= entry.run.as_deref().is_some_and(|run| !run.is_ended());
             discarded.extend(entries.remove(index));
         }
         drop(entries);
         drop(discarded);
+        if evicted_active {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    event = "ledger_history_active_eviction",
+                    budget_bytes = MAX_WEIGHT,
+                    "Evicted an active Team history"
+                );
+            });
+        }
     }
 
     #[cfg(test)]
@@ -150,7 +162,8 @@ impl TeamHistory {
         }
         // Leave the large initial prefix untouched. The caller has released
         // the writer fence before compacting this bounded tail.
-        let mut rows = Vec::new();
+        let row_count = self.chunks[start..].iter().map(|chunk| chunk.len()).sum();
+        let mut rows = Vec::with_capacity(row_count);
         for chunk in self.chunks.drain(start..) {
             rows.append(&mut Arc::unwrap_or_clone(chunk));
         }
@@ -437,9 +450,9 @@ impl LedgerTransaction {
     }
 }
 
-// Budget the fixed decoded row and projection overhead and charge for both
-// decoded strings and their projection copies. This is an admission weight,
-// independent of database compression and allocator implementation.
+// Retain one decoded slot per Event. Allow for decoded strings, projection
+// copies, and allocation overhead using the measured encoded text proxy in
+// docs/experiments/server/history-weight.md.
 fn event_weight(row: &EventRow) -> usize {
     let text_bytes = [
         Some(&row.event_id),
@@ -460,7 +473,7 @@ fn event_weight(row: &EventRow) -> usize {
     .flatten()
     .map(String::len)
     .sum::<usize>();
-    (2 * std::mem::size_of::<LedgerEvent>()).saturating_add(text_bytes.saturating_mul(4))
+    std::mem::size_of::<LedgerEvent>().saturating_add(text_bytes.saturating_mul(2))
 }
 
 #[cfg(test)]
@@ -494,10 +507,10 @@ mod tests {
     #[test]
     fn the_weight_budget_preserves_the_most_expensive_prefix() {
         let cache = WriterHistories::default();
-        for (id, weight) in [("large", 192), ("medium", 48), ("small", 36)] {
+        for (id, weight) in [("large", 384), ("medium", 96), ("small", 72)] {
             cache.remember(Arc::new(history(id, weight * 1024 * 1024, false)));
         }
-        assert_eq!(cache.retained_weight(), (2, 240 * 1024 * 1024));
+        assert_eq!(cache.retained_weight(), (2, 480 * 1024 * 1024));
         assert!(cache.prefix(&RunId("large".into()), i64::MAX).is_some());
         assert!(cache.prefix(&RunId("small".into()), i64::MAX).is_none());
     }
@@ -506,13 +519,13 @@ mod tests {
     fn the_weight_budget_evicts_ended_teams_first() {
         let cache = WriterHistories::default();
         for (id, weight, ended) in [
-            ("closed", 192, true),
-            ("medium", 48, false),
-            ("small", 36, false),
+            ("closed", 384, true),
+            ("medium", 96, false),
+            ("small", 72, false),
         ] {
             cache.remember(Arc::new(history(id, weight * 1024 * 1024, ended)));
         }
-        assert_eq!(cache.retained_weight(), (2, 84 * 1024 * 1024));
+        assert_eq!(cache.retained_weight(), (2, 168 * 1024 * 1024));
         assert!(cache.prefix(&RunId("closed".into()), i64::MAX).is_none());
         assert!(cache.prefix(&RunId("medium".into()), i64::MAX).is_some());
         assert!(cache.prefix(&RunId("small".into()), i64::MAX).is_some());
@@ -545,14 +558,20 @@ mod tests {
         };
         let prefix = Arc::new((1..=40).map(row).collect::<Vec<_>>());
         history.chunks.push(prefix.clone());
-        let last = 40 + i64::try_from(COMPACT_CHUNKS).unwrap();
-        for sequence in 41..=last {
+        let last = 41 + i64::try_from(COMPACT_CHUNKS).unwrap();
+        for sequence in 41..last - 1 {
             history.chunks.push(Arc::new(vec![row(sequence)]));
         }
+        history
+            .chunks
+            .push(Arc::new(vec![row(last - 1), row(last)]));
         let reader = history.clone();
         history.compact_tail();
         assert_eq!(history.chunks.len(), 2);
         assert!(Arc::ptr_eq(&prefix, &history.chunks[0]));
+        let tail = &history.chunks[1];
+        assert_eq!(tail.len(), COMPACT_CHUNKS + 1);
+        assert_eq!(tail.capacity(), tail.len());
         assert_eq!(history.sequence(), last);
         assert!(history.events().iter().eq(reader.events().iter()));
         assert_eq!(

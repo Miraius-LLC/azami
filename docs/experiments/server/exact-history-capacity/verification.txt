@@ -1,0 +1,20 @@
+cargo fmt --all -- --check: exit 0
+Scoped Rust checks on Linux:
+running 7 tests
+test ledger::messages::tests::postgres_writer_history_observes_commits_but_discards_rollback ... ignored, requires a disposable PostgreSQL database
+test ledger::messages::tests::sqlite_writer_history_observes_commits_but_discards_rollback ... ok
+test ledger::messages::tests::writer_history_keeps_nine_teams_postgres ... ignored, structural trial requires a disposable PostgreSQL database
+test ledger::messages::tests::writer_history_keeps_nine_teams_sqlite ... ignored, structural trial uses nine long Team histories
+test ledger::writer_history::tests::compaction_leaves_retained_readers_and_the_large_prefix_intact ... ok
+test ledger::writer_history::tests::the_weight_budget_evicts_ended_teams_first ... ok
+test ledger::writer_history::tests::the_weight_budget_preserves_the_most_expensive_prefix ... ok
+test result: ok. 4 passed; 0 failed; 3 ignored; 0 measured; 113 filtered out; finished in 0.03s
+running 1 test
+writer_working_set teams=9 weight_bytes=152445572 history_rows_each_round=0,1
+test ledger::messages::tests::writer_history_keeps_nine_teams_postgres ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.58s
+running 1 test
+test ledger::messages::tests::postgres_writer_history_observes_commits_but_discards_rollback ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.08s
+completed after 86s; exit=0
+cargo clippy --locked --release -p azami-storage --all-targets -- -D warnings: exit 0

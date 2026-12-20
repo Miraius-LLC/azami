@@ -1,0 +1,7 @@
+# release_binary_sha256=cbc35acb262efcc50f15590aa8dfc2a30e294297fb6116b79c3318da7e07c771
+# postgres=19.0
+# allocator=glibc 2.44
+case	rows	encoded_bytes	startup_live_bytes	warm_live_bytes	delta_live_bytes	startup_rss_kib	startup_anon_kib	warm_rss_kib	warm_anon_kib	load1
+short	80000	7232075	1613508	72314181	70700673	25968	3604	111516	85952	3.382
+wide	37700	26038874	1612969	57530072	55917103	25596	3608	100944	76044	3.382
+mixed	37700	21325364	1612298	61773915	60161617	25568	3600	109176	84368	3.351

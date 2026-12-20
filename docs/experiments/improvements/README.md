@@ -85,6 +85,9 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | server | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
+| 2026-12-21 | server | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
+| 2026-12-21 | server | Compare cold and warm reads with exact Event vector capacity | On hold | Cold and warm read-time differences stayed inside the baseline width and the response bytes matched. | [Record](../server/exact-history-capacity.md#reads) |
+| 2026-12-21 | server | Calibrate retained Ledger history weight against live allocations | On hold | Two text weights plus one Event slot cover observed live allocations. The 93,000-Event regression warms all 29 Teams without repeated full reads. | [Record](../server/history-weight.md) |
 | 2026-12-21 | storage | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
 | 2026-12-20 | worker | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
@@ -199,6 +202,9 @@ No recorded trials.
 ## Revisit conditions
 
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
+- **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
+- **Compare cold and warm reads with exact Event vector capacity** — Repeat the matched read workload if ordinary latency variation obscures the result. ([Record](../server/exact-history-capacity.md#reads))
+- **Calibrate retained Ledger history weight against live allocations** — Repeat with a dedicated disposable fixture matching the live Event mix and text-length distribution. ([Record](../server/history-weight.md))
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
