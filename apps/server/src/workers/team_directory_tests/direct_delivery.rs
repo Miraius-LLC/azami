@@ -501,7 +501,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             .direct_retry("node", "generation")
             .unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
-            while retry.load(Ordering::Acquire) != 0 {
+            while retry.lock().unwrap().running {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -546,13 +546,14 @@ async fn direct_delivery(url: &str, failures: bool) {
         })
         .await
         .expect("a disconnected recipient must release the seat retry");
-        assert_eq!(
-            transport
+        assert!(
+            !transport
                 .connections
                 .direct_retry("bystander", "other-generation")
                 .unwrap()
-                .load(Ordering::Acquire),
-            0
+                .lock()
+                .unwrap()
+                .running
         );
         return;
     }
@@ -966,7 +967,7 @@ async fn direct_delivery(url: &str, failures: bool) {
         .direct_retry("node", "unrelated")
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while retry.load(std::sync::atomic::Ordering::Acquire) != 0 {
+        while retry.lock().unwrap().running {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1762,7 +1763,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             .pending_recipients
             .lock()
             .unwrap()
-            .contains(&(RunId("run:b".into()), MemberId("leader".into()),))
+            .contains_key(&(RunId("run:b".into()), MemberId("leader".into()),))
     );
     transport
         .direct_dispatch
@@ -1827,7 +1828,9 @@ async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
 async fn report_handover_with_locked_dispatch(url: &str) {
     use azami_application::{RunCommand, RunPrincipal};
     use azami_formation::{Task, TaskId};
-    use azami_protocol::azami::v1::{ReportKind, SubmitReportRequest};
+    use azami_protocol::azami::v1::{
+        ListAssignmentReportsRequest, ReportKind, SubmitReportRequest,
+    };
 
     let mut fixture = Fixture::with_database(url).await;
     let transport = &fixture.transport;
@@ -2009,6 +2012,76 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         .unwrap();
     assert_eq!(waiting[0].body, body);
 
+    // Keep the wake blocked and occupy the other delivery slots. A reader can
+    // still obtain and spend a proof through the same production router.
+    let mut occupied = Vec::new();
+    while let Ok(slot) = transport.legacy_delivery_slot() {
+        occupied.push(slot);
+    }
+    let intent = Intent::TaskRead {
+        task: Some(&task.0),
+        after: 0,
+        page_size: 0,
+        latest: false,
+    };
+    let proof = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: author.pane_id.clone(),
+                session_id: author.session_id.clone(),
+                target_ids: vec![task.0.clone()],
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .expect("delivery capacity must not block a read proof");
+    let response = fixture
+        .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(Command::from(ListAssignmentReportsRequest {
+                    run_id: team.0.clone(),
+                    assignment_id: task.0.clone(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let response: ExecuteFormationEntryResponse =
+        decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let Some(azami_protocol::azami::v1::execute_formation_entry_response::Result::TaskReports(
+        reports,
+    )) = response.result
+    else {
+        panic!("the prepared read must return reports");
+    };
+    assert!(
+        reports
+            .reports
+            .iter()
+            .any(|report| report.body.as_deref() == Some(body))
+    );
+    drop(occupied);
+
     // No worker can receive an offer while the gate is held. Make the
     // previously occupied window a different Role before allowing dispatch.
     let changes = [
@@ -2104,12 +2177,56 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     let dispatch = gate.lock().await;
     let body = "Recovered after the old Server's drain deadline";
     let command = "report-after-drain-deadline";
+    let retry = transport.direct_dispatch.seat_retry_gate.lock().await;
+    transport
+        .direct_dispatch
+        .fail_seat
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     submit(command, body)
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert!(fixture.active.try_write().is_err());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while transport
+            .direct_dispatch
+            .pending_recipients
+            .lock()
+            .unwrap()
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first seat lookup must hand off to retry");
+    assert!(
+        fixture.active.try_write().is_err(),
+        "the seat retry must own the drain admission"
+    );
+    drop(retry);
+    let node_retry = transport
+        .connections
+        .direct_retry("node", "reports")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !transport
+            .direct_dispatch
+            .pending_recipients
+            .lock()
+            .unwrap()
+            .is_empty()
+            || !node_retry.lock().unwrap().running
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the failed seat retry must hand off to the live subscription");
+    assert!(
+        fixture.active.try_write().is_err(),
+        "the subscription retry must own the drain admission"
+    );
     crate::quiesce_api(
         &fixture.phase,
         &fixture.active,
@@ -2123,6 +2240,10 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert!((&mut fixture.server).await.unwrap_err().is_cancelled());
     drop(subscription);
     drop(dispatch);
+    transport
+        .direct_dispatch
+        .fail_seat
+        .store(false, std::sync::atomic::Ordering::Relaxed);
 
     let replacement = Arc::new(WorkerTransport::new(
         Arc::clone(&transport.storage),

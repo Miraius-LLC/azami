@@ -280,12 +280,11 @@ pass its path to both startup and migration. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
 
-The optional server setting `formation_entry_capacity` sets the maximum
-number of outstanding shared-entry proofs and the maximum number of
-open report readers, each counted separately per Server. It defaults
-to 1024 for each. Tune it for concurrent CLI work and available memory.
-A full group returns a temporary failure. Expired entries free space
-on subsequent issuance, and this setting does not extend their lifetime.
+The optional server setting `formation_entry_capacity` sets a separate limit
+per Server for outstanding delivery-write proofs, other shared-entry proofs,
+open report readers, and running delivery writes including their wake retries.
+Each limit defaults to 1024. A full group returns a temporary failure for
+that group. Expired proofs free space on subsequent issuance.
 
 ## Metrics
 

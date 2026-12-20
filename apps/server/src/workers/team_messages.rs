@@ -71,6 +71,7 @@ impl WorkerTransport {
         command: Command,
         proof: &PreparedEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         let [placement] = proof.placements.as_slice() else {
             return Err(source_required());
@@ -136,7 +137,7 @@ impl WorkerTransport {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                self.finish_message_delivery(receipt).await?
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -151,6 +152,7 @@ impl WorkerTransport {
         command: Command,
         proof: &OperatorEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         use azami_protocol::formation_entry::Route;
 
@@ -194,7 +196,7 @@ impl WorkerTransport {
                     )
                     .await
                     .map(MessageOutcome::Announcement);
-                self.finish_message_delivery(receipt).await?
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -320,30 +322,37 @@ impl WorkerTransport {
     async fn finish_message_delivery(
         &self,
         receipt: Result<MessageOutcome, MessageError>,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<WireResult, ConnectError> {
-        let receipt = match receipt {
-            Err(MessageError::DeliveryCommitUnknown(recipients)) => {
-                futures_util::future::join_all(
-                    recipients
-                        .iter()
-                        .map(|recipient| self.push_direct_to(recipient)),
-                )
-                .await;
-                return Err(message_error(MessageError::CommitUnknown));
-            }
-            other => other.map_err(message_error)?,
-        };
+        let receipt =
+            match receipt {
+                Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                    futures_util::future::join_all(recipients.iter().map(|recipient| {
+                        self.push_admitted_direct_to(recipient, admission.cloned())
+                    }))
+                    .await;
+                    return Err(message_error(MessageError::CommitUnknown));
+                }
+                other => other.map_err(message_error)?,
+            };
         Ok(match receipt {
             MessageOutcome::Recorded(receipt) => {
-                self.push_direct_to(&receipt.receipt.recipient).await;
+                self.push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
+                    .await;
                 WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
             }
-            MessageOutcome::Announcement(receipt) => self.push_announcement(receipt).await,
+            MessageOutcome::Announcement(receipt) => {
+                self.push_announcement(receipt, admission).await
+            }
             other => return self.wire_outcome(other),
         })
     }
 
-    async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+    async fn push_announcement(
+        &self,
+        receipt: AnnouncementReceipt,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> WireResult {
         futures_util::future::join_all(
             receipt
                 .recipients
@@ -351,7 +360,9 @@ impl WorkerTransport {
                 .filter(|recipient| {
                     !matches!(recipient.notice, MessageNotice::State("not_registered"))
                 })
-                .map(|recipient| self.push_direct_to(&recipient.endpoint)),
+                .map(|recipient| {
+                    self.push_admitted_direct_to(&recipient.endpoint, admission.cloned())
+                }),
         )
         .await;
         self.wire_announcement(receipt)

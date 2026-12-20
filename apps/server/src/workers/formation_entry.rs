@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -227,7 +227,7 @@ pub(super) struct FormationPreparations {
     capacity: usize,
     write_slots: Arc<tokio::sync::Semaphore>,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Arc<tokio::sync::OwnedSemaphorePermit>)>,
+    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Weak<tokio::sync::OwnedSemaphorePermit>)>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
@@ -239,6 +239,20 @@ struct PendingEntry<T = PreparedEntry> {
 enum Proof {
     Member(PreparedEntry),
     Operator(OperatorEntry),
+}
+
+impl Proof {
+    fn starts_delivery(&self) -> bool {
+        let scope = match self {
+            Self::Member(prepared) => &prepared.request,
+            Self::Operator(prepared) => &prepared.request,
+        };
+        !scope.reconcile_only
+            && matches!(
+                scope.route,
+                Route::TaskCreate | Route::TaskWrite | Route::MessageWrite
+            )
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -284,9 +298,16 @@ impl FormationPreparations {
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
-        self.proofs
-            .retain(|_, (pending, _)| now < pending.expires_at);
-        let slot = self.write_slot()?;
+        let delivery = scope.starts_delivery();
+        let mut count = 0;
+        self.proofs.retain(|_, (pending, _)| {
+            let live = now < pending.expires_at;
+            count += usize::from(live && pending.scope.starts_delivery() == delivery);
+            live
+        });
+        if count >= self.capacity {
+            return Err(EntryError::Unavailable);
+        }
         let mut randomness = [0; 32];
         getrandom::fill(&mut randomness).map_err(|_| EntryError::Unavailable)?;
         let token = hex::encode(randomness);
@@ -296,7 +317,7 @@ impl FormationPreparations {
         let Entry::Vacant(entry) = self.proofs.entry(token_digest(&token)) else {
             return Err(EntryError::Unavailable);
         };
-        entry.insert((PendingEntry { scope, expires_at }, Arc::new(slot)));
+        entry.insert((PendingEntry { scope, expires_at }, Weak::new()));
         Ok(SecretString::from(token))
     }
 
@@ -307,20 +328,26 @@ impl FormationPreparations {
     }
 
     fn start_delivery(
-        &self,
+        &mut self,
         token: &str,
         now: Instant,
     ) -> Result<Option<Arc<tokio::sync::OwnedSemaphorePermit>>, EntryError> {
-        let Some((pending, slot)) = self.proofs.get(&token_digest(token)) else {
+        let Some((pending, running)) = self.proofs.get_mut(&token_digest(token)) else {
             return Ok(None);
         };
-        if now >= pending.expires_at {
+        if now >= pending.expires_at || !pending.scope.starts_delivery() {
             return Ok(None);
         }
-        if Arc::strong_count(slot) > 1 {
+        if running.strong_count() != 0 {
             return Err(EntryError::Rejected);
         }
-        Ok(Some(Arc::clone(slot)))
+        let slot = Arc::new(
+            Arc::clone(&self.write_slots)
+                .try_acquire_owned()
+                .map_err(|_| EntryError::Unavailable)?,
+        );
+        *running = Arc::downgrade(&slot);
+        Ok(Some(slot))
     }
 
     fn open_reader(
@@ -1367,15 +1394,11 @@ impl WorkerTransport {
     pub(crate) fn legacy_delivery_slot(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
-        let mut preparations = self
-            .formation_preparations
+        self.formation_preparations
             .lock()
-            .expect("Formation preparation mutex");
-        let now = Instant::now();
-        preparations
-            .proofs
-            .retain(|_, (pending, _)| now < pending.expires_at);
-        preparations.write_slot().map_err(|error| error.rpc_error())
+            .expect("Formation preparation mutex")
+            .write_slot()
+            .map_err(|error| error.rpc_error())
     }
 
     pub(super) async fn execute_formation_entry<'a>(
@@ -1402,7 +1425,10 @@ impl WorkerTransport {
                 .lock()
                 .expect("Formation preparation mutex")
                 .start_delivery(token, Instant::now())
-                .map_err(|_| self.formation_proof_rejection())?;
+                .map_err(|error| match error {
+                    EntryError::Rejected => self.formation_proof_rejection(),
+                    other => other.rpc_error(),
+                })?;
             if let Some(slot) = slot {
                 let ctx = crate::hold_delivery_slot(ctx, Some(slot));
                 return crate::run_delivery_write(async move {
@@ -1421,6 +1447,7 @@ impl WorkerTransport {
     ) -> ServiceResult<ExecuteFormationEntryResponse> {
         let command = request.command;
         let (origin, digest) = request_credential(&ctx)?;
+        let admission = ctx.extensions().get::<crate::AdmittedRequest>();
         if let Some(reader) = ctx.header(azami_protocol::FORMATION_REPORT_READER_HEADER) {
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             let reader = reader
@@ -1484,7 +1511,7 @@ impl WorkerTransport {
                     .await?
             } else {
                 let message = self
-                    .execute_operator_message(command, &pending, token)
+                    .execute_operator_message(command, &pending, token, admission)
                     .await?;
                 WireResult::Message(Box::new(message))
             };
@@ -1517,7 +1544,7 @@ impl WorkerTransport {
                 }
                 Route::MessageRead | Route::MessageSent | Route::MessageWrite => {
                     WireResult::Message(Box::new(
-                        self.execute_prepared_message(command, &pending, token)
+                        self.execute_prepared_message(command, &pending, token, admission)
                             .await?,
                     ))
                 }
@@ -3741,12 +3768,21 @@ mod tests {
             .unwrap();
         assert!(issuer.start_delivery(token.expose_secret(), now).is_err());
         issuer.consume(token.expose_secret(), &scope, now).unwrap();
+        let next = issuer.issue(scope.clone(), now, lifetime).unwrap();
         assert!(matches!(
-            issuer.issue(scope.clone(), now, lifetime),
+            issuer.start_delivery(next.expose_secret(), now),
             Err(EntryError::Unavailable)
         ));
+        let mut read = scope.clone();
+        read.request.route = Route::TaskRead;
+        assert!(issuer.issue(read, now, lifetime).is_ok());
         drop(running);
-        issuer.issue(scope.clone(), now, lifetime).unwrap();
+        assert!(
+            issuer
+                .start_delivery(next.expose_secret(), now)
+                .unwrap()
+                .is_some()
+        );
         assert!(
             issuer
                 .issue(scope.clone(), now + lifetime, lifetime)

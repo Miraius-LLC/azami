@@ -1,7 +1,7 @@
 //! Direct delivery uses the existing subscription without the legacy reservation queue.
 use super::*;
+use crate::workers::direct_delivery::DirectRetry;
 use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
-use std::sync::atomic::AtomicU8;
 
 pub(super) struct DirectSubscription {
     sender: mpsc::UnboundedSender<Delivery>,
@@ -9,7 +9,7 @@ pub(super) struct DirectSubscription {
     offered: HashMap<String, DirectOffer>,
     seating_notices: HashMap<String, (i64, Delivery)>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
-    retry: Arc<AtomicU8>,
+    retry: Arc<Mutex<DirectRetry>>,
 }
 
 #[derive(Default)]
@@ -198,7 +198,7 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
-    ) -> Option<Arc<AtomicU8>> {
+    ) -> Option<Arc<Mutex<DirectRetry>>> {
         let mut nodes = self.nodes();
         let direct = current(&mut nodes, node, generation)
             .ok()?
