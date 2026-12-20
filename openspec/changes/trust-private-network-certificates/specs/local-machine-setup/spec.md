@@ -93,6 +93,11 @@ ownership requirements. An explicit provider filter SHALL narrow both
 modes to that provider's integrations. Neither `CI` nor `--json` SHALL
 substitute for explicit consent.
 
+#### Scenario: Continue setup after terminal input is unavailable
+
+- **WHEN** setup suggests a follow-up command because terminal input is unavailable or ends
+- **THEN** the command preserves the selected provider, display language, and output format
+
 #### Scenario: Confirm a grouped checklist
 
 - **WHEN** the user runs interactive setup

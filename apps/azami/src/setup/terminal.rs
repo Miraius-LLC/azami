@@ -11,7 +11,6 @@ use crossterm::{
     style::{Attribute, Print, SetAttribute},
     terminal::{Clear, ClearType},
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use unicode_width::UnicodeWidthChar;
 
 use super::{
@@ -20,7 +19,7 @@ use super::{
 };
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, wrap},
+    terminal_screen::{Screen, clip, input_closed, wrap},
 };
 
 const SETUP_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Setup);
@@ -231,16 +230,6 @@ pub(super) fn select(
             }
         }
     }
-}
-
-pub(super) fn input_closed() -> io::Result<bool> {
-    let input = io::stdin();
-    // Darwin only reports a PTY hangup when polled for input.
-    let mut fds = [PollFd::new(&input, PollFlags::IN)];
-    poll(&mut fds, Some(&Timespec::default()))?;
-    Ok(fds[0]
-        .revents()
-        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
 }
 
 fn read_event() -> io::Result<Event> {

@@ -15,6 +15,28 @@ id = "Lead"
 id = "Verify"
 "#;
 
+#[test]
+fn formation_fifo_is_rejected_without_replacing_the_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("formation.toml");
+    fs::write(&path, FORMATION).unwrap();
+    let mut draft = Draft {
+        path: path.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    draft.load().unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(draft.load().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(draft.source, FORMATION);
+}
+
 fn pane(
     label: &str,
     readiness: ObservationFreshness,

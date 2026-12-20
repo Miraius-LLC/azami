@@ -322,7 +322,7 @@ fn write_terminal(text: fmt::Arguments<'_>) -> Result<(), Failure> {
     output
         .write_fmt(text)
         .and_then(|()| output.flush())
-        .map_err(super::input_failure)
+        .map_err(|error| super::input_failure(error, None))
 }
 
 fn prompt(label: &str) -> Result<String, Failure> {
@@ -330,9 +330,9 @@ fn prompt(label: &str) -> Result<String, Failure> {
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)
-        .map_err(super::input_failure)?;
+        .map_err(|error| super::input_failure(error, None))?;
     if !line.ends_with('\n') {
-        return Err(Failure::SetupInputClosed);
+        return Err(Failure::SetupInputClosed { next: None });
     }
     Ok(line.trim().to_owned())
 }

@@ -1279,12 +1279,9 @@ mod tests {
             (Language::English, "original Team"),
             (Language::Japanese, "元の Team"),
         ] {
-            assert!(
-                explicit
-                    .terminal_report(language)
-                    .message
-                    .contains(original)
-            );
+            let message = explicit.terminal_report(language).message;
+            assert!(message.contains(original));
+            assert!(message.contains("azami message read --team TEAM --history --json"));
         }
     }
 
