@@ -1603,9 +1603,14 @@ impl WorkerTransport {
                     None,
                     Intent::TeamClose,
                 )?;
-                let response =
-                    end_run_with_authority(&self.lifecycle, &principal, *request, Some(admission))
-                        .await?;
+                let response = end_run_with_authority(
+                    &self.lifecycle,
+                    &principal,
+                    *request,
+                    Some(admission),
+                    Some(self),
+                )
+                .await?;
                 self.withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
                     .await;
                 Ok(WireResult::ClosedTeam(Box::new(response.body)))

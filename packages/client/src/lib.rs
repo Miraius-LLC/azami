@@ -5,6 +5,8 @@
 pub mod formation_entry;
 pub mod team_messages;
 
+pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+
 use std::{
     error::Error,
     io,
@@ -2369,18 +2371,23 @@ impl Client {
 
     /// End a Run as its Operator.
     pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .end_run_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
+        let mut client = self.clone();
+        if request.closure_notice_language.is_some() {
+            client.unary_budget += azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        }
+        client
+            .formation_unary(
+                ReplayPolicy::Mutation,
+                None,
+                |error| self.classify_ledger_write_rpc_error(error, false),
+                async |client, options| {
+                    client
+                        .end_run_with_options(request.clone(), options)
+                        .await
+                        .map(|response| response.into_owned())
+                },
+            )
+            .await
     }
 
     /// Record an unknown input outcome using the authenticated caller's credential.

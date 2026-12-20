@@ -30,6 +30,7 @@ pub struct MemberStatus {
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenTaskStatus {
     pub task: TaskId,
+    pub summary: String,
     pub has_result: bool,
     pub latest_report: Option<StatusReport>,
 }
@@ -112,6 +113,7 @@ pub(crate) fn member_overview(
                     }
                     Some(OpenTaskStatus {
                         task: task.id.clone(),
+                        summary: state.task().summary.clone(),
                         has_result: state
                             .reports()
                             .iter()

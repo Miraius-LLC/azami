@@ -494,6 +494,108 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
 }
 
 #[tokio::test]
+async fn a_message_with_unknown_window_input_does_not_block_team_close() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "close-notice-node";
+    worker(&storage, node, 3).await;
+    let [lead, recipient] = seed_team_with_name(
+        &storage,
+        "run:close-notice",
+        "owner",
+        node,
+        3,
+        Some(TeamName::parse("close-notice").unwrap()),
+    )
+    .await;
+    let window = "close-notice-window";
+    storage
+        .remember_direct_window(
+            node,
+            &recipient.binding.pane_id,
+            &recipient.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    let run = Run::replay(
+        &storage
+            .read_run_events(&lead.team())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let member = &recipient.placement.seat.member;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    try_formation_notices(
+        &mut tx,
+        "notice-before-close",
+        &run,
+        [(member.clone(), "The Team will close".into())].into(),
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let delivery = format!(
+        "delivery:{}",
+        message_id(&formation_notice_command("notice-before-close", member))
+    );
+    storage
+        .claim_direct_offer(
+            &delivery,
+            node,
+            window,
+            &recipient.binding.session_id,
+            "abcdef12",
+        )
+        .await
+        .unwrap()
+        .expect("the notice can be offered through the existing direct route");
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                window,
+                (ORIGIN, &recipient.digest),
+                Some("The outcome was lost"),
+                true,
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let end = NewLedgerEvent {
+        event_id: "close-notice".into(),
+        occurred_at: 10,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some("close-notice".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: lead.team(),
+            transition: RunTransition::End,
+        },
+    };
+    let owner = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    assert!(
+        storage
+            .append_run_end(&end, &owner, None)
+            .await
+            .unwrap()
+            .projection
+            .is_ended()
+    );
+}
+
+#[tokio::test]
 async fn expired_legacy_fallback_queues_one_sender_notice() {
     let storage = Storage::connect("sqlite://:memory:").await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();

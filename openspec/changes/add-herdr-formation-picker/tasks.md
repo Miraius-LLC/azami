@@ -16,3 +16,4 @@
 - [x] 14. Deliver the recorded roster or addition through the existing Message path and show its outcome independently of seating.
 - [x] 15. Verify initial, Picker addition, Operator CLI addition, coordinator CLI suppression, undeliverable, and unauthorized paths in an isolated Herdr session and run focused tests and Clippy.
 - [x] 16. Register formation notices by recorded seat in one seating transaction. Verify distinct content and isolation between recipients while producing only the coordinator notice in the product.
+- [x] 17. Use authorized status to review Team closure and register the localized notices before Close. Exercise pending work, a new Task during confirmation, the handoff timeout, CLI parity, and two isolated Herdr windows.

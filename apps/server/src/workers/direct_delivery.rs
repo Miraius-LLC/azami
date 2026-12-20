@@ -12,6 +12,67 @@ use sha2::{Digest as _, Sha256};
 use super::registry::DirectWindow;
 
 impl WorkerTransport {
+    pub(crate) async fn cancel_closure_notices(
+        &self,
+        team: &RunId,
+        command: &str,
+        recipients: &[(azami_formation::MemberId, String)],
+        render: impl FnOnce(&azami_formation::Run) -> Option<String> + Send,
+    ) {
+        match self
+            .storage
+            .cancel_run_end_notices(team, command, recipients, render)
+            .await
+        {
+            Ok(recipients) => self.push_closure_notices(team, &recipients).await,
+            Err(error) => {
+                tracing::warn!(%error, "Could not record the Team closure cancellation notices")
+            }
+        }
+    }
+
+    async fn push_closure_notices(
+        &self,
+        team: &RunId,
+        recipients: &[(azami_formation::MemberId, String)],
+    ) {
+        futures_util::future::join_all(recipients.iter().map(|(member, _)| async move {
+            self.push_direct_to(&MessageEndpoint {
+                team: team.clone(),
+                member: member.clone(),
+            })
+            .await;
+        }))
+        .await;
+    }
+
+    pub(crate) async fn wait_for_closure_notices(
+        &self,
+        team: &RunId,
+        command: &str,
+        mut recipients: Vec<(azami_formation::MemberId, String)>,
+    ) -> Vec<String> {
+        let notice = format!("team-close:advance:{command}");
+        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        let _ = tokio::time::timeout_at(deadline, async {
+            self.push_closure_notices(team, &recipients).await;
+            while !recipients.is_empty() {
+                let mut index = 0;
+                while let Some((member, _)) = recipients.get(index) {
+                    if self.storage.formation_notice_status(&notice, member).await == "received" {
+                        recipients.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
+                if !recipients.is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        })
+        .await;
+        recipients.into_iter().map(|(_, role)| role).collect()
+    }
     pub(super) async fn retry_pending_window_sessions(
         &self,
         node: &str,

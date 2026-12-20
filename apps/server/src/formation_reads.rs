@@ -227,6 +227,8 @@ pub(super) async fn read_status_with_entry(
         run_id: status.run.0,
         team_name: status.team_name,
         communication_tag: status.communication_tag,
+        close_ready: status.close_ready,
+        close_unresolved_input: status.close_unresolved_input,
         formation_id: status.formation_id,
         ended: status.ended,
         seated_roles: status.seated_roles as u64,

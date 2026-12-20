@@ -112,3 +112,19 @@ failure. Replay does not enqueue a second notice for any recipient.
 Confirmed input and Receipts use the existing Message path. Picker shows
 unconfirmed delivery separately. A request without a notice language
 retains the older behavior.
+
+## Close from a seated window
+
+D shows the current Coordinator the Team, seat count, and unfinished Tasks
+from an authorized status snapshot. If the snapshot is incomplete or the
+Server reports a closure blocker, the review offers refresh and no confirmation.
+
+C submits the same Team close operation as the CLI. The writer checks the
+existing closure rules before registering one localized Message for each
+current seat. The Server waits up to five seconds for the existing delivery
+path to report handoff, then runs the ordinary Close check again. The
+result lists seats whose handoff was unconfirmed. If Close is definitively
+refused, the Server records a correction for seats that had an advance
+Message. Advance and correction Messages have separate IDs derived from
+the Close command and recipient. A replay cannot register either twice.
+Window and conversation ownership remains with Herdr.

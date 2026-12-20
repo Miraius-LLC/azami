@@ -794,6 +794,31 @@ impl RunLifecycle {
         self.end_with_entry(command, principal, None).await
     }
 
+    /// Register the announcement before closing.
+    ///
+    /// # Errors
+    /// Returns a typed failure from the existing Close authorization or writer checks.
+    pub async fn register_end_notices(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        render: impl FnMut(&Run) -> Option<String> + Send,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<Vec<(MemberId, String)>, RunCommandError> {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::End)
+            .await?;
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
+        let entry = command.event(RunTransition::End, &actor, expected);
+        Ok(self
+            .storage
+            .register_run_end_notices(&entry, &actor, expected, render, admission)
+            .await?)
+    }
+
     /// Close a Team with optional prepared Member admission.
     ///
     /// # Errors

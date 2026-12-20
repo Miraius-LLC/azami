@@ -629,8 +629,18 @@ fn formation_invocation_deadline(
     } else {
         settings.non_replayable_unary_deadline_ms()
     };
+    let notice_wait = if matches!(
+        command,
+        Command::Run {
+            action: azami_cli::RunSubcommand::End { .. }
+        }
+    ) {
+        azami_client::TEAM_CLOSE_NOTICE_WAIT
+    } else {
+        Duration::ZERO
+    };
     started
-        .checked_add(Duration::from_millis(budget.get()))
+        .checked_add(Duration::from_millis(budget.get()) + notice_wait)
         .map(Some)
         .ok_or(Failure::InvalidArguments)
 }

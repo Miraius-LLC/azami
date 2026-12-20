@@ -1205,12 +1205,18 @@ message EndRunRequest {
 
   // The Run to end.
   string run_id = 2;
+
+  // A client declaring this field receives the announced closure workflow.
+  optional string closure_notice_language = 3;
 }
 
 // Confirms that the Run end was durably recorded.
 message EndRunResponse {
   // The ended Run.
   string run_id = 1;
+
+  // Role names for which the closure notice did not reach a window before Close.
+  repeated string unconfirmed_notice_roles = 2;
 }
 
 message AbandonDeliveryInputRequest {
@@ -1277,6 +1283,8 @@ message ReadRunStatusResponse {
   optional string team_name = 33;
   MessageRecipients message_recipients = 34;
   optional string communication_tag = 35;
+  optional bool close_ready = 36;
+  optional string close_unresolved_input = 37;
 }
 
 // A verified Member's recipient IDs in the selected Team.
@@ -1312,6 +1320,7 @@ message OpenTaskStatus {
   string task_id = 1;
   bool has_result = 2;
   StatusReport latest_report = 3;
+  optional string summary = 4;
 }
 
 message StatusReport {

@@ -270,6 +270,40 @@ pub fn write_run_end_result(
     write_run_result(output, run_id, command_id, json, language, "cli-run-ended")
 }
 
+/// Write closure and any seats whose window handoff could not be confirmed.
+pub fn write_run_end_notice_result(
+    mut output: impl Write,
+    result: &azami_client::EndRunResponse,
+    command_id: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let missing = &result.unconfirmed_notice_roles;
+    if missing.is_empty() {
+        return write_run_end_result(output, &result.run_id, command_id, json, language);
+    }
+    if json {
+        return write_json(
+            output,
+            &serde_json::json!({
+                "result": {
+                    "command_id": command_id,
+                    "team_id": result.run_id,
+                    "unconfirmed_notice_roles": missing
+                }
+            }),
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    write_run_end_result(&mut output, &result.run_id, command_id, false, language)?;
+    let label = render_run_message(language, "herdr-picker-close-unconfirmed", &[])
+        .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
+    for role in missing {
+        writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
 fn write_run_result(
     mut output: impl Write,
     run_id: &str,
@@ -3631,11 +3665,18 @@ impl RunSubcommand {
                 run, command_id, ..
             } => {
                 let id = team_close_command_id(command_id.as_deref());
-                (
-                    end_run(client, run.ok_or(Failure::InvalidArguments)?, &id).await?,
-                    id,
-                    "cli-run-ended",
-                )
+                let run = run.ok_or(Failure::InvalidArguments)?;
+                let result = client
+                    .end_run(EndRunRequest {
+                        run_id: run.clone(),
+                        command_id: id.clone(),
+                        closure_notice_language: Some(language.tag().into()),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|error| team_close_failure(error, &run, &id))?;
+                return write_run_end_notice_result(output, &result, &id, json, language)
+                    .map(|()| None);
             }
         };
         write_run_result(output, &run, &command_id, json, language, message_key).map(|()| None)

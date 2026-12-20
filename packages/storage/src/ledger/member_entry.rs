@@ -451,6 +451,7 @@ pub fn placement_event_id<'a>(history: &'a [LedgerEvent], member: &MemberId) -> 
 }
 
 /// Work the Server may perform synchronously under the existing writer fence.
+#[derive(Clone, Copy)]
 pub struct MemberWriteAdmission<'a> {
     pub query: MemberEntryQuery<'a>,
     pub credential: (&'a str, &'a [u8; 32]),

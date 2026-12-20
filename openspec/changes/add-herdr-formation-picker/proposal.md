@@ -22,8 +22,8 @@ confirm the mapping, and see the result without leaving the popup.
 
 Build on the read-only popup at `0a120f3e`, named Teams, and Server and CLI
 creation through an enrolled Worker. The first coordinator notice depends
-on Team Message delivery. Existing-Team writes,
-a Team purpose field, durable popup recovery, and Settings edits are deferred.
+on Team Message delivery. A Team purpose field, durable popup recovery,
+and Settings edits are deferred.
 
 ## Capabilities
 
@@ -34,3 +34,7 @@ a Team purpose field, durable popup recovery, and Settings edits are deferred.
 The seated Picker can extend an existing Team through the same add-only
 command as the CLI. Initial seating and additions send the coordinator
 one Message derived from the committed roster or batch.
+
+The seated Coordinator can also review and close their Team from the Picker.
+Closing from the Picker or CLI announces the pending closure to the current
+seats and keeps the agent windows and conversations open.

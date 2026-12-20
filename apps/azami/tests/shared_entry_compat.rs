@@ -3444,6 +3444,11 @@ async fn check_announcement_entry(database: Option<&str>) {
             )
             .await;
         assert!(closed, "{result}");
+        assert_eq!(
+            count_messages().await,
+            before + 1,
+            "only the closing Team's notice was recorded"
+        );
         trace.take();
         trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedRefusal, false, 0);
         resume.send(()).unwrap();
@@ -3494,7 +3499,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert_eq!(lookup["code"], "message_not_recorded");
     assert_eq!(lookup["retry_safe"], true);
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
-    assert_eq!(count_messages().await, before);
+    assert_eq!(count_messages().await, before + 1);
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

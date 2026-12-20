@@ -946,6 +946,117 @@ impl Storage {
         .await
     }
 
+    /// Use the End rules before recording the notices for a pending closure.
+    ///
+    /// # Errors
+    /// Rejects a changed seat, unfinished work, or a failed Ledger write.
+    pub async fn register_run_end_notices(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+        mut render: impl FnMut(&Run) -> Option<String> + Send,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<Vec<(MemberId, String)>, LedgerError> {
+        let command = entry
+            .command_id
+            .as_deref()
+            .ok_or(LedgerError::InvalidCommand)?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            if recorded_range(tx.connection(), command).await?.is_some() {
+                return Ok(Vec::new());
+            }
+            if let (Some(binding), Some(admission)) = (expected, admission) {
+                crate::workers::require_worker_on_connection(
+                    tx.connection(),
+                    &binding.node_id,
+                    admission.credential.0,
+                    admission.credential.1,
+                )
+                .await?;
+                (admission.confirm_live)()?;
+            }
+            let history = tx.0.current_writer_history(&entry.event.run).await?;
+            let run = history.projection()?;
+            validate_end_actor(run, actor, expected)?;
+            apply_single(run.clone(), entry)?;
+            let recipients: Vec<_> = run
+                .effective_roles()
+                .filter_map(|role| {
+                    let member = run.occupant(&role.id)?;
+                    run.seat_binding(member)?;
+                    Some((member.clone(), role.id.0.clone()))
+                })
+                .collect();
+            if let Some(body) = render(run) {
+                let messages = recipients
+                    .iter()
+                    .map(|(member, _)| (member.clone(), body.clone()))
+                    .collect();
+                let notice = format!("team-close:advance:{command}");
+                let run = run.clone();
+                messages::try_formation_notices(&mut tx, &notice, &run, messages).await?;
+            }
+            if let Some(admission) = admission {
+                (admission.confirm_live)()?;
+            }
+            Ok(recipients)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
+    /// Correct previously registered announcements for a refused Team closure.
+    ///
+    /// # Errors
+    /// Returns a Ledger failure when the still-active Team cannot be read or updated.
+    pub async fn cancel_run_end_notices(
+        &self,
+        team: &RunId,
+        command: &str,
+        recipients: &[(MemberId, String)],
+        render: impl FnOnce(&Run) -> Option<String> + Send,
+    ) -> Result<Vec<(MemberId, String)>, LedgerError> {
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            if recorded_range(tx.connection(), command).await?.is_some() {
+                return Ok(Vec::new());
+            }
+            let history = tx.0.current_writer_history(team).await?;
+            let run = history.projection()?.clone();
+            if run.is_ended() {
+                return Ok(Vec::new());
+            }
+            let Some(body) = render(&run) else {
+                return Ok(Vec::new());
+            };
+            let mut registered = Vec::new();
+            let advance = format!("team-close:advance:{command}");
+            for (member, role) in recipients {
+                if run.seat_binding(member).is_some()
+                    && messages::formation_notice_was_recorded(&mut tx, &advance, member).await?
+                {
+                    registered.push((member.clone(), role.clone()));
+                }
+            }
+            let messages = registered
+                .iter()
+                .map(|(member, _)| (member.clone(), body.clone()))
+                .collect();
+            messages::try_formation_notices(
+                &mut tx,
+                &format!("team-close:cancel:{command}"),
+                &run,
+                messages,
+            )
+            .await?;
+            Ok(registered)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Records a reasoned cancellation through the Run management transaction.
     ///
     /// # Errors
@@ -3261,6 +3372,31 @@ fn apply_command_event(run: &mut Run, entry: &NewLedgerEvent) -> Result<(), Ledg
     })
 }
 
+fn validate_end_actor(
+    run: &Run,
+    actor: &SeatingActor,
+    expected: Option<&SeatBinding>,
+) -> Result<(), LedgerError> {
+    if run.is_ended() {
+        return Err(LedgerError::RunEnded);
+    }
+    if let (
+        SeatingActor::Member {
+            member,
+            role,
+            session_id,
+        },
+        Some(expected),
+    ) = (actor, expected)
+    {
+        require_member_binding(run, Some(member), Some(role), Some(session_id), expected)?;
+    }
+    if !run.can_manage_seating(actor) {
+        return Err(LedgerError::RunActorRequired);
+    }
+    Ok(())
+}
+
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     apply_command_event(&mut run, entry)?;
     Ok(run)
@@ -4190,29 +4326,7 @@ async fn project_command(
             actor, expected, ..
         } => {
             let projection = projection.ok_or(LedgerError::InvalidEvent)?;
-            if projection.is_ended() {
-                return Err(LedgerError::RunEnded);
-            }
-            if let (
-                SeatingActor::Member {
-                    member,
-                    role,
-                    session_id,
-                },
-                Some(expected),
-            ) = (actor, expected)
-            {
-                require_member_binding(
-                    &projection,
-                    Some(member),
-                    Some(role),
-                    Some(session_id),
-                    expected,
-                )?;
-            }
-            if !projection.can_manage_seating(actor) {
-                return Err(LedgerError::RunActorRequired);
-            }
+            validate_end_actor(&projection, actor, expected)?;
             let outcome = apply_single(projection, first);
             if let Some((check, admitted_at, deadline, now)) = lease
                 && (outcome.is_ok()

@@ -18547,6 +18547,10 @@ pub struct EndRunRequest {
     ///
     /// Field 2: `run_id`
     pub run_id: ::buffa::alloc::string::String,
+    /// A client declaring this field receives the announced closure workflow.
+    ///
+    /// Field 3: `closure_notice_language`
+    pub closure_notice_language: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18555,6 +18559,7 @@ impl ::core::fmt::Debug for EndRunRequest {
         f.debug_struct("EndRunRequest")
             .field("command_id", &self.command_id)
             .field("run_id", &self.run_id)
+            .field("closure_notice_language", &self.closure_notice_language)
             .finish()
     }
 }
@@ -18564,6 +18569,18 @@ impl EndRunRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.EndRunRequest";
+}
+impl EndRunRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::closure_notice_language`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_closure_notice_language(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.closure_notice_language = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(EndRunRequest);
 impl ::buffa::MessageName for EndRunRequest {
@@ -18591,6 +18608,9 @@ impl ::buffa::Message for EndRunRequest {
         if !self.run_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
         }
+        if let Some(ref v) = self.closure_notice_language {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18606,6 +18626,9 @@ impl ::buffa::Message for EndRunRequest {
         }
         if !self.run_id.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.run_id, buf);
+        }
+        if let Some(ref v) = self.closure_notice_language {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18634,6 +18657,18 @@ impl ::buffa::Message for EndRunRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.run_id, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .closure_notice_language
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18644,6 +18679,7 @@ impl ::buffa::Message for EndRunRequest {
     fn clear(&mut self) {
         self.command_id.clear();
         self.run_id.clear();
+        self.closure_notice_language = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -18663,12 +18699,21 @@ pub struct EndRunResponse {
     ///
     /// Field 1: `run_id`
     pub run_id: ::buffa::alloc::string::String,
+    /// Role names for which the closure notice did not reach a window before Close.
+    ///
+    /// Field 2: `unconfirmed_notice_roles`
+    pub unconfirmed_notice_roles: ::buffa::alloc::vec::Vec<
+        ::buffa::alloc::string::String,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for EndRunResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("EndRunResponse").field("run_id", &self.run_id).finish()
+        f.debug_struct("EndRunResponse")
+            .field("run_id", &self.run_id)
+            .field("unconfirmed_notice_roles", &self.unconfirmed_notice_roles)
+            .finish()
     }
 }
 impl EndRunResponse {
@@ -18701,6 +18746,9 @@ impl ::buffa::Message for EndRunResponse {
         if !self.run_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
         }
+        for v in &self.unconfirmed_notice_roles {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18713,6 +18761,9 @@ impl ::buffa::Message for EndRunResponse {
         use ::buffa::Enumeration as _;
         if !self.run_id.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+        }
+        for v in &self.unconfirmed_notice_roles {
+            ::buffa::types::put_string_field(2u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18734,6 +18785,17 @@ impl ::buffa::Message for EndRunResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.run_id, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.unconfirmed_notice_roles.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18743,6 +18805,7 @@ impl ::buffa::Message for EndRunResponse {
     }
     fn clear(&mut self) {
         self.run_id.clear();
+        self.unconfirmed_notice_roles.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -19549,6 +19612,10 @@ pub struct ReadRunStatusResponse {
     >,
     /// Field 35: `communication_tag`
     pub communication_tag: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 36: `close_ready`
+    pub close_ready: ::core::option::Option<bool>,
+    /// Field 37: `close_unresolved_input`
+    pub close_unresolved_input: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -19585,6 +19652,8 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("team_name", &self.team_name)
             .field("message_recipients", &self.message_recipients)
             .field("communication_tag", &self.communication_tag)
+            .field("close_ready", &self.close_ready)
+            .field("close_unresolved_input", &self.close_unresolved_input)
             .finish()
     }
 }
@@ -19614,6 +19683,23 @@ impl ReadRunStatusResponse {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.communication_tag = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::close_ready`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_close_ready(mut self, value: bool) -> Self {
+        self.close_ready = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::close_unresolved_input`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_close_unresolved_input(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.close_unresolved_input = Some(value.into());
         self
     }
 }
@@ -19785,6 +19871,12 @@ impl ::buffa::Message for ReadRunStatusResponse {
         if let Some(ref v) = self.communication_tag {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.close_ready.is_some() {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if let Some(ref v) = self.close_unresolved_input {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -19920,6 +20012,12 @@ impl ::buffa::Message for ReadRunStatusResponse {
         }
         if let Some(ref v) = self.communication_tag {
             ::buffa::types::put_string_field(35u32, v, buf);
+        }
+        if let Some(v) = self.close_ready {
+            ::buffa::types::put_bool_field(36u32, v, buf);
+        }
+        if let Some(ref v) = self.close_unresolved_input {
+            ::buffa::types::put_string_field(37u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -20180,6 +20278,27 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     buf,
                 )?;
             }
+            36u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.close_ready = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
+            37u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .close_unresolved_input
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -20215,6 +20334,8 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.team_name = ::core::option::Option::None;
         self.message_recipients = ::buffa::MessageField::none();
         self.communication_tag = ::core::option::Option::None;
+        self.close_ready = ::core::option::Option::None;
+        self.close_unresolved_input = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -20931,6 +21052,8 @@ pub struct OpenTaskStatus {
         StatusReport,
         ::buffa::Inline<StatusReport>,
     >,
+    /// Field 4: `summary`
+    pub summary: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -20940,6 +21063,7 @@ impl ::core::fmt::Debug for OpenTaskStatus {
             .field("task_id", &self.task_id)
             .field("has_result", &self.has_result)
             .field("latest_report", &self.latest_report)
+            .field("summary", &self.summary)
             .finish()
     }
 }
@@ -20949,6 +21073,18 @@ impl OpenTaskStatus {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OpenTaskStatus";
+}
+impl OpenTaskStatus {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::summary`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_summary(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.summary = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(OpenTaskStatus);
 impl ::buffa::MessageName for OpenTaskStatus {
@@ -20984,6 +21120,9 @@ impl ::buffa::Message for OpenTaskStatus {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.summary {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -21007,6 +21146,9 @@ impl ::buffa::Message for OpenTaskStatus {
                 buf,
             );
             self.latest_report.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.summary {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -21046,6 +21188,16 @@ impl ::buffa::Message for OpenTaskStatus {
                     ctx,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.summary.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -21057,6 +21209,7 @@ impl ::buffa::Message for OpenTaskStatus {
         self.task_id.clear();
         self.has_result = false;
         self.latest_report = ::buffa::MessageField::none();
+        self.summary = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -65734,6 +65887,10 @@ pub mod __buffa {
             ///
             /// Field 2: `run_id`
             pub run_id: &'a str,
+            /// A client declaring this field receives the announced closure workflow.
+            ///
+            /// Field 3: `closure_notice_language`
+            pub closure_notice_language: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for EndRunRequestView<'a> {
@@ -65786,6 +65943,15 @@ pub mod __buffa {
                         )?;
                         view.run_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.closure_notice_language = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -65817,6 +65983,9 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::EndRunRequest {
                     command_id: self.command_id.to_string(),
                     run_id: self.run_id.to_string(),
+                    closure_notice_language: self
+                        .closure_notice_language
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -65842,6 +66011,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.run_id) as u64;
                 }
+                if let Some(ref v) = self.closure_notice_language {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -65858,6 +66030,9 @@ pub mod __buffa {
                 }
                 if !self.run_id.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.run_id, buf);
+                }
+                if let Some(ref v) = self.closure_notice_language {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -65968,6 +66143,13 @@ pub mod __buffa {
             pub fn run_id(&self) -> &'_ str {
                 self.0.reborrow().run_id
             }
+            /// A client declaring this field receives the announced closure workflow.
+            ///
+            /// Field 3: `closure_notice_language`
+            #[must_use]
+            pub fn closure_notice_language(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().closure_notice_language
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<EndRunRequestView<'static>>>
         for EndRunRequestOwnedView {
@@ -65998,6 +66180,10 @@ pub mod __buffa {
             ///
             /// Field 1: `run_id`
             pub run_id: &'a str,
+            /// Role names for which the closure notice did not reach a window before Close.
+            ///
+            /// Field 2: `unconfirmed_notice_roles`
+            pub unconfirmed_notice_roles: ::buffa::RepeatedView<'a, &'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for EndRunResponseView<'a> {
@@ -66043,6 +66229,17 @@ pub mod __buffa {
                         )?;
                         view.run_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.unconfirmed_notice_roles.push(__elem);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -66073,6 +66270,11 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::EndRunResponse {
                     run_id: self.run_id.to_string(),
+                    unconfirmed_notice_roles: self
+                        .unconfirmed_notice_roles
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -66092,6 +66294,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.run_id) as u64;
                 }
+                for v in &self.unconfirmed_notice_roles {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -66105,6 +66310,9 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if !self.run_id.is_empty() {
                     ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+                }
+                for v in &self.unconfirmed_notice_roles {
+                    ::buffa::types::put_string_field(2u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -66207,6 +66415,15 @@ pub mod __buffa {
             #[must_use]
             pub fn run_id(&self) -> &'_ str {
                 self.0.reborrow().run_id
+            }
+            /// Role names for which the closure notice did not reach a window before Close.
+            ///
+            /// Field 2: `unconfirmed_notice_roles`
+            #[must_use]
+            pub fn unconfirmed_notice_roles(
+                &self,
+            ) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().unconfirmed_notice_roles
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<EndRunResponseView<'static>>>
@@ -67929,6 +68146,10 @@ pub mod __buffa {
             >,
             /// Field 35: `communication_tag`
             pub communication_tag: ::core::option::Option<&'a str>,
+            /// Field 36: `close_ready`
+            pub close_ready: ::core::option::Option<bool>,
+            /// Field 37: `close_unresolved_input`
+            pub close_unresolved_input: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -68247,6 +68468,22 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    36u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.close_ready = Some(::buffa::types::decode_bool(&mut cur)?);
+                    }
+                    37u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.close_unresolved_input = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     11u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -68465,6 +68702,10 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     communication_tag: self.communication_tag.map(|s| s.to_string()),
+                    close_ready: self.close_ready,
+                    close_unresolved_input: self
+                        .close_unresolved_input
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -68648,6 +68889,12 @@ pub mod __buffa {
                 if let Some(ref v) = self.communication_tag {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.close_ready.is_some() {
+                    size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if let Some(ref v) = self.close_unresolved_input {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -68812,6 +69059,12 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.communication_tag {
                     ::buffa::types::put_string_field(35u32, v, buf);
+                }
+                if let Some(v) = self.close_ready {
+                    ::buffa::types::put_bool_field(36u32, v, buf);
+                }
+                if let Some(ref v) = self.close_unresolved_input {
+                    ::buffa::types::put_string_field(37u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -69085,6 +69338,16 @@ pub mod __buffa {
             #[must_use]
             pub fn communication_tag(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().communication_tag
+            }
+            /// Field 36: `close_ready`
+            #[must_use]
+            pub fn close_ready(&self) -> ::core::option::Option<bool> {
+                self.0.reborrow().close_ready
+            }
+            /// Field 37: `close_unresolved_input`
+            #[must_use]
+            pub fn close_unresolved_input(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().close_unresolved_input
             }
         }
         impl ::core::convert::From<
@@ -70526,6 +70789,8 @@ pub mod __buffa {
             pub latest_report: ::buffa::MessageFieldView<
                 super::super::__buffa::view::StatusReportView<'a>,
             >,
+            /// Field 4: `summary`
+            pub summary: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for OpenTaskStatusView<'a> {
@@ -70603,6 +70868,13 @@ pub mod __buffa {
                             }
                         }
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.summary = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -70643,6 +70915,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    summary: self.summary.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -70673,6 +70946,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.summary {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -70697,6 +70973,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.latest_report.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.summary {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -70811,6 +71090,11 @@ pub mod __buffa {
                 super::super::__buffa::view::StatusReportView<'_>,
             > {
                 &self.0.reborrow().latest_report
+            }
+            /// Field 4: `summary`
+            #[must_use]
+            pub fn summary(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().summary
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<OpenTaskStatusView<'static>>>

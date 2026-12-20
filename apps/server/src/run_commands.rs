@@ -54,6 +54,10 @@ pub enum FormationNoticeCopy<'a> {
         role: &'a str,
         coordinator: &'a str,
     },
+    Closure {
+        team: &'a str,
+        canceled: bool,
+    },
 }
 
 /// One authoritative seat shown in a Coordinator's notice.
@@ -1609,8 +1613,9 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    let response = end_run_with_authority(lifecycle, &principal, request, None).await?;
-    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    let response = end_run_with_authority(lifecycle, &principal, request, None, transport).await?;
+    if let Some(transport) = transport {
         transport
             .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
             .await;
@@ -1623,24 +1628,79 @@ pub(crate) async fn end_run_with_authority(
     principal: &RunPrincipal,
     request: EndRunRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    transport: Option<&crate::workers::WorkerTransport>,
 ) -> ServiceResult<EndRunResponse> {
     let run = explicit_team_id(request.run_id)?;
-    lifecycle
-        .end_with_entry(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            principal,
-            admission,
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
+    let mut unconfirmed_notice_roles = Vec::new();
+    if let (Some(transport), Some(language)) =
+        (transport, request.closure_notice_language.as_deref())
+        && let Some(renderer) = transport.formation_notice_renderer
+    {
+        let recipients = lifecycle
+            .register_end_notices(
+                &command,
+                principal,
+                |team| render_end_notice(renderer, team, language, false),
+                admission,
+            )
+            .await
+            .map_err(command_error)?;
+        unconfirmed_notice_roles = transport
+            .wait_for_closure_notices(&run, &request.command_id, recipients.clone())
+            .await;
+        let closing = RunCommand {
+            occurred_at: now()?,
+            ..command
+        };
+        if let Err(error) = lifecycle
+            .end_with_entry(&closing, principal, admission)
+            .await
+        {
+            if !recipients.is_empty()
+                && !matches!(
+                    &error,
+                    RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
+                )
+            {
+                transport
+                    .cancel_closure_notices(&run, command.command_id, &recipients, |team| {
+                        render_end_notice(renderer, team, language, true)
+                    })
+                    .await;
+            }
+            return Err(command_error(error));
+        }
+    } else {
+        lifecycle
+            .end_with_entry(&command, principal, admission)
+            .await
+            .map_err(command_error)?;
+    }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
+        unconfirmed_notice_roles,
         ..Default::default()
     }))
+}
+
+fn render_end_notice(
+    render: FormationNoticeRenderer,
+    run: &azami_formation::Run,
+    actor_language: &str,
+    canceled: bool,
+) -> Option<String> {
+    render(
+        run.communication_tag().unwrap_or(actor_language),
+        FormationNoticeCopy::Closure {
+            team: run.name().map_or("", |name| name.as_str()),
+            canceled,
+        },
+    )
 }
 
 async fn abandon_delivery_input(

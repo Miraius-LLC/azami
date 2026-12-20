@@ -64,6 +64,8 @@ pub struct RunStatus {
     pub run: RunId,
     pub team_name: Option<String>,
     pub communication_tag: Option<String>,
+    pub close_ready: Option<bool>,
+    pub close_unresolved_input: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -443,6 +445,13 @@ impl RunLifecycle {
                 ));
             }
         }
+        let closure = (can_see_delivery_state && !run.is_ended()).then(|| run.close_readiness());
+        let close_unresolved_input = match &closure {
+            Some(Err(azami_formation::TransitionError::DeliveryInputUnresolved { delivery })) => {
+                Some(delivery.0.clone())
+            }
+            _ => None,
+        };
         Ok(RunStatus {
             member_overview: crate::member_status::member_overview(&run, &events, principal),
             cancellation_notices,
@@ -454,6 +463,8 @@ impl RunLifecycle {
             run: run.id().clone(),
             team_name: run.name().map(|name| name.as_str().to_owned()),
             communication_tag: run.communication_tag().map(str::to_owned),
+            close_ready: closure.map(|result| result.is_ok()),
+            close_unresolved_input,
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()

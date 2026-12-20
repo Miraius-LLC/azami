@@ -167,6 +167,27 @@ use that tag. Picker controls SHALL use the current display language.
 - **THEN** the newly seated Member receives a welcome when its conversation is verified
 - **AND** the coordinator sees the CLI result without receiving another copy
 
+### Requirement: Review and close the current Team
+
+The Picker SHALL let the current Coordinator review closing their Team. It SHALL
+use authoritative Task and seating information and refuse confirmation when it
+cannot read a complete list of unfinished Tasks. It SHALL explain how to resolve
+unfinished Tasks, including Tasks with a Report still awaiting closure. Closing
+the Team keeps the windows and conversations open.
+
+#### Scenario: Confirm a Team close
+
+- **WHEN** the Coordinator confirms closure of a Team without unfinished work
+- **THEN** the Server records a localized one-line notice for each current seat using existing Messages
+- **AND** it waits at most five seconds for pane handoff before attempting Close under the existing writer checks
+- **AND** it reports the seats for which handoff was unconfirmed without preventing closure
+
+#### Scenario: An assignment arrives while the notices are being delivered
+
+- **WHEN** the final Close refuses after the original notices were recorded
+- **THEN** the Team remains active and the Server records one localized cancellation notice for the same seats
+- **AND** repeating the same confirmation does not record duplicate notices or closure
+
 ### Requirement: Show the result and next action
 
 The popup SHALL show the committed Team name and ID, or explain what

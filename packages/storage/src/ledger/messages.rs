@@ -1780,6 +1780,18 @@ fn formation_notice_command(seating_command: &str, member: &MemberId) -> String 
     format!("formation-notice:{}", hex::encode(digest.finalize()))
 }
 
+pub(super) async fn formation_notice_was_recorded(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    member: &MemberId,
+) -> Result<bool, LedgerError> {
+    Ok(
+        recorded_range(tx.connection(), &formation_notice_command(command, member))
+            .await?
+            .is_some(),
+    )
+}
+
 pub(super) async fn try_formation_notices(
     tx: &mut LedgerWriteTx,
     seating_command: &str,

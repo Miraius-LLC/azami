@@ -563,12 +563,21 @@ struct Popup {
     team: Option<seats::Team>,
     addition: Option<seats::Addition>,
     addition_result: Option<(seats::Addition, Option<String>)>,
+    closure: Option<Closure>,
     review_scroll: usize,
     team_index: usize,
     enrolled: Option<Enrolled>,
     outcome: Option<Outcome>,
     open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
+}
+
+enum Closure {
+    Review(Box<seats::ClosureReview>),
+    Unavailable,
+    Finished(Vec<String>),
+    Refused(&'static str),
+    Unknown(String),
 }
 
 impl Popup {
@@ -594,6 +603,7 @@ impl Popup {
             team: None,
             addition: None,
             addition_result: None,
+            closure: None,
             review_scroll: 0,
             team_index: 0,
             enrolled: None,
@@ -745,6 +755,46 @@ impl Popup {
             Err(Failure::MemberConnection(error)) => self.message = Some(create::refusal(error)),
             Err(_) => self.message = Some("herdr-picker-source-unavailable"),
         }
+    }
+
+    async fn review_closure(&mut self) {
+        if let (Some(team), Some(enrolled)) = (&self.team, &self.enrolled)
+            && team.is_coordinator()
+        {
+            self.review_scroll = 0;
+            self.closure = Some(
+                team.review_closure(enrolled)
+                    .await
+                    .map_or(Closure::Unavailable, |review| {
+                        Closure::Review(Box::new(review))
+                    }),
+            );
+        }
+    }
+
+    async fn confirm_closure(&mut self) {
+        let (Some(team), Some(Closure::Review(review))) = (&self.team, &self.closure) else {
+            return;
+        };
+        if !review.can_close() {
+            return;
+        }
+        self.review_scroll = 0;
+        self.closure = Some(match team.close(review, self.language).await {
+            Ok(reply) => Closure::Finished(reply.unconfirmed_notice_roles),
+            Err(Failure::MemberConnection(azami_client::ClientError::OutcomeUnknown)) => {
+                Closure::Unknown(format!(
+                    "azami team close --team={} --command-id={}",
+                    azami_cli::quote_shell_word(&review.status.run_id),
+                    azami_cli::quote_shell_word(&review.command),
+                ))
+            }
+            Err(error) => Closure::Refused(match error.report().code {
+                "run_has_open_assignments" => "herdr-picker-close-new-tasks",
+                "delivery_input_unresolved" => "herdr-picker-close-input",
+                _ => "herdr-picker-close-refused",
+            }),
+        });
     }
 
     fn read_teams(&mut self, more: bool) {
@@ -937,6 +987,7 @@ impl Popup {
             return true;
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
+            self.closure = None;
             if self.pane_load.take().is_some() {
                 self.pane_refresh_interrupted = true;
             }
@@ -950,6 +1001,9 @@ impl Popup {
             return true;
         }
         if key == KeyCode::Esc {
+            if self.tab == Tab::Picker && self.closure.take().is_some() {
+                return true;
+            }
             if self.tab == Tab::Picker && self.addition.as_ref().is_some_and(|item| !item.attempted)
             {
                 self.addition = None;
@@ -961,6 +1015,24 @@ impl Popup {
             return false;
         }
         match self.tab {
+            Tab::Picker if self.closure.is_some() => match key {
+                KeyCode::Char('c' | 'C') => self.confirm_closure().await,
+                KeyCode::Char('r' | 'R')
+                    if !matches!(
+                        self.closure,
+                        Some(Closure::Finished(_) | Closure::Unknown(_))
+                    ) =>
+                {
+                    self.review_closure().await
+                }
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.review_scroll = self.review_scroll.saturating_add(1)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.review_scroll = self.review_scroll.saturating_sub(1)
+                }
+                _ => {}
+            },
             Tab::Picker if self.outcome.is_some() => {
                 if matches!(key, KeyCode::Enter | KeyCode::Char('r' | 'R'))
                     && let (Some(outcome), Some(enrolled)) = (self.outcome.take(), &self.enrolled)
@@ -1008,6 +1080,7 @@ impl Popup {
                 _ => {}
             },
             Tab::Picker => match key {
+                KeyCode::Char('d' | 'D') if !self.loading() => self.review_closure().await,
                 KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory
