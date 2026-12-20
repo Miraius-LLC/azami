@@ -906,6 +906,7 @@ cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
 cli-message-delivery-handed-off = Handed off to the window
 cli-message-delivery-codex-queued = Accepted into the Codex queue
+cli-message-delivery-codex-awaiting-pickup = Waiting for the conversation to start reading it
 cli-message-delivery-codex-queued-reason = Codex reads queued messages in order after its current work
 cli-message-delivery-started = Started reading
 cli-message-delivery-unknown = Unknown

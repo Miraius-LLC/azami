@@ -28,6 +28,8 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexAwaitingPickup,
     #[cfg(unix)]
+    CodexBusy,
+    #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
     CodexEndpointUnavailable,
@@ -1088,16 +1090,22 @@ pub mod native_input {
                         )
                         .await
                         {
-                            Ok(codex::QueueReply::Accepted) => {
+                            Ok(codex::QueueReply::Accepted)
+                                if !offer.delivery_id.starts_with("delivery:message:") =>
+                            {
                                 return Ok(DirectInput::Native(
                                     Route::CodexQueued,
                                     direct_handoff(),
                                 ));
                             }
-                            Ok(codex::QueueReply::AwaitingPickup) => {
+                            Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
+                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
+                            Ok(codex::QueueReply::NoPickup) => {
+                                return Ok(DirectInput::CodexRecheckOnReconnect);
+                            }
                             Ok(codex::QueueReply::Refused) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(
                                     NonSubmissionReason::RejectedBeforeInput,
@@ -2644,10 +2652,19 @@ pub mod native_input {
             )
             .await
             .flatten();
+            let message = delivery_id.starts_with("delivery:message:");
             return Ok(match found {
+                Some(codex::SubmissionEvidence::Busy) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::Busy
+                }
                 Some(codex::SubmissionEvidence::Queued) => {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
+                }
+                Some(codex::SubmissionEvidence::Idle) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::NoPickup
                 }
                 Some(codex::SubmissionEvidence::InHistory) => {
                     verify_window().await?;
@@ -3950,6 +3967,11 @@ done
                     lookup_delay: Duration::ZERO,
                 };
                 let offer = Delivery {
+                    delivery_id: if purpose == DeliveryPurpose::TeamMessage {
+                        "delivery:message:fixture".into()
+                    } else {
+                        "delivery:work:fixture".into()
+                    },
                     purpose: purpose.into(),
                     action: DeliveryAction::DirectHandOff.into(),
                     window_id: Some(WINDOW.into()),
@@ -3975,14 +3997,23 @@ done
                 )
                 .await
                 .unwrap();
-                match (queue, thread_status, result) {
+                match (purpose, queue, thread_status, result) {
                     (
+                        DeliveryPurpose::Work,
                         true,
                         "active",
-                        DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)),
+                        DirectInput::Native(
+                            azami_client::DirectDeliveryRoute::CodexQueued,
+                            SubmissionOutcome::ConfirmedHandoff(_),
+                        ),
                     )
-                    | (true, "idle", DirectInput::CodexAwaitingPickup)
-                    | (false, _, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
+                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup)
+                    | (
+                        DeliveryPurpose::TeamMessage,
+                        false,
+                        _,
+                        DirectInput::Native(_, SubmissionOutcome::Uncertain),
+                    ) => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
@@ -4205,7 +4236,7 @@ done
                     .unwrap();
             }
 
-            let delivery = "delivery:interrupted-steer";
+            let delivery = "delivery:message:interrupted-steer";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -4335,9 +4366,9 @@ done
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
                     (None, Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Busy)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
                 ] {
                     let outcome = submit_codex::<NonSubmissionReason, _>(
