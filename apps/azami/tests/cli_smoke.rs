@@ -9558,6 +9558,7 @@ mod worker_connection {
             let mut preparation = Some(preparation);
             let mut committed_report_body = None;
             let mut injecting_report_faults = false;
+            let mut first_attempt_timeout_ms = 0;
             loop {
                 let (stream, _) = proxy.accept().await.unwrap();
                 let mut frontend = BufReader::new(stream);
@@ -9621,7 +9622,26 @@ mod worker_connection {
                 let is_report =
                     headers.starts_with("POST /azami.v1.WorkerService/ExecuteFormationEntry ");
                 if is_report {
-                    match pending_faults.try_recv() {
+                    let fault = pending_faults.try_recv();
+                    if let Ok(fault) = &fault {
+                        let timeout_ms = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("connect-timeout-ms")
+                                    .then(|| value.trim().parse::<u64>().unwrap())
+                            })
+                            .expect("Report requests carry the remaining invocation budget");
+                        if matches!(fault, ReportFault::LoseReply) {
+                            first_attempt_timeout_ms = timeout_ms;
+                        } else {
+                            assert!(
+                                timeout_ms <= first_attempt_timeout_ms,
+                                "Report recovery extended the budget from {first_attempt_timeout_ms}ms to {timeout_ms}ms",
+                            );
+                        }
+                    }
+                    match fault {
                         Ok(ReportFault::Forward) => {
                             assert_eq!(committed_report_body.as_ref(), Some(&body));
                         }
@@ -9874,6 +9894,21 @@ mod worker_connection {
         assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            source_history()
+                .await
+                .iter()
+                .filter(|row| {
+                    row.entry.command_id.as_deref() == Some("report-fixture")
+                        && matches!(
+                            row.entry.event.transition,
+                            azami_formation::RunTransition::RecordReport { .. }
+                        )
+                })
+                .count(),
+            1,
+            "the same Report is recorded once across lookup and replay",
+        );
         fixture.directory.write(
             "xdg/azami/config.toml",
             &format!(
@@ -13542,7 +13577,11 @@ async fn verify_installed_hook_receipt(compact: bool) {
     use azami_client::{ReceiptSource, ReceiptStage};
     use azami_worker::hook_receipts::Listener;
 
-    let fixture = ServerConfigFixture::new("hook-receipt");
+    let fixture = ServerConfigFixture::new(if compact {
+        "hook-receipt-compact"
+    } else {
+        "hook-receipt-framed"
+    });
     let home = fixture.0.join("home");
     let claude = fixture.0.join("claude");
     let codex = fixture.0.join("codex");
