@@ -61,8 +61,12 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ## Codex Messages during a turn
 
-Azami can steer a working Codex thread when the window and Worker use the
-same local App Server. An ordinary Codex launch can discover the daemon
+The Worker sends Codex input through App Server requests, using `turn/steer`
+for Messages during an active turn on the shared server and `thread/queue/add`
+for queued input. For the process-argument exposure in the v0.0.2 route,
+see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
+
+An ordinary Codex launch can discover the daemon
 for the same Codex home. A window launched with --no-daemon runs its own
 embedded server and receives Messages through the queue after its current
 turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports the last verified
