@@ -399,8 +399,13 @@ async fn start_run(
             None,
         );
         if let Ok(transport) = crate::workers_for_member(context.extensions()) {
-            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
-                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| async {
+                transport.remember_seat_window(binding).await;
+                if notified {
+                    transport
+                        .push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                        .await;
+                }
             }))
             .await;
         }
@@ -999,14 +1004,19 @@ pub(super) async fn create_task_with_authority(
     };
     if status == TaskCreateDeliveryStatus::Deferred
         && let Some(dispatcher) = dispatcher
-        && let Some(member) = result
-            .projection
-            .occupant(&result.projection.start_facts().definition.coordinator)
     {
-        dispatcher.wake_report(azami_formation::message::MessageEndpoint {
-            team: run,
-            member: member.clone(),
-        });
+        let sender = match &principal {
+            RunPrincipal::Member { member, .. } => Some(member),
+            _ => result
+                .projection
+                .occupant(&result.projection.start_facts().definition.coordinator),
+        };
+        if let Some(member) = sender {
+            dispatcher.wake_report(azami_formation::message::MessageEndpoint {
+                team: run,
+                member: member.clone(),
+            });
+        }
     }
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
@@ -1341,8 +1351,13 @@ async fn apply_seating_plan(
     }
     if let Ok(transport) = crate::workers_for_member(context.extensions()) {
         transport.withdraw_moved_direct_offers(&run).await;
-        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
-            transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| async {
+            if new_seating {
+                transport.remember_seat_window(binding).await;
+            }
+            transport
+                .push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                .await;
         }))
         .await;
         if new_seating && notified {

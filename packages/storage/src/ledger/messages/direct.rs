@@ -286,9 +286,7 @@ pub(in crate::ledger) async fn register_task_failure(
     task: &azami_formation::TaskId,
     reason: DeliveryDeferralReason,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
-        return Ok(None);
-    };
+    let coordinator = run.occupant(&run.start_facts().definition.coordinator);
     let (english, japanese) = match reason {
         DeliveryDeferralReason::BindingChanged => (
             "The assignee's seated conversation changed.",
@@ -313,15 +311,16 @@ pub(in crate::ledger) async fn register_task_failure(
         sqlx::query_as::<_, (String, String)>(
             "INSERT INTO azami_direct_deliveries
                 (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
-             SELECT $1, 'non_delivery', run_id, $4, sequence, $5
+             SELECT $1, 'non_delivery', run_id, COALESCE(actor_member_id, $4), sequence, $5
              FROM azami_ledger_events
              WHERE run_id = $2 AND assignment_id = $3 AND event_type = 'assignment_issued'
+               AND COALESCE(actor_member_id, $4) IS NOT NULL
              ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
         )
         .bind(format!("{NON_DELIVERY_PREFIX}{}", task.0))
         .bind(&run.id().0)
         .bind(&task.0)
-        .bind(&coordinator.0)
+        .bind(coordinator.map(|member| member.0.as_str()))
         .bind(body)
         .fetch_optional(conn)
     })

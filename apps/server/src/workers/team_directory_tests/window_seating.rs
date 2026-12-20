@@ -41,95 +41,74 @@ async fn sqlite_window_seating_uses_the_current_session_after_new() {
 }
 
 #[tokio::test]
-async fn an_unmarked_seat_recovers_only_the_previously_observed_window() {
+async fn team_start_records_a_verified_window_without_a_delivery_subscription() {
     let fixture = Fixture::new().await;
-    for team in ["same-window", "reused-pane"] {
-        fixture.seed(team, "owner").await;
-    }
     let transport = &fixture.transport;
-    transport.connections.connect(
-        "node",
-        "generation",
-        WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-        ],
-    );
-    let snapshot = |sequence, panes: &[(&str, &str, &str)]| ReportObservationsRequest {
-        connection_generation: "generation".into(),
-        sequence,
-        report: Some(report_observations_request::Report::Snapshot(Box::new(
-            ObservationSnapshot {
-                panes: panes
-                    .iter()
-                    .map(|(pane, session, window)| ObservedPane {
-                        pane_id: (*pane).into(),
-                        window_id: Some((*window).into()),
-                        session: ObservedSession {
-                            session_id: (*session).into(),
-                            ..Default::default()
-                        }
-                        .into(),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            },
-        ))),
-        ..Default::default()
-    };
-    // Keep the old observation without going through a send or binding its window.
     transport
         .connections
         .report_observations(
             "node",
-            snapshot(
-                1,
-                &[
-                    ("same-window", "same-window", "stable"),
-                    ("reused-pane", "reused-pane", "original"),
-                ],
-            ),
+            ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "lead".into(),
+                            window_id: Some("verified-window".into()),
+                            session: ObservedSession {
+                                session_id: "lead-session".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
         )
         .unwrap();
-    let window = async |team: &str| {
-        transport
-            .storage
-            .direct_seats_for_team(&RunId(team.into()))
-            .await
-            .unwrap()
-            .remove("leader")
-            .unwrap()
-            .2
-    };
-    assert_eq!(window("same-window").await, None);
-    assert_eq!(window("reused-pane").await, None);
-
-    report_observations_request(
-        &fixture,
-        snapshot(
-            2,
-            &[
-                ("same-window", "new-conversation", "stable"),
-                ("reused-pane", "unrelated", "replacement"),
-            ],
-        ),
-    )
-    .await;
-    assert_eq!(window("same-window").await.as_deref(), Some("stable"));
-    assert_eq!(window("reused-pane").await, None);
-}
-
-async fn report_observations_request(fixture: &Fixture, request: ReportObservationsRequest) {
-    fixture
-        .rpc("WorkerService/ReportObservations", "directory-worker")
-        .body(encode_proto(&request).unwrap())
+    let observed = &transport.connections.picker_observations()[0];
+    let reply = fixture
+        .rpc("FormationService/StartRun", "directory-operator")
+        .body(
+            encode_proto(&StartRunRequest {
+                command_id: "verified-window-team".into(),
+                team_name: "verified-window-team".into(),
+                formation_toml:
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                        .into(),
+                initial_seats: vec![SeatAdd {
+                    role_id: "lead".into(),
+                    member_id: "lead-member".into(),
+                    target: SeatTarget {
+                        node_id: "node".into(),
+                        pane_id: "lead".into(),
+                        session_id: "lead-session".into(),
+                        binding_revision: observed.binding_revision.clone().unwrap(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
+    let created: StartRunResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+    let seats = transport
+        .storage
+        .direct_seats_for_team(&RunId(created.run_id))
+        .await
+        .unwrap();
+    assert_eq!(seats["lead-member"].2.as_deref(), Some("verified-window"));
 }
 
 #[tokio::test]

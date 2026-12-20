@@ -167,6 +167,24 @@ pub(crate) struct WorkerTransport {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn remember_seat_window(&self, binding: &azami_formation::SeatBinding) {
+        let Some(window) = self.connections.observed_seat_window(binding) else {
+            return;
+        };
+        if let Err(error) = self
+            .storage
+            .remember_direct_window(
+                &binding.node_id,
+                &binding.pane_id,
+                &binding.session_id,
+                &window,
+            )
+            .await
+        {
+            tracing::warn!(%error, "Could not record the verified seating window");
+        }
+    }
+
     pub(crate) fn new(
         storage: Arc<Storage>,
         lease_timeout: Duration,
@@ -1350,18 +1368,6 @@ impl WorkerService for WorkerTransport {
                     continue;
                 }
                 if let Some(window) = after.get(pane) {
-                    if let Some(previous) = before.as_ref().and_then(|panes| panes.get(pane))
-                        && let (Some(window_id), Some(previous_session)) =
-                            (&previous.window_id, &previous.session)
-                        && window.window_id.as_ref() == Some(window_id)
-                        && window.session.as_ref() != Some(previous_session)
-                        && let Err(error) = self
-                            .storage
-                            .remember_direct_window(&node, pane, previous_session, window_id)
-                            .await
-                    {
-                        tracing::warn!(%error, "Could not bind the previous conversation's window");
-                    }
                     self.complete_observed_window(
                         &node,
                         &generation,

@@ -206,6 +206,7 @@ impl WorkerTransport {
             .await
             .map_err(rebind_error)?;
         self.withdraw_moved_direct_offers(&team).await;
+        self.remember_seat_window(&destination).await;
         self.dispatch_rebound_tasks(&outcome, &destination).await;
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;

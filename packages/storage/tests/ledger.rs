@@ -237,6 +237,12 @@ async fn task_deferral_notice(fixture: Fixture) {
             created.projection.delivery_deferral_reason(&delivery),
             Some(DeliveryDeferralReason::BindingChanged)
         );
+        let states = created.projection.delivery_recovery_summaries();
+        let [state] = states.as_slice() else {
+            panic!("expected the Task delivery state in the inbox");
+        };
+        assert_eq!(state.current_delivery_id, delivery.0);
+        assert_eq!(state.reason_code, "binding_changed");
     }
     fixture
         .storage

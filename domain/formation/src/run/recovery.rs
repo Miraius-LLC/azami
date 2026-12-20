@@ -380,13 +380,18 @@ impl Run {
                 waiting_detail = current.deferred.filter(|reason| {
                     reason.has_detail() && *reason != DeliveryDeferralReason::WorkerQueueFull
                 });
-                let base = current.deferred.map(|reason| match reason {
-                    DeliveryDeferralReason::WorkerQueueFull => {
-                        DeliveryDeferralReason::WorkerAtCapacity
-                    }
-                    other => other.without_detail(),
-                });
+                let base = self
+                    .delivery_deferral_reason(head)
+                    .map(|reason| match reason {
+                        DeliveryDeferralReason::WorkerQueueFull => {
+                            DeliveryDeferralReason::WorkerAtCapacity
+                        }
+                        other => other.without_detail(),
+                    });
                 match base {
+                    Some(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                        ("waiting", "awaiting_first_turn")
+                    }
                     Some(DeliveryDeferralReason::WorkerUnavailable) => {
                         ("waiting", "worker_unavailable")
                     }

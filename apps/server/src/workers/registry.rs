@@ -917,6 +917,28 @@ impl WorkerConnections {
         Ok(())
     }
 
+    pub(super) fn observed_seat_window(&self, binding: &SeatBinding) -> Option<String> {
+        self.with_active_projection(&binding.node_id, |_, projection| {
+            projection.current_input_binding_revision(
+                &binding.node_id,
+                &binding.pane_id,
+                &binding.session_id,
+            )?;
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let window = pane.observation.window_id.as_ref()?;
+            (projection
+                .panes()
+                .filter(|pane| pane.observation.window_id.as_ref() == Some(window))
+                .take(2)
+                .count()
+                == 1)
+                .then(|| window.clone())
+        })
+        .flatten()
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,
