@@ -111,9 +111,24 @@ Status distinguishes the selected executable's `--version` and the
 startup record of the running service. A registered older host can
 still report a separate delivery PID through its read-only status.
 
-The Receipt hook retries a connection to the registered endpoint during
-restart within its existing 900 ms budget. It acknowledges Receipt
-intake after local storage and makes one submission per connected hook.
+### Receipt during a Worker outage
+
+The Receipt hook retries a missing socket within its existing 900 ms
+budget when the private endpoint directory and its owned
+`receipt.lock` file are present. An absent socket without that marker
+returns immediately. The lock file remains after a Worker stops, so a
+previously used endpoint can spend the same budget while stopped.
+The hook submits at most once per connection. The Worker acknowledges
+intake after saving the Receipt locally.
+
+A hook that exhausts its budget reports that the Receipt was not
+acknowledged and lets the provider continue. If the hook never
+connected, the Receipt was not stored. The Server retains the original
+Message and Delivery reference. An offer interrupted before a conclusive
+outcome stays unknown until evidence confirms it. Check
+`azami message list --sent` for the original Message. Reconciliation
+looks for the original input or Receipt and can leave the outcome
+unknown when evidence is unavailable.
 
 ## Logs and removal
 

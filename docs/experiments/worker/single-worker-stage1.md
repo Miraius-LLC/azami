@@ -289,3 +289,39 @@ for the traced Server. The trace probes were at
 The raw trace, model fixture and native histories are available from
 the maintainers on request using archive SHA-256
 `8f6119f4dae2f6f965b87e32238fd5c60628891478b0c8567ced46e7d7a121ec`.
+
+## Installed Worker restart follow-up
+
+Exercise the adopted retry with the actual release-profile Worker at
+`9757bac870ea4dccf7204697b37da547889671a0` on the same Linux and macOS
+roles, using a disposable systemd user unit and LaunchAgent. Enroll
+against a disposable Server, then stop it so the local spool retains
+the evidence. On each restart, wait for the old socket to disappear,
+start one real hook with a unique synthetic Receipt reference, and
+request startup 50 ms later. Count the hook diagnostic and the stored
+records. Verify that each replacement uses the original enrollment.
+Linux leaves the service up for 2.2 seconds between stops. The first
+macOS harness stopped at its socket absence assertion because bootout
+returned before socket cleanup. The repeat waited for socket removal.
+
+| Platform | Restarts | Stored / sent | Duplicates | p50 / p95 / max |
+| --- | ---: | ---: | ---: | --- |
+| Linux | 20 | 20 / 20 | 0 | 111.00 / 163.60 / 194.80 ms |
+| macOS | 20 | 20 / 20 | 0 | 512.55 / 556.20 / 579.10 ms |
+
+Both runs exited successfully with exactly 20 spool files. The Server
+was offline during the restarts, so this trial measures durable local
+intake. A separate invocation of the real hook with no Worker and no
+lock file returned in 25.4 ms on Linux and 8.0 ms on macOS. With an owned
+lock file and no Worker throughout the deadline, it timed out before
+sending in 906.5 ms and 910.8 ms, respectively, including process
+startup. Each no-Worker check was run once per platform. These times
+depend on service manager and process scheduling.
+
+The [restart and offline observations](single-worker-stage1-real-restarts.jsonl)
+have SHA-256
+`cc05b2ee997d1ced8da36520f54ca2c04ac2634fcccc988eef7daf9c32ccc91d`.
+The maintainers can retrieve the harness and full logs using archive
+SHA-256 `14a2cd5ab7173172590b1145da7fc6a296db5a27b2684784d973f63e81db950c`.
+The [service guide](../../worker-service.md#receipt-during-a-worker-outage)
+describes how to check the original Message when a Receipt times out.

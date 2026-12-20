@@ -95,9 +95,8 @@ A manually running Worker is not stopped or duplicated.
 
 To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
 
-The Receipt hook retries a connection to the registered endpoint during
-restart within its existing 900 ms budget. It acknowledges Receipt
-intake after local storage and makes one submission per connected hook.
+See [Receipt during a Worker outage](worker-service.md#receipt-during-a-worker-outage)
+for the hook deadline and how to check the original Message after a restart.
 
 ## Failures and logs
 
