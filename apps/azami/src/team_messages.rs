@@ -68,7 +68,8 @@ pub(super) async fn run(
                 }));
                 let (actor, result) = shared_read(action, args.team.as_deref()).await?;
                 let recovery = lookup_command(&actor.run, &command_id);
-                let result = result.map_err(|error| lookup_failure(error, &recovery))?;
+                let result =
+                    result.map_err(|error| lookup_failure(error, &command_id, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
                         let canonical =
@@ -90,6 +91,7 @@ pub(super) async fn run(
                         MessageCallError::Pending {
                             remaining_ms: pending.remaining_ms,
                         },
+                        &command_id,
                         &recovery,
                     )),
                     _ => Err(message_failure(
@@ -261,7 +263,12 @@ async fn send(
                 azami_client::MemberBindingFailure::ObservationUnavailable(_),
             ),
         ) => Failure::MemberConnection(error).for_member(&actor),
-        error => write_failure(error, &inspect, team_address, Some(&recovery)),
+        error => write_failure(
+            error,
+            &inspect,
+            team_address,
+            Some((&command_id, &recovery)),
+        ),
     })?;
     match result {
         WireResult::Recorded(receipt) => {
@@ -270,7 +277,12 @@ async fn send(
         WireResult::Announcement(receipt) => {
             write_announcement(&receipt, json, language, &command_id, recovery)
         }
-        _ => Err(message_failure(MessageCallError::Unknown, recovery)),
+        _ => Err(write_failure(
+            MessageCallError::Unknown,
+            &inspect,
+            team_address,
+            Some((&command_id, &recovery)),
+        )),
     }
 }
 
@@ -323,9 +335,14 @@ async fn operator_message(
     let next = recovery(&id);
     match outcome.map_err(|error| {
         if lookup_only {
-            lookup_failure(error, &next)
+            lookup_failure(error, &id, &next)
         } else {
-            write_failure(error, "azami team list --operator", false, Some(&next))
+            write_failure(
+                error,
+                "azami team list --operator",
+                false,
+                Some((&id, &next)),
+            )
         }
         .for_operator()
     })? {
@@ -337,10 +354,11 @@ async fn operator_message(
             MessageCallError::Pending {
                 remaining_ms: pending.remaining_ms,
             },
+            &id,
             &next,
         )
         .for_operator()),
-        _ => Err(message_failure(MessageCallError::Unknown, next).for_operator()),
+        _ => Err(lookup_failure(MessageCallError::Unknown, &id, &next).for_operator()),
     }
 }
 
@@ -414,9 +432,11 @@ fn write_failure(
     error: MessageCallError,
     inspect: &str,
     team_address: bool,
-    recovery: Option<&str>,
+    recovery: Option<(&str, &str)>,
 ) -> Failure {
     use MessageCallError as Error;
+    let prepare_timed_out =
+        recovery.is_none() && matches!(error, Error::Connection(ClientError::DeadlineExceeded));
     let error = match (error, recovery) {
         (Error::Source, Some(_)) => Error::Unknown,
         (error, _) => error,
@@ -429,11 +449,13 @@ fn write_failure(
         | Error::DestinationUnavailable
         | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
-        Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
+        Error::Unknown | Error::Conflict => recovery.map_or(WRITE_HELP, |(_, command)| command),
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
     };
     Failure::Message(MessageFailure {
+        command_id: recovery.map(|(id, _)| id.to_owned()),
+        prepare_timed_out,
         team_address,
         error,
         next: next.into(),
@@ -442,7 +464,7 @@ fn write_failure(
 }
 
 #[cfg(unix)]
-fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
+fn lookup_failure(error: MessageCallError, id: &str, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
         | MessageCallError::Unknown
@@ -461,6 +483,10 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         error
     };
     Failure::Message(MessageFailure {
+        command_id: azami_formation::ShortReference::parse(id)
+            .is_none()
+            .then(|| id.to_owned()),
+        prepare_timed_out: false,
         error,
         next: next.into(),
         lookup: true,
@@ -1026,15 +1052,68 @@ mod tests {
             MessageCallError::Source,
             "azami team list",
             true,
-            Some(&lookup),
+            Some(("message-write-original", &lookup)),
+        );
+        let japanese = after.terminal_report(Language::Japanese).to_string();
+        assert_eq!(
+            japanese.lines().next(),
+            Some(
+                "client_outcome_unknown: Command ID message-write-original。再送前に結果を照合してください。"
+            )
         );
         let after = after.report();
+        let json = serde_json::to_value(&after).unwrap();
+        assert!(json.get("command_id").is_none());
+        assert_eq!(
+            json["message"],
+            "The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again."
+        );
+        let terminal = after.to_string();
+        assert!(
+            terminal
+                .lines()
+                .next()
+                .unwrap()
+                .starts_with("client_outcome_unknown: Command ID message-write-original"),
+            "{terminal}"
+        );
         assert_eq!(after.code, "client_outcome_unknown");
         assert_eq!(after.exit_code, 9);
         assert!(!after.retry_safe);
         assert_eq!(
             after.next_commands,
             ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
+        );
+    }
+
+    #[test]
+    fn message_prepare_timeout_reports_no_submission_without_changing_json() {
+        let failure = write_failure(
+            MessageCallError::Connection(ClientError::DeadlineExceeded),
+            "azami team list",
+            false,
+            None,
+        );
+        let english = failure.report();
+        let japanese = failure.terminal_report(Language::Japanese);
+        assert_eq!(
+            english.to_string().lines().next(),
+            Some("client_deadline_exceeded: The Message was not sent. No Command ID was received.")
+        );
+        assert_eq!(
+            japanese.to_string().lines().next(),
+            Some(
+                "client_deadline_exceeded: Message は未送信です。Command ID は取得できませんでした。"
+            )
+        );
+        let json = serde_json::to_value(english).unwrap();
+        assert_eq!(json["exit_code"], 7);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(json["next_commands"], serde_json::json!([WRITE_HELP]));
+        assert!(json.get("command_id").is_none());
+        assert_eq!(
+            json["message"],
+            "The operation could not obtain a valid server reply. Check the connection and command help."
         );
     }
 }

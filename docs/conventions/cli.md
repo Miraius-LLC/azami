@@ -147,6 +147,12 @@ write outcomes and report page-token recovery retain their existing guidance.
 
 ### Failure codes and recovery
 
+When the CLI knows the original Command ID for `client_outcome_unknown`,
+it prints the ID immediately after the code on the first terminal error line.
+Use the suggested lookup before resending. If Message preparation times out
+before the CLI receives an ID, the terminal reports that the Message was not
+sent. JSON failure reports retain their existing fields and guidance.
+
 Use `code` and `exit_code` to classify a failure. The `retry_safe` field
 reports whether the same operation is eligible for retry after that
 failure. A command in `next_commands` can provide help, diagnosis, or

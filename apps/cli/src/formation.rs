@@ -178,6 +178,7 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
     Failure::RunEnd {
         error,
+        command_id: command_id.to_owned(),
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close --team={} --command-id={}",
