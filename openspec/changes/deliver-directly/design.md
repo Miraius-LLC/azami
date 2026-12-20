@@ -53,7 +53,8 @@ If seating changes immediately after claim, the old window can receive the
 body once and the new seat still receives it.
 An Outcome applies to the exact offer and the seat placement it selected,
 even when a replacement uses the same window. An older Worker can report
-by window alone until that offer is replaced on the connection.
+by window alone when that window has only had one offer for the Delivery
+on the connection.
 
 A transient dispatch failure wakes a retry only after failure. The retry
 backs off and ends when dispatch succeeds or the Worker disconnects.

@@ -21,6 +21,76 @@ fn worker_clock_error_is_unavailable() {
 }
 
 #[tokio::test]
+async fn legacy_direct_outcomes_require_an_unambiguous_window() {
+    let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+    connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut subscription = connections.subscribe("node", "generation").unwrap();
+    let delivery = "delivery:notice";
+    let mut window_a_reference = None;
+    for (placement, window, legacy_matches) in [
+        ("first", "window-a", true),
+        ("moved", "window-b", true),
+        ("returned", "window-a", false),
+        ("rebound", "window-a", false),
+    ] {
+        connections.send_direct(
+            "node",
+            "generation",
+            placement.into(),
+            Delivery {
+                delivery_id: delivery.into(),
+                pane_id: "pane".into(),
+                window_id: Some(window.into()),
+                action: azami_protocol::azami::v1::DeliveryAction::DirectHandOff.into(),
+                ..Default::default()
+            },
+        );
+        let offer = subscription.next().await.unwrap().unwrap();
+        assert_eq!(
+            connections
+                .direct_offer_placement("node", "generation", delivery, window, None)
+                .unwrap()
+                .as_deref(),
+            legacy_matches.then_some(placement),
+            "{placement}",
+        );
+        assert_eq!(
+            connections
+                .direct_offer_placement(
+                    "node",
+                    "generation",
+                    delivery,
+                    window,
+                    offer.direct_offer_reference.as_deref(),
+                )
+                .unwrap()
+                .as_deref(),
+            Some(placement),
+        );
+        if placement == "first" {
+            window_a_reference = offer.direct_offer_reference;
+            continue;
+        }
+        for reference in [None, window_a_reference.as_deref()] {
+            assert_eq!(
+                connections
+                    .direct_offer_placement("node", "generation", delivery, "window-a", reference)
+                    .unwrap(),
+                None,
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
     task_offer_deferrals("sqlite://:memory:").await;
 }

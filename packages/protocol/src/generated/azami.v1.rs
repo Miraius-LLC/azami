@@ -2615,7 +2615,7 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     /// Echo the reference of the direct offer being acknowledged.
     ///
-    /// Field 7: `direct_offer_reference`
+    /// Field 8: `direct_offer_reference`
     pub direct_offer_reference: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -2747,7 +2747,7 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
             ::buffa::types::put_string_field(6u32, v, buf);
         }
         if let Some(ref v) = self.direct_offer_reference {
-            ::buffa::types::put_string_field(7u32, v, buf);
+            ::buffa::types::put_string_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2813,7 +2813,7 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
                     buf,
                 )?;
             }
-            7u32 => {
+            8u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
                     ::buffa::encoding::WireType::LengthDelimited,
@@ -35222,7 +35222,7 @@ pub mod __buffa {
             pub window_id: ::core::option::Option<&'a str>,
             /// Echo the reference of the direct offer being acknowledged.
             ///
-            /// Field 7: `direct_offer_reference`
+            /// Field 8: `direct_offer_reference`
             pub direct_offer_reference: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
@@ -35311,7 +35311,7 @@ pub mod __buffa {
                         )?;
                         view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
-                    7u32 => {
+                    8u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
                             ::buffa::encoding::WireType::LengthDelimited,
@@ -35448,7 +35448,7 @@ pub mod __buffa {
                     ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 if let Some(ref v) = self.direct_offer_reference {
-                    ::buffa::types::put_string_field(7u32, v, buf);
+                    ::buffa::types::put_string_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -35593,7 +35593,7 @@ pub mod __buffa {
             }
             /// Echo the reference of the direct offer being acknowledged.
             ///
-            /// Field 7: `direct_offer_reference`
+            /// Field 8: `direct_offer_reference`
             #[must_use]
             pub fn direct_offer_reference(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().direct_offer_reference

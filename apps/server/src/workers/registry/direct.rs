@@ -21,7 +21,7 @@ struct DirectOffer {
     window_id: Option<String>,
     reference: Option<String>,
     placement: String,
-    replaced: bool,
+    window_reused: bool,
     handed_off: Option<bool>,
     retry_ready: bool,
     withdrawn: bool,
@@ -311,7 +311,11 @@ impl WorkerConnections {
             offer.direct_offer_reference = Some(reference.clone());
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
-                current.replaced = current.reference.replace(reference).is_some();
+                current.window_reused = window_id.as_ref().is_some_and(|window| {
+                    current.window_id.as_ref() == Some(window)
+                        || current.superseded_windows.contains(window)
+                });
+                current.reference = Some(reference);
                 current.placement = placement;
                 if current.window_id != window_id
                     && let Some(previous) = current.window_id.take()
@@ -403,9 +407,8 @@ impl WorkerConnections {
                 ConnectError::failed_precondition("direct_delivery_offer_unavailable")
             })?;
         if offer.window_id.as_deref() == Some(window) {
-            // Older Workers can acknowledge the first offer using its window.
-            // After replacement only an exact reference identifies the offer.
-            let matches = reference.map_or(!offer.replaced, |reference| {
+            // A window used for only one offer also identifies it for older Workers.
+            let matches = reference.map_or(!offer.window_reused, |reference| {
                 offer.reference.as_deref() == Some(reference)
             });
             return Ok((!offer.withdrawn && matches).then(|| offer.placement.clone()));

@@ -111,7 +111,7 @@ message ReportDirectDeliveryOutcomeRequest {
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
   // Echo the reference of the direct offer being acknowledged.
-  optional string direct_offer_reference = 7;
+  optional string direct_offer_reference = 8;
 }
 
 message ReportDirectDeliveryOutcomeResponse {}
