@@ -80,6 +80,18 @@ impl Run {
         Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
     }
 
+    /// Return the generation to defer before recording a rebound predecessor.
+    pub fn rebind_predecessor_without_deferral(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<Option<String>> {
+        let state = self.deliveries.get(delivery)?;
+        (state.deferred.is_none()
+            && self.delivery_recovery_proof(delivery)
+                == Some(DeliveryRecoveryProof::BeforeAdmission))
+        .then(|| state.offered_generation.clone())
+    }
+
     fn recovery_intent_eligible(&self, delivery: &DeliveryId) -> bool {
         self.recovery_intent(delivery).is_some_and(|(state, task)| {
             !state.retired && self.seat_bindings.get(&task.task.member) == Some(&state.destination)
@@ -312,11 +324,7 @@ pub struct DeliveryRecoverySummary {
 
 impl Run {
     /// A current, definitive reason a Task could not reach its assignee.
-    pub fn task_delivery_failure(
-        &self,
-        delivery: &DeliveryId,
-        blocked_window: bool,
-    ) -> Option<DeliveryRecoveryOutcome> {
+    pub fn task_delivery_failure(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryOutcome> {
         let (state, _) = self.recovery_intent(delivery)?;
         if state.successor.is_some()
             || state.retired
@@ -329,9 +337,6 @@ impl Run {
         }
         if let Some(outcome) = state.recovery_outcome {
             return outcome.is_blocked().then_some(outcome);
-        }
-        if blocked_window {
-            return Some(DeliveryRecoveryOutcome::BindingChanged);
         }
         match state.deferred? {
             DeliveryDeferralReason::BindingChanged => Some(DeliveryRecoveryOutcome::BindingChanged),
@@ -346,10 +351,24 @@ impl Run {
         }
     }
 
+    /// Classify a failed window move without guessing that an unresolved input was absent.
+    pub fn window_rebind_input_unconfirmed(&self, delivery: &DeliveryId) -> Option<bool> {
+        let (state, _) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || state.retired
+            || !state.receipts.is_empty()
+            || state.recovery_outcome == Some(DeliveryRecoveryOutcome::Ready)
+            || self.is_cancellation_delivery(delivery)
+        {
+            return None;
+        }
+        Some(self.delivery_recovery_proof(delivery).is_none())
+    }
+
     pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<DeliveryRecoveryOutcome> {
         self.deliveries.iter().find_map(|(delivery, state)| {
             (state.task.as_ref() == Some(task))
-                .then(|| self.task_delivery_failure(delivery, false))
+                .then(|| self.task_delivery_failure(delivery))
                 .flatten()
         })
     }

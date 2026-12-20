@@ -1014,7 +1014,7 @@ impl WorkerService for WorkerTransport {
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
         drop(admission);
-        self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
+        self.retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         Response::ok(WorkerHeartbeatResponse::default())
     }

@@ -72,11 +72,14 @@ impl WorkerTransport {
             return;
         };
         let (_, revision, window) = &observation;
+        let verified = self
+            .connections
+            .observed_window_rebind_verified(&destination);
         let result = self
             .storage
             .rebind_observed_window(
                 &destination,
-                (window.as_deref(), revision),
+                (window.as_deref(), revision, verified),
                 credential,
                 async {
                     let guard = self
@@ -89,8 +92,12 @@ impl WorkerTransport {
                         .connections
                         .observed_seat_identity(&destination)
                         .as_ref()
-                        == Some(&observation))
-                    .then_some(guard)
+                        == Some(&observation)
+                        && self
+                            .connections
+                            .observed_window_rebind_verified(&destination)
+                            == verified)
+                        .then_some(guard)
                 },
             )
             .await;

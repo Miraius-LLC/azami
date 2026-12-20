@@ -71,8 +71,17 @@ async fn exercise_observed_rebind(url: &str) {
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
         ],
     );
-    for pane in ["kept-window", "replaced-window", "unmarked-window"] {
-        fixture.seed(pane, "owner").await;
+    let session = |id: &str| serde_json::json!(["herdr:codex", "codex", id]).to_string();
+    let kept = session("kept-window");
+    let next = session("new-conversation");
+    for pane in [
+        "kept-window",
+        "replaced-window",
+        "unmarked-window",
+        "agent-changed",
+        "stopped-job",
+    ] {
+        fixture.seed_at_session(pane, "owner", &session(pane)).await;
     }
     let collision = RunId("occupied-conversation-team".into());
     let actor = SeatingActor::Operator {
@@ -93,13 +102,18 @@ async fn exercise_observed_rebind(url: &str) {
         InitialSeating {
             start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
             operator_id: "owner".into(), communication_tag: None, source_run: None,
-            seats: vec![seat("lead", "kept-window", "kept-window"), seat("reader", "reader", "new-conversation")],
+            seats: vec![seat("lead", "kept-window", &kept), seat("reader", "reader", &next)],
         }, |_| true,
     ).await.unwrap();
     let store = &transport.storage;
-    for pane in ["kept-window", "replaced-window"] {
+    for pane in [
+        "kept-window",
+        "replaced-window",
+        "agent-changed",
+        "stopped-job",
+    ] {
         store
-            .remember_direct_window("node", pane, pane, pane)
+            .remember_direct_window("node", pane, &session(pane), pane)
             .await
             .unwrap();
     }
@@ -108,6 +122,7 @@ async fn exercise_observed_rebind(url: &str) {
         window_id: Some(window.into()),
         session: ObservedSession {
             session_id: session.into(),
+            window_rebind_verified: true,
             ..Default::default()
         }
         .into(),
@@ -137,8 +152,12 @@ async fn exercise_observed_rebind(url: &str) {
             .unwrap();
     };
     let old_panes = vec![
-        observation("kept-window", "kept-window", "kept-window"),
-        observation("replaced-window", "replaced-window", "replaced-window"),
+        observation("kept-window", &kept, "kept-window"),
+        observation(
+            "replaced-window",
+            &session("replaced-window"),
+            "replaced-window",
+        ),
     ];
     snapshot(1, old_panes.clone()).await;
     let blocked_task = TaskId("task:blocked-by-occupied-conversation".into());
@@ -146,7 +165,7 @@ async fn exercise_observed_rebind(url: &str) {
     let blocked_binding = SeatBinding {
         node_id: "node".into(),
         pane_id: "kept-window".into(),
-        session_id: "kept-window".into(),
+        session_id: kept.clone(),
         window_id: None,
     };
     store
@@ -158,7 +177,7 @@ async fn exercise_observed_rebind(url: &str) {
                 actor: azami_storage::LedgerActor {
                     member: Some(lead.clone()),
                     role: Some(RoleId("lead".into())),
-                    session_id: Some("kept-window".into()),
+                    session_id: Some(kept.clone()),
                     ..Default::default()
                 },
                 node_id: Some("node".into()),
@@ -184,21 +203,15 @@ async fn exercise_observed_rebind(url: &str) {
         .await
         .unwrap();
     let old = fixture
-        .credential_for("kept-window", "leader", "kept-window", "kept-window")
+        .credential_for("kept-window", "leader", "kept-window", &kept)
         .await;
     let run = RunId("kept-window".into());
     let recipient = MemberId("leader".into());
     let deliveries = ["never offered", "definitively refused", "outcome unknown"];
     let mut messages = Vec::new();
     for body in deliveries {
-        let message = write_window_message(
-            &fixture,
-            &run,
-            &recipient,
-            ("kept-window", "kept-window"),
-            body,
-        )
-        .await;
+        let message =
+            write_window_message(&fixture, &run, &recipient, ("kept-window", &kept), body).await;
         messages.push(format!("delivery:{}", message.message_id));
     }
     let claim = async |delivery: &str, session: &str, reference: &str| {
@@ -214,16 +227,13 @@ async fn exercise_observed_rebind(url: &str) {
             .await
             .unwrap()
     };
+    assert_eq!(claim(&messages[0], &next, "10000001").await, None);
     assert_eq!(
-        claim(&messages[0], "new-conversation", "10000001").await,
-        None
-    );
-    assert_eq!(
-        claim(&messages[1], "kept-window", "10000002").await,
+        claim(&messages[1], &kept, "10000002").await,
         Some(("10000002".into(), false))
     );
     assert_eq!(
-        claim(&messages[2], "kept-window", "10000003").await,
+        claim(&messages[2], &kept, "10000003").await,
         Some(("10000003".into(), false))
     );
     for (index, outcome) in [
@@ -251,52 +261,106 @@ async fn exercise_observed_rebind(url: &str) {
             .await
             .unwrap();
     }
-    let task = fixture
-        .rpc("FormationService/CreateAssignment", &old)
-        .body(
-            encode_proto(&CreateAssignmentRequest {
-                command_id: "task-before-window-change".into(),
-                run_id: "kept-window".into(),
-                member_id: "leader".into(),
-                summary: "Read after switching conversations".into(),
-                acceptance_criteria: vec!["Report from the current conversation".into()],
-                ..Default::default()
-            })
-            .unwrap(),
+    let task = TaskId("task:task-before-window-change".into());
+    store
+        .append_task_fenced_delivery(
+            &azami_storage::NewLedgerEvent {
+                event_id: "task-before-window-change".into(),
+                occurred_at: super::now_ms().unwrap(),
+                source_at: None,
+                actor: azami_storage::LedgerActor {
+                    member: Some(recipient.clone()),
+                    role: Some(RoleId("lead".into())),
+                    session_id: Some(kept.clone()),
+                    ..Default::default()
+                },
+                node_id: Some("node".into()),
+                command_id: Some("task-before-window-change".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::IssueTask {
+                        by: recipient.clone(),
+                        task: Task {
+                            id: task.clone(),
+                            member: recipient.clone(),
+                            summary: "Read after switching conversations".into(),
+                            touching: vec![],
+                            acceptance: vec!["Report from the current conversation".into()],
+                        },
+                    },
+                },
+            },
+            &blocked_binding,
+            |_, _| Ok(("generation".into(), true)),
         )
-        .send()
         .await
-        .unwrap()
-        .error_for_status()
         .unwrap();
-    let task: CreateAssignmentResponse = decode_proto(&task.bytes().await.unwrap()).unwrap();
-    let next_panes = vec![
-        observation("kept-window", "new-conversation", "kept-window"),
+    let mut next_panes = vec![
+        observation("kept-window", &next, "kept-window"),
         observation(
             "replaced-window",
-            "replacement-conversation",
+            &session("replacement-conversation"),
             "replacement-window",
         ),
         observation(
             "unmarked-window",
-            "no-proof-conversation",
+            &session("no-proof-conversation"),
             "newly-observed-window",
         ),
     ];
+    next_panes.push(observation(
+        "agent-changed",
+        &serde_json::json!(["herdr:claude", "claude", "next"]).to_string(),
+        "agent-changed",
+    ));
+    let mut stopped = observation("stopped-job", &session("next-stopped-job"), "stopped-job");
+    stopped
+        .session
+        .as_option_mut()
+        .unwrap()
+        .window_rebind_verified = false;
+    next_panes.push(stopped);
+    if url.starts_with("sqlite:") {
+        azami_storage::test_fixtures::reject_fixture_observed_rebind(store, true)
+            .await
+            .unwrap();
+    }
     snapshot(2, next_panes.clone()).await;
+    if url.starts_with("sqlite:") {
+        let history = store.read_run_events(&run).await.unwrap();
+        assert!(!history.iter().any(|row| matches!(
+            row.entry.event.transition,
+            RunTransition::MemberRebound { .. }
+        )));
+        azami_storage::test_fixtures::reject_fixture_observed_rebind(store, false)
+            .await
+            .unwrap();
+        fixture
+            .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: "generation".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
     snapshot(3, next_panes).await;
     assert_eq!(
-        claim(&messages[0], "new-conversation", "10000004").await,
+        claim(&messages[0], &next, "10000004").await,
         Some(("10000004".into(), false))
     );
     assert_eq!(
-        claim(&messages[1], "new-conversation", "10000005").await,
+        claim(&messages[1], &next, "10000005").await,
         Some(("10000005".into(), false))
     );
-    assert_eq!(
-        claim(&messages[2], "new-conversation", "10000006").await,
-        None
-    );
+    assert_eq!(claim(&messages[2], &next, "10000006").await, None);
     let notices = store
         .message_notice_candidates("node", "generation")
         .await
@@ -322,14 +386,42 @@ async fn exercise_observed_rebind(url: &str) {
             .count(),
         1
     );
+    let successor = history
+        .iter()
+        .position(|row| {
+            matches!(
+                &row.entry.event.transition,
+                RunTransition::RegisterReboundDelivery { destination, before_admission: true, .. }
+                    if destination.session_id == next
+            )
+        })
+        .unwrap();
+    let RunTransition::RegisterReboundDelivery { predecessor, .. } =
+        &history[successor].entry.event.transition
+    else {
+        unreachable!()
+    };
     assert!(
+        history[..successor]
+            .iter()
+            .any(|row| row.schema_version == 1
+                && matches!(
+                    &row.entry.event.transition,
+                    RunTransition::DeferDelivery { delivery, .. } if delivery == predecessor
+                )),
+        "the predecessor must have a v1 deferral before the rebound: {:#?}",
         history
             .iter()
-            .any(|row| matches!(&row.entry.event.transition,
-        RunTransition::RegisterReboundDelivery { destination, before_admission: true, .. }
-            if destination.session_id == "new-conversation"))
+            .map(|row| &row.entry.event.transition)
+            .collect::<Vec<_>>()
     );
-    for pane in ["replaced-window", "unmarked-window", &collision.0] {
+    for pane in [
+        "replaced-window",
+        "unmarked-window",
+        "agent-changed",
+        "stopped-job",
+        &collision.0,
+    ] {
         let rows = store.read_run_events(&RunId(pane.into())).await.unwrap();
         assert!(!rows.iter().any(|row| matches!(
             row.entry.event.transition,
@@ -352,7 +444,7 @@ async fn exercise_observed_rebind(url: &str) {
     );
 
     let new = fixture
-        .credential_for("kept-window", "leader", "kept-window", "new-conversation")
+        .credential_for("kept-window", "leader", "kept-window", &next)
         .await;
     let inbox = async |token: &str| {
         fixture
@@ -375,7 +467,7 @@ async fn exercise_observed_rebind(url: &str) {
         response
             .entries
             .iter()
-            .any(|entry| entry.assignment_id == task.assignment_id)
+            .any(|entry| entry.assignment_id == task.0)
     );
     snapshot(4, old_panes).await;
     assert!(inbox(&old).await.status().is_client_error());
@@ -394,14 +486,14 @@ async fn exercise_observed_rebind(url: &str) {
         2
     );
     let current = fixture
-        .credential_for("kept-window", "leader", "kept-window", "kept-window")
+        .credential_for("kept-window", "leader", "kept-window", &kept)
         .await;
     assert!(inbox(&current).await.status().is_success());
     let report = |token: &str| {
         fixture.rpc("FormationService/SubmitReport", token).body(
             encode_proto(&SubmitReportRequest {
                 command_id: "report-after-window-change".into(),
-                assignment_id: task.assignment_id.clone(),
+                assignment_id: task.0.clone(),
                 kind: ReportKind::Result.into(),
                 body: "Read from the original window".into(),
                 ..Default::default()

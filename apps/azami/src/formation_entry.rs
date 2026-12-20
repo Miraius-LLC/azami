@@ -724,6 +724,52 @@ async fn execute_read(
     }
 }
 
+fn report_seat_rejection(error: ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::MemberCredentialRejected
+            | ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged | MemberBindingFailure::CallerSessionMismatch
+            )
+    ) || error.code() == "seat_binding_changed"
+}
+
+fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
+    match failure {
+        Failure::MemberConnection(error) if report_seat_rejection(*error) => Some(*error),
+        failure if failure.report().code == "member_selection_no_match" => Some(
+            ClientError::MemberBinding(MemberBindingFailure::BindingChanged),
+        ),
+        _ => None,
+    }
+}
+
+fn preserve_report_retry(
+    error: ClientError,
+    request: &azami_client::SubmitReportRequest,
+    retry: String,
+) -> Failure {
+    let saved = (|| {
+        let mut file = tempfile::Builder::new()
+            .prefix("azami-report-")
+            .tempfile()?;
+        file.as_file_mut().write_all(request.body.as_bytes())?;
+        let (_, path) = file.keep().map_err(|error| error.error)?;
+        Ok::<_, io::Error>(path)
+    })();
+    let retry_command = match saved {
+        Ok(path) => format!(
+            "{retry} < {}",
+            azami_cli::quote_shell_word(&path.to_string_lossy())
+        ),
+        Err(_) => retry,
+    };
+    Failure::ReportRetry {
+        error,
+        retry_command,
+    }
+}
+
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
@@ -1149,6 +1195,17 @@ pub(super) async fn dispatch_single_task(
                 };
                 if reconcile_only && unresolved {
                     report_outcome_unknown(&request.command_id, &args.actor.run)
+                } else if !reconcile_only
+                    && kind == azami_client::ReportKind::Result
+                    && let Some(error) = rejected_report_selection(&failure)
+                {
+                    let retry = azami_cli::report_retry_command(
+                        &args.actor.run,
+                        &request.assignment_id,
+                        "result",
+                        &request.command_id,
+                    );
+                    preserve_report_retry(error, &request, retry)
                 } else {
                     args.selection_failure(failure)
                 }
@@ -1196,6 +1253,13 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|error| {
                 let failure = match error {
+                    error
+                        if !reconcile_only
+                            && kind == azami_client::ReportKind::Result
+                            && report_seat_rejection(error) =>
+                    {
+                        preserve_report_retry(error, &request, retry)
+                    }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,
                         retry_command: retry,

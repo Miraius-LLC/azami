@@ -34,6 +34,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         window_id: None,
         label: None,
         session: Some(SessionObservation {
+            window_rebind_verified: false,
             session_id: seat.session_id.clone(),
             agent_runtime_id: None,
             activity: None,
@@ -119,6 +120,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         window_id: None,
         label: None,
         session: Some(SessionObservation {
+            window_rebind_verified: false,
             continuity_only: false,
             session_id: session_id.into(),
             agent_runtime_id: None,
@@ -289,6 +291,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         window_id: None,
         label: None,
         session: Some(SessionObservation {
+            window_rebind_verified: false,
             continuity_only: false,
             session_id: binding.session_id.clone(),
             agent_runtime_id: None,

@@ -50,6 +50,7 @@ impl Route {
             window_id: Some(self.identity.target.0.clone()),
             label: Some(format!("Claude Code ({})", self.pid)),
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 id: self.identity.binding.clone(),
                 agent_label: Some(self.identity.agent_label.clone()),
                 activity: None,

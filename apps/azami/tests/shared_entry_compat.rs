@@ -7477,8 +7477,27 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.contains("立て直した席"));
     assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
-    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
+    let (status, refused) = fixture
+        .invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false)
+        .await;
+    assert!(!status.success(), "{refused}");
+    let retry = refused["next_commands"][0].as_str().unwrap();
+    let (command, path) = retry
+        .rsplit_once(" < ")
+        .expect("a retry with the saved Result body");
+    assert!(command.contains("-c 'matrix-report'"), "{refused}");
+    let path = Path::new(path.trim_matches('\''));
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("azami-report-")
+    );
+    let body = std::fs::read_to_string(path).unwrap();
+    assert_eq!(body, REPORT);
+    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(&body)).await;
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    std::fs::remove_file(path).unwrap();
     assert!(
         successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
             .await

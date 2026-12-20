@@ -299,10 +299,12 @@ pub(in crate::ledger) async fn register_task_failure(
     delivery: &DeliveryId,
     blocked_window: bool,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    if run
-        .task_delivery_failure(delivery, blocked_window)
-        .is_none()
-    {
+    let eligible = if blocked_window {
+        run.window_rebind_input_unconfirmed(delivery).is_some()
+    } else {
+        run.task_delivery_failure(delivery).is_some()
+    };
+    if !eligible {
         return Ok(None);
     }
     let Some((task, _)) = run.delivery_binding(delivery) else {
@@ -843,10 +845,22 @@ impl Storage {
                 })?
             {
                 let run = crate::ledger::load_reoffer_run(&mut tx, &RunId(team)).await?;
-                let reason = run.task_delivery_failure_reason(&azami_formation::TaskId(task.clone()))
-                    .or_else(|| run.task_delivery_failure(&DeliveryId(blocked_offer), true));
-                let Some(reason) = reason else { return Ok(None) };
-                task_body = Some(task_failure_body(&task, reason));
+                if !blocked_offer.is_empty()
+                    && let Some(unconfirmed) =
+                        run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
+                {
+                    task_body = Some(if unconfirmed {
+                        format!(
+                            "Task {task}: delivery could not be confirmed. Check azami task list for the latest status.\nTask {task} の配送を確認できませんでした。最新の状態は azami task list で確認してください。"
+                        )
+                    } else {
+                        task_failure_body(&task, azami_formation::DeliveryRecoveryOutcome::BindingChanged)
+                    });
+                } else {
+                    let Some(reason) = run.task_delivery_failure_reason(&azami_formation::TaskId(task.clone()))
+                    else { return Ok(None) };
+                    task_body = Some(task_failure_body(&task, reason));
+                }
             }
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(

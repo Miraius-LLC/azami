@@ -917,6 +917,18 @@ impl WorkerConnections {
         Ok(())
     }
 
+    pub(super) fn observed_window_rebind_verified(&self, binding: &SeatBinding) -> bool {
+        self.with_active_projection(&binding.node_id, |_, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return false;
+            };
+            pane.observation.session.as_ref().is_some_and(|session| {
+                session.session_id == binding.session_id && session.window_rebind_verified
+            })
+        })
+        .unwrap_or(false)
+    }
+
     pub(super) fn observed_seat_window(&self, binding: &SeatBinding) -> Option<String> {
         self.observed_seat_identity(binding)?.2
     }
@@ -1295,6 +1307,7 @@ fn projectable_pane(pane: ObservedPane) -> PaneObservation {
             .session
             .into_option()
             .map(|session| SessionObservation {
+                window_rebind_verified: session.window_rebind_verified,
                 session_id: session.session_id,
                 agent_runtime_id: session.agent_runtime_id,
                 activity: session.activity,
@@ -1760,6 +1773,7 @@ mod tests {
                         window_id: None,
                         label: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
@@ -1830,6 +1844,7 @@ mod tests {
             window_id: None,
             label: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
@@ -1893,6 +1908,7 @@ mod tests {
                         window_id: None,
                         label: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
@@ -2030,6 +2046,7 @@ mod tests {
                     window_id: None,
                     label: None,
                     session: Some(SessionObservation {
+                        window_rebind_verified: false,
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
                         agent_runtime_id: None,
@@ -2372,6 +2389,7 @@ mod member_status_tests {
                     window_id: None,
                     label: Some("Review".into()),
                     session: Some(SessionObservation {
+                        window_rebind_verified: false,
                         continuity_only: false,
                         session_id: "session".into(),
                         agent_runtime_id: None,

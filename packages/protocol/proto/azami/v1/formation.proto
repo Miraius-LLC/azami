@@ -638,6 +638,9 @@ message ObservedSession {
 
   // Opaque launch identity for an independently verified Claude foreground.
   optional string foreground_launch = 5;
+
+  // The Worker verified the foreground terminal and found no stopped job there.
+  bool window_rebind_verified = 6;
 }
 
 message ObservationContinuityLost {

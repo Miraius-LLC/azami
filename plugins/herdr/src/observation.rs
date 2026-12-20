@@ -246,6 +246,8 @@ async fn subscribe(
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
     };
+    verify_window_rebinds(&socket, &mut current, deadline).await;
+
     Ok(Updates {
         socket,
         launches,
@@ -267,6 +269,95 @@ async fn subscribe(
         reconcile_at: Instant::now() + QUIET_RECONCILIATION_INTERVAL,
         ended: None,
     })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn verify_window_rebinds(socket: &Path, current: &mut Panes, deadline: Instant) {
+    for pane in current.values_mut() {
+        let Some(session) = &mut pane.session else {
+            continue;
+        };
+        let Some(agent @ ("claude" | "codex")) = session.agent_label.as_deref() else {
+            continue;
+        };
+        if pane.window_id.is_none() || Instant::now() >= deadline {
+            continue;
+        }
+        let limit = deadline.min(Instant::now() + Duration::from_millis(150));
+        let Ok(Ok(processes)) =
+            tokio::time::timeout_at(limit, foreground_processes(socket, &pane.target)).await
+        else {
+            continue;
+        };
+        let [process] = processes.as_slice() else {
+            continue;
+        };
+        session.window_rebind_verified =
+            process.name == agent && verified_terminal_without_stopped_jobs(process.pid);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn verify_window_rebinds(_: &Path, _: &mut Panes, _: Instant) {}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
+    use azami_plugin::claude_process::{process_ids, process_stamp, worker_effective_uid};
+
+    let Some(uid) = worker_effective_uid() else {
+        return false;
+    };
+    let Some(before) = process_stamp(pid, uid) else {
+        return false;
+    };
+    let Some(terminal) = process_terminal(pid, uid) else {
+        return false;
+    };
+    let (device, group, foreground, stopped) = terminal;
+    let processes = process_ids();
+    group != 0
+        && group == foreground
+        && !stopped
+        && processes.contains(&pid)
+        && !processes
+            .into_iter()
+            .any(|other| process_terminal(other, uid).is_some_and(|job| job.0 == device && job.3))
+        && process_terminal(pid, uid) == Some(terminal)
+        && process_stamp(pid, uid) == Some(before)
+}
+
+#[cfg(target_os = "macos")]
+fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+    // Darwin sys/proc.h defines SSTOP as 4.
+    const SSTOP: u32 = 4;
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
+    (info.pbi_pid.0 == pid && info.pbi_uid == uid && info.e_tdev != u32::MAX).then_some((
+        info.e_tdev,
+        info.pbi_pgid,
+        info.e_tpgid,
+        info.pbi_status == SSTOP,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
+    let root = PathBuf::from("/proc").join(pid.to_string());
+    if root.metadata().ok()?.uid() != uid {
+        return None;
+    }
+    let stat = std::fs::read_to_string(root.join("stat")).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split_ascii_whitespace();
+    let stopped = matches!(fields.next()?, "T" | "t");
+    let group = fields.nth(1)?.parse().ok()?;
+    let device = fields.nth(1)?.parse::<i32>().ok()?;
+    let foreground = fields.next()?.parse().ok()?;
+    (device != 0).then_some((
+        u32::from_ne_bytes(device.to_ne_bytes()),
+        group,
+        foreground,
+        stopped,
+    ))
 }
 
 struct Updates {
@@ -317,7 +408,6 @@ impl Updates {
                 return Err(lost);
             }
         };
-        self.pending = differences(&self.current, &refreshed);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.claude
@@ -325,6 +415,7 @@ impl Updates {
                 .await;
             self.launches.record(&refreshed, &self.claude.evidence);
             let continuity_only = self.claude.continuity_only();
+            verify_window_rebinds(&self.socket, &mut refreshed, deadline).await;
             self.pending = differences(&self.current, &refreshed);
             for id in refreshed.keys() {
                 let old = self.reported_claude.get(id);
@@ -342,6 +433,10 @@ impl Updates {
                 }
             }
             self.continuity_only = continuity_only;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            self.pending = differences(&self.current, &refreshed);
         }
         self.window_layout_changed = self.current.len() != refreshed.len()
             || refreshed.iter().any(|(id, pane)| {
@@ -606,6 +701,7 @@ async fn resolve_claude_pane(
                 continuity_only: observed.continuity_only,
             });
             Some(SessionObservation {
+                window_rebind_verified: false,
                 id: observed.identity.binding,
                 agent_label: Some(observed.identity.agent_label),
                 activity: pane
@@ -1031,6 +1127,7 @@ impl Pane {
         // the provider boundary, with the agent and source as their namespace.
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
+                window_rebind_verified: false,
                 id: session.binding_id()?,
                 agent_label: Some(session.agent),
                 activity: self.agent_status,
@@ -1754,15 +1851,20 @@ mod tests {
     }
 
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
-        let unidentified = panes
+        let process_probes = panes
             .iter()
-            .filter(|pane| pane["agent_session"].is_null())
+            .filter(|pane| {
+                let session = &pane["agent_session"];
+                session.is_null()
+                    || (pane["terminal_id"].is_string()
+                        && matches!(session["agent"].as_str(), Some("codex" | "claude")))
+            })
             .map(|pane| pane["pane_id"].clone())
             .collect::<Vec<_>>();
         let (mut wire, request) = accept_snapshot(listener).await;
         reply_snapshot(&mut wire, &request, panes).await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for id in unidentified {
+        for id in process_probes {
             let mut wire = accept(listener).await;
             let request = wire.frame().await.unwrap();
             assert_eq!(request["method"], "pane.process_info");
@@ -1944,7 +2046,8 @@ mod tests {
                         }}),
                     )
                     .await;
-                    serve_snapshot(&listener, after.clone()).await;
+                    let (mut wire, request) = accept_snapshot(&listener).await;
+                    reply_snapshot(&mut wire, &request, vec![after.clone()]).await;
                 }
                 serve_snapshot(&listener, after).await;
             };
@@ -2230,6 +2333,7 @@ mod tests {
                         window_id: None,
                         label: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             id: SessionId("A".into()),
                             agent_label: Some("claude".into()),
                             activity: None,
@@ -2382,6 +2486,7 @@ mod tests {
             let mut refreshed = raw.clone();
             refreshed.get_mut("pane-8").unwrap().session =
                 replacement.map(|id| SessionObservation {
+                    window_rebind_verified: false,
                     id,
                     agent_label: Some("claude".into()),
                     activity: None,

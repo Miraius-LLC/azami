@@ -56,6 +56,7 @@ fn pane(target: &str, session: &str) -> PaneObservation {
         window_id: None,
         label: None,
         session: Some(SessionObservation {
+            window_rebind_verified: false,
             id: SessionId(session.to_owned()),
             agent_label: Some("fixture-agent".to_owned()),
             activity: None,

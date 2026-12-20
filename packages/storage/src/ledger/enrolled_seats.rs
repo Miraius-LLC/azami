@@ -600,12 +600,12 @@ impl crate::Storage {
     ///
     /// # Errors
     /// Returns an error if the seat projection cannot be read.
-    pub async fn pending_window_sessions(
+    pub async fn observed_window_seats(
         &self,
         node: &str,
-    ) -> Result<Vec<(String, String)>, LedgerError> {
-        const SQL: &str = "SELECT pane_id, window_id FROM azami_delivery_seats
-            WHERE node_id = $1 AND session_id = '' AND window_id IS NOT NULL";
+    ) -> Result<Vec<(String, String, String)>, LedgerError> {
+        const SQL: &str = "SELECT DISTINCT pane_id, window_id, session_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND window_id IS NOT NULL";
         let mut tx = self.begin_ledger_read().await?;
         let pending = match tx.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(node).fetch_all(conn).await,

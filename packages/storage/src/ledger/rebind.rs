@@ -6,6 +6,16 @@ use azami_formation::{DeliveryRecoveryProof, ShortReference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+fn same_window_agent(old: &str, new: &str) -> bool {
+    let agent = |session: &str| {
+        serde_json::from_str::<[String; 3]>(session)
+            .ok()
+            .map(|[_, agent, _]| agent)
+    };
+    let old = agent(old);
+    old.as_ref().is_some_and(|agent| !agent.is_empty()) && old == agent(new)
+}
+
 const REBIND_REFERENCE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Serialize, Deserialize)]
@@ -178,7 +188,7 @@ impl Storage {
     pub async fn rebind_observed_window<G: Send + 'static>(
         &self,
         destination: &SeatBinding,
-        (window, revision): (Option<&str>, &str),
+        (window, revision, verified): (Option<&str>, &str, bool),
         (origin, credential): (&str, &[u8; 32]),
         confirm: impl Future<Output = Option<G>> + Send,
     ) -> Result<ObservedWindowRebind, LedgerError> {
@@ -208,7 +218,9 @@ impl Storage {
                 {
                     continue;
                 }
-                if window.is_none()
+                if !verified
+                    || !same_window_agent(&seat.session_id, &destination.session_id)
+                    || window.is_none()
                     || window != seat.window_id.as_deref()
                     || !run.rebind_target_is_vacant(&member, destination)
                 {
@@ -741,6 +753,31 @@ pub(super) async fn append_rebind(
             "delivery:rebind-{}",
             hex::encode(Sha256::digest(predecessor.0.as_bytes()))
         );
+        if before_admission
+            && let Some(generation) = run.rebind_predecessor_without_deferral(&predecessor)
+        {
+            let deferred = NewLedgerEvent {
+                event_id: format!("rebind-deferred:{id}"),
+                occurred_at: request.occurred_at,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(old.node_id.clone()),
+                command_id: Some(request.command_id.into()),
+                causation_id: Some(predecessor.0.clone()),
+                event: RunEvent {
+                    run: request.run.clone(),
+                    transition: RunTransition::DeferDelivery {
+                        delivery: predecessor.clone(),
+                        generation,
+                        reason: DeliveryDeferralReason::BindingChanged,
+                    },
+                },
+            };
+            require_active(tx, GatedEventKind::DeliveryDeferred.name(), SCHEMA_VERSION).await?;
+            run.apply(&deferred.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+            sequences.push(append(tx.connection(), &deferred, None, None, None).await?);
+        }
         let task = run
             .delivery_binding(&predecessor)
             .ok_or(LedgerError::InvalidEvent)?

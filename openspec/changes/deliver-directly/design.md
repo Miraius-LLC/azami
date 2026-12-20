@@ -80,6 +80,16 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
 
+A seat can follow a new conversation in the same verified window under the
+same registered Node and OS user when the agent kind stays the same. The new
+conversation needs no lineage link. A changed agent kind or a suspended job
+in the terminal leaves the placement in place.
+
+A fenced offer without an admission first records the existing v1 deferral
+before it can be linked by the v2 rebind record. Older readers already
+understand that deferral as proof that the offer never reached admission.
+
+
 A direct Task failure notice renders the current blocking reason when it is
 claimed. A Receipt, a successful recovery, or a closed Task suppresses the
 notice. Temporary observation gaps, capacity limits, and missing connections
