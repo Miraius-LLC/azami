@@ -707,6 +707,8 @@ async fn checked_member_read_history(
     let rows = read_run_events_through(transaction.connection(), run, i64::MAX)
         .await
         .map_err(|_| LedgerError::SeatBindingChanged)?;
+    #[cfg(feature = "test-fixtures")]
+    crate::test_fixtures::record_run_event_read(rows.len());
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
     check_member_read_placement(&projection, HistoryEvents::from_slice(&rows), scope)?;
