@@ -469,7 +469,9 @@ fn footer(
             "M" if popup.tab == Tab::Teams => !popup.teams.next.is_empty(),
             "Enter" | "↑↓" if popup.tab == Tab::Teams => !popup.teams.rows.is_empty(),
             "T" => popup.seats.len() > 1 && !popup.loading(),
-            "D" if draft => team.is_some_and(super::seats::Team::is_coordinator),
+            "D" if draft => {
+                !popup.loading() && team.is_some_and(super::seats::Team::is_coordinator)
+            }
             "Space" if draft => {
                 !popup.loading()
                     && team.is_some_and(super::seats::Team::can_add)

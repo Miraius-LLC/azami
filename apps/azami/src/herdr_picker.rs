@@ -1173,7 +1173,7 @@ impl Popup {
                 _ => {}
             },
             Tab::Picker => match key {
-                KeyCode::Char('d' | 'D') => self.review_closure().await,
+                KeyCode::Char('d' | 'D') if !self.loading() => self.review_closure().await,
                 KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory

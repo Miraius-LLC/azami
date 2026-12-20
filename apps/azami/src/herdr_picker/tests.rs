@@ -142,6 +142,20 @@ fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
     assert!(!shown.contains("A selected binding changed."), "{shown}");
 }
 
+#[test]
+fn unread_team_roles_keep_the_windows_visible_after_the_deadline() {
+    let mut popup = popup();
+    popup.read_panes();
+    let loading = frame(&popup);
+    assert!(loading.contains("Planning") && loading.contains("Loading"));
+
+    popup.pane_load = None;
+    popup.pane_message = Some(READ_TIMEOUT);
+    let timed_out = frame(&popup);
+    assert!(timed_out.contains("Planning") && timed_out.contains("Could not read"));
+    assert!(!timed_out.contains("Loading"));
+}
+
 fn frame(popup: &Popup) -> String {
     let catalog = product_catalog(Language::English).unwrap();
     let mut output = Vec::new();
