@@ -2,9 +2,9 @@
 
 ## 1. Notify on confirmed window loss
 
-- [ ] 1.1 Start with a regression fixture for 30 open-Task windows during Worker replacement. Assert zero notices across replacement and observation loss, then confirm that one genuine disappearance on the current generation produces one notice.
-- [ ] 1.2 Compare continuous current observations across the Node and recheck the placement and Tasks before recording a single localized direct Message. Cover window moves, repeated reports, completed rebinds, Team end and Server restart. Send immediately when a planned close precedes its rebind.
-- [ ] 1.3 Run the positive path in isolated Herdr and verify the recovery command. Confirm that this stage adds no hook, periodic scan, per-turn request or migration.
+- [x] 1.1 Start with a regression fixture for 30 open-Task windows during Worker replacement. Assert zero notices across replacement and observation loss, then confirm that one genuine disappearance on the current generation produces one notice.
+- [x] 1.2 Compare continuous current observations across the Node and recheck the placement and Tasks before recording a single localized direct Message. Cover window moves, repeated reports, completed rebinds, Team end and Server restart. Send immediately when a planned close precedes its rebind.
+- [x] 1.3 Run the positive path in isolated Herdr and verify the recovery command. Confirm that this stage adds no hook, periodic scan, per-turn request or migration.
 
 ## 2. Turn-end follow-up
 

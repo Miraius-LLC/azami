@@ -47,7 +47,8 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
     let fixture = Fixture::with_notice_renderer(
         "sqlite://:memory:",
-        Some(|_, _, member, tasks| {
+        Some(|tag, _, member, tasks| {
+            assert_eq!(tag, Some("ja"));
             Some(format!(
                 "Azami window notice for {}: {}",
                 member.0, tasks[0].0
@@ -115,7 +116,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
                     enrolled_create: None,
                 },
                 operator_id: "operator".into(),
-                communication_tag: None,
+                communication_tag: Some("ja".into()),
                 source_run: None,
                 seats,
             },
