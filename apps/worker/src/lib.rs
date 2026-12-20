@@ -123,8 +123,13 @@ mod tests {
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
+fn claude_binding(session: &str) -> azami_plugin::SessionId {
+    azami_plugin::SessionId(serde_json::json!(["herdr:claude", "claude", session]).to_string())
+}
+
 /// Check that a configured Claude session names the current native binding.
+#[cfg(unix)]
 pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
-    !session.is_empty()
-        && binding.0 == serde_json::json!(["herdr:claude", "claude", session]).to_string()
+    !session.is_empty() && *binding == claude_binding(session)
 }

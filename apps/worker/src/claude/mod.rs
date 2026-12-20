@@ -16,7 +16,6 @@ use azami_plugin::{
     },
 };
 use std::{
-    os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -429,7 +428,7 @@ impl WorkerHost for ClaudeHost {
 fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity {
     NativeSessionIdentity {
         target: target.clone(),
-        binding: SessionId(serde_json::json!(["herdr:claude", "claude", session]).to_string()),
+        binding: crate::claude_binding(&session),
         agent_label: "claude".into(),
         id: session,
     }

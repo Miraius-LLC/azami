@@ -1,6 +1,7 @@
 use std::{
     env,
     ffi::OsStr,
+    os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -283,7 +284,8 @@ impl TerminalHost for HerdrWorkerHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use azami_plugin::SessionId;
+    use std::{num::NonZeroU64, time::Duration};
     #[test]
     fn socket_discovery_prefers_the_herdr_environment_and_falls_back_to_config_home() {
         let explicit = Path::new("/runtime/session.sock");
