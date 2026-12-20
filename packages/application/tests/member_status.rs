@@ -225,7 +225,7 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::Start(RunStart {
+                transition: RunTransition::Start(Box::new(RunStart {
                     definition: FormationDefinition::from_toml(
                         "version=1\nid='team'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
                     )
@@ -234,7 +234,7 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
                     enrolled_create: None,
-                }),
+                })),
             },
         })
         .await

@@ -24,7 +24,7 @@ use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
 use azami_plugin_herdr::picker::{
-    Activity, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
+    Activity, PickerAgent, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
 };
 use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
@@ -91,6 +91,7 @@ struct Pane {
     state: PaneState,
     binding: Option<Binding>,
     activity: Activity,
+    agent: Option<PickerAgent>,
     group: Option<(String, String)>,
     place: Place,
     source: bool,
@@ -295,6 +296,13 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 } else {
                     Activity::Unknown
                 },
+                agent: pane.session.as_option().and_then(|session| {
+                    match session.agent_runtime_id.as_deref() {
+                        Some("claude-code") => Some(PickerAgent::Claude),
+                        Some("codex") => Some(PickerAgent::Codex),
+                        _ => None,
+                    }
+                }),
                 group: None,
                 place: Place::Nearby,
                 source: false,
@@ -325,6 +333,7 @@ fn place_windows(
                 state: PaneState::Unavailable,
                 binding: None,
                 activity: Activity::Unknown,
+                agent: None,
                 group: None,
                 place: Place::Nearby,
                 source: false,
@@ -345,6 +354,7 @@ fn place_windows(
         }
         pane.source = is_source;
         pane.activity = window.activity;
+        pane.agent = window.agent;
         pane.group = Some((window.group_id, window.group));
         pane.place = if window.nearby {
             Place::Nearby
@@ -563,12 +573,21 @@ struct Popup {
     team: Option<seats::Team>,
     addition: Option<seats::Addition>,
     addition_result: Option<(seats::Addition, Option<String>)>,
+    closure: Option<Closure>,
     review_scroll: usize,
     team_index: usize,
     enrolled: Option<Enrolled>,
     outcome: Option<Outcome>,
     open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
+}
+
+enum Closure {
+    Review(Box<seats::ClosureReview>),
+    Unavailable,
+    Finished(Option<bool>, Vec<String>),
+    Refused(&'static str, Vec<String>),
+    Unknown(String),
 }
 
 impl Popup {
@@ -594,6 +613,7 @@ impl Popup {
             team: None,
             addition: None,
             addition_result: None,
+            closure: None,
             review_scroll: 0,
             team_index: 0,
             enrolled: None,
@@ -679,6 +699,7 @@ impl Popup {
                             })
                             .and_then(|observation| observation.activity.as_deref()),
                     ),
+                    agent: None,
                     group: None,
                     place: if node == Some(seat.node_id.as_str()) {
                         Place::Elsewhere
@@ -745,6 +766,70 @@ impl Popup {
             Err(Failure::MemberConnection(error)) => self.message = Some(create::refusal(error)),
             Err(_) => self.message = Some("herdr-picker-source-unavailable"),
         }
+    }
+
+    async fn review_closure(&mut self) {
+        if let (Some(team), Some(enrolled)) = (&self.team, &self.enrolled)
+            && team.is_coordinator()
+        {
+            self.review_scroll = 0;
+            self.closure = Some(
+                team.review_closure(enrolled)
+                    .await
+                    .map_or(Closure::Unavailable, |review| {
+                        Closure::Review(Box::new(review))
+                    }),
+            );
+        }
+    }
+
+    async fn confirm_closure(&mut self) {
+        let (Some(team), Some(Closure::Review(review))) = (&self.team, &self.closure) else {
+            return;
+        };
+        if !review.can_close() {
+            return;
+        }
+        self.review_scroll = 0;
+        self.closure = Some(match team.close(review, self.language).await {
+            Ok(reply) => Closure::Finished(
+                reply.closure_notices_reported,
+                reply.unconfirmed_notice_roles,
+            ),
+            Err(error) if error.report().code == "client_outcome_unknown" => {
+                Closure::Unknown(format!(
+                    "azami team close --team={} --command-id={}",
+                    azami_cli::quote_shell_word(&review.status.run_id),
+                    azami_cli::quote_shell_word(&review.command),
+                ))
+            }
+            Err(error) => {
+                let failure = error.report();
+                let roles = failure
+                    .unconfirmed_correction_roles
+                    .unwrap_or_default()
+                    .to_vec();
+                if failure.code == "closure_seats_changed" {
+                    if let Some(enrolled) = &self.enrolled
+                        && let Some(mut fresh) = team.review_closure(enrolled).await
+                    {
+                        fresh.previous_correction = Some(roles);
+                        Closure::Review(Box::new(fresh))
+                    } else {
+                        Closure::Refused("herdr-picker-close-seats-changed", roles)
+                    }
+                } else {
+                    Closure::Refused(
+                        match failure.code {
+                            "run_has_open_assignments" => "herdr-picker-close-new-tasks",
+                            "delivery_input_unresolved" => "herdr-picker-close-input",
+                            _ => "herdr-picker-close-refused",
+                        },
+                        roles,
+                    )
+                }
+            }
+        });
     }
 
     fn read_teams(&mut self, more: bool) {
@@ -937,6 +1022,7 @@ impl Popup {
             return true;
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
+            self.closure = None;
             if self.pane_load.take().is_some() {
                 self.pane_refresh_interrupted = true;
             }
@@ -950,6 +1036,9 @@ impl Popup {
             return true;
         }
         if key == KeyCode::Esc {
+            if self.tab == Tab::Picker && self.closure.take().is_some() {
+                return true;
+            }
             if self.tab == Tab::Picker && self.addition.as_ref().is_some_and(|item| !item.attempted)
             {
                 self.addition = None;
@@ -961,6 +1050,24 @@ impl Popup {
             return false;
         }
         match self.tab {
+            Tab::Picker if self.closure.is_some() => match key {
+                KeyCode::Char('c' | 'C') => self.confirm_closure().await,
+                KeyCode::Char('r' | 'R')
+                    if !matches!(
+                        self.closure,
+                        Some(Closure::Finished(..) | Closure::Unknown(_))
+                    ) =>
+                {
+                    self.review_closure().await
+                }
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.review_scroll = self.review_scroll.saturating_add(1)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.review_scroll = self.review_scroll.saturating_sub(1)
+                }
+                _ => {}
+            },
             Tab::Picker if self.outcome.is_some() => {
                 if matches!(key, KeyCode::Enter | KeyCode::Char('r' | 'R'))
                     && let (Some(outcome), Some(enrolled)) = (self.outcome.take(), &self.enrolled)
@@ -1008,6 +1115,7 @@ impl Popup {
                 _ => {}
             },
             Tab::Picker => match key {
+                KeyCode::Char('d' | 'D') if !self.loading() => self.review_closure().await,
                 KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory
@@ -1155,55 +1263,108 @@ impl PaneRead {
             Err(PickerSnapshotError::DifferentHost) => {
                 return Self::failed("herdr-picker-herdr-mismatch");
             }
+            Err(PickerSnapshotError::TimedOut) => return Self::failed(READ_TIMEOUT),
             Err(PickerSnapshotError::Unavailable) => {
                 return Self::failed("herdr-picker-herdr-unavailable");
             }
         };
         let session = snapshot.source_session().cloned();
-        let worker = async {
-            let Some(session) = session else {
-                return Self::failed("herdr-picker-source-unavailable");
-            };
-            let Ok(enrolled) = Enrolled::connect(source, &session, host, &settings).await else {
-                return Self::failed("herdr-picker-create-connect");
-            };
-            let view = match enrolled.panes().await {
-                Ok(view) => view,
-                Err(error) => return Self::failed(create::refusal(error)),
-            };
-            let server_panes = observations(view);
-            let vacant_source = server_panes
-                .iter()
-                .filter_map(|pane| pane.binding.as_ref())
-                .any(|binding| enrolled.is_source(binding));
-            let (seats, message) = if vacant_source {
-                (Vec::new(), None)
-            } else {
-                match enrolled.seats().await {
-                    Ok(seats) if !seats.is_empty() => (seats, None),
-                    _ => (Vec::new(), Some("herdr-picker-source-unavailable")),
-                }
-            };
-            let team = match seats.get(team_index.min(seats.len().saturating_sub(1))) {
-                Some(seat) => seats::Team::read(&enrolled, &settings, seat).await,
-                None => None,
-            };
-            Self {
-                team,
-                server_panes,
-                enrolled: Some(enrolled),
-                seats,
-                message,
-                ..Self::default()
-            }
-        };
-        let (windows, worker) =
-            tokio::join!(snapshot.windows(deadline), timeout_at(deadline, worker));
-        let mut read = worker.unwrap_or_else(|_| Self::failed("herdr-picker-create-connect"));
+        let (windows, mut read) = tokio::join!(
+            snapshot.windows(deadline),
+            Self::load_server(session, source, host, &settings, team_index, deadline)
+        );
         if read.message.is_none() && windows.iter().any(|window| window.repo_unverified) {
             read.message = Some("herdr-picker-repo-unverified-help");
         }
         read.windows = windows;
+        read
+    }
+
+    async fn load_server(
+        session: Option<azami_plugin::SessionId>,
+        source: String,
+        host: azami_plugin_herdr::HerdrWorkerHost,
+        settings: &azami_config::ResolvedSettings<'_>,
+        team_index: usize,
+        deadline: Instant,
+    ) -> Self {
+        let Some(session) = session else {
+            return Self::failed("herdr-picker-source-unavailable");
+        };
+        let enrolled = match timeout_at(
+            deadline,
+            Enrolled::connect(source, &session, host, settings),
+        )
+        .await
+        {
+            Ok(Ok(enrolled)) => enrolled,
+            Ok(Err(error)) => return Self::failed(picker_connection_error(&error)),
+            Err(_) => return Self::failed(READ_TIMEOUT),
+        };
+
+        let mut read = Self::default();
+        {
+            let panes = timeout_at(deadline, enrolled.panes());
+            let seats = timeout_at(deadline, enrolled.seats());
+            tokio::pin!(panes, seats);
+            let (view, discovered) = tokio::select! {
+                biased;
+                view = &mut panes => (view, None),
+                discovered = &mut seats => (panes.await, Some(discovered)),
+            };
+            match view {
+                Ok(Ok(view)) => read.server_panes = observations(view),
+                Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => {
+                    read.message = Some(READ_TIMEOUT);
+                }
+                Ok(Err(error)) => read.message = Some(create::refusal(error)),
+            }
+            let vacant_source = read
+                .server_panes
+                .iter()
+                .filter_map(|pane| pane.binding.as_ref())
+                .any(|binding| enrolled.is_source(binding));
+            if !vacant_source {
+                let discovered = match discovered {
+                    Some(discovered) => discovered,
+                    None => seats.await,
+                };
+                match discovered {
+                    Ok(Ok(seats)) if !seats.is_empty() => read.seats = seats,
+                    Err(_)
+                    | Ok(Err(
+                        azami_worker::MemberCredentialExchangeError::ObservationTimedOut
+                        | azami_worker::MemberCredentialExchangeError::Client(
+                            azami_client::ClientError::DeadlineExceeded,
+                        ),
+                    )) => read.message = Some(READ_TIMEOUT),
+                    _ => {
+                        read.message
+                            .get_or_insert("herdr-picker-source-unavailable");
+                    }
+                }
+            }
+        }
+
+        if let Some(seat) = read
+            .seats
+            .get(team_index.min(read.seats.len().saturating_sub(1)))
+        {
+            match seats::Team::read(&enrolled, settings, seat, deadline).await {
+                Ok((team, timed_out)) => {
+                    read.team = team;
+                    if timed_out {
+                        read.message = Some(READ_TIMEOUT);
+                    }
+                }
+                Err(key) => {
+                    if read.message != Some(READ_TIMEOUT) {
+                        read.message = Some(key);
+                    }
+                }
+            }
+        }
+        read.enrolled = Some(enrolled);
         read
     }
 }
@@ -1253,12 +1414,24 @@ async fn recheck_local_seats<'a>(
         Ok(false) => Err(changed),
         Err(PickerSnapshotError::DifferentHost) => Err("herdr-picker-herdr-mismatch"),
         Err(PickerSnapshotError::Unavailable) => Err("herdr-picker-herdr-unavailable"),
+        Err(PickerSnapshotError::TimedOut) => Err(READ_TIMEOUT),
+    }
+}
+
+const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
+
+fn picker_connection_error(error: &Failure) -> &'static str {
+    match error {
+        Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
+        | Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
+        _ => "herdr-picker-create-connect",
     }
 }
 
 fn read_error(error: &azami_client::ClientError) -> &'static str {
     use azami_client::ClientError;
     match error {
+        ClientError::DeadlineExceeded => READ_TIMEOUT,
         ClientError::ProtocolIncompatible => "herdr-picker-incompatible",
         ClientError::AuthenticationFailed
         | ClientError::RemoteAuthenticationRejected

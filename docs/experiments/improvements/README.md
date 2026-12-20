@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | cli | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
 | 2026-12-21 | protocol | Observation request size for a window move | Adopted | One complete layout report confirms removals without depending on delta order. | [Record](../protocol/window-move-observation-size.md) |
 | 2026-12-21 | storage | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
 | 2026-12-21 | storage | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
@@ -161,6 +162,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | storage | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

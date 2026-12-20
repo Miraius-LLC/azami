@@ -1,8 +1,9 @@
 # Wait for Task reports
 
-From the current coordinator seat, wait for Reports from all readable open
-Tasks in one Team, including work added while the command runs and work
-inherited from a predecessor.
+If Reports arrive in your conversation, end your turn while waiting.
+Use `task read` to reread or check uncertain delivery. From a coordinator
+seat without direct delivery, or in a script, wait for all readable open
+Tasks, including added and inherited work.
 
 ```sh
 azami task wait -p

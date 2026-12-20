@@ -138,14 +138,20 @@ async fn read_from_worker(
     let socket = host.socket_path();
     let matches = timeout_at(deadline, same_socket(&opening.socket_path(), &socket))
         .await
-        .map_err(|_| PickerSnapshotError::Unavailable)??;
+        .map_err(|_| PickerSnapshotError::TimedOut)??;
     if !matches {
         return Err(PickerSnapshotError::DifferentHost);
     }
     timeout_at(deadline, picker_snapshot(&socket, deadline, seats))
         .await
-        .map_err(|_| PickerSnapshotError::Unavailable)?
-        .map_err(|_| PickerSnapshotError::Unavailable)
+        .map_err(|_| PickerSnapshotError::TimedOut)?
+        .map_err(|_| {
+            if Instant::now() >= deadline {
+                PickerSnapshotError::TimedOut
+            } else {
+                PickerSnapshotError::Unavailable
+            }
+        })
 }
 
 async fn picker_snapshot(
@@ -181,6 +187,8 @@ async fn picker_snapshot(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PickerSnapshotError {
+    #[error("Herdr window list could not be read before the deadline")]
+    TimedOut,
     #[error("Herdr window list is unavailable")]
     Unavailable,
     #[error("The launching Herdr session differs from the Worker's session")]
@@ -234,6 +242,12 @@ impl Activity {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum PickerAgent {
+    Claude,
+    Codex,
+}
+
 /// Display metadata only. Seating still requires a binding from the Server.
 pub struct PickerWindow {
     pub id: String,
@@ -242,6 +256,7 @@ pub struct PickerWindow {
     pub group_id: String,
     pub nearby: bool,
     pub activity: Activity,
+    pub agent: Option<PickerAgent>,
     pub session: Option<SessionId>,
     pub window_id: Option<String>,
     pub repo_unverified: bool,
@@ -444,6 +459,12 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
+                agent: match pane.agent_session.as_ref().map(AgentSession::agent) {
+                    Some("claude") => Some(PickerAgent::Claude),
+                    Some("codex") => Some(PickerAgent::Codex),
+                    _ if pane.native_session.is_some() => Some(PickerAgent::Claude),
+                    _ => None,
+                },
                 session: pane.session(),
                 window_id: pane.window_id.clone(),
                 repo_unverified,

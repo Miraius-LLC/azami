@@ -1,6 +1,8 @@
 use std::{cell::Cell, ffi::OsString};
 
-use azami_cli::{Failure, RunSubcommand, operator_client, write_run_end_result};
+use azami_cli::{
+    Failure, RunSubcommand, operator_client, write_run_end_notice_result, write_run_end_result,
+};
 use azami_client::ClientError;
 #[cfg(unix)]
 use azami_config::CredentialScope;
@@ -358,6 +360,7 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     let command = "azami team close --team='run-1' --command-id='end-1'";
     let status = "azami team show --team='run-1'";
     let failure = Failure::RunEnd {
+        unconfirmed_correction_roles: Vec::new(),
         error: ClientError::OutcomeUnknown,
         inspect_command: status.into(),
         retry_command: command.into(),
@@ -390,6 +393,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
         (ClientError::Unavailable, 8),
     ] {
         let failure = Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             error,
             inspect_command: "azami team show --team='run-1'".into(),
             retry_command: command.into(),
@@ -430,4 +434,48 @@ fn run_end_success_localizes_terminal_output_and_preserves_json() {
     let result: serde_json::Value = serde_json::from_slice(&results[0]).unwrap();
     assert_eq!(result["result"]["team_id"], "run-1");
     assert_eq!(result["result"]["command_id"], "end-1");
+}
+
+#[test]
+fn closure_without_a_fresh_notice_result_explains_why() {
+    for (reported, state, text) in [
+        (
+            None,
+            "unsupported",
+            "この Server は席への知らせに対応していないため、知らせていません",
+        ),
+        (
+            Some(false),
+            "replayed",
+            "解散は済みました。席ごとの知らせの結果は分かりません",
+        ),
+    ] {
+        let response = azami_client::EndRunResponse {
+            run_id: "run:fixture".into(),
+            closure_notices_reported: reported,
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        write_run_end_notice_result(
+            &mut output,
+            &response,
+            "end-fixture",
+            false,
+            Language::Japanese,
+        )
+        .unwrap();
+        assert!(String::from_utf8(output).unwrap().contains(text));
+        let mut output = Vec::new();
+        write_run_end_notice_result(
+            &mut output,
+            &response,
+            "end-fixture",
+            true,
+            Language::Japanese,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["result"]["closure_notice_status"], state);
+        assert!(report["result"].get("unconfirmed_notice_roles").is_none());
+    }
 }

@@ -1,9 +1,10 @@
 //! Local stdin, seat selection and presentation for Message commands.
 
+#[cfg(any(test, unix))]
+use azami_cli::team_messages::MessageFailure;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
-#[cfg(any(test, unix))]
-use azami_cli::team_messages::{MessageFailure, escape_body, render};
+use azami_cli::team_messages::{escape_body, render};
 use azami_client::team_messages::MessageCallError;
 #[cfg(any(test, unix))]
 use azami_client::team_messages::{
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
+use super::formation_copy::{DeliveryIssue, bounded_line, delivery_action};
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
@@ -214,7 +216,9 @@ fn write_sent(
             row["preview"] = json!(item.preview);
             messages.push(row);
         } else {
-            let time = azami_cli::format_unix_millis(item.delivery_unix_ms)
+            let time = azami_cli::format_unix_millis(receipt.accepted_unix_ms)
+                .unwrap_or_else(|| receipt.accepted_unix_ms.to_string());
+            let delivery_time = azami_cli::format_unix_millis(item.delivery_unix_ms)
                 .unwrap_or_else(|| item.delivery_unix_ms.to_string());
             let label = render(
                 language,
@@ -224,13 +228,19 @@ fn write_sent(
             );
             write!(
                 output,
-                "{}  {} / {}  {}  {}",
+                "{}  {} / {}  {}",
                 time,
                 sent_line(&receipt.recipient_team_id),
                 sent_line(&receipt.recipient_member_id),
-                label,
-                sent_line(&receipt.message_id)
+                label
             )?;
+            if delivery_time != time {
+                write!(output, "  {delivery_time}")?;
+            }
+            let issue = receipt
+                .notice_reason
+                .as_deref()
+                .and_then(DeliveryIssue::from_reason);
             if let Some(reason) = receipt.notice_reason.as_deref() {
                 let localized = match reason {
                     "codex_queued" => {
@@ -247,14 +257,25 @@ fn write_sent(
                     "skipped_capacity" | "suppressed" => {
                         render(language, &notice_label(reason, None, true), &[])
                     }
-                    _ => reason.to_owned(),
+                    _ => issue
+                        .map(|issue| render(language, issue.reason(), &[]))
+                        .unwrap_or_else(|| {
+                            render(language, "formation-delivery-reason-unavailable", &[])
+                        }),
                 };
                 write!(output, "  {}", sent_line(&localized))?;
             }
-            if let Some(preview) = item.preview.as_deref().filter(|body| !body.is_empty()) {
-                let line: String = sent_line(preview).chars().take(80).collect();
-                write!(output, "  {line}")?;
+            if let Some(preview) = item.preview.as_deref() {
+                let line = bounded_line(preview, 80);
+                if !line.is_empty() {
+                    write!(output, "  {line}")?;
+                }
             }
+            if receipt.notice_reason.is_some() && matches!(stage, "waiting" | "unknown") {
+                let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
+                write!(output, "  {}", sent_line(&action))?;
+            }
+            write!(output, "  {}", sent_line(&receipt.message_id))?;
             writeln!(output)?;
         }
     }
@@ -1086,7 +1107,7 @@ mod tests {
                     recipient_team_id: "run:destination".into(),
                     recipient_member_id: "coordinator".into(),
                     delivery_stage: Some("unknown".into()),
-                    notice_reason: Some("Seat changed".into()),
+                    notice_reason: Some("The recipient's window changed before input.".into()),
                     ..Default::default()
                 }
                 .into(),
@@ -1097,15 +1118,17 @@ mod tests {
             remaining: 3,
             ..Default::default()
         };
-        for (language, stage, remaining) in [
+        for (language, stage, reason, remaining) in [
             (
                 Language::English,
                 "Unknown",
+                "Azami could not verify the recipient's window.",
                 "3 more undelivered recipients.",
             ),
             (
                 Language::Japanese,
                 "分からない",
+                "宛先の窓を確認できませんでした。",
                 "このほかに未達の宛先が 3 件あります。",
             ),
         ] {
@@ -1119,11 +1142,12 @@ mod tests {
                 "run:destination",
                 "coordinator",
                 stage,
-                "Seat changed",
-                "First line Second line",
+                reason,
+                "First line",
             ] {
                 assert!(lines[0].contains(value), "{output}");
             }
+            assert!(!lines[0].contains("Second line"), "{output}");
             assert!(lines[1].contains(remaining), "{output}");
         }
         let mut output = Vec::new();
@@ -1132,7 +1156,10 @@ mod tests {
         assert_eq!(result["remaining"], 3);
         assert_eq!(result["messages"][0]["delivery_unix_ms"], 2_000);
         assert_eq!(result["messages"][0]["delivery_stage"], "unknown");
-        assert_eq!(result["messages"][0]["reason"], "Seat changed");
+        assert_eq!(
+            result["messages"][0]["reason"],
+            "The recipient's window changed before input."
+        );
         page.messages[0]
             .receipt
             .as_option_mut()
@@ -1142,6 +1169,7 @@ mod tests {
         write_sent(&mut output, &page, false, Language::Japanese).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("一覧では未確認"));
+        assert!(output.contains("送り直さず"));
     }
 
     #[test]

@@ -16,6 +16,133 @@ use futures_util::StreamExt as _;
 use sha2::Sha256;
 
 #[tokio::test]
+async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
+    let fixture = Fixture::new().await;
+    let transport = &fixture.transport;
+    fixture.seed("a", "owner").await;
+    let team = RunId("a".into());
+    let principal = RunPrincipal::Operator {
+        operator_id: "owner".into(),
+    };
+    transport
+        .lifecycle
+        .rename_team(
+            &principal,
+            &team,
+            "name-closure-fixture",
+            2,
+            &azami_formation::TeamName::parse("closure-fixture").unwrap(),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut deliveries = transport
+        .connections
+        .subscribe("node", "generation")
+        .unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "a".into(),
+                            window_id: Some("closure-window".into()),
+                            session: ObservedSession {
+                                session_id: "a".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let command = azami_application::RunCommand {
+        run: &team,
+        command_id: "close-fixture",
+        occurred_at: 3,
+    };
+    let recipients = transport
+        .lifecycle
+        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+        .await
+        .unwrap()
+        .unwrap();
+    transport.push_direct_node("node", Some("a")).await;
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+            .await
+            .expect("the Worker received an offer")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(next().await.message.body, "Advance");
+
+    let (_, gate) = transport.connections.direct_gate("node").unwrap();
+    let held = gate.lock().await;
+    let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
+        &team,
+        command.command_id,
+        &recipients,
+        tokio::time::Instant::now(),
+        |_| Some("Correction".into()),
+    ));
+    assert!(futures_util::poll!(&mut refusal).is_pending());
+    // Queue a second holder behind withdrawal and ahead of correction dispatch.
+    let mut busy = std::pin::pin!(gate.lock());
+    assert!(futures_util::poll!(&mut busy).is_pending());
+    drop(held);
+    let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
+        .await
+        .expect("the refusal did not wait for the blocked correction dispatch");
+    assert_eq!(roles, ["lead"]);
+    let waiting = transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|notice| notice.body.as_str())
+            .collect::<Vec<_>>(),
+        ["Correction"],
+    );
+    drop(busy.await);
+
+    let withdrawn = next().await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(next().await.message.body, "Correction");
+}
+
+#[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
     direct_delivery("sqlite://:memory:", false).await;
 }
@@ -288,7 +415,9 @@ async fn direct_delivery(url: &str, failures: bool) {
                     connection_generation: generation.into(),
                     outcome: outcome.into(),
                     reason: reason.into(),
-                    route: if outcome == DirectDeliveryOutcome::HandedOff {
+                    route: if outcome == DirectDeliveryOutcome::HandedOff
+                        && generation != "old-worker"
+                    {
                         azami_protocol::azami::v1::DirectDeliveryRoute::CodexQueued
                     } else {
                         azami_protocol::azami::v1::DirectDeliveryRoute::SessionQueue
@@ -488,6 +617,33 @@ async fn direct_delivery(url: &str, failures: bool) {
             .is_err(),
         "an old Worker must not receive an offer it can treat as permission to resubmit"
     );
+    let fresh_during_upgrade = send("run:c", "First input during the Worker upgrade").await;
+    let fresh_offer = next(&mut old).await;
+    assert_eq!(fresh_offer.message.message_id, fresh_during_upgrade);
+    assert!(!fresh_offer.retransmission);
+    report(
+        "old-worker",
+        &fresh_offer.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        lookup(&fresh_during_upgrade)
+            .await
+            .delivery_stage
+            .as_deref(),
+        Some("handed_off")
+    );
+    assert_eq!(lookup(&fresh_during_upgrade).await.notice_reason, None);
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("unknown")
+    );
+
     drop(old);
     let mut replacement = connect("replacement");
     observe(
@@ -566,6 +722,14 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await
         .unwrap();
     assert_eq!(waiting.iter().filter(|row| row.pane_id == "a").count(), 1);
+    let notice = waiting
+        .iter()
+        .find(|row| row.delivery_id == failure.delivery_id)
+        .and_then(|row| row.notice.as_ref())
+        .expect("the shared renderer can read the unconfirmed notice");
+    assert!(notice.input_unknown);
+    assert_eq!(notice.reason, reason);
+
     assert!(
         waiting
             .iter()
@@ -657,7 +821,14 @@ async fn direct_delivery(url: &str, failures: bool) {
         page
     };
     let sent = list_sent("a", false).await;
-    assert_eq!(sent.messages.len(), 3);
+    assert_eq!(sent.messages.len(), 4);
+    assert!(
+        sent.messages
+            .iter()
+            .any(|row| row.receipt.message_id == fresh_during_upgrade
+                && row.receipt.delivery_stage.as_deref() == Some("handed_off")
+                && row.receipt.notice_reason.is_none())
+    );
     assert!(sent.messages.iter().any(|row| row.receipt.message_id
         == independent.message.message_id
         && row.receipt.delivery_stage.as_deref() == Some("handed_off")
@@ -689,7 +860,7 @@ async fn direct_delivery(url: &str, failures: bool) {
                 RunTransition::RecordMessage { .. }
             ))
             .count(),
-        3
+        4
     );
     assert!(!events.iter().any(|row| matches!(
         row.entry.event.transition,
@@ -1356,7 +1527,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 enrolled_create: None,
             },
             operator_id: "owner".into(),
-            communication_tag: None,
+            communication_tag: Some("ja-JP".into()),
             source_run: None,
             seats: [&lead, &author].into_iter().map(|binding| SeatingChange::Add {
                 role: RoleId(binding.pane_id.clone()),
@@ -1439,7 +1610,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         .error_for_status()
         .unwrap();
 
-    let body = "Committed without waiting for dispatch.";
+    let body = "Committed without waiting for dispatch.\nReport continuation";
     let command = "blocked-dispatch-report";
     let intent = Intent::TaskWrite {
         task: Some(&task.0),
@@ -1553,4 +1724,43 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .await
             .is_err()
     );
+
+    let reason = "Could not confirm delivery. The body may already be in the recipient's window.";
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                connection_generation: "reports".into(),
+                delivery_id: offer.delivery_id.clone(),
+                window_id: Some("window-successor".into()),
+                outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                reason: reason.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let waiting = transport
+        .storage
+        .waiting_direct_messages("node", Some("author"))
+        .await
+        .unwrap();
+    let item = waiting
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{}", offer.delivery_id))
+        .unwrap();
+    let notice = item.notice.as_ref().unwrap();
+    assert!(notice.report && notice.input_unknown && !notice.delivered);
+    assert_eq!(notice.language.as_deref(), Some("ja-JP"));
+    assert_eq!(notice.sender_member, "author");
+    assert_eq!(notice.recipient_member, "successor");
+    assert_eq!(notice.excerpt, "Committed without waiting for dispatch.");
+    assert_eq!(notice.reason, reason);
 }

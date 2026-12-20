@@ -9,7 +9,7 @@ setup information from a single Herdr popup.
 
 ### Requirement: Open one Herdr-managed popup
 
-The plugin SHALL expose one Herdr action that opens a terminal overlay.
+The plugin SHALL expose one Herdr action that opens a centered terminal popup.
 Its internal tabs SHALL be Picker, Teams and Settings. The user SHALL control
 the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
@@ -167,6 +167,48 @@ use that tag. Picker controls SHALL use the current display language.
 - **THEN** the newly seated Member receives a welcome when its conversation is verified
 - **AND** the coordinator sees the CLI result without receiving another copy
 
+### Requirement: Review and close the current Team
+
+The Picker SHALL let the current Coordinator review closing their Team. It SHALL
+use authoritative Task and seating information and refuse confirmation when it
+cannot read a complete list of unfinished Tasks. It SHALL explain how to resolve
+unfinished Tasks, including Tasks with a Report still awaiting closure. Closing
+the Team keeps the windows and conversations open.
+
+#### Scenario: Confirm a Team close
+
+- **WHEN** the Coordinator confirms closure of a Team without unfinished work
+- **THEN** the Server records a localized one-line notice for each current seat using existing Messages
+- **AND** it waits at most five seconds for pane handoff before attempting Close under the existing writer checks
+- **AND** it reports the seats for which handoff was unconfirmed without preventing closure
+
+#### Scenario: An assignment arrives while the notices are being delivered
+
+- **WHEN** the final Close refuses after the original notices were recorded
+- **THEN** the Team remains active and the Server records one localized cancellation notice for the same seats
+- **AND** repeating the same confirmation does not record duplicate notices or closure
+
+#### Scenario: Seating changes before a Picker confirmation
+
+- **WHEN** the seating revision captured in the confirmation differs from the writer's current revision
+- **THEN** the Server refuses before recording any notices
+- **AND** the Picker requests a fresh review of the current seats
+
+#### Scenario: Seating changes while the notices are being delivered
+
+- **WHEN** a Member is seated, unseated, or placed again before the Close writer runs
+- **THEN** Close refuses and the Picker requests a fresh review of the current seats
+- **AND** the Server withdraws the advance notices that could still be offered
+- **AND** it corrects notices with confirmed or possible handoff at the original placements
+- **AND** the result lists the original Roles whose corrections are unconfirmed, including departed or replaced seats
+- **AND** after withdrawal commits, the Server waits for correction handoff only within the original five-second budget
+
+#### Scenario: A closure has no fresh notice result
+
+- **WHEN** the Client reconciles the original committed Command ID or uses a Server without closure notices
+- **THEN** the result distinguishes the unavailable per-seat outcomes from a Server that sent no notices
+- **AND** the Client still reports the successful Close
+
 ### Requirement: Show the result and next action
 
 The popup SHALL show the committed Team name and ID, or explain what
@@ -274,3 +316,33 @@ SHALL leave seating committed.
 - **WHEN** an Operator adds seats through `azami member add --operator`
 - **THEN** the coordinator receives one Message with the committed additions
 - **AND** when the seated coordinator issues `azami member add` directly, the CLI reports the additions and the Server queues no duplicate Message
+
+### Requirement: Present a compact, readable Picker
+
+The popup SHALL present the locally selected language in a three-row
+header with the Azami mark, active tab and available connection information.
+It SHALL group windows and the current Team in separate panels, align columns
+by terminal cells, and reserve the last row for the current screen's keys.
+The Teams, Settings and Close views SHALL use the same panel and footer
+layout. Settings SHALL remain read-only.
+
+#### Scenario: Display the full header and settings
+
+- **WHEN** the popup has room for the full mark
+- **THEN** the wordmark and version, context, and tabs start in the same column beside the mark
+- **AND** panel borders are subdued and colored badges have side padding and distinguish adjacent rows
+- **AND** Settings shows the configured launch key and the command for inspecting effective settings
+
+#### Scenario: A compact or colorless terminal
+
+- **WHEN** the terminal has 80 columns or color is disabled
+- **THEN** pane labels may be shortened to retain aligned activity and Role columns
+- **AND** the active tab, cursor, planned seats and activity remain distinguishable by text or symbols
+- **AND** available window navigation, selection, review, closure, place, refresh, tab and exit keys appear in that order
+- **AND** the Close confirmation key is absent when the existing closure checks do not allow it
+
+#### Scenario: Display window evidence
+
+- **WHEN** the existing observation identifies an agent, activity or machine label
+- **THEN** the Picker may display that evidence with text and color
+- **AND** missing observations remain unknown without an additional query

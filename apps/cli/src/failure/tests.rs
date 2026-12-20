@@ -678,6 +678,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             inspect_command: "azami team show --team=fixture".into(),
             error: ClientError::OutcomeUnknown,
             retry_command: "azami team close".into(),
@@ -908,6 +909,7 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         as_member: "lead".into(),
     };
     let failure = Failure::RunEnd {
+        unconfirmed_correction_roles: Vec::new(),
         error: ClientError::Unavailable,
         inspect_command: "azami team show --team='run:a'".into(),
         retry_command: "azami team close --team='run:a' --command-id='original'".into(),
@@ -942,6 +944,7 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         azami_client::ClientError::OutcomeUnknown,
     ] {
         let failure = Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             error,
             inspect_command: "azami team show --team=run:fixture".into(),
             retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),

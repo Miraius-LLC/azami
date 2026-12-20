@@ -210,12 +210,9 @@ When the notification reaches `reviewer`, the agent uses the included
 
 In `reviewer`, send the actual Result on standard input using the delivered `azami task write` command.
 
-After `reviewer` reports, ask `lead` to read the Result. Replace `TASK_ID`
-with the ID returned by create.
-
-```sh
-azami task read TASK_ID --team first-review
-```
+If Reports arrive in `lead`'s conversation, end the turn while waiting.
+For a seat without direct delivery, see [Wait for Task reports](task-wait.md).
+To reread the Result or check uncertain delivery, use `azami task read TASK_ID --team first-review`.
 
 ## After the first Task
 

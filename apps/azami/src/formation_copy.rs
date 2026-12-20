@@ -1,8 +1,10 @@
 use std::{collections::HashMap, sync::OnceLock};
 
-use azami_i18n::{Catalog, MessageValue};
+use azami_cli::team_messages::{escape_body, render as render_message};
+use azami_i18n::{Catalog, Language, MessageValue};
 use azami_message::formation::{self, Activity, Seat};
 use azami_server::FormationNoticeCopy;
+use azami_storage::messages::DirectDeliveryNotice;
 
 const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/formation_catalogs.rs"));
 
@@ -48,6 +50,7 @@ pub fn coordinator(
 
 pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
     match copy {
+        FormationNoticeCopy::NonDelivery(notice) => delivery_notice(tag, notice),
         FormationNoticeCopy::Coordinator {
             team,
             coordinator: lead,
@@ -84,6 +87,16 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                 coordinator,
             )
         }
+        FormationNoticeCopy::Closure { team, canceled } => {
+            let catalog = catalog(tag)?;
+            let key = if canceled {
+                "formation-notice-closure-canceled"
+            } else {
+                "formation-notice-closure"
+            };
+            let body = format!("azami: {}", render(catalog, key, &[("team", team)])?);
+            formation::is_terminal_member_notice(&body).then_some(body)
+        }
     }
 }
 
@@ -95,9 +108,252 @@ fn render(catalog: &Catalog, key: &str, fields: &[(&str, &str)]) -> Option<Strin
     catalog.render(key, &values).ok()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DeliveryIssue {
+    Window,
+    Checking,
+    LegacyTimeout,
+    TooLarge,
+    Unconfirmed,
+}
+
+impl DeliveryIssue {
+    pub(super) fn from_reason(reason: &str) -> Option<Self> {
+        Some(match reason {
+            "The recipient's seated window is no longer available."
+            | "The recipient's window changed before input."
+            | "The Worker could not identify the recipient's current window."
+            | "The previous delivery route found a different conversation."
+            | "The previous delivery route could not verify the recipient's conversation."
+            | "The previous delivery route could no longer verify the recipient's seat."
+            | "The recipient's Codex conversation could not be verified." => Self::Window,
+            "Codex is still working in the recipient's thread. The Worker will check again."
+            | "Codex was idle and the Worker will check again before resending."
+            | "Codex could not confirm delivery. The Worker will check after reconnecting."
+            | "Could not confirm input while the Codex endpoint was unavailable."
+            | "legacy_pending"
+            | "awaiting_first_turn" => Self::Checking,
+            "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,
+            "The previous delivery route could not accept the Message size." => Self::TooLarge,
+            "Could not confirm delivery. The body may already be in the recipient's window."
+            | "Codex did not confirm input."
+            | "Could not confirm input in the original conversation."
+            | "The agent's native route did not confirm input."
+            | "expired"
+            | "unconfirmed" => Self::Unconfirmed,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Window => "formation-delivery-reason-window",
+            Self::Checking => "formation-delivery-reason-checking",
+            Self::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
+            Self::TooLarge => "formation-delivery-reason-size",
+            Self::Unconfirmed => "formation-delivery-reason-unconfirmed",
+        }
+    }
+}
+
+pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'static str {
+    match (issue, unknown) {
+        (Some(DeliveryIssue::Checking), _) => "formation-delivery-action-wait",
+        (_, true) => "formation-delivery-action-confirm",
+        (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
+        _ => "formation-delivery-action-window",
+    }
+}
+
+pub(super) fn bounded_line(text: &str, limit: usize) -> String {
+    let mut characters = text
+        .split(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars();
+    let mut line: String = characters.by_ref().take(limit).collect();
+    if characters.next().is_some() {
+        line.pop();
+        line.push('…');
+    }
+    escape_body(&line)
+}
+
+fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
+    use azami_i18n::MessageValue::Text;
+
+    let language = Language::from_locale(tag).unwrap_or_default();
+    let issue = DeliveryIssue::from_reason(&notice.reason);
+    let unknown = notice.input_unknown
+        || matches!(
+            issue,
+            Some(DeliveryIssue::LegacyTimeout | DeliveryIssue::Unconfirmed)
+        );
+    let status = if notice.delivered {
+        "cli-message-delivery-handed-off"
+    } else if unknown {
+        "cli-message-delivery-unknown"
+    } else {
+        "cli-message-delivery-waiting"
+    };
+    let action = if notice.delivered {
+        "formation-delivery-action-resolved"
+    } else {
+        delivery_action(issue, unknown)
+    };
+    let kind = if notice.report {
+        "formation-delivery-kind-report"
+    } else {
+        "formation-delivery-kind-message"
+    };
+    let sender = format!(
+        "{} / {}",
+        bounded_line(&notice.sender_team, 32),
+        bounded_line(&notice.sender_member, 32)
+    );
+    let recipient = format!(
+        "{} / {}",
+        bounded_line(&notice.recipient_team, 32),
+        bounded_line(&notice.recipient_member, 32)
+    );
+    let time = azami_cli::format_unix_millis(notice.written_ms)
+        .unwrap_or_else(|| notice.written_ms.to_string());
+    let preview = bounded_line(&notice.excerpt, 80);
+    let preview = if preview.is_empty() {
+        render_message(language, "formation-delivery-preview-empty", &[])
+    } else {
+        preview
+    };
+    let reason = issue.map_or(
+        "formation-delivery-reason-unavailable",
+        DeliveryIssue::reason,
+    );
+    let mut action = render_message(language, action, &[]);
+    if !notice.report && unknown && !notice.delivered {
+        action.push(' ');
+        action.push_str(&render_message(
+            language,
+            "formation-delivery-action-message-status",
+            &[],
+        ));
+    }
+    let key = "formation-delivery-notice";
+    let body = render_message(
+        language,
+        key,
+        &[
+            ("kind", Text(&render_message(language, kind, &[]))),
+            ("status", Text(&render_message(language, status, &[]))),
+            ("sender", Text(&sender)),
+            ("recipient", Text(&recipient)),
+            ("time", Text(&time)),
+            ("preview", Text(&preview)),
+            ("reason", Text(&render_message(language, reason, &[]))),
+            ("action", Text(&action)),
+        ],
+    );
+    (body != key).then_some(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_notice_names_the_seats_and_limits_the_excerpt() {
+        let notice = DirectDeliveryNotice {
+            language: Some("ja-JP".into()),
+            recipient_team: "recipient-team".into(),
+            recipient_member: "読".repeat(100),
+            sender_team: "sender-team".into(),
+            sender_member: "writer".into(),
+            written_ms: 2_000,
+            report: false,
+            excerpt: format!("{}\nHidden second line", "文".repeat(100)),
+            reason: "The previous delivery route timed out before confirming input.".into(),
+            input_unknown: false,
+            delivered: false,
+        };
+        for (tag, kind, reason, action) in [
+            (
+                "en",
+                "Message",
+                "previous route timed out",
+                "Ask the recipient",
+            ),
+            ("ja-JP", "便り", "時間切れ", "送り直さず"),
+        ] {
+            let text = for_server(tag, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert_eq!(text.lines().count(), 3, "{text}");
+            for value in [
+                kind,
+                reason,
+                action,
+                "sender-team / writer",
+                "recipient-team / ",
+                "1970-01-01T00:00:02Z",
+                "読読…",
+                "文文…",
+            ] {
+                assert!(text.contains(value), "{text}");
+            }
+            assert!(!text.contains("Hidden second line"), "{text}");
+            assert!(!text.contains(&"読".repeat(32)), "{text}");
+            assert!(!text.contains(&"文".repeat(80)), "{text}");
+        }
+    }
+
+    #[test]
+    fn report_notices_distinguish_wait_check_and_conditional_resend() {
+        let mut notice = DirectDeliveryNotice {
+            language: None,
+            recipient_team: "team".into(),
+            recipient_member: "lead".into(),
+            sender_team: "team".into(),
+            sender_member: "writer".into(),
+            written_ms: 3_000,
+            report: true,
+            excerpt: "Report body".into(),
+            reason:
+                "Codex is still working in the recipient's thread. The Worker will check again."
+                    .into(),
+            input_unknown: true,
+            delivered: false,
+        };
+        let waiting = for_server("en", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+        assert!(
+            waiting.contains("· Report ·") && waiting.contains("No action now"),
+            "{waiting}"
+        );
+        notice.reason =
+            "Could not confirm delivery. The body may already be in the recipient's window.".into();
+        let unknown = for_server("ja", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+        assert!(
+            unknown.contains("報告") && unknown.contains("送り直さず"),
+            "{unknown}"
+        );
+        notice.delivered = true;
+        assert!(
+            for_server("ja", FormationNoticeCopy::NonDelivery(&notice))
+                .unwrap()
+                .contains("その後")
+        );
+        notice.delivered = false;
+        notice.report = false;
+        for locale in ["en", "ja"] {
+            let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert!(rendered.contains("azami message list --sent"), "{rendered}");
+        }
+        notice.input_unknown = false;
+        notice.reason = "The previous delivery route could not accept the Message size.".into();
+        let shorter = for_server("en", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+        assert!(
+            shorter.contains("Send a shorter Message only after"),
+            "{shorter}"
+        );
+        assert!(shorter.contains("no longer pending"), "{shorter}");
+    }
 
     #[test]
     fn welcome_is_one_shell_plain_line_with_english_fallback() {

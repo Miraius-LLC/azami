@@ -20,6 +20,13 @@ struct WaitingRow {
     report_body: Option<String>,
     report_event: Option<String>,
     team_start: Option<String>,
+    original_team: Option<String>,
+    original_member: Option<String>,
+    original_team_name: Option<String>,
+    sender_team_name: Option<String>,
+    written_ms: Option<i64>,
+    original_unknown: Option<bool>,
+    original_delivered: Option<bool>,
 }
 
 /// A waiting direct delivery for a currently seated recipient.
@@ -34,7 +41,28 @@ pub struct DirectMessage {
     pub announcement: bool,
     pub body: String,
     pub report: Option<DirectReport>,
+    pub notice: Option<DirectDeliveryNotice>,
 }
+
+/// The recorded notice and original delivery facts available to presentation.
+pub struct DirectDeliveryNotice {
+    pub language: Option<String>,
+    pub recipient_team: String,
+    pub recipient_member: String,
+    pub sender_team: String,
+    pub sender_member: String,
+    pub written_ms: i64,
+    pub report: bool,
+    pub excerpt: String,
+    pub reason: String,
+    pub input_unknown: bool,
+    pub delivered: bool,
+}
+
+const NON_DELIVERY_PREFIX: &str = "non-delivery:";
+const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
+const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
+const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list --sent for the latest status.";
 
 /// Metadata for rendering the Report header at dispatch.
 pub struct DirectReport {
@@ -68,6 +96,7 @@ pub enum DirectDeliveryDecodeError {
 
 impl WaitingRow {
     fn into_message(mut self) -> Result<DirectMessage, MalformedDirectDelivery> {
+        let notice = self.delivery_notice();
         let (body, report) = match self.read_content() {
             Ok(content) => content,
             Err(error) => {
@@ -77,9 +106,9 @@ impl WaitingRow {
                 });
             }
         };
-        let notice = self.kind == "non_delivery";
+        let is_notice = self.kind == "non_delivery";
         Ok(DirectMessage {
-            message_id: if notice || report.is_some() {
+            message_id: if is_notice || report.is_some() {
                 self.delivery_id.clone()
             } else {
                 message_id(&self.command_id)
@@ -91,19 +120,81 @@ impl WaitingRow {
             },
             pane_id: self.pane_id,
             window_id: self.window_id,
-            source_team: if notice {
+            source_team: if is_notice {
                 String::new()
             } else {
                 self.source_team
             },
-            source_member: if notice {
+            source_member: if is_notice {
                 String::new()
             } else {
                 self.source_member
             },
-            announcement: !notice && self.announcement != 0,
+            announcement: !is_notice && self.announcement != 0,
             body,
             report,
+            notice,
+        })
+    }
+
+    fn communication_language(&self) -> Option<String> {
+        match crate::ledger::v1::decode(self.team_start.as_deref()?).ok()? {
+            RunTransition::StartWithSeating {
+                communication_tag, ..
+            } => communication_tag,
+            _ => None,
+        }
+    }
+
+    fn delivery_notice(&self) -> Option<DirectDeliveryNotice> {
+        let original_id = self.delivery_id.strip_prefix(NON_DELIVERY_PREFIX)?;
+        let report = self.report_event.is_some();
+        let kind = if report { "Report " } else { "Message " };
+        // This text is the original reason snapshot, even when a later attempt
+        // changes the delivery row. Leave older or unrecognized text readable.
+        let message = self
+            .notice_body
+            .as_deref()?
+            .strip_prefix(kind)?
+            .strip_prefix(original_id)?;
+        let reason = message.strip_prefix(NON_DELIVERY_REASON).or_else(|| {
+            message
+                .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
+                .strip_suffix(NON_DELIVERY_STATUS_HINT)
+        })?;
+        let body = if report {
+            self.report_body.as_deref()
+        } else {
+            self.body
+                .as_deref()
+                .and_then(|body| std::str::from_utf8(body).ok())
+        };
+        Some(DirectDeliveryNotice {
+            language: self.communication_language(),
+            recipient_team: self
+                .original_team_name
+                .clone()
+                .or_else(|| self.original_team.clone())?,
+            recipient_member: self.original_member.clone()?,
+            sender_team: self
+                .sender_team_name
+                .as_ref()
+                .unwrap_or(&self.team_id)
+                .clone(),
+            sender_member: self.member_id.clone(),
+            written_ms: self.written_ms?,
+            report,
+            excerpt: body
+                .unwrap_or_default()
+                .split(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(81)
+                .collect(),
+            reason: reason.to_owned(),
+            input_unknown: self.original_unknown.unwrap_or(true),
+            delivered: self.original_delivered.unwrap_or(false),
         })
     }
 
@@ -119,16 +210,7 @@ impl WaitingRow {
                 let RunTransition::RecordReport { task, report } = transition else {
                     return Err(ReportEvent);
                 };
-                let language = self
-                    .team_start
-                    .as_deref()
-                    .and_then(|start| crate::ledger::v1::decode(start).ok())
-                    .and_then(|start| match start {
-                        RunTransition::StartWithSeating {
-                            communication_tag, ..
-                        } => communication_tag,
-                        _ => None,
-                    });
+                let language = self.communication_language();
                 let body = self.report_body.take().ok_or(MissingBody)?;
                 Ok((
                     body,
@@ -897,8 +979,18 @@ impl Storage {
         let now = transaction_time_ms(&mut tx.0).await?;
         let report_cutoff =
             crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
-        let result: Vec<WaitingRow> = query!(&mut tx, |conn| {
-            sqlx::query_as(
+        // Look up only the original of a selected notice. Keep PostgreSQL
+        // from turning the optional lookup into a scan of all delivery rows.
+        let original = if matches!(tx.0.connection(), LedgerConnection::Postgres(_)) {
+            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms
+                FROM azami_direct_deliveries WHERE delivery_id =
+                    CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
+                OFFSET 0) original ON TRUE"
+        } else {
+            "azami_direct_deliveries original ON original.delivery_id =
+                CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
+        };
+        let sql = format!(
                 "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, d.kind,
                         COALESCE(m.command_id, '') AS command_id,
                         COALESCE(m.source_team, e.run_id, '') AS source_team,
@@ -906,9 +998,22 @@ impl Storage {
                         COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,
                         r.body AS report_body, e.transition AS report_event,
                         (SELECT first.transition FROM azami_ledger_events first
-                         WHERE first.run_id = e.run_id ORDER BY first.sequence LIMIT 1) AS team_start
+                         WHERE first.run_id = CASE WHEN d.kind = 'non_delivery'
+                             THEN d.team_id ELSE e.run_id END
+                         ORDER BY first.sequence LIMIT 1) AS team_start,
+                        original.team_id AS original_team, original.member_id AS original_member,
+                        (SELECT name FROM azami_active_team_names WHERE run_id = original.team_id)
+                            AS original_team_name,
+                        (SELECT name FROM azami_active_team_names WHERE run_id =
+                            CASE WHEN d.kind = 'non_delivery' THEN d.team_id END)
+                            AS sender_team_name,
+                        COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
+                        original.input_unknown <> 0 AS original_unknown,
+                        (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
+                            AS original_delivered
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
+                 LEFT JOIN {original}
                  LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
                  LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence
                  LEFT JOIN azami_report_content r ON r.event_sequence = d.event_sequence
@@ -923,13 +1028,16 @@ impl Storage {
                        WHERE n.command_id = m.command_id AND n.state = 'admitted'
                    ))
                  ORDER BY COALESCE(d.message_sequence, d.event_sequence), d.delivery_id",
-            )
-            .bind(node)
-            .bind(pane)
-            .bind(now)
-            .bind(window)
-            .bind(report_cutoff)
-            .fetch_all(conn)
+        );
+        let result: Vec<WaitingRow> = query!(&mut tx, |conn| {
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(node)
+                .bind(pane)
+                .bind(now)
+                .bind(window)
+                .bind(report_cutoff)
+                .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
+                .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
         let mut waiting = WaitingDirectMessages::default();
@@ -1137,11 +1245,10 @@ async fn register_non_delivery(
              SELECT $1, 'non_delivery', COALESCE(m.source_team, e.run_id),
                     COALESCE(m.source_member, e.actor_member_id), d.message_sequence, d.event_sequence,
                     CASE
-                      WHEN d.kind = 'message' AND d.input_unknown <> 0 THEN 'Message ' || d.delivery_id ||
-                            ': delivery could not be confirmed. ' || $3 ||
-                            ' Check azami message list --sent for the latest status.'
+                      WHEN d.kind = 'message' AND d.input_unknown <> 0
+                        THEN 'Message ' || d.delivery_id || $5 || $3 || $6
                       ELSE CASE WHEN d.kind = 'report' THEN 'Report ' ELSE 'Message ' END ||
-                           d.delivery_id || ' is waiting. It could not reach the recipient''s window: ' || $3
+                        d.delivery_id || $4 || $3
                     END
              FROM azami_direct_deliveries d
              LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
@@ -1151,9 +1258,12 @@ async fn register_non_delivery(
                    AND COALESCE(m.source_member, e.actor_member_id) IS NOT NULL
              ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
         )
-        .bind(format!("non-delivery:{delivery}"))
+        .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
         .bind(delivery)
         .bind(reason)
+        .bind(NON_DELIVERY_REASON)
+        .bind(NON_DELIVERY_UNCONFIRMED)
+        .bind(NON_DELIVERY_STATUS_HINT)
         .fetch_optional(conn)
     })?;
     Ok(endpoint.map(|(team, member)| MessageEndpoint {
