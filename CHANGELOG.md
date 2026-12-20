@@ -19,7 +19,7 @@
 
 ### Progress
 
-- **Deliver Tasks to an owned Codex pane.** On macOS and Linux, a verified, seated Codex conversation can receive its assigned Tasks automatically when idle. Tasks wait while you type, run a turn, or answer an approval.
+- **Deliver Tasks to an owned Codex pane.** On macOS and Linux, a verified, seated Codex conversation can receive its assigned Tasks automatically when idle. Tasks wait while you type, run a turn, or answer an approval. On Windows, list Tasks and submit Results manually.
 
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 
@@ -46,6 +46,9 @@
 - **Install receipt hooks for one agent**: `azami hooks install --agent claude|codex` installs only the selected agent's hooks.
 
 ### Improvements
+
+- **Move terminal-specific behavior into the Herdr plugin.** The plugin owns picker presentation and its skill. Azami verifies agents and authorizes seats and Delivery. See [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
+- **Replay fewer Events when finding a seat.** When no Team is specified, the Ledger reads candidate Team histories for the current Node and target. See the [seat discovery checks](docs/experiments/storage/discovery-candidate-histories.md#follow-up-verification).
 
 - **Confirm Codex ownership during Windows startup.** The Worker makes one bounded recheck when the initial foreground observation still shows only the verified shell.
 
