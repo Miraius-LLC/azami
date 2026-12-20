@@ -341,6 +341,12 @@ layout. Settings SHALL remain read-only.
 - **AND** the footer starts with tab navigation, shows available window navigation, selection, Role, review, closure, place and refresh keys in order, and ends with the exit or back key
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
+#### Scenario: Display window evidence
+
+- **WHEN** the existing observation identifies an agent, activity or machine label
+- **THEN** the Picker may display that evidence with text and color
+- **AND** missing observations remain unknown without an additional query
+
 #### Scenario: Navigate with the footer shortcuts
 
 - **WHEN** focus is outside a text field
@@ -358,9 +364,3 @@ layout. Settings SHALL remain read-only.
 - **WHEN** the user opens a Picker screen at 100 columns in English or Japanese
 - **THEN** all applicable primary shortcuts fit on the bottom row
 - **AND** each key is bold, followed by one space and its description, with three spaces between hints
-
-#### Scenario: Display window evidence
-
-- **WHEN** the existing observation identifies an agent, activity or machine label
-- **THEN** the Picker may display that evidence with text and color
-- **AND** missing observations remain unknown without an additional query
