@@ -845,6 +845,7 @@ pub struct ConnectedWorker {
     delivery_offers_supported: bool,
     direct_delivery_supported: bool,
     codex_delivery_checks_supported: bool,
+    codex_awaiting_pickup_supported: bool,
     direct_receipts: Arc<Mutex<Vec<DirectReceiptWatch>>>,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
@@ -1059,6 +1060,11 @@ impl ConnectedWorker {
 
     pub const fn supports_codex_delivery_checks(&self) -> bool {
         self.codex_delivery_checks_supported
+    }
+
+    /// Whether the Server can record queue evidence without settling the offer.
+    pub const fn supports_codex_awaiting_pickup(&self) -> bool {
+        self.codex_awaiting_pickup_supported
     }
 
     /// Correlate prompt evidence with the current native submission.
@@ -2250,6 +2256,11 @@ impl Client {
                 && response.peer.capabilities.iter().any(|capability| {
                     capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
                 }),
+            codex_awaiting_pickup_supported: response
+                .peer
+                .capabilities
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY),
             direct_receipts: Arc::default(),
             retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
                 && response

@@ -278,7 +278,9 @@ pub(super) enum QueueReply {
     NotLoaded,
     Accepted,
     AwaitingPickup,
+    Busy,
     FoundInHistory,
+    NoPickup,
     Refused,
     Uncertain,
     EndpointUnavailable,
@@ -375,11 +377,13 @@ pub(super) async fn find_submission(
             }
         }
     }
-    (!incomplete).then_some(if busy {
-        SubmissionEvidence::Busy
+    if busy {
+        Some(SubmissionEvidence::Busy)
+    } else if incomplete {
+        None
     } else {
-        SubmissionEvidence::Idle
-    })
+        Some(SubmissionEvidence::Idle)
+    }
 }
 
 async fn read(

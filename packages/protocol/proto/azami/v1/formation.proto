@@ -128,10 +128,14 @@ message CodexDeliveryCheck {
 message ReportDirectDeliveryOutcomeResponse {}
 
 enum DirectDeliveryOutcome {
+  // Retired draft outcomes for the unloaded, ready, and still-unloaded checks.
+  reserved 4 to 6;
   DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
   DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
+  // A Message is queued in Codex and still needs pickup evidence.
+  DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7;
 }
 
 enum DirectDeliveryRoute {

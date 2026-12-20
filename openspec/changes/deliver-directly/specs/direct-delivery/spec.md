@@ -137,7 +137,8 @@ told once with the reason.
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
 - **AND** matching history or a start Receipt establishes pickup without a second submission
-- **AND** the Worker SHALL keep the outcome unknown without submitting input when evidence is missing or only the queue entry matches
+- **AND** the Worker SHALL keep the offer unresolved without submitting input when only the queue entry matches
+- **AND** for a Message, the Worker SHALL check once before reporting a missing write reply as unknown
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
 
@@ -156,7 +157,7 @@ told once with the reason.
 
 - **WHEN** the delivery has left the queue but has yet to appear in the thread history
 - **AND** Codex still reports the thread as active
-- **THEN** the Worker records the outcome as unknown without resubmitting
+- **THEN** the Worker leaves the Message offer unresolved and checks again without sending a notice or resubmitting
 
 #### Scenario: Handoff and turn start are separate evidence
 
@@ -165,13 +166,24 @@ told once with the reason.
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
 
-#### Scenario: Codex accepts a queue entry without a confirmed reader
+#### Scenario: Codex accepts a Message into its queue
 
-- **WHEN** Codex accepts a delivery into the queue and its selected App Server did not confirm an active conversation before enqueue
-- **THEN** the Worker SHALL keep pickup unconfirmed until a matching start Receipt or conversation history confirms it
-- **AND** the sender's notice SHALL explain that pickup is unconfirmed and how to check the original conversation before resending
-- **AND** the Worker SHALL reconcile any further offer without submitting the input again
-- **AND** queue acceptance for an active conversation SHALL retain its separate queued status
+- **WHEN** Codex accepts a Message into the queue
+- **THEN** the Worker SHALL reconcile the original offer without submitting the input again
+- **AND** the sent list SHALL show that a confirmed queue entry is waiting for the conversation to start reading it
+- **AND** the Worker SHALL withhold the unknown notice while the queue contains the Message or the conversation remains active
+- **AND** a matching start Receipt or conversation history confirms pickup
+
+#### Scenario: The Worker can no longer confirm queued Message pickup
+
+- **WHEN** the original conversation is idle with no matching queue or history entry, or the Worker can no longer verify the original window or Codex endpoint
+- **THEN** the sender receives at most one unknown notice for that delivery with instructions to check its current stage before resending
+- **AND** a late matching start Receipt updates the original Message to started without resubmitting the input
+
+#### Scenario: Codex queues other input for an active conversation
+
+- **WHEN** Codex accepts other direct input into the queue after confirming an active conversation
+- **THEN** queue acceptance SHALL retain its separate queued status
 
 #### Scenario: The selected Codex App Server reports the thread as unloaded
 

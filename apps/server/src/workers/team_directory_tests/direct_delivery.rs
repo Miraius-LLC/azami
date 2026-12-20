@@ -436,8 +436,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     connection_generation: generation.into(),
                     outcome: outcome.into(),
                     reason: reason.into(),
-                    route: if outcome == DirectDeliveryOutcome::HandedOff
-                        && generation != "old-worker"
+                    route: if matches!(
+                        outcome,
+                        DirectDeliveryOutcome::HandedOff
+                            | DirectDeliveryOutcome::CodexAwaitingPickup
+                    ) && generation != "old-worker"
                     {
                         azami_protocol::azami::v1::DirectDeliveryRoute::CodexQueued
                     } else {
@@ -609,6 +612,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let fresh = next(&mut worker).await;
         assert_eq!(fresh.message.message_id, first_id);
         assert!(!fresh.recovery_check_id.is_empty());
+        assert!(worker.next().now_or_never().is_none());
+        report(
+            "codex-replacement",
+            &fresh.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::CodexAwaitingPickup,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let pending = lookup(&first_id).await;
+        assert_eq!(pending.delivery_stage.as_deref(), Some("waiting"));
+        assert_eq!(pending.notice_reason.as_deref(), Some("codex_queued"));
         assert!(worker.next().now_or_never().is_none());
         report(
             "codex-replacement",
@@ -1754,6 +1771,19 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
+    );
+    let confirmed = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    let original_notice = format!("non-delivery:{}", previous.delivery_id);
+    assert!(
+        confirmed
+            .iter()
+            .any(|row| row.delivery_id == original_notice
+                && row.notice.as_ref().is_some_and(|notice| notice.delivered))
     );
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     for id in [&previous.delivery_id, &unnotified.delivery_id] {

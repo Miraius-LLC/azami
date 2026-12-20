@@ -217,6 +217,10 @@ async fn report_attempt(
         return Ok(AttemptOutcome::Complete);
     }
     let disposition = disposition(&outcome);
+    let message = offer
+        .message
+        .as_option()
+        .is_some_and(|message| message.message_id.starts_with("message:"));
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -225,7 +229,7 @@ async fn report_attempt(
     let awaiting_endpoint = match disposition {
         #[cfg(unix)]
         AttemptOutcome::AwaitCodexEndpoint => {
-            if retrying {
+            if retrying && !message {
                 return Ok(disposition);
             }
             true
@@ -249,10 +253,30 @@ async fn report_attempt(
             })
         ),
     );
-    let message = offer
-        .message
-        .as_option()
-        .is_some_and(|message| message.message_id.starts_with("message:"));
+    #[cfg(unix)]
+    if message
+        && (matches!(outcome, Err(DirectFailure::CodexAwaitingPickup))
+            || (!retrying && matches!(outcome, Err(DirectFailure::CodexUnconfirmed))))
+    {
+        if route == DirectDeliveryRoute::CodexQueued
+            && worker.supports_codex_awaiting_pickup()
+            && !tracking
+                .queue_reported
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            worker
+                .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
+                    route: route.into(),
+                    window_id: offer.window_id,
+                    ..Default::default()
+                })
+                .await?;
+        }
+        // Keep the offer open for read-only reconciliation or the original Receipt.
+        return Ok(AttemptOutcome::CodexRetryUnconfirmed);
+    }
     let mut disposition = disposition;
     if matches!(disposition, AttemptOutcome::Retry)
         && message
@@ -579,6 +603,11 @@ async fn submit_current(
         ),
         #[cfg(unix)]
         DirectInput::CodexAwaitingPickup => (
+            DirectDeliveryRoute::CodexQueued,
+            Err(DirectFailure::CodexAwaitingPickup),
+        ),
+        #[cfg(unix)]
+        DirectInput::CodexBusy => (
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexAwaitingPickup),
         ),
@@ -656,6 +685,8 @@ impl DirectWindow {
 
 #[derive(Default)]
 pub(super) struct DirectTracking {
+    #[cfg(unix)]
+    queue_reported: Arc<std::sync::atomic::AtomicBool>,
     started: Arc<DirectStart>,
     window: Arc<DirectWindow>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
@@ -704,6 +735,8 @@ impl DirectWindows {
 }
 
 struct Attempt {
+    #[cfg(unix)]
+    queue_reported: Arc<std::sync::atomic::AtomicBool>,
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
@@ -721,6 +754,7 @@ struct ActiveOffer {
 }
 
 enum Event {
+    CodexChecked(Result<AttemptOutcome, ClientError>),
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
     AwaitingReceipt,
@@ -778,6 +812,14 @@ impl DirectDeliveries {
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
         receipt: Option<ReceiptProbe>,
     ) {
+        if crate::delivery::is_codex_delivery_check(&offer) {
+            // A read-only check can arrive after the fresh body offer. It has
+            // no input slot or cancellation relationship with that offer.
+            let check = submit(offer, false, DirectTracking::default());
+            self.events
+                .spawn(async move { Event::CodexChecked(check.await) });
+            return;
+        }
         let window = self
             .windows
             .window(&offer.pane_id, offer.window_id.as_deref());
@@ -806,6 +848,8 @@ impl DirectDeliveries {
             previous.cancelled.send_replace(true);
         }
         let attempt = Attempt {
+            #[cfg(unix)]
+            queue_reported: Arc::default(),
             offer,
             window,
             retry_delay: None,
@@ -879,6 +923,9 @@ impl DirectDeliveries {
             }
         };
         match event {
+            Event::CodexChecked(result) => {
+                result?;
+            }
             Event::Attempted(mut attempt, result) => {
                 let outcome = result?;
                 let target = attempt.offer.pane_id.clone();
@@ -1002,6 +1049,8 @@ impl DirectDeliveries {
             attempt.offer.clone(),
             attempt.retry_delay.is_some(),
             DirectTracking {
+                #[cfg(unix)]
+                queue_reported: attempt.queue_reported.clone(),
                 started: attempt.started.clone(),
                 window: attempt.window.clone(),
                 cancelled: attempt.cancelled.clone(),
@@ -1272,7 +1321,11 @@ mod tests {
             connect_fixture_worker_with_capabilities,
         };
 
-        for supports_check in [false, true] {
+        for check_capability in [
+            None,
+            Some("worker.codex-delivery-checks"),
+            Some("worker.codex-delivery-checks-v2"),
+        ] {
             let mut capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
                 .iter()
                 .copied()
@@ -1281,9 +1334,7 @@ mod tests {
                     "worker.observations",
                 ])
                 .collect();
-            if supports_check {
-                capabilities.push("worker.codex-delivery-checks");
-            }
+            capabilities.extend(check_capability);
             let (worker, server) = connect_fixture_worker_with_capabilities(
                 vec![(
                     "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -1320,7 +1371,7 @@ mod tests {
             append_fixture_field(&mut expected, 0x22, CODEX_THREAD_MISSING.as_bytes());
             expected.extend([0x28, DirectDeliveryRoute::SessionQueue as u8]);
             append_fixture_field(&mut expected, 0x32, b"window");
-            if supports_check {
+            if check_capability == Some("worker.codex-delivery-checks-v2") {
                 expected.extend([0x3a, 2, 0x08, 1]);
             }
             assert_eq!(requests, [expected]);
@@ -1390,6 +1441,73 @@ mod tests {
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].starts_with(&prefix));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_busy_codex_message_does_not_report_unknown_before_pickup() {
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
+            .collect();
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &capabilities,
+        )
+        .await;
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        let route = DirectDeliveryRoute::SessionQueue;
+
+        assert_eq!(
+            report_attempt(
+                &worker,
+                offer.clone(),
+                false,
+                &DirectTracking::default(),
+                (route, Err(DirectFailure::CodexAwaitingPickup))
+            )
+            .await
+            .unwrap(),
+            AttemptOutcome::CodexRetryUnconfirmed
+        );
+        assert!(
+            !server.is_finished(),
+            "a queued Message must not publish Unknown"
+        );
+
+        assert_eq!(
+            report_attempt(
+                &worker,
+                offer,
+                true,
+                &DirectTracking::default(),
+                (route, Err(DirectFailure::CodexRecheckOnReconnect))
+            )
+            .await
+            .unwrap(),
+            AttemptOutcome::RecheckOnReconnect
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .windows(2)
+                .any(|field| field == [0x18, DirectDeliveryOutcome::InputUnknown as u8])
+        );
     }
 
     #[tokio::test]
@@ -1786,6 +1904,48 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), "uncertain");
         assert!(deliveries.events.is_empty());
         assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_codex_check_does_not_cancel_the_body_offer() {
+        let mut deliveries = DirectDeliveries::default();
+        let (submitted, mut submissions) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _: bool, tracking: DirectTracking| {
+            let submitted = submitted.clone();
+            async move {
+                if !*tracking.cancelled.borrow() {
+                    submitted
+                        .send(offer.message.as_option().map(|body| body.body.clone()))
+                        .unwrap();
+                }
+                Ok(AttemptOutcome::Complete)
+            }
+        };
+        let mut body = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            short_reference: "aaaaaaaa".into(),
+            purpose: azami_client::DeliveryPurpose::TeamMessage.into(),
+            action: azami_client::DeliveryAction::DirectHandOff.into(),
+            ..Default::default()
+        };
+        body.message.get_or_insert_default().body = "One Message".into();
+        let check = Delivery {
+            short_reference: String::new(),
+            action: azami_client::DeliveryAction::CheckRecovery.into(),
+            message: Default::default(),
+            ..body.clone()
+        };
+        deliveries.push(body, &submit);
+        deliveries.push(check, &submit);
+        while !deliveries.events.is_empty() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        let attempts: Vec<_> = std::iter::from_fn(|| submissions.try_recv().ok()).collect();
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts.contains(&Some("One Message".into())));
+        assert!(attempts.contains(&None));
     }
 
     #[tokio::test(start_paused = true)]

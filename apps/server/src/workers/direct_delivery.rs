@@ -1056,6 +1056,13 @@ impl DirectDeliveryService for WorkerTransport {
                     DirectMessageOutcome::NotHandedOff(&request.reason)
                 }
             }
+            Some(DirectDeliveryOutcome::CodexAwaitingPickup)
+                if message
+                    && request.reason.is_empty()
+                    && reported_route == Some(DirectDeliveryRoute::CodexQueued) =>
+            {
+                DirectMessageOutcome::CodexAwaitingPickup
+            }
             Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
                 DirectMessageOutcome::InputUnknown(&request.reason)
             }
@@ -1069,6 +1076,7 @@ impl DirectDeliveryService for WorkerTransport {
             outcome,
             DirectMessageOutcome::HandedOff | DirectMessageOutcome::CodexQueued
         );
+        let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let refused = message
             && matches!(
                 outcome,
@@ -1085,6 +1093,9 @@ impl DirectDeliveryService for WorkerTransport {
             .record_direct_message_outcome(delivery, &node, window, (origin, &digest), outcome)
             .await
             .map_err(team_messages::message_error)?;
+        if queued {
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
         if recorded {
             let route = match reported_route {
                 Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued) => {
