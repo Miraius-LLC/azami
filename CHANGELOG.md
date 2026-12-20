@@ -31,6 +31,7 @@
 - **See which machine a Member is on.** Set a Worker display name and restart its existing registration. Authorized seat details in `team show` and `member show` show the name beside the Node ID.
 
 - **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
+- **Review plugins separately during setup.** When a plugin is available, `azami setup` reviews the core components first and the plugins on a second screen. Cancelling on either screen changes nothing.
 - **Stop setup when input closes.** `azami setup` stops with `setup_input_closed` (exit 2) if input ends or the terminal disconnects, and keeps the exit status of any earlier setup failure. At the Server URL or role prompt, press Ctrl+D on an empty line to cancel.
 - **Continue from setup into registration**: Interactive setup offers registration for the roles that are not yet registered on the chosen Server and shows why a role cannot be registered.
 - **Select the Herdr session during setup**: Setup and the Worker honor `HERDR_SESSION` and can use Herdr 0.9.5's named `main` session when the unnamed socket is unavailable.

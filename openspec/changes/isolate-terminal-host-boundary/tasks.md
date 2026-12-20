@@ -1,0 +1,345 @@
+# Tasks
+
+Use the [design](design.md) for the end state and the acceptance
+details. Give each numbered item one owner and one branch. Preserve
+the existing entry points while their replacement is incomplete.
+Paths indicate the expected ownership of shared edits. Tests listed
+below are implementation acceptance checks.
+
+## Integration order
+
+The independent baseline is `origin/develop` at `7969851f`. The owned
+route baseline is `1fe0c4cd` on the automatic Delivery change, plus its
+two terminal fixes once integrated into develop. Verify the landed
+behavior against the [automatic Delivery tasks](../deliver-tasks-to-owned-codex/tasks.md)
+before starting work that depends on it. Start those branches from
+the integrated develop revision.
+
+| Start condition | Work that can proceed in parallel | Required sequence |
+| --- | --- | --- |
+| Current develop | 1.1 setup presentation and 1.2 declared skill preparation | Both preserve the existing setup and packaged role guidance. |
+| Integrated A2, including the terminal fixes | 2.1 owned route bridge and 4.1 picker services once 1.2 is integrated | Coordinate the bounded executable wiring with A2 and land 2.1 first if their entry edits intersect. |
+| 2.1 landed | 2.2 Unix then 2.3 Windows extraction. 4.2 service plan work can proceed alongside them after the managed-child status shape is agreed. | 2.2 → 2.3 → 2.4 Claude → 3.1 observation composition. Use that order to avoid competing edits to the Worker host and observation modules. |
+| 3.1 landed | 3.2 native CLI proof, and 4.3 setup activation if 1.1, 1.2, 4.1 and 4.2 are complete | 3.2 and 4.1 → 3.3 initial seating and target list → 3.4 seated CLI operations. 4.4 follows 4.3. |
+| Working replacement paths | 5.1 public transition after 3.4, 4.1 and 4.4. 5.2 optional bundle after 2.4, 3.4, 4.1 and 4.3. | Start 5.1 and 5.2 from their prerequisites. Sequence the shared executable/composition edits. 5.3 follows both and automatic Delivery qualification. |
+
+Start **1.1** first. Its setup UI has its own files and existing
+fixtures on develop. Separating how choices are presented from how
+they are applied gives the setup contribution a place to land
+without waiting for A2 or changing what existing installations do.
+
+## 1. Prepare on current develop
+
+- [x] **1.1 Separate setup presentation from installation.** Split the
+  core checklist and optional integration stage inside the existing review
+  flow. Feed both from the current component selection and apply code at
+  this step. Keep current defaults, existing registration and
+  noninteractive effects until 4.3 switches to the approved policy.
+  - **Files** `apps/azami/src/setup.rs`,
+    `apps/azami/src/setup/terminal.rs`, `apps/azami/tests/setup.rs`.
+  - **Needs** Current develop.
+  - **Verify** Current bundled setup tests, registration and language
+    preferences, cancel before apply, empty optional stage, and parity of
+    current selected actions and JSON outcomes.
+  - **Shared edits** 4.3 owns the later lifecycle and default-selection
+    wiring in the same setup files. Run 1.1 before 4.3.
+
+- [x] **1.2 Prepare declared skill installation and plugin-owned assets.**
+  Extend the existing ownership-aware installer to consume a declared
+  bundle from the public contract. Keep the dedicated assets under
+  `plugins/herdr/skills/`. Leave current activation and role guidance
+  in place until 4.3 and 5.1.
+  - **Files** `packages/plugin/src/lib.rs`, `apps/cli/src/skills.rs`,
+    `apps/cli/src/skills/storage.rs`, `apps/cli/src/skills/tests.rs`,
+    `plugins/herdr/skills/` (new).
+  - **Needs** Current develop.
+  - **Verify** Declared-bundle install and removal on owned files,
+    changed-file preservation, collision and retry checks; verify the
+    core asset list and revision inventory exclude the plugin bundle.
+  - **Shared edits** 4.1 may register another host interface in
+    `packages/plugin/src/lib.rs`; integrate its registration after
+    this declaration if both touch that file. 4.3 consumes this API
+    and 5.2 will package the assets.
+
+## 2. Preserve the owned Delivery boundary and extract runtime code
+
+- [ ] **2.1 Complete or confirm the owned route bridge.** Compare landed
+  A2 with the design prerequisite before enabling the route. Keep its
+  existing verified launch, revocation, negotiated generation, typed
+  Bind evidence and Server gate. Close any missing dependency edge
+  with the narrow core interface and temporary adapter bridge. Record
+  existing coverage when A2 already meets the prerequisite.
+  - **Files** `apps/azami/src/owned_worker.rs`,
+    `apps/azami/src/owned_mcp.rs`, `apps/azami/src/owned_codex.rs`,
+    `apps/worker/src/host.rs`, `apps/worker/src/receipt_host.rs`,
+    `apps/azami/tests/owned_codex_lifetime.rs`.
+  - **Needs** Integrated A2 and both terminal fixes. Coordinate this
+    prerequisite with the A2 team before the owned route is enabled.
+  - **Verify** Reuse A2 qualification for exact launch, no input before
+    admission, old generation and revocation, and original-identity
+    Receipt reconciliation. Verify that the Delivery caller uses core
+    evidence and that mixed Nodes retain their supported behavior.
+  - **Shared edits** A2 owns these files until integration. 2.2, 3.2 and
+    3.4 follow this bridge. 4.2 shares managed-child status only if the
+    bridge needs a status integration.
+
+- [ ] **2.2 Move Unix owned launch verification into the native owner.**
+  Move rendezvous, OS and lifetime verification from the adapter and
+  preserve both foreground and managed bundled routes with the existing
+  terminal facts.
+  - **Files** `plugins/herdr/src/owned.rs`,
+    `apps/azami/src/owned_worker.rs`, `apps/azami/src/owned_mcp.rs`,
+    `apps/azami/src/main.rs`,
+    `apps/azami/tests/worker_connection/owned_observations.rs`.
+  - **Needs** 2.1.
+  - **Verify** Linux and macOS handshake and tools, wrong peer/image,
+    unrelated terminal, PID reuse, EOF, replacement, initial reconnect
+    snapshot and relay cancellation using existing bundled fixtures.
+  - **Shared edits** 2.3 and 3.2 follow this in the owned modules.
+    Coordinate small entry changes in `main.rs` with 4.1 and 4.2.
+
+- [ ] **2.3 Move Windows owned launch verification.** Move the local
+  named pipe and process/logon verification out of the adapter and
+  keep the existing bundled Windows capabilities.
+  - **Files** `plugins/herdr/src/windows_owned.rs`,
+    `apps/azami/src/owned_worker.rs`, `apps/azami/src/owned_mcp.rs`,
+    `apps/azami/src/main.rs`, `apps/azami/tests/owned_codex_lifetime.rs`.
+  - **Needs** 2.2 for common owned entry and relay changes.
+  - **Verify** Standard-user interactive Windows with same-account
+    different logon, wrong user or process, close during approval and
+    generation replacement. Exercise the existing owned route.
+  - **Shared edits** 2.2 changes the common owned files first. 3.2 may
+    later qualify a terminal-independent Windows source separately.
+
+- [ ] **2.4 Move Claude observation and continuity into the native Worker.**
+  Keep terminal queries and guarded actions on the host side and native
+  identity, clear/resume and Receipt handling in the Worker.
+  - **Files** `plugins/herdr/src/observation.rs`,
+    `apps/worker/src/host.rs`, `apps/worker/src/observations.rs`,
+    `packages/plugin/src/worker.rs`, `apps/azami/src/managed_claude.rs`.
+  - **Needs** 2.3 and the existing Claude attachment contract.
+  - **Verify** Preserve native attachment and clear/resume, repeated
+    conversation IDs, compact, delayed hook and Receipt behavior.
+    Keep unqualified CLI-only Claude sessions unseated.
+  - **Shared edits** 3.1 follows in the Worker host and adapter
+    observation files. Keep the picker and setup service interfaces
+    from 4.1 and 4.3 out of the native Worker contract.
+
+## 3. Qualify the independent CLI workflow
+
+- [ ] **3.1 Compose independent observations in the Worker.** Assign
+  one evidence source per target ID, keep existing adapter IDs and
+  publish one ordered view. Preserve CLI targets through an unrelated
+  adapter gap or disconnect.
+  - **Files** `apps/worker/src/host.rs`, `apps/worker/src/observations.rs`,
+    `plugins/herdr/src/observation.rs`,
+    `apps/azami/tests/worker_connection/owned_observations.rs`.
+  - **Needs** 2.4.
+  - **Verify** Initial adapter failure, colliding snapshot and update,
+    disconnect and delayed removal in one mixed-source fixture, and
+    both sources revalidated after Worker replacement. Require the
+    original CLI ID and revision to survive the adapter-only failure.
+  - **Shared edits** 3.2 consumes this publisher. 3.3 uses its target
+    projection. Keep the Server observation format and Ledger unchanged.
+
+- [ ] **3.2 Qualify the CLI-owned launch and caller on supported OSes.**
+  Derive terminal incarnation, foreground and authenticated descendant
+  evidence from the native launcher. Integrate the verification with
+  the existing private Worker path. Keep the public standalone seating
+  entry closed until 3.4.
+  - **Files** `apps/azami/src/owned_codex.rs`,
+    `apps/azami/src/owned_worker.rs`, `apps/worker/src/observations.rs`,
+    `apps/azami/tests/owned_codex_lifetime.rs`.
+  - **Needs** 3.1.
+  - **Verify** Scripted provider, foreground loss for both roles,
+    distinct terminal and launch incarnations, sibling and unrelated
+    caller refusal, replacement, late observation, and unavailable
+    proof. Qualify Linux and macOS independently. Keep Windows closed
+    until the same proof is demonstrated there; preserve 2.3.
+  - **Shared edits** 2.2 and 2.3 own the earlier native moves; 3.3 and
+    3.4 consume this evidence.
+
+- [ ] **3.3 Resolve self-targets and reuse enrolled Team creation.**
+  Implement verified `target list` with the self marker and scoped
+  vacant targets. Connect enrolled first Team creation to the same
+  caller and current target revisions. Check the verified CLI-owned
+  coordinator at the existing write boundary. Exercise the path in
+  fixtures until 3.4 makes it available with the seated commands.
+  - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
+    `apps/azami/src/main.rs`, `apps/server/src/run_commands.rs`,
+    `apps/azami/tests/worker_connection/picker.rs`.
+  - **Needs** 3.2 and the shared host entry from 4.1.
+  - **Verify** Lead and reviewer obtain IDs from their own JSON before
+    seating. Check no Operator credential or approval, wrong
+    coordinator target, occupied seat, wrong caller and expired proof.
+    Rejections leave no seats, Event or Command range on SQLite or
+    PostgreSQL. Verify the existing bundled and Operator paths.
+  - **Shared edits** 4.1 shares formation adapters and the executable
+    command entry. Order shared edits behind 4.1 or based on its
+    integrated entry. 3.4 and 5.1 follow in CLI files.
+
+- [ ] **3.4 Open seated CLI operations and qualify a full round trip.**
+  Use the same current caller and placement proof for both roles in
+  the existing Prepare, action and response paths. Enable the qualified
+  native CLI path with those operations available.
+  - **Files** `apps/azami/src/formation_entry.rs`,
+    `apps/azami/src/main.rs`, `apps/server/src/workers/formation_entry.rs`,
+    `apps/azami/tests/shared_entry_compat.rs`,
+    `apps/azami/tests/owned_codex_lifetime.rs`.
+  - **Needs** 3.3.
+  - **Verify** The complete [CLI round trip](design.md#seat-the-coordinator-through-the-verified-cli),
+    plus Message read/write and wait, with no Operator credential or
+    model calls. Lose foreground before response and before write for
+    both roles. Preserve the two-tool MCP scope and the Server gate
+    outcomes on SQLite and PostgreSQL.
+  - **Shared edits** Follow the 3.3 entry changes. 4.3 may add a setup
+    dispatch entry in `main.rs`; coordinate that registration separately.
+
+## 4. Move bundled integration behavior behind public contracts
+
+- [ ] **4.1 Move picker presentation while preserving command authority.**
+  Move popup rendering, interaction and terminal context into
+  `plugins/herdr`. Supply only the reviewed inventory, preview,
+  apply and Command ID lookup operations through a scoped host handle.
+  Keep the bundled picker opening with the existing manifest.
+  - **Files** `apps/azami/src/herdr_picker.rs`,
+    `apps/azami/src/herdr_picker/`, `apps/cli/src/formation_picker/`,
+    `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
+    `plugins/herdr/popup/herdr-plugin.toml`,
+    `apps/azami/tests/worker_connection/picker.rs`.
+  - **Needs** Integrated A2, terminal fixes and 1.2 for shared
+    registration. Reuse the current command authority and preserve it until 3.3 introduces the CLI-only
+    source.
+  - **Verify** Bundled popup launch, preview-confirm scope, stale and
+    ambiguous selection rejection, successful seat and Command ID
+    lookup. Verify the plugin receives neither credentials nor a
+    general command executor.
+  - **Shared edits** 1.2 shares public plugin registration. 2.1 and 2.2
+    can share executable wiring; use the composition entry for
+    registration and integrate those changes in order if required.
+    3.3 and 5.1 consume the moved picker operations.
+
+- [ ] **4.2 Apply approved adapter settings in Worker service lifecycle.**
+  Move endpoint resolution and probing to the adapter contract.
+  Reuse the existing Worker restart and status flow to replace the
+  approved definition and manifest, then verify the running child's
+  effective configuration. Continue to support the existing
+  installation and invocation overrides.
+  - **Files** `apps/azami/src/worker_service.rs`,
+    `apps/azami/src/worker_service/systemd.rs`,
+    `apps/azami/src/worker_service/tests.rs`,
+    `apps/azami/src/managed_worker.rs`, `plugins/herdr/src/worker.rs`.
+  - **Needs** 2.1 and the integrated managed-child status shape.
+  - **Verify** Same effective endpoint across saved plan, explicit
+    config and startup override. Exercise pending with both endpoints
+    reachable and the old child still running. Check the approved
+    definition and manifest on restart, applied after the new child's
+    report, explicit absence on removal, and recovery from an
+    incomplete service update on Linux and macOS.
+  - **Shared edits** A2 and 2.1 share the managed integration boundary.
+    Coordinate any entry changes with 2.2. 4.3 uses this service
+    apply path; 5.1 migrates its public settings and guides.
+
+- [ ] **4.3 Apply declared integration setup and skill lifecycle.**
+  Wire plugin discovery and a selected contribution into setup. Move
+  the detection, manifest, registration diagnostics and link actions
+  to Herdr. Apply the dedicated skill through the shared installer.
+  Keep the existing core setup and enrollment behavior.
+  - **Files** `apps/azami/src/setup.rs`,
+    `apps/azami/src/setup/terminal.rs`, `apps/azami/tests/setup.rs`,
+    `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
+    `locales/en.ftl`, `locales/ja.ftl`.
+  - **Needs** 1.1, 1.2, 4.1 and 4.2. Reuse the existing setup recovery
+    guidance until 4.4 supplies the focused command family.
+  - **Verify** New installed Herdr preselected, absent Herdr with no
+    optional stage, deselection, explicit disablement preserved,
+    and `--yes` matching each initial selection. Cover partial
+    registration or skill effects and retry, conflicts and removed
+    owned files. On disable or removal with a locally edited skill in
+    one agent and an unchanged copy in another, verify that setup
+    reports the edited conflict and the outcome of the unchanged copy.
+    Confirm the core Worker can run without an adapter.
+  - **Shared edits** 1.1 owns the earlier setup UI split; 1.2 and 4.1
+    share public registration. 4.4 consumes the same operation
+    implementation. Align CLI diagnostic edits with 5.1.
+
+- [ ] **4.4 Implement `azami config plugin enable/disable/remove <id>`.**
+  Use the command family recorded in [ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation)
+  and the same apply path as initial setup. Distinguish disablement
+  with retained registration from removal.
+  - **Files** `apps/cli/src/lib.rs`, `apps/azami/src/main.rs`,
+    `apps/azami/src/setup.rs`, `apps/azami/tests/setup.rs`,
+    `locales/en.ftl`, `locales/ja.ftl`.
+  - **Needs** 4.3.
+  - **Verify** Named operation affects only the selected integration
+    and skill. Disable then general setup preserves disablement.
+    Explicit enable reuses the managed registration; remove and retry
+    preserve edits and unrelated core components. Repeat the mixed
+    edited/unchanged agent case from 4.3 and verify that the command
+    identifies any unchanged copy still present after the conflict.
+    Keep core skill removal's existing all-target preflight. Check
+    diagnostics and completion commands.
+  - **Shared edits** 3.3, 3.4 and 5.1 share executable dispatch.
+    Integrate narrowly and land 4.4 before the public migration in 5.1.
+
+## 5. Cut over public surfaces and qualify the release boundary
+
+- [ ] **5.1 Migrate public surfaces with a bundled compatibility window.**
+  Complete neutral selectors, diagnostics and settings. Ship
+  `azami target list` with neutral JSON and retain `azami pane list`
+  with its existing JSON in bundled composition through the migration
+  builds. Move the
+  Herdr walkthrough and role instructions to plugin-owned guidance.
+  - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
+    `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
+    `locales/en.ftl`, `locales/ja.ftl`, `apps/cli/assets/skills/`,
+    `apps/cli/assets/skill-revisions.txt`, `docs/getting-started.md`,
+    `docs/conventions/cli.md`, `docs/worker-service.md`,
+    `docs/worker-service-linux.md`, `plugins/herdr/` docs.
+  - **Needs** 3.4, 4.1 and 4.4.
+  - **Verify** Compare old and new CLI/JSON visibility, target revision
+    checks, typed diagnostics, endpoint migration and original Command
+    ID lookup. Verify new and existing installations follow their
+    matching guides; regenerate and verify the core skill inventory.
+  - **Shared edits** 3.3 and 4.4 establish the earlier command surface.
+    Sequence the executable/composition edits with 5.2. 5.3 owns
+    removal of the compatibility entry.
+
+- [ ] **5.2 Make the bundled adapter optional in the product build.**
+  Put the concrete dependency and registration in one composition
+  boundary. Keep the default bundled release and its assets, including
+  the integration-owned skill. Produce a core CLI build without the
+  adapter and its assets.
+  - **Files** `apps/azami/Cargo.toml`, `apps/azami/src/main.rs` and
+    its composition module (new if needed), `Cargo.lock`,
+    `plugins/herdr/Cargo.toml`, `.github/workflows/release.yml`.
+  - **Needs** 2.4, 3.4, 4.1 and 4.3. Sequence shared wiring with 4.4
+    and 5.1.
+  - **Verify** Default build and package retain the bundled picker,
+    setup and skill. Build the product with
+    `cargo build --locked -p azami --no-default-features`. Confirm the
+    resolved graph and packaged assets exclude Herdr and run the
+    qualified CLI workflow from the built entry point.
+  - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
+    5.1 changes compatibility wiring. 5.3 enables the permanent gate.
+
+- [ ] **5.3 Remove transition surfaces and enforce release acceptance.**
+  Retire `azami pane list`, its JSON and any temporary adapter bridge
+  after the migration builds and before accepting the final v0.0.3
+  release candidate. Make the single composition exception,
+  plugin-free product build and bundled regression checks part of
+  the existing workspace checks. Keep stock Codex retirement subject
+  to automatic Delivery qualification.
+  - **Files** `xtask/src/main.rs` and command-surface checks,
+    `.github/workflows/platform-check.yml`, `apps/azami/src/main.rs`
+    and composition, `apps/cli/src/lib.rs`,
+    `docs/operations/upgrade-v0-0-3.md`.
+  - **Needs** 5.1, 5.2 and qualification under the automatic Delivery
+    change before completing the stock retirement and release gates.
+  - **Verify** New and migrated installations on both bundled and
+    plugin-excluded builds, the full standalone CLI round trip,
+    rejection of branded core vocabulary outside composition, and
+    retained bundled Delivery/Receipt behavior. Run workspace and
+    platform checks and retain the two-backend Ledger evidence.
+  - **Shared edits** 5.1 and 5.2 must land first. Coordinate release
+    workflow and upgrade edits with the automatic Delivery cutover.
