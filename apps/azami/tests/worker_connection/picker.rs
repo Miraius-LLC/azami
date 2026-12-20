@@ -941,9 +941,9 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         let mut popup = Popup::open(fixture, socket, language);
         let draft = tokio::task::block_in_place(|| popup.frame(ready));
         assert!(draft.contains(if language == "ja" {
-            "←→ 役割を割り当て"
+            "←→ 役割"
         } else {
-            "←→ assign role"
+            "←→ role"
         }));
         popup.press(b"ndemo\r\x1b[C\r");
         let vacant = tokio::task::block_in_place(|| popup.frame(confirm));
