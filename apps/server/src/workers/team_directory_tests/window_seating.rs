@@ -39,6 +39,202 @@ async fn sqlite_window_seating_uses_the_current_session_after_new() {
     exercise("sqlite://:memory:", Arrival::ReplacedBeforeCommit).await;
 }
 
+#[tokio::test]
+async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
+    use azami_application::RunCommand;
+    use azami_formation::{Task, TaskId};
+    use azami_protocol::azami::v1::DeliveryAction;
+
+    let fixture = Fixture::new().await;
+    let lifecycle = &fixture.transport.lifecycle;
+    let run = RunId("run:window-loss-fixture".into());
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    let mut formation = String::from("version = 1\nid = 'team'\ncoordinator = 'lead'\n");
+    let mut seats = Vec::new();
+    let mut panes = Vec::new();
+    for label in std::iter::once("lead".into()).chain((0..30).map(|i| format!("work-{i}"))) {
+        use std::fmt::Write as _;
+
+        writeln!(formation, "[[roles]]\nid = '{label}'").unwrap();
+        let window = format!("window-{label}");
+        let session = format!("session-{label}");
+        seats.push(SeatingChange::Add {
+            role: RoleId(label.clone()),
+            member: MemberId(label.clone()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: label.clone(),
+                session_id: session.clone(),
+                window_id: Some(window.clone()),
+            },
+        });
+        panes.push(ObservedPane {
+            pane_id: label,
+            window_id: Some(window),
+            session: ObservedSession {
+                session_id: session,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+    }
+    let (_, lead, binding) = seats[0].placement().unwrap();
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member: lead.clone(),
+        role: RoleId("lead".into()),
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    lifecycle
+        .start_named_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "start-window-loss-fixture",
+                occurred_at: 1,
+                actor: &actor,
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(&formation).unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "test".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats,
+            },
+            azami_formation::TeamName::parse("window-loss-fixture").unwrap(),
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    for index in 0..30 {
+        let command = format!("loss-work-{index}");
+        lifecycle
+            .create_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: &command,
+                    occurred_at: i64::from(index) + 2,
+                },
+                &principal,
+                Task {
+                    id: TaskId(format!("task:{command}")),
+                    member: MemberId(format!("work-{index}")),
+                    summary: "Continue the assigned work".into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Report the result".into()],
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let connect = |generation: &str| {
+        let connections = &fixture.transport.connections;
+        connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        connections.subscribe("node", generation).unwrap()
+    };
+    let observe = async |generation: &str, sequence, report| {
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let snapshot = |panes| {
+        report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+            panes,
+            ..Default::default()
+        }))
+    };
+    let pending = async || {
+        fixture
+            .transport
+            .storage
+            .waiting_direct_messages("node", Some("lead"))
+            .await
+            .unwrap()
+    };
+
+    let original = connect("original");
+    observe("original", 1, snapshot(panes.clone())).await;
+    drop(original);
+    let mut replacement = connect("replacement");
+    observe("replacement", 1, snapshot(vec![panes[0].clone()])).await;
+    assert!(pending().await.is_empty(), "replacement is a new baseline");
+
+    observe("replacement", 2, snapshot(panes.clone())).await;
+    observe(
+        "replacement",
+        3,
+        report_observations_request::Report::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Gap.into(),
+            ..Default::default()
+        })),
+    )
+    .await;
+    observe("replacement", 4, snapshot(vec![panes[0].clone()])).await;
+    assert!(
+        pending().await.is_empty(),
+        "a gap invalidates the comparison"
+    );
+    observe("replacement", 5, snapshot(panes.clone())).await;
+    panes[1].pane_id = "moved-work-0".into();
+    observe("replacement", 6, snapshot(panes)).await;
+    assert!(
+        pending().await.is_empty(),
+        "moving the window to another pane is not a disappearance"
+    );
+    observe(
+        "replacement",
+        7,
+        report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
+    )
+    .await;
+    let offer = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::StreamExt::next(&mut replacement),
+    )
+    .await
+    .expect("a confirmed loss in the current generation must notify the coordinator")
+    .unwrap()
+    .unwrap();
+    assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
+    assert_eq!(offer.member_id, "lead");
+    let messages = pending().await;
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].body.contains("work-0"));
+    assert!(messages[0].body.contains("task:loss-work-0"));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
