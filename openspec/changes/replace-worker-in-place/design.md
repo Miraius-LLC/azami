@@ -116,9 +116,8 @@ non-cooperative crash gap after a verified preflight.
 2. Convert an existing two-process service through its existing managed restart.
    If install finds a running legacy host with a known build difference,
    display the planned restart instructions without contacting its mutating installer, stopping it
-   or starting a replacement. Let input already started settle and let
-   accepted Receipts reach durable storage before the operator invokes
-   the existing managed restart. Use the same owned registration, Node,
+   or starting a replacement. During the managed restart, drain admitted
+   input and save accepted Receipts before the old Worker exits. Use the same owned registration, Node,
    spool, provider and credentials. Verify the old service has stopped,
    start the selected image with one process, and verify reconnection.
    This planned stop/start has a gap for new hooks. It is a separate

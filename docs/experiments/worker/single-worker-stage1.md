@@ -311,7 +311,9 @@ returned before socket cleanup. The repeat waited for socket removal.
 
 Both runs exited successfully with exactly 20 spool files. The Server
 was offline during the restarts, so this trial measures durable local
-intake. A separate invocation of the real hook with no Worker and no
+intake. This build used the owned receipt lock file as its retry signal.
+The reviewed release uses a marker lock held by the managed restart
+command. A separate invocation of the earlier hook with no Worker and no
 lock file returned in 25.4 ms on Linux and 8.0 ms on macOS. With an owned
 lock file and no Worker throughout the deadline, it timed out before
 sending in 906.5 ms and 910.8 ms, respectively, including process
