@@ -16,7 +16,7 @@ authorized seat views and keep the same authorization and selectors.
 
 The first release allows duplicate names. It leaves name allocation, suffixes,
 hostname discovery, a rename command, and name-based selection to later work.
-[ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+[ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 places check capacity and scheduling outside core. This change adds no
 resource, load, or scheduling output.
 
@@ -148,14 +148,14 @@ The two protobuf fields are optional extensions to existing messages. Check
 the actual wire encoding with the preceding builds, including prepared status
 reads. There is no replacement RPC, required field, capability dependency,
 or retired request shape, so
-[ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement)
+[ADR 0003](../../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement)
 does not require an N/N+1 retirement.
 
 Mixed-version transport is separate from Ledger reuse. The previous Server
 rejects migration history beyond its known prefix, even for an additive
 column. For a development deployment that reuses its Ledger, verify a
 pre-migration backup with the approved fallback build and follow
-[cutover recovery](../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately).
+[cutover recovery](../../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately).
 Use the approved compatible Ledger for rollback and account for any writes
 made after the backup. Never strip migration history to let an older Server
 open the upgraded Ledger. For a Worker rollback that uses an explicit

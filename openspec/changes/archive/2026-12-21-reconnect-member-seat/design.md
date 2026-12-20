@@ -8,8 +8,8 @@ authorize ordinary rebind. Owner recovery checks whether the old
 binding is still current in the Worker projection. A different
 foreground session or a missing pane is sufficient to displace that
 projection entry. Neither establishes that the old process exited.
-[Member proof](../../../apps/server/src/worker_access.rs#L127),
-[rebind observation check](../../../apps/server/src/workers/registry.rs#L1016).
+[Member proof](../../../../apps/server/src/worker_access.rs#L127),
+[rebind observation check](../../../../apps/server/src/workers/registry.rs#L1016).
 
 ## Goals / Non-Goals
 
@@ -59,9 +59,9 @@ Immediately before sending the claim, recheck the same Herdr peer and
 pane, Claude process generation and its binding. Refuse a changed
 binding, including a conversation switch within the same Claude process.
 Native Delivery keeps its existing live socket verification.
-[Caller ancestry](../../../plugins/herdr/src/worker.rs#L553),
-[Claude runtime observation](../../../plugins/herdr/src/worker.rs#L1113),
-[Herdr peer check](../../../plugins/herdr/src/observation.rs#L891).
+[Caller ancestry](../../../../plugins/herdr/src/worker.rs#L553),
+[Claude runtime observation](../../../../plugins/herdr/src/worker.rs#L1113),
+[Herdr peer check](../../../../plugins/herdr/src/observation.rs#L891).
 
 Store the old foreground observation and its original Herdr peer stamp
 together in the existing bounded Claude launch history. Never attach a
@@ -82,7 +82,7 @@ current revision. It does not require an old observation on either
 Server connection. If the old observation is absent after Worker
 replacement, eviction, or a first upgrade after Claude has exited, it
 cannot be reconstructed for the claim.
-[Bounded launch history](../../../plugins/herdr/src/observation.rs#L34).
+[Bounded launch history](../../../../plugins/herdr/src/observation.rs#L34).
 
 | Old process result | Meaning |
 | --- | --- |
@@ -97,7 +97,7 @@ registration, absent pane in a projection, or failed socket connect
 must never count as an exit. An exit hook can inform observation but
 cannot prove the process stopped. This prevents both transient errors
 and a live displaced background Claude from causing a move.
-[Process identity](../../../plugins/herdr/src/worker.rs#L883).
+[Process identity](../../../../plugins/herdr/src/worker.rs#L883).
 
 ### Fence once and reconcile the original write
 
@@ -118,7 +118,7 @@ qualifies only with definitive non-submission for that exact admission.
 Fence old Member proofs and new input admission in the same commit.
 Keep prior admissions, possible input and late Receipts on their
 original Delivery.
-[Shared writer](../../../packages/storage/src/ledger/rebind.rs#L517).
+[Shared writer](../../../../packages/storage/src/ledger/rebind.rs#L517).
 
 The CLI creates the Command ID before sending the local request and
 includes it in the request, outcome and uncertain-result diagnostic,
@@ -130,7 +130,7 @@ and destination. Neither the old launch history nor the original Worker
 connection generation is required for lookup. The ID gives no access
 to another caller's outcome or another intent. Lookup creates no
 placement or notice.
-[Command record and lookup](../../../packages/storage/src/ledger/reconnect.rs).
+[Command record and lookup](../../../../packages/storage/src/ledger/reconnect.rs).
 
 The managed host assigns a local attempt number to each request and
 matches replies by Worker generation and attempt. The Command ID
@@ -143,13 +143,13 @@ existing operations without managed reconnect.
 Use the existing typed CLI failure contract in English and Japanese.
 The [reconnect scenarios](specs/coordinator-seat-recovery/spec.md)
 define the next action for each refusal and for an uncertain reply.
-Use the existing [manual recovery commands](../../../docs/seated-run-commands.md)
+Use the existing [manual recovery commands](../../../../docs/seated-run-commands.md)
 when the required proof is unavailable.
 If the local listener closes before sending a reply, retain the
 uncertain result and advise updating the Worker and restarting its
 managed service before inspecting the original ID. After success, show
 `azami task list --team TEAM-ID` for the restored Team.
-[CLI failures](../../specs/cli-failures/spec.md).
+[CLI failures](../../../specs/cli-failures/spec.md).
 
 ## Risks / Trade-offs
 

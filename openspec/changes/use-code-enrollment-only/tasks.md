@@ -175,3 +175,5 @@ The wrapper exited 1 after detecting a difference in the Credential Manager
 inventory. A separate interactive task captured the inventory again and
 found zero differences from the pre-run snapshot. The cause of the initial
 difference remains unknown.
+
+- [ ] Repeat the native Windows enrollment check in an interactive standard-user session, verify the Credential Manager inventory before and after, and account for the earlier wrapper discrepancy.

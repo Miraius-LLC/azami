@@ -1,5 +1,7 @@
 # Announce to coordinators
 
+Superseded by the [coordinator announcement implementation](../../../../packages/storage/src/ledger/messages/announcements.rs) and the [direct Message delivery design](../../deliver-directly/proposal.md).
+
 ## Why
 
 An operational update such as a scheduled restart should reach the active
@@ -39,4 +41,4 @@ CLI parsing and diagnostics, Formation entry authority, Message storage
 and receipts, and notice text. Reuse the existing ledger actor fields,
 mailbox, and Delivery for this path.
 
-Depends on [Add Team Messages](../add-team-messages/proposal.md).
+Depends on [Add Team Messages](../../add-team-messages/proposal.md).

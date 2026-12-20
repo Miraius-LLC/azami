@@ -1,5 +1,7 @@
 # Proposal
 
+Superseded by the [current Team member overview](../../../../apps/cli/src/run_member_status.rs) and the [required overview contract](../../retire-pre-v003-peer-paths/specs/run-member-status/spec.md).
+
 ## Why
 
 Coordinators currently join pane observations and individual Task reports to

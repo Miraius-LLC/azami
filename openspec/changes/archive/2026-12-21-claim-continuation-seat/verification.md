@@ -64,7 +64,7 @@ local transport independently of the Server and does not move seats.
 ## Submission origin comparison
 
 Use the disposable macOS setup from the
-[background lineage trial](../../../docs/research/claude-seat-lineage.md).
+[background lineage trial](../../../../docs/research/claude-seat-lineage.md).
 Keep A running, start B with `claude --bg --fork-session --resume OLD.jsonl`,
 and verify B's registered messaging socket and kernel peer. Use a
 private home, private PTYs, loopback model stub and no Herdr. Record the

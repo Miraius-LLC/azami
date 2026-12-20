@@ -238,7 +238,7 @@ become a Formation binding or a persisted provider identity.
 Keep separate evidence at each boundary. The native Worker derives
 verified local observation and launch evidence. The Server keeps
 `MemberBinding`, `BindingRevision`, the placement event and the Node
-authorization gate. The [seat reconnect design](../reconnect-member-seat/design.md)
+authorization gate. The [seat reconnect design](../archive/2026-12-21-reconnect-member-seat/design.md)
 retains its predecessor proof and recovery rules.
 
 The companion [owned Delivery design](../deliver-tasks-to-owned-codex/design.md)

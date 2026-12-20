@@ -37,7 +37,7 @@ those effects in place.
 
 ### Extend the existing hook entry
 
-The [current hook](../../../apps/azami/src/main.rs#L137) enters the
+The [current hook](../../../../apps/azami/src/main.rs#L137) enters the
 Receipt path and exits before connecting to the Worker on unmarked
 input. Extend that entry and local relay with a distinct use record
 carrying the session ID, prompt ID and origin classification. In the hook,
@@ -155,7 +155,7 @@ research evidence for input classification and hook timing.
 
 Use a capability-negotiated recovery claim scoped to verified use.
 Only this path may satisfy
-[`check_rebind`](../../../apps/server/src/workers/registry.rs#L836)
+[`check_rebind`](../../../../apps/server/src/workers/registry.rs#L836)
 with newer verified use while A is still observable. Retain the
 ordinary rebind loss and authorization checks. Under the shared
 writer, expand the verified source binding A to every active
@@ -186,7 +186,7 @@ without performing another write.
 
 ### Preserve existing Delivery outcomes
 
-The [shared rebind writer](../../../packages/storage/src/ledger/rebind.rs#L211)
+The [shared rebind writer](../../../../packages/storage/src/ledger/rebind.rs#L211)
 moves only a Task with definitive non-submission for the exact
 admission and safe ancestors. Accepted, unknown and started attempts
 stay with the original Delivery, as do their genuine late Receipts.
