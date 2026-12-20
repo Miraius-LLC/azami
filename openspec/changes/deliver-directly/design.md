@@ -102,6 +102,13 @@ conversation after a Worker replacement. Only an existing, definitive
 pre-input failure can follow the ordinary input retry path. Update Workers
 before relying on this behavior during a replacement. Older Workers can
 interpret a reconciliation offer as permission to resubmit after two idle reads.
+When the protected Codex endpoint is unavailable, the Worker keeps the
+original Delivery, window, thread, and reference without the body. An existing
+Worker heartbeat can check whether that endpoint accepts connections again.
+The check opens only the protected local socket and reuses the existing
+heartbeat interval. After recovery, the Worker rechecks the original thread
+for input evidence. An available endpoint without matching evidence leaves
+the delivery unknown.
 
 ## What remains checked
 

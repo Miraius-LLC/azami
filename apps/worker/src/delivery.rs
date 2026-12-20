@@ -27,6 +27,8 @@ pub(crate) enum DirectInput {
     Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
     #[cfg(unix)]
     CodexRecheckOnReconnect,
+    #[cfg(unix)]
+    CodexEndpointUnavailable,
 }
 
 #[cfg(unix)]
@@ -1004,6 +1006,9 @@ pub mod native_input {
                     ));
                 }
                 let outcome = match find_queue(&identity.id, deadline).await {
+                    Err(NativeRouteRejection::SocketMissing) if reconcile => {
+                        return Ok(DirectInput::CodexEndpointUnavailable);
+                    }
                     Ok(endpoint)
                         if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
                     {
@@ -1034,7 +1039,15 @@ pub mod native_input {
                                     NonSubmissionReason::RejectedBeforeInput,
                                 )
                             }
+                            Ok(codex::QueueReply::Uncertain)
+                                if reconcile && endpoint.socket.is_none() =>
+                            {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
+                            }
                             Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                            Ok(codex::QueueReply::EndpointUnavailable) => {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
+                            }
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
@@ -2108,10 +2121,26 @@ pub mod native_input {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
         let executable = resolve_codex_executable(None, None, deadline).await?;
-        let socket = codex_daemon_socket()
-            .await
-            .map_err(|_| NativeRouteRejection::NoEligibleRoute)?;
+        let socket = codex_daemon_socket().await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                NativeRouteRejection::SocketMissing
+            } else {
+                NativeRouteRejection::NoEligibleRoute
+            }
+        })?;
         Ok(CodexQueue { executable, socket })
+    }
+
+    /// Probe only the existing protected daemon. Never launch an app-server.
+    pub(crate) async fn codex_endpoint_ready() -> bool {
+        until(Instant::now() + Duration::from_secs(1), async {
+            let socket = codex_daemon_socket().await.ok().flatten()?;
+            let mut connection = CodexConnection::open_socket(&socket).await?;
+            connection.initialize().await
+        })
+        .await
+        .flatten()
+        .is_some()
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -2470,6 +2499,9 @@ pub mod native_input {
         })
         .await;
         let Some(Some(mut connection)) = ready else {
+            if reconciliation.is_some() {
+                return Ok(codex::QueueReply::EndpointUnavailable);
+            }
             return Err(before_input().into());
         };
         if let Some(reference) = reconciliation {

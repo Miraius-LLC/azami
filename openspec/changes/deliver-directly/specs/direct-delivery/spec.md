@@ -96,6 +96,7 @@ told once with the reason.
 - **AND** matching evidence establishes handoff without a second submission
 - **AND** the Worker SHALL keep the outcome unknown without submitting input when no matching evidence is found
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
+- **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
 
 #### Scenario: A submitted prompt hook is still running
 

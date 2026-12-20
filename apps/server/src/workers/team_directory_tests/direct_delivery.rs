@@ -82,7 +82,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             ),
             (
                 "run:legacy",
-                if sequence >= 4 {
+                if generation != "restarted" && sequence >= 4 {
                     "run:legacy"
                 } else {
                     "different-session"
@@ -1211,6 +1211,46 @@ async fn direct_delivery(url: &str, failures: bool) {
             .any(|row| row.receipt.message_id == message
                 && row.receipt.delivery_stage.as_deref() == Some("started"))
     );
+
+    let unsent = send(
+        "run:b",
+        "A definite refusal can follow a conversation change",
+    )
+    .await;
+    let offer = next(&mut restarted).await;
+    assert_eq!(offer.message.message_id, unsent);
+    report(
+        "restarted",
+        &offer.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::NotHandedOff,
+        "The endpoint rejected input before accepting it.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        next(&mut restarted).await.delivery_id,
+        format!("non-delivery:{}", offer.delivery_id)
+    );
+    observe(
+        "restarted",
+        4,
+        "moved-pane",
+        "next-conversation",
+        "recipient-window",
+    )
+    .await;
+    let next_conversation = next(&mut restarted).await;
+    assert_eq!(
+        next_conversation.delivery_id,
+        offer.delivery_id,
+        "unexpected offer to {} with action {:?}",
+        next_conversation.run_id,
+        next_conversation.action.as_known()
+    );
+    assert_eq!(next_conversation.expected_session_id, "next-conversation");
+    assert!(!next_conversation.retransmission);
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
