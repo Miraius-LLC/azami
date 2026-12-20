@@ -965,19 +965,27 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
-    let response = read(None, "fixture-operator")
-        .await
-        .error_for_status()
-        .unwrap();
-    let ready: ReadPickerViewResponse =
-        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let stock = ready
-        .panes
-        .iter()
-        .find(|entry| entry.pane.pane_id == "unbound")
-        .unwrap();
-    assert!(stock.binding_revision.is_none());
-    assert!(stock.pane.session.as_option().is_none());
+    for retired in [false, true] {
+        if retired {
+            connections.test_stock_cutover(true);
+        }
+        let response = read(None, "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let ready: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let stock = ready
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "unbound")
+            .unwrap();
+        assert_eq!(stock.binding_revision.is_none(), retired);
+        assert_eq!(stock.pane.session.as_option().is_none(), retired);
+        if !retired {
+            assert_eq!(stock.pane.session.session_id, "codex-session");
+        }
+    }
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
