@@ -12,7 +12,7 @@ use std::{
 use azami_plugin::{HostUnavailable, TargetId, worker::OwnedLaunch};
 use rustix::process::{Pid, getsid};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::AsyncWriteExt as _,
     net::UnixStream,
     sync::watch,
     time::{sleep, timeout},
@@ -277,7 +277,8 @@ impl HerdrWorkerHost {
         provider: (u32, (u64, u64)),
         mut owner: UnixStream,
         mut tool: UnixStream,
-        dispatch: impl FnOnce(UnixStream, watch::Receiver<bool>, OwnedLaunchVerifier) -> F + Send,
+        dispatch: impl FnOnce(UnixStream, UnixStream, watch::Receiver<bool>, OwnedLaunchVerifier) -> F
+        + Send,
     ) -> Result<(), HostUnavailable>
     where
         F: std::future::Future<Output = ()> + Send,
@@ -316,13 +317,11 @@ impl HerdrWorkerHost {
         .await
         .map_err(|_| HostUnavailable)?
         .map_err(|_| HostUnavailable)?;
-        let mut owner_frame = [0];
-        let dispatch = dispatch(tool, registration.live.subscribe(), verifier.clone());
+        let dispatch = dispatch(owner, tool, registration.live.subscribe(), verifier.clone());
         tokio::pin!(dispatch);
         loop {
             tokio::select! {
                 biased;
-                _ = owner.read(&mut owner_frame) => break,
                 valid = async {
                     sleep(RECHECK_INTERVAL).await;
                     verifier.verify().await
@@ -474,11 +473,12 @@ mod tests {
                         provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
                         id: [1; 16],
                         connection_generation: "generation".into(),
+                        task_delivery_supported: false,
                     },
                     (provider_pid, image),
                     worker,
                     tool,
-                    async move |mut tool, live, verifier| {
+                    async move |mut owner, mut tool, live, verifier| {
                         assert!(*live.borrow());
                         assert!(verifier.verify().await);
                         assert!(revocation.send((live, verifier)).is_ok());
@@ -487,7 +487,7 @@ mod tests {
                         assert_eq!(&request, b"request");
                         tool.write_all(b"reply").await.unwrap();
                         exchanged.send(()).unwrap();
-                        std::future::pending::<()>().await;
+                        let _ = owner.read_u8().await;
                     },
                 )
                 .await

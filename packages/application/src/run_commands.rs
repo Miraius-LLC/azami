@@ -52,6 +52,7 @@ pub enum DeliveryReceiptEvidence {
     PaneHandoff,
     AgentHook(DeliveryHookEvidence),
     LateAgentHook(DeliveryHookEvidence),
+    OwnedProvider(azami_formation::OwnedDeliveryEvidence),
 }
 
 #[derive(Debug, Error)]
@@ -221,10 +222,11 @@ impl RunLifecycle {
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         let require_input_admission = matches!(evidence, DeliveryReceiptEvidence::LateAgentHook(_));
-        let (stage, source, hook_evidence) = match evidence {
+        let (stage, source, hook_evidence, owned_evidence) = match evidence {
             DeliveryReceiptEvidence::PaneHandoff => (
                 DeliveryReceiptStage::Received,
                 DeliveryReceiptSource::Worker,
+                None,
                 None,
             ),
             DeliveryReceiptEvidence::AgentHook(hook)
@@ -232,6 +234,13 @@ impl RunLifecycle {
                 DeliveryReceiptStage::TurnStarted,
                 DeliveryReceiptSource::AgentHook,
                 Some(hook),
+                None,
+            ),
+            DeliveryReceiptEvidence::OwnedProvider(proof) => (
+                DeliveryReceiptStage::TurnStarted,
+                DeliveryReceiptSource::OwnedProvider,
+                None,
+                Some(proof),
             ),
         };
         self.write_delivery_command(
@@ -250,6 +259,7 @@ impl RunLifecycle {
                     after_run_end: false,
                 },
                 hook_evidence,
+                owned_evidence,
             },
         )
         .await

@@ -50,6 +50,7 @@ const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
 const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
 const CHILD_VERSION: u32 = 3;
+const OWNED_RECEIPT_CHILD_VERSION: u32 = 4;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -69,6 +70,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
         Some(value) if value == "3" => Ok(CHILD_VERSION),
+        Some(value) if value == "4" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -701,12 +703,18 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     if fingerprint(&executable)? != selected {
         return Err(Error::TargetChanged);
     }
-    let protocol_version = match probe_child_version(&executable, CHILD_VERSION).await? {
-        Some(version) => version,
-        None => probe_child_version(&executable, LATE_RECEIPT_CHILD_VERSION)
-            .await?
-            .ok_or(Error::ChildProtocolMismatch)?,
-    };
+    let mut accepted = None;
+    for offered in [
+        OWNED_RECEIPT_CHILD_VERSION,
+        CHILD_VERSION,
+        LATE_RECEIPT_CHILD_VERSION,
+    ] {
+        if let Some(version) = probe_child_version(&executable, offered).await? {
+            accepted = Some(version);
+            break;
+        }
+    }
+    let protocol_version = accepted.ok_or(Error::ChildProtocolMismatch)?;
     Ok(PinnedImage {
         protocol_version,
         directory,
@@ -734,6 +742,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
+        OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
         LATE_RECEIPT_CHILD_VERSION,
         LEGACY_CHILD_VERSION,
@@ -852,7 +861,12 @@ impl DeliveryChild {
             instance: self.instance.clone(),
             generation: generation.clone(),
         };
-        if let Err(error) = receipts.attach(identity.clone()) {
+        let owned_pid = if self.protocol_version >= OWNED_RECEIPT_CHILD_VERSION {
+            self.process.id()
+        } else {
+            None
+        };
+        if let Err(error) = receipts.attach_with_pid(identity.clone(), owned_pid) {
             self.admission.record(AdmissionState::ReceiptAccessFailed);
             return Err(error.into());
         }
@@ -940,9 +954,10 @@ async fn forward_one(
     let Some(identity) = child.identity.as_ref() else {
         return Ok(false);
     };
-    let Some(claim) = receipts.claim_compatible(
+    let Some(claim) = receipts.claim_supported(
         identity,
         child.protocol_version >= LATE_RECEIPT_CHILD_VERSION,
+        child.protocol_version >= OWNED_RECEIPT_CHILD_VERSION,
     )?
     else {
         return Ok(false);
@@ -1700,6 +1715,9 @@ pub(crate) async fn run_child<R>(
                 generation,
             )
         });
+    let connection_client = client
+        .clone()
+        .with_owned_task_delivery(_owned.is_some() && version >= OWNED_RECEIPT_CHILD_VERSION);
     let mut closed = link.closed.clone();
     let (ready, ready_receiver) = mpsc::channel(1);
     let (retire, retirements) = mpsc::channel(1);
@@ -1712,7 +1730,7 @@ pub(crate) async fn run_child<R>(
         };
     let (stop, stopped) = oneshot::channel::<()>();
     let connection = azami_worker::run_managed_connection(
-        client,
+        &connection_client,
         timing,
         Box::new(Arc::clone(&provider)),
         (
@@ -1830,10 +1848,18 @@ async fn child_bridge(
                 Some(ToChild::Receipt { attempt, generation, receipt }) => {
                     let request = receipt.into_request();
                     let command = request.command_id.clone();
-                    let settlement = if request.require_input_admission && version < LATE_RECEIPT_CHILD_VERSION {
+                    let settlement = if (request.require_input_admission && version < LATE_RECEIPT_CHILD_VERSION)
+                        || (request.owned_evidence.as_option().is_some() && version < OWNED_RECEIPT_CHILD_VERSION)
+                    {
                         ReceiptSettlement::Retained
                     } else if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
-                        ReceiptSettlement::from_submission(connection.record_delivery_receipt(request).await.map(|_| ()))
+                        let owned = request.owned_evidence.as_option().is_some();
+                        let result = connection.record_delivery_receipt(request).await.map(|_| ());
+                        if owned && result == Err(ClientError::ProtocolIncompatible) {
+                            ReceiptSettlement::Retained
+                        } else {
+                            ReceiptSettlement::from_submission(result)
+                        }
                     } else {
                         ReceiptSettlement::Retained
                     };

@@ -74,6 +74,40 @@ enum ReceiptStage {
 enum ReceiptSource {
     Worker,
     AgentHook,
+    OwnedProvider,
+}
+
+#[derive(Deserialize, Serialize)]
+struct OwnedEvidence {
+    session_id: String,
+    bind_event_id: String,
+    admission_event_id: String,
+    admission_generation: String,
+    turn_id: String,
+}
+
+impl From<&azami_formation::OwnedDeliveryEvidence> for OwnedEvidence {
+    fn from(value: &azami_formation::OwnedDeliveryEvidence) -> Self {
+        Self {
+            session_id: value.session_id.clone(),
+            bind_event_id: value.bind_event_id.clone(),
+            admission_event_id: value.admission_event_id.clone(),
+            admission_generation: value.admission_generation.clone(),
+            turn_id: value.turn_id.clone(),
+        }
+    }
+}
+
+impl From<OwnedEvidence> for azami_formation::OwnedDeliveryEvidence {
+    fn from(value: OwnedEvidence) -> Self {
+        Self {
+            session_id: value.session_id,
+            bind_event_id: value.bind_event_id,
+            admission_event_id: value.admission_event_id,
+            admission_generation: value.admission_generation,
+            turn_id: value.turn_id,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -161,6 +195,8 @@ enum NativeRoute {
     SessionQueue,
     #[serde(rename = "session_socket")]
     SessionSocket,
+    #[serde(rename = "owned_codex")]
+    OwnedCodex,
 }
 
 impl From<DeliveryNativeRoute> for NativeRoute {
@@ -168,6 +204,7 @@ impl From<DeliveryNativeRoute> for NativeRoute {
         match value {
             DeliveryNativeRoute::SessionQueue => Self::SessionQueue,
             DeliveryNativeRoute::SessionSocket => Self::SessionSocket,
+            DeliveryNativeRoute::OwnedCodex => Self::OwnedCodex,
         }
     }
 }
@@ -177,6 +214,7 @@ impl From<NativeRoute> for DeliveryNativeRoute {
         match value {
             NativeRoute::SessionQueue => Self::SessionQueue,
             NativeRoute::SessionSocket => Self::SessionSocket,
+            NativeRoute::OwnedCodex => Self::OwnedCodex,
         }
     }
 }
@@ -372,6 +410,8 @@ enum Payload {
         stage: ReceiptStage,
         source: ReceiptSource,
         hook_evidence: Option<HookEvidence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owned_evidence: Option<OwnedEvidence>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         after_run_end: bool,
     },
@@ -755,6 +795,7 @@ impl TryFrom<&RunTransition> for Payload {
                 delivery,
                 receipt,
                 hook_evidence,
+                owned_evidence,
             } => Self::DeliveryReceiptRecorded {
                 delivery_id: delivery.0.clone(),
                 stage: match receipt.stage {
@@ -764,8 +805,10 @@ impl TryFrom<&RunTransition> for Payload {
                 source: match receipt.source {
                     DeliveryReceiptSource::Worker => ReceiptSource::Worker,
                     DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
+                    DeliveryReceiptSource::OwnedProvider => ReceiptSource::OwnedProvider,
                 },
                 hook_evidence: hook_evidence.as_ref().map(HookEvidence::from),
+                owned_evidence: owned_evidence.as_ref().map(OwnedEvidence::from),
                 after_run_end: receipt.after_run_end,
             },
             RunTransition::CancelTask {
@@ -1003,6 +1046,7 @@ impl Payload {
                 stage,
                 source,
                 hook_evidence,
+                owned_evidence,
                 after_run_end,
             } => RecordDeliveryReceipt {
                 delivery: DeliveryId(delivery_id),
@@ -1018,9 +1062,11 @@ impl Payload {
                     source: match source {
                         ReceiptSource::Worker => DeliveryReceiptSource::Worker,
                         ReceiptSource::AgentHook => DeliveryReceiptSource::AgentHook,
+                        ReceiptSource::OwnedProvider => DeliveryReceiptSource::OwnedProvider,
                     },
                 },
                 hook_evidence: hook_evidence.map(DeliveryHookEvidence::from),
+                owned_evidence: owned_evidence.map(Into::into),
             },
             Payload::AssignmentCanceled { assignment, reason } => CancelTask {
                 task: TaskId(assignment),

@@ -90,6 +90,7 @@ struct Queue {
     store: ReceiptStore,
     pending: Vec<PendingHookReceipt>,
     child: Option<ReceiptChild>,
+    child_pid: Option<u32>,
     next_attempt: u64,
     claim: Option<ReceiptClaim>,
 }
@@ -141,6 +142,7 @@ impl ReceiptHost {
                 store,
                 pending,
                 child: None,
+                child_pid: None,
                 next_attempt: 0,
                 claim: None,
             }),
@@ -152,6 +154,15 @@ impl ReceiptHost {
     /// # Errors
     /// Rejects attempts to reuse the store for a different origin or Node.
     pub fn attach(&self, child: ReceiptChild) -> Result<(), ReceiptHostError> {
+        self.attach_with_pid(child, None)
+    }
+
+    /// Associate owned receipt intake with the verified active delivery child.
+    pub fn attach_with_pid(
+        &self,
+        child: ReceiptChild,
+        pid: Option<u32>,
+    ) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         let (origin, node) = queue.store.scope();
         if child.origin != origin
@@ -173,6 +184,7 @@ impl ReceiptHost {
             queue.pending = load_pending(&queue.store)?;
         }
         queue.child = Some(child);
+        queue.child_pid = pid;
         Ok(())
     }
 
@@ -181,6 +193,7 @@ impl ReceiptHost {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() == Some(child) {
             queue.child = None;
+            queue.child_pid = None;
             queue.claim = None;
         }
     }
@@ -216,6 +229,13 @@ impl ReceiptHost {
                 .map_err(ReceiptHostError::Listener)?;
             match report {
                 LocalHookReport::Receipt(request) => break (*request, peer),
+                LocalHookReport::OwnedReceipt(request) => {
+                    let mut peer = peer;
+                    let pid = listener.receipt_peer_pid(&peer);
+                    self.save_owned(*request, pid)?;
+                    acknowledge_intake(&mut peer).await;
+                    return Ok(());
+                }
                 LocalHookReport::Use(report) => {
                     let child = self.queue.lock().expect("receipt host queue").child.clone();
                     if let Some(child) = child {
@@ -251,6 +271,32 @@ impl ReceiptHost {
 
     fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
+        Self::persist(&mut queue, request)
+    }
+
+    fn save_owned(
+        &self,
+        request: RecordDeliveryReceiptRequest,
+        pid: Option<u32>,
+    ) -> Result<(), ReceiptHostError> {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        if pid.is_none() || queue.child_pid != pid {
+            return Err(ReceiptHostError::StaleChild);
+        }
+        let generation = request
+            .owned_evidence
+            .as_option()
+            .map(|proof| proof.admission_generation.as_str());
+        if generation != queue.child.as_ref().map(|child| child.generation.as_str()) {
+            return Err(ReceiptHostError::StaleChild);
+        }
+        Self::persist(&mut queue, request)
+    }
+
+    fn persist(
+        queue: &mut Queue,
+        request: RecordDeliveryReceiptRequest,
+    ) -> Result<(), ReceiptHostError> {
         let duplicate = queue.pending.iter().any(|item| item.request == request);
         if !duplicate && queue.at_capacity(request.require_input_admission) {
             return Err(ReceiptHostError::Full);
@@ -283,6 +329,15 @@ impl ReceiptHost {
         child: &ReceiptChild,
         late_receipts: bool,
     ) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
+        self.claim_supported(child, late_receipts, true)
+    }
+
+    pub fn claim_supported(
+        &self,
+        child: &ReceiptChild,
+        late_receipts: bool,
+        owned_receipts: bool,
+    ) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() != Some(child) {
             return Err(ReceiptHostError::StaleChild);
@@ -295,7 +350,9 @@ impl ReceiptHost {
             .pending
             .iter()
             .find(|item| {
-                item.retry_at <= now && (late_receipts || !item.request.require_input_admission)
+                item.retry_at <= now
+                    && (late_receipts || !item.request.require_input_admission)
+                    && (owned_receipts || item.request.owned_evidence.as_option().is_none())
             })
             .map(|item| item.request.clone())
         else {

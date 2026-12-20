@@ -23,7 +23,8 @@ pub use connection::{
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
-    defer_unroutable_offer, route_delivery, select_native_route,
+    OwnedTaskSubmission, defer_unroutable_offer, handle_owned_task_offer, route_delivery,
+    select_native_route,
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};

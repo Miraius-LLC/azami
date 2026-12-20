@@ -1506,6 +1506,7 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
                 source: DeliveryReceiptSource::AgentHook,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: Some(legacy),
         },
     );
@@ -1634,6 +1635,7 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
                 source: DeliveryReceiptSource::Worker,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: None,
         },
     );
@@ -1910,6 +1912,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
                 source: DeliveryReceiptSource::Worker,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: None,
         },
     );

@@ -2967,6 +2967,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 source: DeliveryReceiptSource::AgentHook,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: Some(DeliveryHookEvidence {
                 session_id: "fixture-native-session".into(),
                 ..evidence
@@ -3108,6 +3109,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 source: DeliveryReceiptSource::AgentHook,
                 after_run_end: false,
             },
+            owned_evidence: None,
             hook_evidence: Some(DeliveryHookEvidence {
                 session_id: "final-generation".into(),
                 token_digest: [23; 32],

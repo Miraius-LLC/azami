@@ -22,9 +22,9 @@ pub use run::{
     DeliveryInputAdmission, DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission,
     DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryReceiptRecord,
     DeliveryReceiptSource, DeliveryReceiptStage, DeliveryRecoveryOutcome, DeliveryRecoveryProof,
-    DeliveryRecoverySummary, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId,
-    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
-    SeatingPlanError, TaskState, TransitionError,
+    DeliveryRecoverySummary, OwnedDeliveryEvidence, ReplayError, Report, ReportId, ReportKind, Run,
+    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    SeatingError, SeatingPlanError, TaskState, TransitionError,
 };
 pub use team_name::{TeamName, TeamNameError};
 

@@ -167,6 +167,22 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 NATIVE_BIND_VERSION,
             ),
             (
+                GatedEventKind::DeliverySessionBound.name(),
+                super::OWNED_BIND_VERSION,
+            ),
+            (
+                GatedEventKind::DeliveryReceiptRecorded.name(),
+                super::OWNED_DELIVERY_VERSION,
+            ),
+            (
+                GatedEventKind::DeliveryReceiptAfterEnd.name(),
+                super::OWNED_DELIVERY_VERSION,
+            ),
+            (
+                GatedEventKind::DeliveryInputNotSent.name(),
+                super::OWNED_DELIVERY_VERSION,
+            ),
+            (
                 GatedEventKind::DeliveryDeferred.name(),
                 PAYLOAD_SIZE_DEFERRAL_VERSION,
             ),

@@ -36,6 +36,8 @@ async fn contract(url: &str) {
     let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_owned_delivery_receipt(&storage, false).await;
+    verify_owned_delivery_receipt(&storage, true).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -132,6 +134,7 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
             .chain([
                 azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
                 azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY,
             ])
             .map(str::to_owned)
             .collect(),
@@ -139,6 +142,237 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
 }
 
 const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
+
+async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_begin: bool) {
+    use azami_protocol::azami::v1 as wire;
+
+    let scenario = if replace_before_begin {
+        "owned-delivery-before-begin"
+    } else {
+        "owned-delivery-receipt"
+    };
+    let token = format!("fixture-{scenario}");
+    let credential = super::super::super::digest(&token);
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        storage,
+        true,
+        &format!("owned:codex:{OLD_LAUNCH}"),
+        scenario,
+        credential,
+    )
+    .await;
+    let team = RunId(format!("run:{scenario}-review"));
+    let created = scenario;
+    let delivery_id = format!("delivery:{created}");
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+    );
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let mut extensions = axum::http::Extensions::new();
+    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
+    let ctx = RequestContext::new(headers).with_extensions(extensions);
+    connect(&transport, &binding.node_id, GENERATION);
+    let subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    let mut owner = observed_owner(&binding.pane_id, OLD_LAUNCH);
+    owner
+        .session
+        .get_or_insert_default()
+        .owned_launch
+        .get_or_insert_default()
+        .task_delivery_supported = true;
+    observe(&transport, &ctx, snapshot(GENERATION, 1, vec![owner])).await;
+    let revision = transport
+        .connections
+        .owned_task_offer_revision(&binding, GENERATION)
+        .unwrap();
+    lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &team,
+                command_id: created,
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: team.clone(),
+                member: MemberId("another".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            },
+            Task {
+                id: TaskId(format!("task:{created}")),
+                member: MemberId("actor".into()),
+                summary: TASK_SUMMARY.into(),
+                touching: vec![],
+                acceptance: vec!["Record the correlated turn start".into()],
+            },
+            |_, _| Ok((GENERATION.into(), true)),
+        )
+        .await
+        .unwrap();
+    let bind =
+        wire::BindDeliverySessionRequestOwnedView::from_owned(&wire::BindDeliverySessionRequest {
+            command_id: format!("{scenario}-bind"),
+            delivery_id: delivery_id.clone(),
+            session_id: binding.session_id.clone(),
+            connection_generation: GENERATION.into(),
+            owned_binding_revision: Some(revision),
+            ..Default::default()
+        })
+        .unwrap();
+    transport
+        .bind_delivery_session(
+            ctx.clone(),
+            ServiceRequest::from_parts(bind.view(), bind.bytes()),
+        )
+        .await
+        .unwrap();
+    let bound = storage
+        .read_run_events(&team)
+        .await
+        .unwrap()
+        .last()
+        .unwrap()
+        .entry
+        .event_id
+        .clone();
+    let begin =
+        wire::BeginDeliveryInputRequestOwnedView::from_owned(&wire::BeginDeliveryInputRequest {
+            delivery_id: delivery_id.clone(),
+            expected_session_id: binding.session_id.clone(),
+            connection_generation: GENERATION.into(),
+            bind_event_id: bound.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    if replace_before_begin {
+        let before = storage.read_run_events(&team).await.unwrap();
+        let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
+        replacement
+            .session
+            .get_or_insert_default()
+            .owned_launch
+            .get_or_insert_default()
+            .task_delivery_supported = true;
+        observe(&transport, &ctx, snapshot(GENERATION, 2, vec![replacement])).await;
+        let rejected = transport
+            .begin_delivery_input(
+                ctx.clone(),
+                ServiceRequest::from_parts(begin.view(), begin.bytes()),
+            )
+            .await
+            .err()
+            .expect("the original launch cannot receive an admission after replacement");
+        assert_eq!(
+            rejected.message.as_deref(),
+            Some("delivery_destination_changed")
+        );
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+        return;
+    }
+    transport
+        .begin_delivery_input(
+            ctx.clone(),
+            ServiceRequest::from_parts(begin.view(), begin.bytes()),
+        )
+        .await
+        .unwrap();
+    let before = storage.read_run_events(&team).await.unwrap();
+    let admitted = before.last().unwrap();
+    assert!(matches!(
+        &admitted.entry.event.transition,
+        azami_formation::RunTransition::AdmitDeliveryInput { .. }
+    ));
+    assert!(
+        transport
+            .begin_delivery_input(
+                ctx.clone(),
+                ServiceRequest::from_parts(begin.view(), begin.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    drop(subscription);
+    let uploading = "new-receipt-generation";
+    connect(&transport, &binding.node_id, uploading);
+    let submit = async |request: &wire::RecordDeliveryReceiptRequest| {
+        let request = wire::RecordDeliveryReceiptRequestOwnedView::from_owned(request).unwrap();
+        transport
+            .record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(request.view(), request.bytes()),
+            )
+            .await
+            .map(|_| ())
+    };
+    let request = |source| wire::RecordDeliveryReceiptRequest {
+        command_id: format!("owned-turn-started:{delivery_id}"),
+        connection_generation: Some(uploading.into()),
+        receipt: wire::DeliveryReceipt {
+            delivery_id: delivery_id.clone(),
+            stage: wire::ReceiptStage::TurnStarted.into(),
+            source,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let hook = wire::RecordDeliveryReceiptRequest {
+        hook_evidence: wire::DeliveryHookEvidence {
+            session_id: "reused-thread".into(),
+            token_digest: vec![42; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..request(wire::ReceiptSource::AgentHook.into())
+    };
+    assert!(submit(&hook).await.is_err());
+    let mut owned = wire::RecordDeliveryReceiptRequest {
+        require_input_admission: true,
+        owned_evidence: wire::OwnedDeliveryEvidence {
+            session_id: binding.session_id.clone(),
+            bind_event_id: bound,
+            admission_event_id: admitted.entry.event_id.clone(),
+            admission_generation: uploading.into(),
+            turn_id: "owned-turn".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..request(wire::ReceiptSource::OwnedProvider.into())
+    };
+    assert!(submit(&owned).await.is_err());
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    owned
+        .owned_evidence
+        .get_or_insert_default()
+        .admission_generation = GENERATION.into();
+    submit(&owned).await.unwrap();
+    let recorded = storage.read_run_events(&team).await.unwrap();
+    let [receipt] = &recorded[before.len()..] else {
+        panic!("expected one Receipt");
+    };
+    assert!(matches!(
+        &receipt.entry.event.transition,
+        azami_formation::RunTransition::RecordDeliveryReceipt { delivery, owned_evidence: Some(evidence), .. }
+            if delivery.0 == delivery_id && evidence.admission_event_id == admitted.entry.event_id
+    ));
+    submit(&owned).await.unwrap();
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), recorded);
+}
 
 struct OwnedTaskFixture {
     transport: WorkerTransport,

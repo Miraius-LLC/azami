@@ -632,6 +632,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_LATE_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CONTINUATION_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
@@ -1212,6 +1213,64 @@ impl WorkerService for WorkerTransport {
             delivery: &delivery,
             occurred_at: now_ms()?,
         };
+        if request.session_id.starts_with("owned:") {
+            use sha2::{Digest as _, Sha256};
+
+            let invalid = || ConnectError::failed_precondition("delivery_receipt_evidence_invalid");
+            let revision = request
+                .owned_binding_revision
+                .as_deref()
+                .ok_or_else(invalid)?;
+            if !request.session_id.starts_with("owned:codex:")
+                || request.native_session_id.is_some()
+                || !request.token_digest.is_empty()
+                || !request.short_reference_digest.is_empty()
+            {
+                return Err(invalid());
+            }
+            let confirm = || {
+                self.connections.confirm_owned_bind(
+                    &node,
+                    &request.connection_generation,
+                    &request.session_id,
+                    revision,
+                )
+            };
+            let binding_error = |error| match error {
+                LedgerError::TargetSessionIneligible => {
+                    ConnectError::failed_precondition("delivery_destination_changed")
+                }
+                error => delivery_receipt_error(error.into()),
+            };
+            confirm().map_err(binding_error)?;
+            let event_id = self
+                .lifecycle
+                .bind_delivery_session_with_credential(
+                    (&node, Some((origin, &digest))),
+                    &command,
+                    DeliveryHookEvidence {
+                        session_id: request.session_id.clone(),
+                        token_digest: Sha256::digest(revision).into(),
+                    },
+                    (None, false),
+                    Some(&request.connection_generation),
+                    confirm,
+                )
+                .await
+                .map_err(|error| match error {
+                    DeliveryReceiptError::Ledger(error) => binding_error(error),
+                    error => delivery_receipt_error(error),
+                })?;
+            return Response::ok(BindDeliverySessionResponse {
+                event_id,
+                ..Default::default()
+            });
+        }
+        if request.owned_binding_revision.is_some() {
+            return Err(ConnectError::failed_precondition(
+                "delivery_receipt_evidence_invalid",
+            ));
+        }
         let bind = async |evidence, register_reference| {
             self.lifecycle
                 .bind_delivery_session_with_credential(
@@ -1272,7 +1331,7 @@ impl WorkerService for WorkerTransport {
         let delivery = DeliveryId(request.delivery_id);
         let committed = self
             .storage
-            .append_delivery_input_with_credential(
+            .append_delivery_input_with_guard(
                 &delivery,
                 &node,
                 DeliveryInputBinding {
@@ -1282,14 +1341,32 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                |destination| {
-                    self.connections
-                        .confirm_input_subscription(&node, &request.connection_generation)?;
-                    let destination = destination.ok_or(LedgerError::DeliveryTransition(
-                        azami_formation::TransitionError::InvalidDeliveryDestination,
-                    ))?;
-                    self.connections
-                        .confirm_input_binding(destination, &request.connection_generation)
+                |destination, owned_revision| {
+                    let node = &node;
+                    let generation = &request.connection_generation;
+                    async move {
+                        let gate = if owned_revision.is_some() {
+                            Some(self.connections.authorization_gate(node).lock_owned().await)
+                        } else {
+                            None
+                        };
+                        self.connections
+                            .confirm_input_subscription(node, generation)?;
+                        let destination = destination.ok_or(LedgerError::DeliveryTransition(
+                            azami_formation::TransitionError::InvalidDeliveryDestination,
+                        ))?;
+                        if let Some(revision) = owned_revision {
+                            self.connections.confirm_owned_input_binding(
+                                &destination,
+                                generation,
+                                revision,
+                            )?;
+                        } else {
+                            self.connections
+                                .confirm_input_binding(&destination, generation)?;
+                        }
+                        Ok(gate)
+                    }
                 },
             )
             .await;
@@ -1457,6 +1534,7 @@ impl WorkerService for WorkerTransport {
                 let route = match details.route.as_known() {
                     Some(WireRoute::SessionQueue) => Route::SessionQueue,
                     Some(WireRoute::SessionSocket) => Route::SessionSocket,
+                    Some(WireRoute::OwnedCodex) => Route::OwnedCodex,
                     _ => return Err(invalid()),
                 };
                 let reason = match details.reason.as_known() {
@@ -1590,17 +1668,41 @@ impl WorkerService for WorkerTransport {
             receipt.stage.as_known(),
             receipt.source.as_known(),
             request.hook_evidence.into_option(),
+            request.owned_evidence.into_option(),
         ) {
-            (Some(ReceiptStage::Received), Some(ReceiptSource::Worker), None) => {
+            (Some(ReceiptStage::Received), Some(ReceiptSource::Worker), None, None) => {
                 DeliveryReceiptEvidence::PaneHandoff
             }
-            (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook)) => {
+            (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook), None) => {
                 let evidence = hook_evidence(hook.session_id, &hook.token_digest)?;
                 if request.require_input_admission {
                     DeliveryReceiptEvidence::LateAgentHook(evidence)
                 } else {
                     DeliveryReceiptEvidence::AgentHook(evidence)
                 }
+            }
+            (
+                Some(ReceiptStage::TurnStarted),
+                Some(ReceiptSource::OwnedProvider),
+                None,
+                Some(proof),
+            ) if [
+                &proof.session_id,
+                &proof.bind_event_id,
+                &proof.admission_event_id,
+                &proof.admission_generation,
+                &proof.turn_id,
+            ]
+            .iter()
+            .all(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)) =>
+            {
+                DeliveryReceiptEvidence::OwnedProvider(azami_formation::OwnedDeliveryEvidence {
+                    session_id: proof.session_id,
+                    bind_event_id: proof.bind_event_id,
+                    admission_event_id: proof.admission_event_id,
+                    admission_generation: proof.admission_generation,
+                    turn_id: proof.turn_id,
+                })
             }
             _ => {
                 return Err(ConnectError::invalid_argument(

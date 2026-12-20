@@ -145,6 +145,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
                     source: DeliveryReceiptSource::AgentHook,
                     after_run_end: true,
                 },
+                owned_evidence: None,
                 hook_evidence: Some(evidence),
             },
             None,

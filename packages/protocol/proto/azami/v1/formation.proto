@@ -550,6 +550,8 @@ message OwnedLaunchObservation {
   // Fresh identity of the launcher. The provider's native ID stays local.
   string launch_id = 1;
   OwnedLaunchProvider provider = 2;
+  // The verified local exchange for this launch supports Task Delivery.
+  bool task_delivery_supported = 3;
 }
 
 enum OwnedLaunchProvider {
@@ -634,6 +636,8 @@ message Delivery {
 
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
+  // Present only for a work Task offered to the verified owned launch.
+  optional string owned_binding_revision = 14;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -701,6 +705,7 @@ enum ReceiptSource {
 
   // An agent-side hook confirmed acceptance of the input.
   RECEIPT_SOURCE_AGENT_HOOK = 3;
+  RECEIPT_SOURCE_OWNED_PROVIDER = 4;
 }
 
 // Evidence for one stage of a Delivery, including its source.
@@ -736,6 +741,8 @@ message BindDeliverySessionRequest {
   optional string native_session_id = 6;
   // Candidate eight-digit reference digest. The full-ID token remains available on collision.
   bytes short_reference_digest = 7;
+  // The exact owned launch revision verified for this Task. Absent for native hooks.
+  optional string owned_binding_revision = 8;
 }
 
 message BindDeliverySessionResponse {
@@ -768,6 +775,16 @@ message RecordDeliveryReceiptRequest {
   // The original hook session is absent from the current Worker observation.
   // Accept new evidence only against an unresolved input admission.
   bool require_input_admission = 5;
+  OwnedDeliveryEvidence owned_evidence = 6;
+}
+
+// Correlation from the owned provider connection. The provider thread stays local.
+message OwnedDeliveryEvidence {
+  string session_id = 1;
+  string bind_event_id = 2;
+  string admission_event_id = 3;
+  string admission_generation = 4;
+  string turn_id = 5;
 }
 
 // Identifies the server's durable record of the Receipt.
@@ -804,6 +821,7 @@ enum DeliveryNativeRoute {
   DELIVERY_NATIVE_ROUTE_UNSPECIFIED = 0;
   DELIVERY_NATIVE_ROUTE_SESSION_QUEUE = 1;
   DELIVERY_NATIVE_ROUTE_SESSION_SOCKET = 2;
+  DELIVERY_NATIVE_ROUTE_OWNED_CODEX = 3;
 }
 
 enum DeliveryNonSubmissionReason {

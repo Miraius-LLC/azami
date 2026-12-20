@@ -357,6 +357,7 @@ fn observed_pane(
             owned_launch: OwnedLaunchObservation {
                 launch_id,
                 provider: provider.into(),
+                task_delivery_supported: owned.task_delivery_supported,
                 ..Default::default()
             }
             .into(),
@@ -450,6 +451,7 @@ mod tests {
                     provider: OwnedLaunchProvider::Codex,
                     id: [0x1a; 16],
                     connection_generation: "fixture-generation".into(),
+                    task_delivery_supported: false,
                 })
             }
 
@@ -522,6 +524,7 @@ mod tests {
             provider: OwnedLaunchProvider::Codex,
             id: [1; 16],
             connection_generation: "old".into(),
+            task_delivery_supported: false,
         }));
         let subscribe = || ObservationSubscription {
             initial: ObservationSnapshot {
@@ -568,6 +571,7 @@ mod tests {
             provider: OwnedLaunchProvider::Codex,
             id: [2; 16],
             connection_generation: "new".into(),
+            task_delivery_supported: false,
         };
         assert!(matches!(reports.next_report().await.unwrap().payload,
             ObservationPayload::PaneUpdated(pane) if pane.session.owned_launch.launch_id == "02".repeat(16)));

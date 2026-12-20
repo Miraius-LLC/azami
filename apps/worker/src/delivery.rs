@@ -43,6 +43,13 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
     {
         return Err(OfferRejection::Binding);
     }
+    if offer.owned_binding_revision.is_some()
+        != offer.expected_session_id.starts_with("owned:codex:")
+        || (offer.owned_binding_revision.is_some()
+            && offer.purpose.as_known() != Some(DeliveryPurpose::Work))
+    {
+        return Err(OfferRejection::Binding);
+    }
     validate_offer_payload(offer)
 }
 
@@ -304,6 +311,96 @@ impl DeliveryInputGate {
                 .await,
         )
     }
+}
+
+/// The owned relay either proves that it did not write, or retains the original attempt.
+pub enum OwnedTaskSubmission {
+    NotSubmitted,
+    Retained,
+}
+
+/// Run an owned Task through the same offer, recovery and one-use permit as native input.
+///
+/// # Errors
+/// Rejects an incompatible offer or returns an error from the existing Delivery RPCs.
+pub async fn handle_owned_task_offer(
+    worker: &ConnectedWorker,
+    gate: &DeliveryInputGate,
+    offer: Delivery,
+    ready: impl AsyncFnOnce(&Delivery) -> bool,
+    submit: impl AsyncFnOnce(&Delivery, String, DeliveryInputPermit) -> OwnedTaskSubmission,
+) -> Result<(), ClientError> {
+    validate_received_offer(&offer).map_err(|_| ClientError::ProtocolIncompatible)?;
+    let Some(revision) = offer.owned_binding_revision.clone() else {
+        return Err(ClientError::ProtocolIncompatible);
+    };
+    if !worker.supports_owned_task_delivery() {
+        return Err(ClientError::ProtocolIncompatible);
+    }
+    let idle = ready(&offer).await;
+    if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+        let outcome = if idle {
+            RecoveryOutcome::Ready
+        } else {
+            RecoveryOutcome::AtCapacity
+        };
+        return report_recovery(worker, offer, outcome).await;
+    }
+    if !idle {
+        return OfferDeferralReason::AtCapacity.report(worker, offer).await;
+    }
+    if !gate.is_open() {
+        return Ok(());
+    }
+    let bind = worker
+        .bind_delivery_session(azami_client::BindDeliverySessionRequest {
+            command_id: format!("worker-bind:{}:{}", offer.delivery_id, worker.generation()),
+            delivery_id: offer.delivery_id.clone(),
+            session_id: offer.expected_session_id.clone(),
+            owned_binding_revision: Some(revision),
+            ..Default::default()
+        })
+        .await?;
+    if gate.admission_started.swap(true, Ordering::AcqRel) || !gate.is_open() {
+        return Ok(());
+    }
+    let permit = worker
+        .begin_delivery_input(&offer.delivery_id, &offer.expected_session_id, &bind)
+        .await?;
+    let admission_event_id = permit.admission_event_id().to_owned();
+    let not_submitted = match permit.deadline_for(
+        &offer.delivery_id,
+        &offer.expected_session_id,
+        worker.generation(),
+    ) {
+        Some(deadline) if gate.start(deadline, Instant::now()) => {
+            matches!(
+                submit(&offer, bind, permit).await,
+                OwnedTaskSubmission::NotSubmitted
+            )
+        }
+        _ => true,
+    };
+    if not_submitted {
+        report_offer_deferral(
+            worker,
+            ReportDeliveryDeferralRequest {
+                command_id: format!("worker-not-submitted:{}", offer.delivery_id),
+                delivery_id: offer.delivery_id,
+                reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                admission_event_id,
+                non_submission: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::OwnedCodex.into(),
+                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The live session adapter for a route declared in an agent definition.
@@ -5698,6 +5795,7 @@ pub mod hook_receipts {
         left.command_id == right.command_id
             && left.receipt == right.receipt
             && left.hook_evidence == right.hook_evidence
+            && left.owned_evidence == right.owned_evidence
     }
 
     pub(crate) fn receipt_delivery_id(request: &RecordDeliveryReceiptRequest) -> Option<&str> {
@@ -5918,11 +6016,13 @@ pub mod hook_receipts {
     enum HookWireReport<'a> {
         Receipt(#[serde(borrow)] HookReport<'a>),
         Use { seat_use: HookUseReport },
+        Owned { owned_receipt: ReceiptPayload },
     }
 
     pub enum LocalHookReport {
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
+        OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
     /// Why a framed receipt did not receive a durable acknowledgement.
@@ -6061,6 +6161,26 @@ pub mod hook_receipts {
         forward_payload(&Use { seat_use: report }, deadline, USE_ACK, async || {
             connect_to_worker(path).await
         })
+        .await
+    }
+
+    /// Save an owned Receipt through the existing same-machine durable intake.
+    pub async fn forward_owned_receipt(
+        path: &Path,
+        request: &RecordDeliveryReceiptRequest,
+    ) -> Result<(), HookForwardFailure> {
+        #[derive(Serialize)]
+        struct Owned {
+            owned_receipt: ReceiptPayload,
+        }
+        let owned_receipt =
+            ReceiptPayload::from_request(request).map_err(|_| HookForwardFailure::Encode)?;
+        forward_payload(
+            &Owned { owned_receipt },
+            Instant::now() + HOOK_RECEIPT_BUDGET,
+            DURABLE_ACK,
+            async || connect_to_worker(path).await,
+        )
         .await
     }
 
@@ -6228,6 +6348,7 @@ pub mod hook_receipts {
     // A v1 host ignores this extension when rolling back. It cannot quarantine
     // the evidence or submit it without the admission check.
     const LATE_RECEIPT_EXTENSION: &str = "late-receipt";
+    const OWNED_RECEIPT_EXTENSION: &str = "owned-receipt";
     const MAX_SAVED_RECEIPT_BYTES: usize = 16 * 1024;
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
@@ -6262,6 +6383,18 @@ pub mod hook_receipts {
         require_input_admission: bool,
         token_digest: [u8; 32],
         source_at: Option<(i64, i32)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owned: Option<SavedOwnedEvidence>,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct SavedOwnedEvidence {
+        session_id: String,
+        bind_event_id: String,
+        admission_event_id: String,
+        admission_generation: String,
+        turn_id: String,
     }
 
     #[derive(Deserialize, Serialize)]
@@ -6278,6 +6411,40 @@ pub mod hook_receipts {
                 .receipt
                 .as_option()
                 .ok_or(io::ErrorKind::InvalidData)?;
+            if let Some(evidence) = request.owned_evidence.as_option() {
+                if receipt.stage.as_known() != Some(ReceiptStage::TurnStarted)
+                    || receipt.source.as_known() != Some(ReceiptSource::OwnedProvider)
+                    || !request.require_input_admission
+                    || request.hook_evidence.as_option().is_some()
+                    || request.command_id != format!("owned-turn-started:{}", receipt.delivery_id)
+                    || !evidence.session_id.starts_with("owned:codex:")
+                    || [
+                        &evidence.bind_event_id,
+                        &evidence.admission_event_id,
+                        &evidence.admission_generation,
+                        &evidence.turn_id,
+                    ]
+                    .iter()
+                    .any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                return Ok(Self {
+                    command_id: request.command_id.clone(),
+                    delivery_id: receipt.delivery_id.clone(),
+                    native_session: String::new(),
+                    require_input_admission: true,
+                    token_digest: [0; 32],
+                    source_at: receipt.source_at.as_option().map(|t| (t.seconds, t.nanos)),
+                    owned: Some(SavedOwnedEvidence {
+                        session_id: evidence.session_id.clone(),
+                        bind_event_id: evidence.bind_event_id.clone(),
+                        admission_event_id: evidence.admission_event_id.clone(),
+                        admission_generation: evidence.admission_generation.clone(),
+                        turn_id: evidence.turn_id.clone(),
+                    }),
+                });
+            }
             let evidence = request
                 .hook_evidence
                 .as_option()
@@ -6300,6 +6467,7 @@ pub mod hook_receipts {
                     .try_into()
                     .map_err(|_| io::ErrorKind::InvalidData)?,
                 source_at: receipt.source_at.as_option().map(|t| (t.seconds, t.nanos)),
+                owned: None,
             })
         }
 
@@ -6314,6 +6482,24 @@ pub mod hook_receipts {
                 let timestamp = receipt.source_at.get_or_insert_default();
                 timestamp.seconds = seconds;
                 timestamp.nanos = nanos;
+            }
+            if let Some(owned) = self.owned {
+                receipt.source = ReceiptSource::OwnedProvider.into();
+                return RecordDeliveryReceiptRequest {
+                    command_id: self.command_id,
+                    require_input_admission: true,
+                    receipt: receipt.into(),
+                    owned_evidence: azami_client::OwnedDeliveryEvidence {
+                        session_id: owned.session_id,
+                        bind_event_id: owned.bind_event_id,
+                        admission_event_id: owned.admission_event_id,
+                        admission_generation: owned.admission_generation,
+                        turn_id: owned.turn_id,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                };
             }
             RecordDeliveryReceiptRequest {
                 command_id: self.command_id,
@@ -6487,7 +6673,9 @@ pub mod hook_receipts {
                     continue;
                 }
                 if path.extension().is_none_or(|suffix| {
-                    suffix != RECEIPT_EXTENSION && suffix != LATE_RECEIPT_EXTENSION
+                    suffix != RECEIPT_EXTENSION
+                        && suffix != LATE_RECEIPT_EXTENSION
+                        && suffix != OWNED_RECEIPT_EXTENSION
                 }) {
                     continue;
                 }
@@ -6561,10 +6749,17 @@ pub mod hook_receipts {
             let late_file = path
                 .extension()
                 .is_some_and(|suffix| suffix == LATE_RECEIPT_EXTENSION);
-            let format_valid = if late_file {
-                record.version == 2 && record.receipt.require_input_admission
+            let owned_file = path
+                .extension()
+                .is_some_and(|suffix| suffix == OWNED_RECEIPT_EXTENSION);
+            let format_valid = if owned_file {
+                record.version == 3 && record.receipt.owned.is_some()
+            } else if late_file {
+                record.version == 2
+                    && record.receipt.require_input_admission
+                    && record.receipt.owned.is_none()
             } else {
-                record.version == 1
+                record.version == 1 && record.receipt.owned.is_none()
             };
             if !format_valid
                 || record.sha256.as_slice() != Sha256::digest(&payload).as_slice()
@@ -6584,7 +6779,9 @@ pub mod hook_receipts {
             let directory = self.node_directory()?;
             let key = directory.join(hashed_path(&receipt.command_id));
             let late = receipt.require_input_admission;
-            let path = key.with_extension(if late {
+            let path = key.with_extension(if receipt.owned.is_some() {
+                OWNED_RECEIPT_EXTENSION
+            } else if late {
                 LATE_RECEIPT_EXTENSION
             } else {
                 RECEIPT_EXTENSION
@@ -6603,7 +6800,13 @@ pub mod hook_receipts {
             let late = receipt.require_input_admission;
             let payload = serde_json::to_vec(&receipt).map_err(io::Error::other)?;
             let record = ReceiptRecord {
-                version: if late { 2 } else { 1 },
+                version: if receipt.owned.is_some() {
+                    3
+                } else if late {
+                    2
+                } else {
+                    1
+                },
                 sha256: Sha256::digest(&payload).into(),
                 receipt,
             };
@@ -6621,7 +6824,11 @@ pub mod hook_receipts {
         ) -> io::Result<()> {
             let directory = self.node_directory()?;
             let key = directory.join(hashed_path(&request.command_id));
-            for extension in [RECEIPT_EXTENSION, LATE_RECEIPT_EXTENSION] {
+            for extension in [
+                RECEIPT_EXTENSION,
+                LATE_RECEIPT_EXTENSION,
+                OWNED_RECEIPT_EXTENSION,
+            ] {
                 let path = key.with_extension(extension);
                 match self.read_record(&path) {
                     Ok(saved) if same_receipt_evidence(&saved, request) => {}
@@ -6678,6 +6885,12 @@ pub mod hook_receipts {
     }
 
     impl Listener {
+        /// The caller PID from a socket accepted by this same-user listener.
+        pub fn receipt_peer_pid(&self, peer: &UnixStream) -> Option<u32> {
+            is_same_user(peer, self.uid)
+                .then(|| hook_peer_pid(peer))
+                .flatten()
+        }
         pub fn bind(path: &Path) -> io::Result<Self> {
             let uid = local_uid();
             let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -6858,6 +7071,12 @@ pub mod hook_receipts {
                 Ok(LocalHookReport::Use(seat_use))
             }
             HookWireReport::Use { .. } => Err(ReportReadError::Malformed),
+            HookWireReport::Owned { owned_receipt } if owned_receipt.owned.is_some() => {
+                let request = owned_receipt.into_request();
+                ReceiptPayload::from_request(&request).map_err(|_| ReportReadError::Malformed)?;
+                Ok(LocalHookReport::OwnedReceipt(Box::new(request)))
+            }
+            HookWireReport::Owned { .. } => Err(ReportReadError::Malformed),
         }
     }
 
@@ -6867,7 +7086,9 @@ pub mod hook_receipts {
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         match read_hook_report(stream).await? {
             LocalHookReport::Receipt(report) => Ok(*report),
-            LocalHookReport::Use(_) => Err(ReportReadError::Malformed),
+            LocalHookReport::Use(_) | LocalHookReport::OwnedReceipt(_) => {
+                Err(ReportReadError::Malformed)
+            }
         }
     }
 
@@ -7474,6 +7695,61 @@ pub mod hook_receipts {
             drop(store);
             let reopened = ReceiptStore::open(root.path(), origin).unwrap();
             assert!(reopened.load().unwrap().is_empty());
+        }
+
+        #[test]
+        fn owned_receipts_survive_store_reopen_and_keep_the_original_admission() {
+            use azami_client::OwnedDeliveryEvidence;
+
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+            store.select_node("fixture-node").unwrap();
+            let request = RecordDeliveryReceiptRequest {
+                command_id: "owned-turn-started:delivery:owned-task".into(),
+                require_input_admission: true,
+                receipt: DeliveryReceipt {
+                    delivery_id: "delivery:owned-task".into(),
+                    source: ReceiptSource::OwnedProvider.into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    ..Default::default()
+                }
+                .into(),
+                owned_evidence: OwnedDeliveryEvidence {
+                    session_id: "owned:codex:fixture".into(),
+                    bind_event_id: "original-bind".into(),
+                    admission_event_id: "original-admission".into(),
+                    admission_generation: "original-generation".into(),
+                    turn_id: "turn".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            store.save(&request).unwrap();
+            store.save(&request).unwrap();
+            let path = store
+                .node_directory()
+                .unwrap()
+                .join(hashed_path(&request.command_id));
+            assert!(path.with_extension(OWNED_RECEIPT_EXTENSION).exists());
+            assert!(!path.with_extension(RECEIPT_EXTENSION).exists());
+            drop(store);
+            let store = ReceiptStore::open(root.path(), origin).unwrap();
+            assert_eq!(store.load().unwrap(), vec![request.clone()]);
+            let mut changed = request.clone();
+            changed
+                .owned_evidence
+                .get_or_insert_default()
+                .admission_event_id = "second-admission".into();
+            assert_eq!(
+                store.save(&changed).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            let mut replay = request;
+            replay.connection_generation = Some("replacement-upload".into());
+            store.settle(&replay, false).unwrap();
+            assert!(store.load().unwrap().is_empty());
         }
 
         #[test]

@@ -568,6 +568,7 @@ pub enum ReceiptSource {
     RECEIPT_SOURCE_WORKER = 2i32,
     /// An agent-side hook confirmed acceptance of the input.
     RECEIPT_SOURCE_AGENT_HOOK = 3i32,
+    RECEIPT_SOURCE_OWNED_PROVIDER = 4i32,
 }
 impl ReceiptSource {
     ///Idiomatic alias for [`Self::RECEIPT_SOURCE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -582,6 +583,9 @@ impl ReceiptSource {
     ///Idiomatic alias for [`Self::RECEIPT_SOURCE_AGENT_HOOK`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const AgentHook: Self = Self::RECEIPT_SOURCE_AGENT_HOOK;
+    ///Idiomatic alias for [`Self::RECEIPT_SOURCE_OWNED_PROVIDER`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const OwnedProvider: Self = Self::RECEIPT_SOURCE_OWNED_PROVIDER;
 }
 impl ::core::default::Default for ReceiptSource {
     fn default() -> Self {
@@ -595,6 +599,7 @@ impl ::buffa::Enumeration for ReceiptSource {
             1i32 => ::core::option::Option::Some(Self::RECEIPT_SOURCE_SERVER),
             2i32 => ::core::option::Option::Some(Self::RECEIPT_SOURCE_WORKER),
             3i32 => ::core::option::Option::Some(Self::RECEIPT_SOURCE_AGENT_HOOK),
+            4i32 => ::core::option::Option::Some(Self::RECEIPT_SOURCE_OWNED_PROVIDER),
             _ => ::core::option::Option::None,
         }
     }
@@ -607,6 +612,7 @@ impl ::buffa::Enumeration for ReceiptSource {
             Self::RECEIPT_SOURCE_SERVER => "RECEIPT_SOURCE_SERVER",
             Self::RECEIPT_SOURCE_WORKER => "RECEIPT_SOURCE_WORKER",
             Self::RECEIPT_SOURCE_AGENT_HOOK => "RECEIPT_SOURCE_AGENT_HOOK",
+            Self::RECEIPT_SOURCE_OWNED_PROVIDER => "RECEIPT_SOURCE_OWNED_PROVIDER",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -623,6 +629,9 @@ impl ::buffa::Enumeration for ReceiptSource {
             "RECEIPT_SOURCE_AGENT_HOOK" => {
                 ::core::option::Option::Some(Self::RECEIPT_SOURCE_AGENT_HOOK)
             }
+            "RECEIPT_SOURCE_OWNED_PROVIDER" => {
+                ::core::option::Option::Some(Self::RECEIPT_SOURCE_OWNED_PROVIDER)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -632,6 +641,7 @@ impl ::buffa::Enumeration for ReceiptSource {
             Self::RECEIPT_SOURCE_SERVER,
             Self::RECEIPT_SOURCE_WORKER,
             Self::RECEIPT_SOURCE_AGENT_HOOK,
+            Self::RECEIPT_SOURCE_OWNED_PROVIDER,
         ]
     }
 }
@@ -994,6 +1004,7 @@ pub enum DeliveryNativeRoute {
     DELIVERY_NATIVE_ROUTE_UNSPECIFIED = 0i32,
     DELIVERY_NATIVE_ROUTE_SESSION_QUEUE = 1i32,
     DELIVERY_NATIVE_ROUTE_SESSION_SOCKET = 2i32,
+    DELIVERY_NATIVE_ROUTE_OWNED_CODEX = 3i32,
 }
 impl DeliveryNativeRoute {
     ///Idiomatic alias for [`Self::DELIVERY_NATIVE_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1005,6 +1016,9 @@ impl DeliveryNativeRoute {
     ///Idiomatic alias for [`Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const SessionSocket: Self = Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET;
+    ///Idiomatic alias for [`Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const OwnedCodex: Self = Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX;
 }
 impl ::core::default::Default for DeliveryNativeRoute {
     fn default() -> Self {
@@ -1021,6 +1035,7 @@ impl ::buffa::Enumeration for DeliveryNativeRoute {
             2i32 => {
                 ::core::option::Option::Some(Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET)
             }
+            3i32 => ::core::option::Option::Some(Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX),
             _ => ::core::option::Option::None,
         }
     }
@@ -1038,6 +1053,9 @@ impl ::buffa::Enumeration for DeliveryNativeRoute {
             Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET => {
                 "DELIVERY_NATIVE_ROUTE_SESSION_SOCKET"
             }
+            Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX => {
+                "DELIVERY_NATIVE_ROUTE_OWNED_CODEX"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -1051,6 +1069,9 @@ impl ::buffa::Enumeration for DeliveryNativeRoute {
             "DELIVERY_NATIVE_ROUTE_SESSION_SOCKET" => {
                 ::core::option::Option::Some(Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET)
             }
+            "DELIVERY_NATIVE_ROUTE_OWNED_CODEX" => {
+                ::core::option::Option::Some(Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1059,6 +1080,7 @@ impl ::buffa::Enumeration for DeliveryNativeRoute {
             Self::DELIVERY_NATIVE_ROUTE_UNSPECIFIED,
             Self::DELIVERY_NATIVE_ROUTE_SESSION_QUEUE,
             Self::DELIVERY_NATIVE_ROUTE_SESSION_SOCKET,
+            Self::DELIVERY_NATIVE_ROUTE_OWNED_CODEX,
         ]
     }
 }
@@ -10127,6 +10149,10 @@ pub struct OwnedLaunchObservation {
     pub launch_id: ::buffa::alloc::string::String,
     /// Field 2: `provider`
     pub provider: ::buffa::EnumValue<OwnedLaunchProvider>,
+    /// The verified local exchange for this launch supports Task Delivery.
+    ///
+    /// Field 3: `task_delivery_supported`
+    pub task_delivery_supported: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10135,6 +10161,7 @@ impl ::core::fmt::Debug for OwnedLaunchObservation {
         f.debug_struct("OwnedLaunchObservation")
             .field("launch_id", &self.launch_id)
             .field("provider", &self.provider)
+            .field("task_delivery_supported", &self.task_delivery_supported)
             .finish()
     }
 }
@@ -10174,6 +10201,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
+        if self.task_delivery_supported {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10192,6 +10222,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
             if val != 0 {
                 ::buffa::types::put_int32_field(2u32, val, buf);
             }
+        }
+        if self.task_delivery_supported {
+            ::buffa::types::put_bool_field(3u32, self.task_delivery_supported, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10222,6 +10255,13 @@ impl ::buffa::Message for OwnedLaunchObservation {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.task_delivery_supported = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10232,6 +10272,7 @@ impl ::buffa::Message for OwnedLaunchObservation {
     fn clear(&mut self) {
         self.launch_id.clear();
         self.provider = ::buffa::EnumValue::from(0);
+        self.task_delivery_supported = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10646,6 +10687,10 @@ pub struct Delivery {
     ///
     /// Field 13: `destination_team_name`
     pub destination_team_name: ::buffa::alloc::string::String,
+    /// Present only for a work Task offered to the verified owned launch.
+    ///
+    /// Field 14: `owned_binding_revision`
+    pub owned_binding_revision: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10665,6 +10710,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("notice_attempt", &self.notice_attempt)
             .field("short_reference", &self.short_reference)
             .field("destination_team_name", &self.destination_team_name)
+            .field("owned_binding_revision", &self.owned_binding_revision)
             .finish()
     }
 }
@@ -10674,6 +10720,18 @@ impl Delivery {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.Delivery";
+}
+impl Delivery {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::owned_binding_revision`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_owned_binding_revision(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.owned_binding_revision = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(Delivery);
 impl ::buffa::MessageName for Delivery {
@@ -10757,6 +10815,9 @@ impl ::buffa::Message for Delivery {
                     + ::buffa::types::string_encoded_len(&self.destination_team_name)
                         as u64;
         }
+        if let Some(ref v) = self.owned_binding_revision {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10816,6 +10877,9 @@ impl ::buffa::Message for Delivery {
         }
         if !self.destination_team_name.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.destination_team_name, buf);
+        }
+        if let Some(ref v) = self.owned_binding_revision {
+            ::buffa::types::put_string_field(14u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10929,6 +10993,18 @@ impl ::buffa::Message for Delivery {
                 )?;
                 ::buffa::types::merge_string(&mut self.destination_team_name, buf)?;
             }
+            14u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .owned_binding_revision
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10950,6 +11026,7 @@ impl ::buffa::Message for Delivery {
         self.notice_attempt = 0u32;
         self.short_reference.clear();
         self.destination_team_name.clear();
+        self.owned_binding_revision = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11711,6 +11788,10 @@ pub struct BindDeliverySessionRequest {
     ///
     /// Field 7: `short_reference_digest`
     pub short_reference_digest: ::buffa::alloc::vec::Vec<u8>,
+    /// The exact owned launch revision verified for this Task. Absent for native hooks.
+    ///
+    /// Field 8: `owned_binding_revision`
+    pub owned_binding_revision: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11724,6 +11805,7 @@ impl ::core::fmt::Debug for BindDeliverySessionRequest {
             .field("connection_generation", &self.connection_generation)
             .field("native_session_id", &self.native_session_id)
             .field("short_reference_digest", &self.short_reference_digest)
+            .field("owned_binding_revision", &self.owned_binding_revision)
             .finish()
     }
 }
@@ -11743,6 +11825,16 @@ impl BindDeliverySessionRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.native_session_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::owned_binding_revision`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_owned_binding_revision(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.owned_binding_revision = Some(value.into());
         self
     }
 }
@@ -11793,6 +11885,9 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                     + ::buffa::types::bytes_encoded_len(&self.short_reference_digest)
                         as u64;
         }
+        if let Some(ref v) = self.owned_binding_revision {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11827,6 +11922,9 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                 &self.short_reference_digest,
                 buf,
             );
+        }
+        if let Some(ref v) = self.owned_binding_revision {
+            ::buffa::types::put_string_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11895,6 +11993,18 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                 )?;
                 ::buffa::types::merge_bytes(&mut self.short_reference_digest, buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .owned_binding_revision
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11910,6 +12020,7 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         self.connection_generation.clear();
         self.native_session_id = ::core::option::Option::None;
         self.short_reference_digest.clear();
+        self.owned_binding_revision = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -12187,6 +12298,11 @@ pub struct RecordDeliveryReceiptRequest {
     ///
     /// Field 5: `require_input_admission`
     pub require_input_admission: bool,
+    /// Field 6: `owned_evidence`
+    pub owned_evidence: ::buffa::MessageField<
+        OwnedDeliveryEvidence,
+        ::buffa::Inline<OwnedDeliveryEvidence>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12198,6 +12314,7 @@ impl ::core::fmt::Debug for RecordDeliveryReceiptRequest {
             .field("connection_generation", &self.connection_generation)
             .field("hook_evidence", &self.hook_evidence)
             .field("require_input_admission", &self.require_input_admission)
+            .field("owned_evidence", &self.owned_evidence)
             .finish()
     }
 }
@@ -12265,6 +12382,14 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
         if self.require_input_admission {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if self.owned_evidence.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.owned_evidence.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12299,6 +12424,14 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
         }
         if self.require_input_admission {
             ::buffa::types::put_bool_field(5u32, self.require_input_admission, buf);
+        }
+        if self.owned_evidence.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.owned_evidence.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12361,6 +12494,17 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
                 )?;
                 self.require_input_admission = ::buffa::types::decode_bool(buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.owned_evidence.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12374,11 +12518,186 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
         self.connection_generation = ::core::option::Option::None;
         self.hook_evidence = ::buffa::MessageField::none();
         self.require_input_admission = false;
+        self.owned_evidence = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for RecordDeliveryReceiptRequest {
     const PROTO_FQN: &'static str = "azami.v1.RecordDeliveryReceiptRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+/// Correlation from the owned provider connection. The provider thread stays local.
+#[derive(Clone, PartialEq, Default)]
+pub struct OwnedDeliveryEvidence {
+    /// Field 1: `session_id`
+    pub session_id: ::buffa::alloc::string::String,
+    /// Field 2: `bind_event_id`
+    pub bind_event_id: ::buffa::alloc::string::String,
+    /// Field 3: `admission_event_id`
+    pub admission_event_id: ::buffa::alloc::string::String,
+    /// Field 4: `admission_generation`
+    pub admission_generation: ::buffa::alloc::string::String,
+    /// Field 5: `turn_id`
+    pub turn_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for OwnedDeliveryEvidence {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("OwnedDeliveryEvidence")
+            .field("session_id", &self.session_id)
+            .field("bind_event_id", &self.bind_event_id)
+            .field("admission_event_id", &self.admission_event_id)
+            .field("admission_generation", &self.admission_generation)
+            .field("turn_id", &self.turn_id)
+            .finish()
+    }
+}
+impl OwnedDeliveryEvidence {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedDeliveryEvidence";
+}
+::buffa::impl_default_instance!(OwnedDeliveryEvidence);
+impl ::buffa::MessageName for OwnedDeliveryEvidence {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "OwnedDeliveryEvidence";
+    const FULL_NAME: &'static str = "azami.v1.OwnedDeliveryEvidence";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedDeliveryEvidence";
+}
+impl ::buffa::Message for OwnedDeliveryEvidence {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.session_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
+        }
+        if !self.bind_event_id.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.bind_event_id) as u64;
+        }
+        if !self.admission_event_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.admission_event_id)
+                        as u64;
+        }
+        if !self.admission_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.admission_generation)
+                        as u64;
+        }
+        if !self.turn_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.turn_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.session_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.session_id, buf);
+        }
+        if !self.bind_event_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.bind_event_id, buf);
+        }
+        if !self.admission_event_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.admission_event_id, buf);
+        }
+        if !self.admission_generation.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.admission_generation, buf);
+        }
+        if !self.turn_id.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.turn_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.session_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.bind_event_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.admission_event_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.admission_generation, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.turn_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.session_id.clear();
+        self.bind_event_id.clear();
+        self.admission_event_id.clear();
+        self.admission_generation.clear();
+        self.turn_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for OwnedDeliveryEvidence {
+    const PROTO_FQN: &'static str = "azami.v1.OwnedDeliveryEvidence";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -48109,6 +48428,10 @@ pub mod __buffa {
             pub launch_id: &'a str,
             /// Field 2: `provider`
             pub provider: ::buffa::EnumValue<super::super::OwnedLaunchProvider>,
+            /// The verified local exchange for this launch supports Task Delivery.
+            ///
+            /// Field 3: `task_delivery_supported`
+            pub task_delivery_supported: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for OwnedLaunchObservationView<'a> {
@@ -48163,6 +48486,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.task_delivery_supported = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -48194,6 +48526,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::OwnedLaunchObservation {
                     launch_id: self.launch_id.to_string(),
                     provider: self.provider,
+                    task_delivery_supported: self.task_delivery_supported,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -48219,6 +48552,9 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
+                if self.task_delivery_supported {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -48238,6 +48574,13 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(2u32, val, buf);
                     }
+                }
+                if self.task_delivery_supported {
+                    ::buffa::types::put_bool_field(
+                        3u32,
+                        self.task_delivery_supported,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -48347,6 +48690,13 @@ pub mod __buffa {
                 &self,
             ) -> ::buffa::EnumValue<super::super::OwnedLaunchProvider> {
                 self.0.reborrow().provider
+            }
+            /// The verified local exchange for this launch supports Task Delivery.
+            ///
+            /// Field 3: `task_delivery_supported`
+            #[must_use]
+            pub fn task_delivery_supported(&self) -> bool {
+                self.0.reborrow().task_delivery_supported
             }
         }
         impl ::core::convert::From<
@@ -49248,6 +49598,10 @@ pub mod __buffa {
             ///
             /// Field 13: `destination_team_name`
             pub destination_team_name: &'a str,
+            /// Present only for a work Task offered to the verified owned launch.
+            ///
+            /// Field 14: `owned_binding_revision`
+            pub owned_binding_revision: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -49401,6 +49755,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    14u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.owned_binding_revision = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -49445,6 +49808,9 @@ pub mod __buffa {
                     notice_attempt: self.notice_attempt,
                     short_reference: self.short_reference.to_string(),
                     destination_team_name: self.destination_team_name.to_string(),
+                    owned_binding_revision: self
+                        .owned_binding_revision
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -49538,6 +49904,9 @@ pub mod __buffa {
                                 &self.destination_team_name,
                             ) as u64;
                 }
+                if let Some(ref v) = self.owned_binding_revision {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -49606,6 +49975,9 @@ pub mod __buffa {
                         &self.destination_team_name,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.owned_binding_revision {
+                    ::buffa::types::put_string_field(14u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49790,6 +50162,13 @@ pub mod __buffa {
             #[must_use]
             pub fn destination_team_name(&self) -> &'_ str {
                 self.0.reborrow().destination_team_name
+            }
+            /// Present only for a work Task offered to the verified owned launch.
+            ///
+            /// Field 14: `owned_binding_revision`
+            #[must_use]
+            pub fn owned_binding_revision(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().owned_binding_revision
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
@@ -51115,6 +51494,10 @@ pub mod __buffa {
             ///
             /// Field 7: `short_reference_digest`
             pub short_reference_digest: &'a [u8],
+            /// The exact owned launch revision verified for this Task. Absent for native hooks.
+            ///
+            /// Field 8: `owned_binding_revision`
+            pub owned_binding_revision: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BindDeliverySessionRequestView<'a> {
@@ -51208,6 +51591,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.owned_binding_revision = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -51244,6 +51636,9 @@ pub mod __buffa {
                     connection_generation: self.connection_generation.to_string(),
                     native_session_id: self.native_session_id.map(|s| s.to_string()),
                     short_reference_digest: (self.short_reference_digest).to_vec(),
+                    owned_binding_revision: self
+                        .owned_binding_revision
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -51299,6 +51694,9 @@ pub mod __buffa {
                                 &self.short_reference_digest,
                             ) as u64;
                 }
+                if let Some(ref v) = self.owned_binding_revision {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -51342,6 +51740,9 @@ pub mod __buffa {
                         &self.short_reference_digest,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.owned_binding_revision {
+                    ::buffa::types::put_string_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -51482,6 +51883,13 @@ pub mod __buffa {
             #[must_use]
             pub fn short_reference_digest(&self) -> &'_ [u8] {
                 self.0.reborrow().short_reference_digest
+            }
+            /// The exact owned launch revision verified for this Task. Absent for native hooks.
+            ///
+            /// Field 8: `owned_binding_revision`
+            #[must_use]
+            pub fn owned_binding_revision(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().owned_binding_revision
             }
         }
         impl ::core::convert::From<
@@ -52086,6 +52494,10 @@ pub mod __buffa {
             ///
             /// Field 5: `require_input_admission`
             pub require_input_admission: bool,
+            /// Field 6: `owned_evidence`
+            pub owned_evidence: ::buffa::MessageFieldView<
+                super::super::__buffa::view::OwnedDeliveryEvidenceView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for RecordDeliveryReceiptRequestView<'a> {
@@ -52199,6 +52611,31 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.owned_evidence.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.owned_evidence = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::OwnedDeliveryEvidenceView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -52251,6 +52688,15 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     require_input_admission: self.require_input_admission,
+                    owned_evidence: match self.owned_evidence.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::OwnedDeliveryEvidence,
+                                ::buffa::Inline<super::super::OwnedDeliveryEvidence>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -52293,6 +52739,14 @@ pub mod __buffa {
                 if self.require_input_admission {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if self.owned_evidence.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.owned_evidence.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -52332,6 +52786,14 @@ pub mod __buffa {
                         self.require_input_admission,
                         buf,
                     );
+                }
+                if self.owned_evidence.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        6u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.owned_evidence.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -52479,6 +52941,15 @@ pub mod __buffa {
             pub fn require_input_admission(&self) -> bool {
                 self.0.reborrow().require_input_admission
             }
+            /// Field 6: `owned_evidence`
+            #[must_use]
+            pub fn owned_evidence(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::OwnedDeliveryEvidenceView<'_>,
+            > {
+                &self.0.reborrow().owned_evidence
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<RecordDeliveryReceiptRequestView<'static>>,
@@ -52507,6 +52978,354 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::RecordDeliveryReceiptRequest {
             type View<'a> = RecordDeliveryReceiptRequestView<'a>;
             type ViewHandle = RecordDeliveryReceiptRequestOwnedView;
+        }
+        /// Correlation from the owned provider connection. The provider thread stays local.
+        #[derive(Clone, Debug, Default)]
+        pub struct OwnedDeliveryEvidenceView<'a> {
+            /// Field 1: `session_id`
+            pub session_id: &'a str,
+            /// Field 2: `bind_event_id`
+            pub bind_event_id: &'a str,
+            /// Field 3: `admission_event_id`
+            pub admission_event_id: &'a str,
+            /// Field 4: `admission_generation`
+            pub admission_generation: &'a str,
+            /// Field 5: `turn_id`
+            pub turn_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for OwnedDeliveryEvidenceView<'a> {
+            type Owned = super::super::OwnedDeliveryEvidence;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.bind_event_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.admission_event_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.admission_generation = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.turn_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::OwnedDeliveryEvidence,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::OwnedDeliveryEvidence,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::OwnedDeliveryEvidence {
+                    session_id: self.session_id.to_string(),
+                    bind_event_id: self.bind_event_id.to_string(),
+                    admission_event_id: self.admission_event_id.to_string(),
+                    admission_generation: self.admission_generation.to_string(),
+                    turn_id: self.turn_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for OwnedDeliveryEvidenceView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.session_id)
+                                as u64;
+                }
+                if !self.bind_event_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.bind_event_id)
+                                as u64;
+                }
+                if !self.admission_event_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.admission_event_id,
+                            ) as u64;
+                }
+                if !self.admission_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.admission_generation,
+                            ) as u64;
+                }
+                if !self.turn_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.turn_id) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.session_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.session_id, buf);
+                }
+                if !self.bind_event_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.bind_event_id, buf);
+                }
+                if !self.admission_event_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        3u32,
+                        &self.admission_event_id,
+                        buf,
+                    );
+                }
+                if !self.admission_generation.is_empty() {
+                    ::buffa::types::put_string_field(
+                        4u32,
+                        &self.admission_generation,
+                        buf,
+                    );
+                }
+                if !self.turn_id.is_empty() {
+                    ::buffa::types::put_string_field(5u32, &self.turn_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for OwnedDeliveryEvidenceView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "OwnedDeliveryEvidence";
+            const FULL_NAME: &'static str = "azami.v1.OwnedDeliveryEvidence";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedDeliveryEvidence";
+        }
+        ::buffa::impl_default_view_instance!(OwnedDeliveryEvidenceView);
+        ::buffa::impl_view_reborrow!(OwnedDeliveryEvidenceView);
+        /** Self-contained, `'static` owned view of a `OwnedDeliveryEvidence` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`OwnedDeliveryEvidenceView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`OwnedDeliveryEvidenceView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct OwnedDeliveryEvidenceOwnedView(
+            ::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>>,
+        );
+        impl OwnedDeliveryEvidenceOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedDeliveryEvidenceOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedDeliveryEvidenceOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::OwnedDeliveryEvidence,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedDeliveryEvidenceOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`OwnedDeliveryEvidenceView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &OwnedDeliveryEvidenceView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::OwnedDeliveryEvidence {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `session_id`
+            #[must_use]
+            pub fn session_id(&self) -> &'_ str {
+                self.0.reborrow().session_id
+            }
+            /// Field 2: `bind_event_id`
+            #[must_use]
+            pub fn bind_event_id(&self) -> &'_ str {
+                self.0.reborrow().bind_event_id
+            }
+            /// Field 3: `admission_event_id`
+            #[must_use]
+            pub fn admission_event_id(&self) -> &'_ str {
+                self.0.reborrow().admission_event_id
+            }
+            /// Field 4: `admission_generation`
+            #[must_use]
+            pub fn admission_generation(&self) -> &'_ str {
+                self.0.reborrow().admission_generation
+            }
+            /// Field 5: `turn_id`
+            #[must_use]
+            pub fn turn_id(&self) -> &'_ str {
+                self.0.reborrow().turn_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>>,
+        > for OwnedDeliveryEvidenceOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>>,
+            ) -> Self {
+                OwnedDeliveryEvidenceOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<OwnedDeliveryEvidenceOwnedView>
+        for ::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>> {
+            fn from(wrapper: OwnedDeliveryEvidenceOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>>,
+        > for OwnedDeliveryEvidenceOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<OwnedDeliveryEvidenceView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::OwnedDeliveryEvidence {
+            type View<'a> = OwnedDeliveryEvidenceView<'a>;
+            type ViewHandle = OwnedDeliveryEvidenceOwnedView;
         }
         /// Identifies the server's durable record of the Receipt.
         #[derive(Clone, Debug, Default)]
@@ -93311,6 +94130,10 @@ pub use self::__buffa::view::DeliveryHookEvidenceOwnedView;
 pub use self::__buffa::view::RecordDeliveryReceiptRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::RecordDeliveryReceiptRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::OwnedDeliveryEvidenceView;
+#[doc(inline)]
+pub use self::__buffa::view::OwnedDeliveryEvidenceOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::RecordDeliveryReceiptResponseView;
 #[doc(inline)]

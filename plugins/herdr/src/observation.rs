@@ -1323,6 +1323,7 @@ mod tests {
                 provider: OwnedLaunchProvider::Codex,
                 id: [1; 16],
                 connection_generation: "generation".into(),
+                task_delivery_supported: false,
             };
             send.send_replace(BTreeMap::from([(target.0.clone(), launch.clone())]));
             assert!(matches!(subscription.updates.next().await.unwrap(),

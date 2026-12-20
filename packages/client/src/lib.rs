@@ -31,17 +31,17 @@ pub use azami_protocol::azami::v1::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
     ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
     ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
-    OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
-    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
-    RenameTeamRequest, RenameTeamResponse, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
-    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerCreateSource, WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
-    worker_retirement::Action as WorkerRetirementAction,
+    ObservationSnapshot, ObservedPane, ObservedSession, OwnedDeliveryEvidence,
+    OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating,
+    ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse,
+    ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
+    RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
+    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
+    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change, worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, ExchangeMemberCredentialRequest, FormationServiceClient,
@@ -641,6 +641,7 @@ pub struct Client {
     worker_display_name: Option<String>,
     coordinator_guides: bool,
     owned_observations: bool,
+    owned_task_delivery: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -686,6 +687,11 @@ pub struct DeliveryInputPermit {
 impl DeliveryInputPermit {
     pub fn admission_event_id(&self) -> &str {
         &self.admission_event_id
+    }
+
+    /// The original absolute deadline on the shared suspend-aware host clock.
+    pub fn suspend_deadline(&self) -> Duration {
+        self.suspend_deadline
     }
 
     /// Consume the permit for its original session and generation.
@@ -790,6 +796,8 @@ pub struct ConnectedWorker {
     continuation_supported: bool,
     observation_continuity_supported: bool,
     owned_observations_supported: bool,
+    owned_task_delivery_supported: bool,
+    owned_receipts_supported: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
     delivery_input_supported: bool,
@@ -991,6 +999,10 @@ impl ConnectedWorker {
     /// Whether both peers negotiated the current owned-launch observations.
     pub fn supports_owned_observations(&self) -> bool {
         self.owned_observations_supported
+    }
+
+    pub fn supports_owned_task_delivery(&self) -> bool {
+        self.owned_task_delivery_supported && self.delivery_input_supported
     }
 
     pub fn node_id(&self) -> &str {
@@ -1281,7 +1293,9 @@ impl ConnectedWorker {
         if !self.supports_delivery_receipts() {
             return Err(ClientError::ProtocolIncompatible);
         }
-        if request.require_input_admission && !self.late_receipts_supported {
+        if (request.require_input_admission && !self.late_receipts_supported)
+            || (request.owned_evidence.as_option().is_some() && !self.owned_receipts_supported)
+        {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation = Some(self.generation.clone());
@@ -1582,6 +1596,7 @@ impl Client {
             worker_display_name: None,
             coordinator_guides: false,
             owned_observations: false,
+            owned_task_delivery: false,
         })
     }
 
@@ -1841,6 +1856,13 @@ impl Client {
         self
     }
 
+    /// Offer owned Task Delivery when the Worker has a local relay and durable intake.
+    #[must_use]
+    pub fn with_owned_task_delivery(mut self, supported: bool) -> Self {
+        self.owned_task_delivery = supported;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -1932,6 +1954,12 @@ impl Client {
         if owned_observations {
             capabilities.push(WORKER_OWNED_OBSERVATIONS_CAPABILITY);
         }
+        if self.owned_task_delivery
+            && owned_observations
+            && capabilities.contains(&WORKER_DELIVERY_INPUT_CAPABILITY)
+        {
+            capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
+        }
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
@@ -1953,9 +1981,17 @@ impl Client {
             .into_option()
             .filter(|worker| !worker.node_id.is_empty() && !worker.generation.is_empty())
             .ok_or(ClientError::ProtocolIncompatible)?;
+        let owned_receipts_supported = response
+            .peer
+            .capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
+            owned_task_delivery_supported: owned_receipts_supported
+                && capabilities.contains(&azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY),
+            owned_receipts_supported,
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
             }),

@@ -72,6 +72,7 @@ pub enum DeliveryReceiptStage {
 pub enum DeliveryReceiptSource {
     Worker,
     AgentHook,
+    OwnedProvider,
 }
 
 /// Correlation evidence for an agent hook. The plaintext token stays local.
@@ -79,6 +80,16 @@ pub enum DeliveryReceiptSource {
 pub struct DeliveryHookEvidence {
     pub session_id: String,
     pub token_digest: [u8; 32],
+}
+
+/// Correlation from a verified owned provider connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedDeliveryEvidence {
+    pub session_id: String,
+    pub bind_event_id: String,
+    pub admission_event_id: String,
+    pub admission_generation: String,
+    pub turn_id: String,
 }
 
 /// A recorded receipt. Both timestamps use Unix milliseconds.
@@ -140,6 +151,7 @@ impl DeliveryDeferralReason {
 pub enum DeliveryNativeRoute {
     SessionQueue,
     SessionSocket,
+    OwnedCodex,
 }
 
 /// The Worker established that the selected route sent no input.
@@ -371,6 +383,7 @@ pub enum RunTransition {
         delivery: DeliveryId,
         receipt: DeliveryReceiptRecord,
         hook_evidence: Option<DeliveryHookEvidence>,
+        owned_evidence: Option<OwnedDeliveryEvidence>,
     },
     AdmitDeliveryInput {
         delivery: DeliveryId,
@@ -979,7 +992,14 @@ impl Run {
                 delivery,
                 receipt,
                 hook_evidence,
-            } => self.record_delivery_receipt(delivery, receipt, hook_evidence.as_ref(), replaying),
+                owned_evidence,
+            } => self.record_delivery_receipt(
+                delivery,
+                receipt,
+                hook_evidence.as_ref(),
+                owned_evidence.as_ref(),
+                replaying,
+            ),
             RunTransition::AdmitDeliveryInput {
                 delivery,
                 admission,
@@ -1065,6 +1085,11 @@ impl Run {
         self.deliveries
             .get(delivery)
             .map(|state| &state.destination)
+    }
+
+    /// Whether this Delivery carries the Task itself, rather than a notice.
+    pub fn is_task_work_delivery(&self, delivery: &DeliveryId) -> bool {
+        self.delivery_binding(delivery).is_some() && !self.is_cancellation_delivery(delivery)
     }
 
     /// The deferral recorded for this Delivery in the projected history.
@@ -1304,7 +1329,12 @@ impl Run {
         if state.destination.session_id != admission.expected_session_id
             || !state.hook.as_ref().is_some_and(|hook| {
                 hook.binding.session_id == admission.expected_session_id
-                    && (replaying || hook.native_session_id.is_some())
+                    && (replaying
+                        || if state.destination.session_id.starts_with("owned:codex:") {
+                            hook.native_session_id.is_none()
+                        } else {
+                            hook.native_session_id.is_some()
+                        })
             })
             || admission.bind_event_id.trim().is_empty()
         {
@@ -1324,6 +1354,15 @@ impl Run {
         admission_event_id: Option<&str>,
         details: DeliveryNonSubmission,
     ) -> Result<(), TransitionError> {
+        if self
+            .delivery_destination(delivery)
+            .is_some_and(|destination| {
+                destination.session_id.starts_with("owned:codex:")
+                    != (details.route == DeliveryNativeRoute::OwnedCodex)
+            })
+        {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
         if admission_event_id.is_none() {
             if details.reason != DeliveryNonSubmissionReason::DeadlineExpired {
                 return Err(TransitionError::InvalidReceiptEvidence);
@@ -1416,6 +1455,7 @@ impl Run {
         delivery: &DeliveryId,
         receipt: &DeliveryReceiptRecord,
         hook_evidence: Option<&DeliveryHookEvidence>,
+        owned_evidence: Option<&OwnedDeliveryEvidence>,
         replaying: bool,
     ) -> Result<(), TransitionError> {
         let state = self
@@ -1427,12 +1467,20 @@ impl Run {
         }
         if ((state.retired || state.task.is_none()) && state.input.is_none())
             || receipt.after_run_end != self.ended
+            || (!replaying
+                && state.destination.session_id.starts_with("owned:")
+                    != (receipt.source == DeliveryReceiptSource::OwnedProvider))
         {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
-        let verified = match (receipt.stage, receipt.source, hook_evidence) {
-            (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None) => true,
-            (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, Some(hook)) => {
+        let verified = match (receipt.stage, receipt.source, hook_evidence, owned_evidence) {
+            (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None, None) => true,
+            (
+                DeliveryReceiptStage::TurnStarted,
+                DeliveryReceiptSource::AgentHook,
+                Some(hook),
+                None,
+            ) => {
                 state.hook.as_ref().is_some_and(|bound| {
                     // Old receipts remain readable, but an old Bind does
                     // not establish native identity for a new hook receipt.
@@ -1444,6 +1492,25 @@ impl Run {
                     session == Some(hook.session_id.as_str())
                         && bound.binding.token_digest == hook.token_digest
                 })
+            }
+            (
+                DeliveryReceiptStage::TurnStarted,
+                DeliveryReceiptSource::OwnedProvider,
+                None,
+                Some(proof),
+            ) => {
+                state.destination.session_id.starts_with("owned:codex:")
+                    && state.destination.session_id == proof.session_id
+                    && state
+                        .hook
+                        .as_ref()
+                        .is_some_and(|bound| bound.native_session_id.is_none())
+                    && state.input.as_ref().is_some_and(|admission| {
+                        admission.expected_session_id == proof.session_id
+                            && admission.bind_event_id == proof.bind_event_id
+                            && admission.generation == proof.admission_generation
+                    })
+                    && !proof.turn_id.is_empty()
             }
             _ => false,
         };

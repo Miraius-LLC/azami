@@ -1258,6 +1258,12 @@ async fn receive_negotiated_offer(
 ) -> Result<Option<Delivery>, ClientError> {
     while let Some(offer) = receive_compatible_offer(subscription).await? {
         let required = match (offer.action.as_known(), offer.purpose.as_known()) {
+            (_, _)
+                if offer.owned_binding_revision.is_some()
+                    && !worker.supports_owned_task_delivery() =>
+            {
+                "owned Task Delivery"
+            }
             (Some(DeliveryAction::CheckRecovery), _) if !worker.supports_delivery_recovery() => {
                 "Delivery recovery"
             }

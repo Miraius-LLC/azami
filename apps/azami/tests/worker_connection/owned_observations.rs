@@ -176,6 +176,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
                             id: [1; 16],
                             provider: OwnedLaunchProvider::Codex,
                             connection_generation: Arc::clone(&generation),
+                            task_delivery_supported: false,
                         });
                         true
                     });
@@ -261,6 +262,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             id: [2; 16],
             provider: OwnedLaunchProvider::Codex,
             connection_generation: generation,
+            task_delivery_supported: false,
         }));
         let refreshed = picker_when(&operator, |view| {
             view.panes

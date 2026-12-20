@@ -456,6 +456,7 @@ mod tests {
                     source: DeliveryReceiptSource::AgentHook,
                     after_run_end: false,
                 },
+                owned_evidence: None,
                 hook_evidence: Some(DeliveryHookEvidence {
                     session_id: "native".into(),
                     token_digest: [7; 32],

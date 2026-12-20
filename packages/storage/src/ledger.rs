@@ -49,6 +49,8 @@ const FENCED_OFFER_VERSION: i64 = 2;
 const CONTINUATION_REBIND_VERSION: i64 = 2;
 const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
+const OWNED_BIND_VERSION: i64 = 3;
+const OWNED_DELIVERY_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 const DETAILED_DEFERRAL_VERSION: i64 = 3;
 const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
@@ -1739,6 +1741,36 @@ impl Storage {
         credential: Option<WorkerCredential<'_>>,
         confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
+        self.append_delivery_input_with_guard(
+            delivery,
+            node,
+            binding,
+            (lease_ms, grace_ms),
+            credential,
+            |destination, _| async move {
+                confirm_connection(destination.as_ref())?;
+                Ok(None)
+            },
+        )
+        .await
+    }
+
+    /// Hold the owned Node gate from the final admission comparison through COMMIT.
+    ///
+    /// # Errors
+    /// Rejects invalid credentials, stale placement, and unavailable input.
+    pub async fn append_delivery_input_with_guard<F>(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        (lease_ms, grace_ms): (i64, i64),
+        credential: Option<WorkerCredential<'_>>,
+        confirm_connection: impl FnOnce(Option<SeatBinding>, Option<[u8; 32]>) -> F + Send,
+    ) -> Result<Option<CommittedDeliveryInput>, LedgerError>
+    where
+        F: Future<Output = Result<Option<tokio::sync::OwnedMutexGuard<()>>, LedgerError>> + Send,
+    {
         let DeliveryInputBinding {
             generation,
             expected_session_id,
@@ -1749,7 +1781,8 @@ impl Storage {
             if let Some((origin, digest)) = credential {
                 crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
             }
-            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await? else {
+            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await?
+            else {
                 return Ok(None);
             };
             if lease_ms <= 0 || grace_ms < 0 {
@@ -1759,24 +1792,39 @@ impl Storage {
                 &mut transaction,
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
-            ).await?;
-            let bind_matches = active_delivery_bind(&history, delivery).is_some_and(|bind| {
-                bind.event_id == bind_event_id
-                    && bind.node_id.as_deref() == Some(node)
-                    && matches!(&bind.event.transition,
-                        RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
-                            if evidence.session_id == expected_session_id)
-            });
-            if !bind_matches {
-                return Err(LedgerError::DeliveryTransition(
-                    TransitionError::InvalidReceiptEvidence,
-                ));
+            )
+            .await?;
+            let invalid_bind =
+                || LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+            let owned = expected_session_id.starts_with("owned:codex:");
+            let bound = active_delivery_bind(&history, delivery)
+                .filter(|bind| {
+                    bind.event_id == bind_event_id && bind.node_id.as_deref() == Some(node)
+                })
+                .ok_or_else(invalid_bind)?;
+            let RunTransition::BindDeliverySession {
+                evidence,
+                native_session_id,
+                ..
+            } = &bound.event.transition
+            else {
+                return Err(invalid_bind());
+            };
+            if evidence.session_id != expected_session_id || native_session_id.is_some() == owned {
+                return Err(invalid_bind());
             }
+            // A native Bind contains the runtime's session. The owned Bind keeps the
+            // thread local and stores the digest of the verified launch revision instead.
+            let owned_revision = owned.then_some(evidence.token_digest);
             // An admission must not open until its definitive outcome is writable.
             require_active(
                 &mut transaction,
                 GatedEventKind::DeliveryInputNotSent.name(),
-                SCHEMA_VERSION,
+                if owned {
+                    OWNED_DELIVERY_VERSION
+                } else {
+                    SCHEMA_VERSION
+                },
             )
             .await?;
             let kind = GatedEventKind::DeliveryInputAdmitted.name();
@@ -1813,7 +1861,17 @@ impl Storage {
             };
             let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
             let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery, holds).await?;
+            if owned && !projection.is_task_work_delivery(delivery) {
+                return Err(invalid_bind());
+            }
+            managed_restart::reject_held_delivery(
+                &mut transaction,
+                &projection,
+                &history,
+                delivery,
+                holds,
+            )
+            .await?;
             if projection.fenced_delivery_generation(delivery) != Some(generation) {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::DeliveryOfferGenerationMismatch,
@@ -1826,23 +1884,49 @@ impl Storage {
             let is_notice = projection.is_message_notice(delivery);
             let mut validity_ms = lease_ms;
             if is_notice {
-                let deadline = message_notices::admit(&mut transaction, delivery, occurred_at).await?;
+                let deadline =
+                    message_notices::admit(&mut transaction, delivery, occurred_at).await?;
                 validity_ms = validity_ms.min(deadline.saturating_sub(occurred_at));
             }
-            let validity_ms = u64::try_from(validity_ms).map_err(|_| LedgerError::InvalidCommand)?;
+            let validity_ms =
+                u64::try_from(validity_ms).map_err(|_| LedgerError::InvalidCommand)?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
-            confirm_connection(
+            let guard = confirm_connection(
                 if is_notice {
                     projection.message_notice_destination(delivery)
                 } else {
                     projection.delivery_destination(delivery)
+                }
+                .cloned(),
+                owned_revision,
+            )
+            .await?;
+            if owned && guard.is_none() {
+                return Err(invalid_bind());
+            }
+            Ok(Some((
+                CommittedDeliveryInput {
+                    event_id,
+                    validity_ms,
                 },
-            )?;
-            Ok(Some(CommittedDeliveryInput { event_id, validity_ms }))
+                guard,
+            )))
         }
         .await;
-        transaction.finish(outcome).await
+        match outcome {
+            Ok(Some((admission, Some(guard)))) => {
+                self.complete_with_guard(transaction, guard, true)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
+                Ok(Some(admission))
+            }
+            other => {
+                transaction
+                    .finish(other.map(|value| value.map(|(admission, _)| admission)))
+                    .await
+            }
+        }
     }
 
     /// Resolves a registered native Delivery reference digest.
@@ -2243,12 +2327,46 @@ async fn validate_receipt_admission(
     let RunTransition::RecordDeliveryReceipt {
         delivery,
         hook_evidence,
+        owned_evidence,
         ..
     } = &entry.event.transition
     else {
         return Err(LedgerError::InvalidCommand);
     };
     let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    if let Some(proof) = owned_evidence {
+        let bind = active_delivery_bind(rows, delivery).ok_or(LedgerError::DeliveryTransition(
+            TransitionError::InvalidReceiptEvidence,
+        ))?;
+        let RunTransition::BindDeliverySession {
+            evidence,
+            native_session_id: None,
+            ..
+        } = &bind.event.transition
+        else {
+            return Err(invalid_evidence);
+        };
+        if hook_evidence.is_some()
+            || !proof.session_id.starts_with("owned:codex:")
+            || proof.session_id != evidence.session_id
+            || proof.bind_event_id != bind.event_id
+            || bind.node_id.is_none()
+            || entry.node_id != bind.node_id
+            || !rows.iter().any(|row| {
+                row.entry.event_id == proof.admission_event_id
+                    && row.entry.node_id == bind.node_id
+                    && matches!(&row.entry.event.transition,
+                        RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+                            if admitted == delivery
+                                && admission.bind_event_id == proof.bind_event_id
+                                && admission.expected_session_id == proof.session_id
+                                && admission.generation == proof.admission_generation)
+            })
+        {
+            return Err(invalid_evidence);
+        }
+        return Ok(());
+    }
     if require_input_admission && hook_evidence.is_none() {
         return Err(invalid_evidence);
     }
@@ -2557,11 +2675,13 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 delivery,
                 receipt,
                 hook_evidence,
+                owned_evidence,
             },
             RunTransition::RecordDeliveryReceipt {
                 delivery: retry_delivery,
                 receipt: retry_receipt,
                 hook_evidence: retry_evidence,
+                owned_evidence: retry_owned_evidence,
             },
         ) => {
             recorded.node_id == retry.node_id
@@ -2569,6 +2689,7 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 && receipt.stage == retry_receipt.stage
                 && receipt.source == retry_receipt.source
                 && receipt.source_at == retry_receipt.source_at
+                && owned_evidence == retry_owned_evidence
                 && hook_evidence == retry_evidence
         }
         (
@@ -2642,6 +2763,23 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             native_session_id: Some(_),
             ..
         } => NATIVE_BIND_VERSION,
+        RunTransition::BindDeliverySession { evidence, .. }
+            if evidence.session_id.starts_with("owned:codex:") =>
+        {
+            OWNED_BIND_VERSION
+        }
+        RunTransition::RecordDeliveryReceipt {
+            owned_evidence: Some(_),
+            ..
+        }
+        | RunTransition::ConfirmDeliveryNoInput {
+            details:
+                azami_formation::DeliveryNonSubmission {
+                    route: azami_formation::DeliveryNativeRoute::OwnedCodex,
+                    ..
+                },
+            ..
+        } => OWNED_DELIVERY_VERSION,
         RunTransition::DeferDelivery {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
@@ -4568,8 +4706,18 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
-            NATIVE_BIND_VERSION
+            NATIVE_BIND_VERSION | OWNED_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            OWNED_DELIVERY_VERSION
+                if matches!(
+                    self.event_type.as_str(),
+                    "delivery_receipt_recorded"
+                        | "delivery_receipt_after_end"
+                        | "delivery_input_not_sent"
+                ) =>
             {
                 (self.decode_event_facts()?, None, None)
             }
