@@ -7,6 +7,50 @@ use crate::{
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
 
+tokio::task_local! {
+    static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
+}
+
+/// Count complete Run history reads and Event rows returned in this future.
+pub async fn count_run_event_reads<T>(operation: impl Future<Output = T>) -> (T, (usize, usize)) {
+    RUN_EVENT_READS
+        .scope(std::cell::Cell::new((0, 0)), async {
+            let result = operation.await;
+            (result, RUN_EVENT_READS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+pub(crate) fn record_run_event_read(rows: usize) {
+    let _ = RUN_EVENT_READS.try_with(|count| {
+        let (reads, previous_rows) = count.get();
+        count.set((reads + 1, previous_rows + rows));
+    });
+}
+
+/// Add 20,000 synthetic Message Events to a disposable Run.
+/// # Errors
+/// Returns an error if the fixture cannot append the Events.
+pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    const SQL: &str = "WITH RECURSIVE ordinal(n) AS (
+                            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 20000
+                        )
+                        INSERT INTO azami_ledger_events
+                            (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                        SELECT 'reoffer-trial-fill-' || n, $1, 'message_recorded', 1, 5,
+                               '{\"message_recorded\":{\"by\":\"coordinator-member\"}}'
+                        FROM ordinal";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(db) => sqlx::query(SQL).bind(&run.0).execute(db).await.map(|_| ()),
+        LedgerConnection::Postgres(db) => {
+            sqlx::query(SQL).bind(&run.0).execute(db).await.map(|_| ())
+        }
+    }
+    .map_err(|_| LedgerError::Write);
+    tx.finish(result).await
+}
+
 /// Seed a fixed Node for tests of post-enrollment behavior. Router tests
 /// that exercise registration itself use the actual enrollment transaction.
 /// # Errors
