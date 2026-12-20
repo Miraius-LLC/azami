@@ -15,7 +15,7 @@ command = ["sh", "open.sh"]
 id = "picker"
 title = "Azami"
 placement = "popup"
-width = "80%"
+width = "100%"
 height = "75%"
 command = ["azami", "herdr-picker-popup"]
 
