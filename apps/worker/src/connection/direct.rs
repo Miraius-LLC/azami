@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[cfg(unix)]
-use crate::delivery::{DirectWindowError, native_input::CodexLoadWatch};
+use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
@@ -44,12 +44,6 @@ pub(super) enum AttemptOutcome {
     RecheckOnReconnect,
     #[cfg(unix)]
     AwaitCodexEndpoint,
-    #[cfg(unix)]
-    AwaitCodexLoad(CodexLoadWatch),
-    #[cfg(unix)]
-    CodexLoaded,
-    #[cfg(unix)]
-    CodexLoadDisconnected,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +73,7 @@ pub(super) enum DirectFailure {
     CodexAwaitingPickup,
     #[cfg(unix)]
     #[error("{CODEX_THREAD_MISSING}")]
-    CodexThreadMissing(CodexLoadWatch),
+    CodexThreadMissing,
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
     #[cfg(unix)]
@@ -170,30 +164,6 @@ pub(super) async fn submit(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
-    #[cfg(unix)]
-    let outcome = match outcome {
-        Err(DirectFailure::CodexThreadMissing(mut load)) => {
-            let mut cancelled = tracking.cancelled.subscribe();
-            let ready = tokio::select! {
-                biased;
-                _ = cancelled.wait_for(|value| *value) => return Ok(AttemptOutcome::Complete),
-                ready = tokio::time::timeout(Duration::from_secs(1), async {
-                    if !load.loaded().await {
-                        pending::<()>().await;
-                    }
-                }) => ready.is_ok(),
-            };
-            if ready {
-                return Ok(AttemptOutcome::CodexLoaded);
-            }
-            Err(DirectFailure::CodexThreadMissing(load))
-        }
-        other => other,
-    };
-    #[cfg(unix)]
-    if tracking.codex_held && matches!(outcome, Err(DirectFailure::CodexEndpointUnavailable)) {
-        return Ok(AttemptOutcome::CodexLoadDisconnected);
-    }
     let disposition = disposition(&outcome);
     let awaiting_endpoint = match disposition {
         #[cfg(unix)]
@@ -243,22 +213,16 @@ pub(super) async fn submit(
     {
         return Ok(disposition);
     }
-    #[cfg(unix)]
-    if let Err(DirectFailure::CodexThreadMissing(load)) = outcome {
-        worker
-            .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
-                delivery_id: offer.delivery_id,
-                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
-                route: route.into(),
-                reason: CODEX_THREAD_MISSING.into(),
-                window_id: offer.window_id,
-                ..Default::default()
-            })
-            .await?;
-        return Ok(AttemptOutcome::AwaitCodexLoad(load));
-    }
     let (outcome, reason) = match outcome {
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
+        #[cfg(unix)]
+        Err(DirectFailure::CodexThreadMissing)
+            if message && worker.supports_codex_delivery_checks() =>
+        {
+            // End this input attempt before the Server can issue the next offer.
+            tracking.cancelled.send_replace(true);
+            (DirectDeliveryOutcome::CodexNotLoaded, String::new())
+        }
         Err(reason)
             if awaiting_endpoint
                 || matches!(
@@ -284,6 +248,60 @@ pub(super) async fn submit(
         })
         .await?;
     Ok(disposition)
+}
+
+#[cfg(unix)]
+pub(super) async fn check_waiting_codex(
+    worker: &ConnectedWorker,
+    host: &dyn WorkerHost,
+    agents: &AgentCatalog,
+    checks: Vec<azami_client::CodexDeliveryCheck>,
+) {
+    let mut windows = HashMap::<_, Vec<_>>::new();
+    for check in checks {
+        windows
+            .entry((check.pane_id, check.window_id, check.session_id))
+            .or_default()
+            .push((check.delivery_id, check.needs_notice));
+    }
+    let reports = windows
+        .into_iter()
+        .map(|((pane, window, session), deliveries)| async move {
+            let Some(loaded) = crate::delivery::native_input::check_codex_delivery(
+                host,
+                agents,
+                (&pane, &window, &session),
+            )
+            .await
+            else {
+                return;
+            };
+            for (id, needs_notice) in deliveries {
+                let outcome = if loaded {
+                    DirectDeliveryOutcome::CodexReady
+                } else if needs_notice {
+                    DirectDeliveryOutcome::CodexStillNotLoaded
+                } else {
+                    continue;
+                };
+                if worker
+                    .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: id,
+                        outcome: outcome.into(),
+                        route: DirectDeliveryRoute::SessionQueue.into(),
+                        window_id: Some(window.clone()),
+                        checked_session_id: session.clone(),
+                        ..Default::default()
+                    })
+                    .await
+                    .is_err()
+                    || loaded
+                {
+                    break;
+                }
+            }
+        });
+    futures_util::future::join_all(reports).await;
 }
 
 fn seating_notice_text(notice: &SeatingNotice) -> String {
@@ -410,7 +428,6 @@ async fn submit_body(
                     tracking.codex_unconfirmed
                         || (reconciliation != CodexReconciliation::None
                             && message.message_id.starts_with("message:")),
-                    tracking.codex_held,
                 ),
                 (
                     |session: &str, route| {
@@ -547,9 +564,9 @@ async fn submit_current(
             Err(DirectFailure::AgentUnavailable),
         ),
         #[cfg(unix)]
-        DirectInput::CodexThreadMissing(load) => (
+        DirectInput::CodexThreadMissing => (
             DirectDeliveryRoute::SessionQueue,
-            Err(DirectFailure::CodexThreadMissing(load)),
+            Err(DirectFailure::CodexThreadMissing),
         ),
         #[cfg(unix)]
         DirectInput::CodexAwaitingPickup => (
@@ -636,8 +653,6 @@ pub(super) struct DirectTracking {
     retransmission: bool,
     codex_unconfirmed: bool,
     #[cfg(unix)]
-    codex_held: bool,
-    #[cfg(unix)]
     receipt: Option<ReceiptProbe>,
 }
 
@@ -687,8 +702,6 @@ struct Attempt {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
     codex_unconfirmed: bool,
-    #[cfg(unix)]
-    codex_held: bool,
     receipt: Option<ReceiptProbe>,
 }
 
@@ -702,8 +715,6 @@ enum Event {
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
     AwaitingReceipt,
-    #[cfg(unix)]
-    CodexWatchEnded(Attempt),
 }
 
 #[derive(Default)]
@@ -766,7 +777,8 @@ impl DirectDeliveries {
         }
         if self.waiting_for_codex.remove(&offer.delivery_id).is_none()
             && self.offers.get(&offer.delivery_id).is_some_and(|current| {
-                Arc::ptr_eq(&current.window, &window)
+                !*current.cancelled.borrow()
+                    && Arc::ptr_eq(&current.window, &window)
                     && (offer.retransmission || current.reference == offer.short_reference)
             })
         {
@@ -792,8 +804,6 @@ impl DirectDeliveries {
             cancelled,
             retransmission: false,
             codex_unconfirmed: false,
-            #[cfg(unix)]
-            codex_held: false,
             receipt,
         };
         if attempt.offer.retransmission {
@@ -872,10 +882,6 @@ impl DirectDeliveries {
                             attempt.codex_unconfirmed |=
                                 matches!(outcome, AttemptOutcome::CodexRetryUnconfirmed);
                             attempt.retransmission |= !matches!(outcome, AttemptOutcome::Retry);
-                            #[cfg(unix)]
-                            if attempt.retransmission {
-                                attempt.codex_held = false;
-                            }
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
                             });
@@ -912,37 +918,13 @@ impl DirectDeliveries {
                                 message.body = String::new();
                             }
                             attempt.retry_delay = Some(REPLY_LOST_RETRY);
-                            self.wait_for_codex_endpoint(attempt);
-                        }
-                        #[cfg(unix)]
-                        AttemptOutcome::AwaitCodexLoad(mut load) => {
-                            attempt.codex_held = true;
-                            self.events.spawn(async move {
-                                let mut cancelled = attempt.cancelled.subscribe();
-                                tokio::select! {
-                                    biased;
-                                    _ = cancelled.wait_for(|value| *value) => Event::AwaitingReceipt,
-                                    loaded = load.loaded() => if loaded {
-                                        Event::RetryReady(attempt)
-                                    } else {
-                                        Event::CodexWatchEnded(attempt)
-                                    },
-                                }
-                            });
-                        }
-                        #[cfg(unix)]
-                        AttemptOutcome::CodexLoaded => {
-                            attempt.codex_held = true;
-                            if self.windows.is_open(&attempt) {
-                                self.enqueue(attempt, submit);
-                            } else {
-                                self.offers.remove(&attempt.offer.delivery_id);
+                            if self.waiting_for_codex.is_empty()
+                                && let Some(heartbeat) = &mut self.heartbeat
+                            {
+                                heartbeat.borrow_and_update();
                             }
-                        }
-                        #[cfg(unix)]
-                        AttemptOutcome::CodexLoadDisconnected => {
-                            attempt.codex_held = true;
-                            self.wait_for_codex_endpoint(attempt);
+                            self.waiting_for_codex
+                                .insert(attempt.offer.delivery_id.clone(), attempt);
                         }
                     }
                 }
@@ -954,26 +936,9 @@ impl DirectDeliveries {
                     self.offers.remove(&attempt.offer.delivery_id);
                 }
             }
-            #[cfg(unix)]
-            Event::CodexWatchEnded(attempt) => {
-                if self.is_current(&attempt) {
-                    self.wait_for_codex_endpoint(attempt);
-                }
-            }
             Event::RetryReady(_) | Event::AwaitingReceipt => {}
         }
         Ok(())
-    }
-
-    #[cfg(unix)]
-    fn wait_for_codex_endpoint(&mut self, attempt: Attempt) {
-        if self.waiting_for_codex.is_empty()
-            && let Some(heartbeat) = &mut self.heartbeat
-        {
-            heartbeat.borrow_and_update();
-        }
-        self.waiting_for_codex
-            .insert(attempt.offer.delivery_id.clone(), attempt);
     }
 
     fn is_current(&self, attempt: &Attempt) -> bool {
@@ -1027,8 +992,6 @@ impl DirectDeliveries {
                 cancelled: attempt.cancelled.clone(),
                 retransmission: attempt.retransmission,
                 codex_unconfirmed: attempt.codex_unconfirmed,
-                #[cfg(unix)]
-                codex_held: attempt.codex_held,
                 #[cfg(unix)]
                 receipt: attempt.receipt.clone(),
             },

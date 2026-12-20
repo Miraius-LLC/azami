@@ -630,6 +630,13 @@ impl DirectDispatcher {
                 ) {
                     continue;
                 }
+                if message.require_loaded_codex
+                    && !self
+                        .connections
+                        .supports_codex_delivery_checks(node, generation)
+                {
+                    continue;
+                }
                 let reference = preferred_reference(&message);
                 let claim = async {
                     #[cfg(test)]
@@ -800,6 +807,7 @@ fn wire_offer(
         action: DeliveryAction::DirectHandOff.into(),
         short_reference,
         retransmission,
+        require_loaded_codex: item.require_loaded_codex,
         message: Message {
             message_id: item.message_id,
             body: item.body,
@@ -826,7 +834,50 @@ impl DirectDeliveryService for WorkerTransport {
         use azami_storage::messages::DirectMessageOutcome;
         let reported_route = request.route.as_known();
         let message = request.delivery_id.starts_with("delivery:message:");
-        let outcome = match request.outcome.as_known() {
+        let outcome_kind = request.outcome.as_known();
+        let codex_check = matches!(
+            outcome_kind,
+            Some(
+                DirectDeliveryOutcome::CodexNotLoaded
+                    | DirectDeliveryOutcome::CodexStillNotLoaded
+                    | DirectDeliveryOutcome::CodexReady
+            )
+        );
+        if codex_check
+            && (!message
+                || reported_route != Some(DirectDeliveryRoute::SessionQueue)
+                || !self
+                    .connections
+                    .supports_codex_delivery_checks(&node, &request.connection_generation))
+        {
+            return Err(ConnectError::invalid_argument(
+                "direct_delivery_outcome_invalid",
+            ));
+        }
+        let window = request
+            .window_id
+            .as_deref()
+            .filter(|window| !window.is_empty() && window.len() <= 256)
+            .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
+        let generation = &request.connection_generation;
+        let delivery = &request.delivery_id;
+        if outcome_kind == Some(DirectDeliveryOutcome::CodexReady) {
+            if self.connections.retry_loaded_codex(
+                &node,
+                generation,
+                delivery,
+                window,
+                &request.checked_session_id,
+            ) {
+                self.direct_dispatcher().retry_node(&node, generation);
+            }
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
+        let outcome = match outcome_kind {
+            Some(DirectDeliveryOutcome::CodexNotLoaded) => DirectMessageOutcome::CodexNotLoaded,
+            Some(DirectDeliveryOutcome::CodexStillNotLoaded) => {
+                DirectMessageOutcome::CodexStillNotLoaded
+            }
             Some(DirectDeliveryOutcome::HandedOff)
                 if request.reason.is_empty()
                     && reported_route == Some(DirectDeliveryRoute::CodexQueued) =>
@@ -856,24 +907,43 @@ impl DirectDeliveryService for WorkerTransport {
                 ));
             }
         };
-        let failed = matches!(
+        let failed = !matches!(
             outcome,
-            DirectMessageOutcome::InputUnknown(_) | DirectMessageOutcome::NotHandedOff(_)
+            DirectMessageOutcome::HandedOff | DirectMessageOutcome::CodexQueued
         );
-        let refused = message && matches!(outcome, DirectMessageOutcome::NotHandedOff(_));
-        let generation = &request.connection_generation;
-        let delivery = &request.delivery_id;
-        let window = request
-            .window_id
-            .as_deref()
-            .filter(|window| !window.is_empty() && window.len() <= 256)
-            .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
+        let refused = message
+            && matches!(
+                outcome,
+                DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
+            );
+        let codex_waiting = codex_check;
         if !self
             .connections
             .is_current_direct_offer(&node, generation, delivery, window)?
         {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         }
+        // A probe of the previous conversation cannot register a notice for a new offer.
+        let gate = if outcome_kind == Some(DirectDeliveryOutcome::CodexStillNotLoaded) {
+            let Some((current, gate)) = self.connections.direct_gate(&node) else {
+                return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+            };
+            let held = gate.lock_owned().await;
+            if current != *generation
+                || !self.connections.is_waiting_codex(
+                    &node,
+                    generation,
+                    delivery,
+                    window,
+                    &request.checked_session_id,
+                )
+            {
+                return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+            }
+            Some(held)
+        } else {
+            None
+        };
         let (recorded, pending) = self
             .storage
             .record_direct_message_outcome(delivery, &node, window, (origin, &digest), outcome)
@@ -898,11 +968,12 @@ impl DirectDeliveryService for WorkerTransport {
                 generation,
                 delivery,
                 window,
-                (failed, observed.as_deref()),
+                (failed, observed.as_deref(), codex_waiting),
             ) {
                 self.direct_dispatcher().retry_node(&node, generation);
             }
         }
+        drop(gate);
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
         }

@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+pub use azami_protocol::azami::v1::CodexDeliveryCheck;
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ActiveTeam, ApplySeatingPlanRequest,
     ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
@@ -843,6 +844,7 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     direct_delivery_supported: bool,
+    codex_delivery_checks_supported: bool,
     direct_receipts: Arc<Mutex<Vec<DirectReceiptWatch>>>,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
@@ -1055,6 +1057,10 @@ impl ConnectedWorker {
         self.direct_delivery_supported
     }
 
+    pub const fn supports_codex_delivery_checks(&self) -> bool {
+        self.codex_delivery_checks_supported
+    }
+
     /// Correlate prompt evidence with the current native submission.
     pub fn watch_direct_start(
         &self,
@@ -1153,9 +1159,16 @@ impl ConnectedWorker {
 
     /// Renew the lease for this generation.
     pub async fn heartbeat(&self) -> Result<(), ClientError> {
+        self.heartbeat_with_codex_checks().await.map(|_| ())
+    }
+
+    /// Renew the lease and return the Server's read-only Codex checks.
+    pub async fn heartbeat_with_codex_checks(
+        &self,
+    ) -> Result<Vec<CodexDeliveryCheck>, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let options = call_options(&self.bearer, deadline)?;
-        timeout_at(
+        let reply = timeout_at(
             deadline,
             self.client.worker_heartbeat_with_options(
                 WorkerHeartbeatRequest {
@@ -1168,7 +1181,7 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(worker_rpc_error)?;
-        Ok(())
+        Ok(reply.into_owned().codex_checks)
     }
 
     /// Negotiate reservation quiescence on this authenticated generation.
@@ -2169,6 +2182,7 @@ impl Client {
             capabilities.push(direct);
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
+            capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY);
             if self.seating_notices {
                 capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
             }
@@ -2239,6 +2253,10 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == direct),
+            codex_delivery_checks_supported: capabilities.contains(&direct)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
+                }),
             direct_receipts: Arc::default(),
             retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
                 && response

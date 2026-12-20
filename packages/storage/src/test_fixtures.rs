@@ -83,6 +83,15 @@ pub async fn direct_delivery_fault_fixture_url() -> String {
     .await
 }
 
+/// Create the Codex hold fixture in its own disposable PostgreSQL schema.
+pub async fn direct_codex_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_codex_fixture",
+        "CREATE SCHEMA azami_direct_codex_fixture",
+    )
+    .await
+}
+
 /// Create the direct Report fixture in its own PostgreSQL schema.
 ///
 /// # Panics

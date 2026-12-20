@@ -212,8 +212,10 @@ acceptance until the existing start Receipt or history confirms pickup. The
 sender can ask the recipient to reopen the original conversation and check the
 existing delivery before resending.
 
-When a Unix App Server reports the exact thread as unloaded before queue input,
-the Worker leaves the delivery waiting in Azami. It listens on that connection
-for the thread's loaded notification and gives a reconnecting TUI a short grace
-period before sending the existing thread-missing notice. A loaded notification
-wakes the offer for a fresh input check. The Worker never resumes the thread.
+When a Unix App Server reports the exact thread as unloaded before Message
+input, the Worker ends the offer without submitting. The Server keeps the
+waiting row and asks the Worker to check it on the existing heartbeat, with
+one read per window and conversation. If the thread is loaded, the Server
+claims and issues a fresh offer before the Worker attempts input. If the
+thread is still unloaded, the Server records the existing sender notice once.
+The Worker leaves thread resumption to the recipient's Codex client.

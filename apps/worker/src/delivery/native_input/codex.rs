@@ -275,6 +275,7 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
+    NotLoaded,
     Accepted,
     AwaitingPickup,
     FoundInHistory,
@@ -305,36 +306,19 @@ impl ThreadStatus {
     }
 }
 
-pub(super) fn is_loaded_notification(message: &Value, session: &str) -> bool {
-    message["method"] == "thread/status/changed"
-        && message["params"]["threadId"] == session
-        && ThreadStatus::parse(&message["params"]["status"]).is_some_and(ThreadStatus::is_loaded)
-}
-
 pub(super) async fn thread_status(
     connection: &mut super::CodexConnection,
     session: &str,
-    loaded: &mut bool,
 ) -> Option<ThreadStatus> {
-    connection
-        .send(
-            &json!({
-                "id": 6, "method": "thread/read",
-                "params": {"threadId": session, "includeTurns": false}
-            })
-            .to_string(),
-        )
-        .await?;
-    let reply = connection
-        .read_reply_with(6, |message| {
-            *loaded |= is_loaded_notification(message, session)
-        })
-        .await
-        .ok()?;
-    if reply.get("error").is_some() {
-        return None;
-    }
-    let thread = &reply["result"]["thread"];
+    let mut id = 6;
+    let result = read(
+        connection,
+        &mut id,
+        "thread/read",
+        json!({"threadId": session, "includeTurns": false}),
+    )
+    .await?;
+    let thread = &result["thread"];
     if thread["id"].as_str()? != session {
         return None;
     }
@@ -684,12 +668,13 @@ mod tests {
             ("unloaded", vec!["initialize", "initialized", "thread/read"]),
             ("other-launcher", vec![]),
             ("missing", vec![]),
+            ("held-missing", vec![]),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = directory.path().join("app.sock");
-            let mut listener = (case != "missing").then(|| {
+            let mut listener = (!matches!(case, "missing" | "held-missing")).then(|| {
                 Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
@@ -757,7 +742,7 @@ mod tests {
                     &offer,
                     &TargetId(offer.pane_id.clone()),
                     "Dedicated input",
-                    (budget, CodexReconciliation::None, false, false),
+                    (budget, CodexReconciliation::None, false),
                     (
                         async |_: &str, _: Instant| panic!("must not select the shared route"),
                         |_: &str, _| true,
@@ -768,7 +753,7 @@ mod tests {
                 match (case, result) {
                     ("active", Ok(DirectInput::Native(_, SubmissionOutcome::Uncertain)))
                     | ("changed", Err(DirectWindowError::Unavailable))
-                    | ("unloaded", Ok(DirectInput::CodexThreadMissing(_))) => {}
+                    | ("unloaded", Ok(DirectInput::CodexThreadMissing)) => {}
                     _ => panic!("unexpected dedicated outcome for {case}"),
                 }
             } else {
@@ -784,19 +769,14 @@ mod tests {
                         text: "Dedicated input",
                         deadline: budget,
                     },
-                    (
-                        || false,
-                        async || Ok(()),
-                        None,
-                        false,
-                        |_| panic!("unloaded threads use the watch path"),
-                    ),
+                    (|| false, async || Ok(()), None, case == "held-missing"),
                 )
                 .await;
-                assert!(matches!(
-                    result,
-                    Err(NonSubmissionReason::RejectedBeforeInput)
-                ));
+                if case == "held-missing" {
+                    assert_eq!(result, Ok(QueueReply::NotLoaded));
+                } else {
+                    assert_eq!(result, Err(NonSubmissionReason::RejectedBeforeInput));
+                }
             }
             if let Some(listener) = &mut listener {
                 assert!(

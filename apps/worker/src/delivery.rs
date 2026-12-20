@@ -28,7 +28,7 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexAwaitingPickup,
     #[cfg(unix)]
-    CodexThreadMissing(native_input::CodexLoadWatch),
+    CodexThreadMissing,
     #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
@@ -976,12 +976,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, codex_held): (
-            Instant,
-            CodexReconciliation,
-            bool,
-            bool,
-        ),
+        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
             impl Fn() -> F,
@@ -993,7 +988,7 @@ pub mod native_input {
             offer,
             target,
             text,
-            (deadline, reconciliation, codex_unconfirmed, codex_held),
+            (deadline, reconciliation, codex_unconfirmed),
             (codex_queue, watch, check_receipt),
         )
         .await
@@ -1006,12 +1001,7 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, codex_held): (
-            Instant,
-            CodexReconciliation,
-            bool,
-            bool,
-        ),
+        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1048,13 +1038,11 @@ pub mod native_input {
         let route = agents
             .resolve(&identity.agent_label)
             .and_then(|agent| agent.native_routes.first());
-        if !matches!(route, Some(NativeRoute::SessionQueue)) {
-            if codex_held {
-                return Err(DirectWindowError::Changed);
-            }
-            if codex_unconfirmed {
-                return Ok(DirectInput::CodexRecheckOnReconnect);
-            }
+        if offer.require_loaded_codex && !matches!(route, Some(NativeRoute::SessionQueue)) {
+            return Err(DirectWindowError::Changed);
+        }
+        if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
+            return Ok(DirectInput::CodexRecheckOnReconnect);
         }
         let Some(route) = route else {
             verify_window().await?;
@@ -1099,7 +1087,7 @@ pub mod native_input {
                     {
                         return Ok(DirectInput::CodexEndpointUnavailable);
                     }
-                    Err(NativeRouteRejection::SocketMissing) if reconcile || codex_held => {
+                    Err(NativeRouteRejection::SocketMissing) if reconcile => {
                         return Ok(DirectInput::CodexEndpointUnavailable);
                     }
                     Ok(endpoint)
@@ -1142,8 +1130,7 @@ pub mod native_input {
                                     Ok(())
                                 },
                                 reconcile.then_some(offer.short_reference.as_str()),
-                                codex_held,
-                                DirectQueueError::ThreadMissing,
+                                offer.require_loaded_codex,
                             ),
                         )
                         .await
@@ -1181,8 +1168,8 @@ pub mod native_input {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
                             Err(DirectQueueError::Window(reason)) => return Err(reason),
-                            Err(DirectQueueError::ThreadMissing(watch)) => {
-                                return Ok(DirectInput::CodexThreadMissing(watch));
+                            Ok(codex::QueueReply::NotLoaded) => {
+                                return Ok(DirectInput::CodexThreadMissing);
                             }
                         }
                     }
@@ -1218,7 +1205,6 @@ pub mod native_input {
     enum DirectQueueError {
         BeforeInput(NonSubmissionReason),
         Window(DirectWindowError),
-        ThreadMissing(CodexLoadWatch),
     }
 
     impl From<NonSubmissionReason> for DirectQueueError {
@@ -2428,6 +2414,55 @@ pub mod native_input {
         }
     }
 
+    /// Read the current Codex thread without starting a listener or resuming a thread.
+    pub(crate) async fn check_codex_delivery(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        (pane, window, session): (&str, &str, &str),
+    ) -> Option<bool> {
+        let target = TargetId(pane.into());
+        until(Instant::now() + Duration::from_millis(150), async {
+            if host.window_id_at(&target).await.ok().flatten().as_deref() != Some(window) {
+                return None;
+            }
+            let mut sessions = host
+                .native_sessions_at(&target)
+                .await
+                .ok()?
+                .into_iter()
+                .filter(|identity| identity.target == target);
+            let identity = sessions.next().filter(|_| sessions.next().is_none())?;
+            if identity.id != session && identity.binding.0 != session {
+                return None;
+            }
+            if agents
+                .resolve(&identity.agent_label)?
+                .native_routes
+                .first()?
+                != &NativeRoute::SessionQueue
+            {
+                return None;
+            }
+            let dedicated = host
+                .native_socket_for_window(&identity, window)
+                .await
+                .ok()?;
+            let path = match &dedicated {
+                Some(socket) => socket.path.clone(),
+                None => codex_daemon_socket().await.ok().flatten()?,
+            };
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
+                    .await
+                    .ok()?;
+            connection.initialize().await?;
+            let status = codex::thread_status(&mut connection, &identity.id).await?;
+            Some(status.is_loaded())
+        })
+        .await
+        .flatten()
+    }
+
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
         let home = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
@@ -2458,50 +2493,6 @@ pub mod native_input {
     enum CodexConnection {
         Stdio(Box<CodexStdio>),
         Socket(Box<tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>>),
-    }
-
-    pub(crate) struct CodexLoadWatch {
-        connection: Option<CodexConnection>,
-        session: String,
-        already_loaded: bool,
-    }
-
-    impl std::fmt::Debug for CodexLoadWatch {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter
-                .debug_struct("CodexLoadWatch")
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl CodexLoadWatch {
-        pub(crate) async fn loaded(&mut self) -> bool {
-            use futures_util::StreamExt as _;
-            use tokio_tungstenite::tungstenite::Message;
-
-            if self.already_loaded {
-                return true;
-            }
-            let Some(CodexConnection::Socket(socket)) = &mut self.connection else {
-                return false;
-            };
-            while let Some(Ok(message)) = socket.next().await {
-                match message {
-                    Message::Text(text) => {
-                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-                            continue;
-                        };
-                        if codex::is_loaded_notification(&value, &self.session) {
-                            return true;
-                        }
-                    }
-                    Message::Close(_) => break,
-                    _ => {}
-                }
-            }
-            self.connection = None;
-            false
-        }
     }
 
     impl CodexConnection {
@@ -2595,14 +2586,6 @@ pub mod native_input {
         }
 
         async fn read_reply(&mut self, id: u64) -> std::io::Result<serde_json::Value> {
-            self.read_reply_with(id, |_| {}).await
-        }
-
-        async fn read_reply_with(
-            &mut self,
-            id: u64,
-            mut observe: impl FnMut(&serde_json::Value),
-        ) -> std::io::Result<serde_json::Value> {
             use futures_util::StreamExt as _;
             use std::io::{Error, ErrorKind};
             use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
@@ -2643,7 +2626,6 @@ pub mod native_input {
                 if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
                     return Ok(value);
                 }
-                observe(&value);
             }
             Err(ErrorKind::InvalidData.into())
         }
@@ -2702,13 +2684,7 @@ pub mod native_input {
             None,
             false,
             request,
-            (
-                permit_expired,
-                async || Ok(()),
-                None,
-                false,
-                |_| NonSubmissionReason::RejectedBeforeInput,
-            ),
+            (permit_expired, async || Ok(()), None, false),
         )
         .await
         {
@@ -2724,12 +2700,11 @@ pub mod native_input {
         client_message_id: Option<&str>,
         steer_message: bool,
         request: Submission<'_>,
-        (permit_expired, verify_window, reconciliation, codex_held, thread_missing): (
+        (permit_expired, verify_window, reconciliation, held): (
             impl Fn() -> bool,
             impl Fn() -> F,
             Option<&str>,
             bool,
-            impl FnOnce(CodexLoadWatch) -> E,
         ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
@@ -2739,33 +2714,36 @@ pub mod native_input {
                 NonSubmissionReason::RejectedBeforeInput
             }
         };
-        if codex_held && endpoint.socket.is_none() {
-            return Ok(codex::QueueReply::EndpointUnavailable);
+        if held && endpoint.socket.is_none() {
+            return Ok(if reconciliation.is_some() {
+                codex::QueueReply::EndpointUnavailable
+            } else {
+                codex::QueueReply::NotLoaded
+            });
         }
         let ready = until(
             request.deadline,
-            CodexConnection::open_initialized(endpoint, reconciliation.is_some() || codex_held),
+            CodexConnection::open_initialized(endpoint, reconciliation.is_some() || held),
         )
         .await;
         let Some(Some(mut connection)) = ready else {
-            if reconciliation.is_some() || codex_held {
+            if reconciliation.is_some() {
                 return Ok(codex::QueueReply::EndpointUnavailable);
             }
-            return Err(before_input().into());
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
         };
-        let require_loaded = endpoint.window.is_some() || codex_held;
+        let require_loaded = endpoint.window.is_some() || held;
         let probe_thread = async |connection: &mut CodexConnection| {
-            let mut already_loaded = false;
             let deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
-            let status = until(
-                deadline,
-                codex::thread_status(connection, session, &mut already_loaded),
-            )
-            .await
-            .flatten();
-            (status, already_loaded)
+            until(deadline, codex::thread_status(connection, session))
+                .await
+                .flatten()
         };
         let mut checked = if require_loaded && (reconciliation.is_some() || steer_message) {
             Some(probe_thread(&mut connection).await)
@@ -2775,7 +2753,7 @@ pub mod native_input {
         if let Some(reference) = reconciliation {
             if require_loaded
                 && !checked
-                    .and_then(|(status, _)| status)
+                    .flatten()
                     .is_some_and(codex::ThreadStatus::is_loaded)
             {
                 return Ok(codex::QueueReply::EndpointUnavailable);
@@ -2809,7 +2787,7 @@ pub mod native_input {
         if steer_message
             && (!require_loaded
                 || checked
-                    .and_then(|(status, _)| status)
+                    .flatten()
                     .is_some_and(codex::ThreadStatus::is_loaded))
         {
             let probe_deadline = request
@@ -2827,7 +2805,7 @@ pub mod native_input {
                         drop(connection);
                         let Some(Some(fresh)) = until(
                             request.deadline,
-                            CodexConnection::open_initialized(endpoint, codex_held),
+                            CodexConnection::open_initialized(endpoint, held),
                         )
                         .await
                         else {
@@ -2869,12 +2847,12 @@ pub mod native_input {
                 checked = None;
             }
         }
-        let (status, already_loaded) = match checked {
+        let status = match checked {
             Some(check) => check,
             None if client_message_id.is_some() || require_loaded => {
                 probe_thread(&mut connection).await
             }
-            None => (None, false),
+            None => None,
         };
         if matches!(connection, CodexConnection::Socket(_))
             && status == Some(codex::ThreadStatus::NotLoaded)
@@ -2883,17 +2861,14 @@ pub mod native_input {
             if Instant::now() >= request.deadline || permit_expired() {
                 return Err(before_input().into());
             }
-            return Err(thread_missing(CodexLoadWatch {
-                connection: Some(connection),
-                session: session.to_owned(),
-                already_loaded,
-            }));
+            return Ok(codex::QueueReply::NotLoaded);
         }
-        if require_loaded
-            && (!matches!(connection, CodexConnection::Socket(_))
-                || !status.is_some_and(codex::ThreadStatus::is_loaded))
-        {
-            return Err(before_input().into());
+        if require_loaded && !status.is_some_and(codex::ThreadStatus::is_loaded) {
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
         }
         let queue = serde_json::json!({
             "id": 2,
@@ -3911,7 +3886,6 @@ printf '%s\n' '{"id":2,"result":{}}'
                         Instant::now() + Duration::from_secs(5),
                         CodexReconciliation::None,
                         false,
-                        false,
                     ),
                     (
                         async |session: &str, _: Instant| {
@@ -3966,7 +3940,6 @@ printf '%s\n' '{"id":2,"result":{}}'
                 (
                     Instant::now() + Duration::from_secs(5),
                     CodexReconciliation::None,
-                    false,
                     false,
                 ),
                 (
@@ -4133,7 +4106,6 @@ done
                         Instant::now() + Duration::from_secs(5),
                         CodexReconciliation::None,
                         false,
-                        false,
                     ),
                     (
                         async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
@@ -4193,141 +4165,6 @@ done
         }
 
         #[tokio::test]
-        async fn unloaded_codex_waits_for_its_own_load_notification_before_enqueuing() {
-            use futures_util::{SinkExt as _, StreamExt as _};
-            use serde_json::{Value, json};
-            use tokio::net::{UnixListener, UnixStream};
-            use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
-
-            async fn read(socket: &mut WebSocketStream<UnixStream>) -> Value {
-                let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                serde_json::from_str(&text).unwrap()
-            }
-
-            async fn write(socket: &mut WebSocketStream<UnixStream>, value: Value) {
-                socket
-                    .send(Message::Text(value.to_string().into()))
-                    .await
-                    .unwrap();
-            }
-
-            let directory = tempfile::tempdir_in("/tmp").unwrap();
-            let path = directory.path().join("codex.sock");
-            let listener = UnixListener::bind(&path).unwrap();
-            let endpoint = CodexQueue {
-                executable: PathBuf::new(),
-                socket: Some(path),
-                window: None,
-            };
-            let (notify, wait_to_load) = tokio::sync::oneshot::channel();
-            let server = async {
-                let accept =
-                    |status: &'static str| {
-                        let listener = &listener;
-                        async move {
-                            let (stream, _) = listener.accept().await.unwrap();
-                            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-                            assert_eq!(read(&mut socket).await["method"], "initialize");
-                            write(&mut socket, json!({"id": 1, "result": {}})).await;
-                            assert_eq!(read(&mut socket).await["method"], "initialized");
-                            let request = read(&mut socket).await;
-                            assert_eq!(request["method"], "thread/read");
-                            assert_eq!(
-                                request["params"],
-                                json!({"threadId": SESSION, "includeTurns": false})
-                            );
-                            write(&mut socket, json!({
-                        "id": request["id"],
-                        "result": {"thread": {"id": SESSION, "status": {"type": status}}},
-                    })).await;
-                            socket
-                        }
-                    };
-                let mut waiting = accept("notLoaded").await;
-                write(
-                    &mut waiting,
-                    json!({
-                        "method": "thread/status/changed",
-                        "params": {"threadId": "another-thread", "status": {"type": "idle"}},
-                    }),
-                )
-                .await;
-                tokio::select! {
-                    message = waiting.next() => panic!("sent while unloaded: {message:?}"),
-                    result = wait_to_load => result.unwrap(),
-                }
-                write(
-                    &mut waiting,
-                    json!({
-                        "method": "thread/status/changed",
-                        "params": {"threadId": SESSION, "status": {"type": "idle"}},
-                    }),
-                )
-                .await;
-
-                let mut loaded = accept("idle").await;
-                let request = read(&mut loaded).await;
-                assert_eq!(request["method"], "thread/queue/add");
-                assert_eq!(request["params"]["clientUserMessageId"], "fixture-delivery");
-                assert_eq!(
-                    request["params"]["input"][0]["text"],
-                    "The original message."
-                );
-                write(&mut loaded, json!({"id": request["id"], "result": {}})).await;
-                assert!(!matches!(loaded.next().await, Some(Ok(Message::Text(_)))));
-            };
-            let client = async {
-                let attempt = |held| {
-                    let target = TargetId("pane".into());
-                    let thread = SessionId(SESSION.into());
-                    let endpoint = &endpoint;
-                    async move {
-                        submit_codex(
-                            endpoint,
-                            SESSION,
-                            "fixture-delivery",
-                            Some("fixture-delivery"),
-                            false,
-                            Submission {
-                                target: &target,
-                                expected_session: &thread,
-                                text: "The original message.",
-                                deadline: Instant::now() + Duration::from_secs(5),
-                            },
-                            (
-                                || false,
-                                async || Ok(()),
-                                None,
-                                held,
-                                DirectQueueError::ThreadMissing,
-                            ),
-                        )
-                        .await
-                    }
-                };
-                let Err(DirectQueueError::ThreadMissing(mut watch)) = attempt(false).await else {
-                    panic!("the message must be held before native input");
-                };
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(25), watch.loaded())
-                        .await
-                        .is_err()
-                );
-                notify.send(()).unwrap();
-                assert!(watch.loaded().await);
-                assert!(matches!(
-                    attempt(true).await,
-                    Ok(codex::QueueReply::AwaitingPickup)
-                ));
-            };
-            tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(client, server)
-            })
-            .await
-            .unwrap();
-        }
-
-        #[tokio::test]
         async fn direct_codex_checks_window_after_initialization_before_sending() {
             let directory = tempfile::tempdir().unwrap();
             let endpoint = CodexQueue {
@@ -4355,7 +4192,6 @@ done
                     },
                     None,
                     false,
-                    DirectQueueError::ThreadMissing,
                 ),
             )
             .await;
@@ -4435,13 +4271,7 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (
-                            || false,
-                            async || Ok(()),
-                            Some(reference),
-                            false,
-                            |_| unreachable!("read-only reconciliation never opens a watch"),
-                        ),
+                        (|| false, async || Ok(()), Some(reference), false),
                     )
                 };
                 assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
@@ -4666,13 +4496,7 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (
-                            || false,
-                            async || Ok(()),
-                            reconciliation,
-                            false,
-                            |_| unreachable!("the fixture always reports a loaded thread"),
-                        ),
+                        (|| false, async || Ok(()), reconciliation, false),
                     )
                     .await;
                     assert_eq!(outcome, expected);
@@ -4802,7 +4626,6 @@ done
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
                             false,
-                            false,
                         ),
                         (
                             |session: &str, route| {
@@ -4843,7 +4666,6 @@ done
                         (
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
-                            false,
                             false,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),

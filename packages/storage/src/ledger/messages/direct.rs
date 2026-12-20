@@ -27,6 +27,7 @@ struct WaitingRow {
     written_ms: Option<i64>,
     original_unknown: Option<bool>,
     original_delivered: Option<bool>,
+    require_loaded_codex: bool,
 }
 
 /// A waiting direct delivery for a currently seated recipient.
@@ -42,6 +43,7 @@ pub struct DirectMessage {
     pub body: String,
     pub report: Option<DirectReport>,
     pub notice: Option<DirectDeliveryNotice>,
+    pub require_loaded_codex: bool,
 }
 
 /// The recorded notice and original delivery facts available to presentation.
@@ -134,6 +136,7 @@ impl WaitingRow {
             body,
             report,
             notice,
+            require_loaded_codex: self.require_loaded_codex,
         })
     }
 
@@ -355,6 +358,8 @@ pub const CODEX_QUEUED: &str = "codex_queued";
 // Earlier builds read any nonzero value as uncertain.
 
 pub enum DirectMessageOutcome<'a> {
+    CodexNotLoaded,
+    CodexStillNotLoaded,
     HandedOff,
     CodexQueued,
     NotHandedOff(&'a str),
@@ -1021,7 +1026,8 @@ impl Storage {
                             AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)
                             AND original.outcome_ms IS NOT NULL)) AS original_unknown,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
-                            AS original_delivered
+                            AS original_delivered,
+                        (d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
                  LEFT JOIN {original}
@@ -1048,6 +1054,7 @@ impl Storage {
                 .bind(window)
                 .bind(report_cutoff)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
+                .bind(CODEX_THREAD_MISSING)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -1138,6 +1145,35 @@ impl Storage {
             .collect())
     }
 
+    /// Read identities only for unexpired Messages held after a definitive unloaded response.
+    pub async fn codex_delivery_checks(
+        &self,
+        node: &str,
+    ) -> Result<Vec<(String, bool)>, MessageError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let now = transaction_time_ms(&mut tx.0).await?;
+        let checks = query!(&mut tx, |conn| {
+            sqlx::query_as(
+                "SELECT d.delivery_id,
+                        NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                                    WHERE n.delivery_id = $4 || d.delivery_id)
+                 FROM azami_delivery_seats s
+                 JOIN azami_direct_deliveries d USING (team_id, member_id)
+                 JOIN azami_messages m ON m.sequence = d.message_sequence
+                 WHERE s.node_id = $1 AND s.window_id <> '' AND s.session_id <> ''
+                   AND d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
+                   AND m.expires_ms > $3 AND m.body_swept = 0",
+            )
+            .bind(node)
+            .bind(CODEX_THREAD_MISSING)
+            .bind(now)
+            .bind(NON_DELIVERY_PREFIX)
+            .fetch_all(conn)
+        })?;
+        tx.finish(Ok(())).await?;
+        Ok(checks)
+    }
+
     /// Apply the reported outcome and create at most one waiting sender notice.
     ///
     /// # Errors
@@ -1151,6 +1187,9 @@ impl Storage {
         outcome: DirectMessageOutcome<'_>,
     ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
         let (failure, detail, input_unknown) = match outcome {
+            DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::CodexStillNotLoaded => {
+                (Some(CODEX_THREAD_MISSING), None, false)
+            }
             DirectMessageOutcome::HandedOff => (None, None, false),
             DirectMessageOutcome::CodexQueued => (None, Some(CODEX_QUEUED), false),
             DirectMessageOutcome::NotHandedOff(reason) => (Some(reason), None, false),
@@ -1183,6 +1222,7 @@ impl Storage {
                              WHEN d.kind = 'message' THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
+                       AND (NOT $8 OR (d.input_unknown = 2 AND d.reason = $4))
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
@@ -1196,12 +1236,14 @@ impl Storage {
                 .bind(node)
                 .bind(window)
                 .bind(input_unknown)
+                .bind(matches!(outcome, DirectMessageOutcome::CodexStillNotLoaded))
                 .fetch_optional(conn)
             })?;
             let Some(kind) = row else {
                 return Ok((false, None));
             };
-            if let Some(reason) = failure
+            if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
+                && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -1215,6 +1257,8 @@ impl Storage {
         finish(tx, result, true).await
     }
 }
+
+const CODEX_THREAD_MISSING: &str = "The recipient's Codex conversation could not be verified.";
 
 pub(in crate::ledger) fn legacy_deferral_explanation(
     reason: DeliveryDeferralReason,
@@ -1238,9 +1282,7 @@ pub(in crate::ledger) fn legacy_deferral_explanation(
         DeliveryDeferralReason::NativeSocketMissing => {
             "The recipient's native delivery socket is unavailable."
         }
-        DeliveryDeferralReason::CodexThreadMissing => {
-            "The recipient's Codex conversation could not be verified."
-        }
+        DeliveryDeferralReason::CodexThreadMissing => CODEX_THREAD_MISSING,
         DeliveryDeferralReason::NoEligibleNativeRoute => {
             "The previous delivery route could not submit input."
         }

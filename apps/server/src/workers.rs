@@ -654,6 +654,7 @@ fn worker_peer(
     ];
     if member_credentials_supported {
         capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY.to_owned());
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
@@ -998,7 +999,38 @@ impl WorkerService for WorkerTransport {
         drop(admission);
         self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
             .await;
-        Response::ok(WorkerHeartbeatResponse::default())
+        let waiting = self.connections.codex_waits(&node, &generation);
+        let mut codex_checks = Vec::new();
+        if !waiting.is_empty() {
+            let observed = self.connections.direct_windows(&node).unwrap_or_default();
+            match self.storage.codex_delivery_checks(&node).await {
+                Ok(checks) => {
+                    for (delivery_id, needs_notice) in checks {
+                        let Some((pane, window, session)) = waiting.get(&delivery_id) else {
+                            continue;
+                        };
+                        if observed.get(pane).is_some_and(|active| {
+                            active.window_id.as_ref() == Some(window)
+                                && active.session.as_ref() == Some(session)
+                        }) {
+                            codex_checks.push(azami_protocol::azami::v1::CodexDeliveryCheck {
+                                delivery_id,
+                                pane_id: pane.clone(),
+                                window_id: window.clone(),
+                                session_id: session.clone(),
+                                needs_notice,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                Err(error) => tracing::debug!(%error, "Could not read waiting Codex checks"),
+            }
+        }
+        Response::ok(WorkerHeartbeatResponse {
+            codex_checks,
+            ..Default::default()
+        })
     }
 
     async fn retire_worker_generation<'a>(

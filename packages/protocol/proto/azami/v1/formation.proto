@@ -110,6 +110,8 @@ message ReportDirectDeliveryOutcomeRequest {
   DirectDeliveryRoute route = 5;
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
+  // Session from the heartbeat check, required for the two read-only results.
+  string checked_session_id = 7;
 }
 
 message ReportDirectDeliveryOutcomeResponse {}
@@ -119,6 +121,11 @@ enum DirectDeliveryOutcome {
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
   DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
+  // The current offer ended before input. Only a fresh offer can submit.
+  DIRECT_DELIVERY_OUTCOME_CODEX_NOT_LOADED = 4;
+  // Results of a read-only heartbeat check, not of a submission.
+  DIRECT_DELIVERY_OUTCOME_CODEX_READY = 5;
+  DIRECT_DELIVERY_OUTCOME_CODEX_STILL_NOT_LOADED = 6;
 }
 
 enum DirectDeliveryRoute {
@@ -557,7 +564,17 @@ message WorkerHeartbeatRequest {
   string connection_generation = 1;
 }
 
-message WorkerHeartbeatResponse {}
+message WorkerHeartbeatResponse {
+  repeated CodexDeliveryCheck codex_checks = 1;
+}
+
+message CodexDeliveryCheck {
+  string delivery_id = 1;
+  string pane_id = 2;
+  string window_id = 3;
+  string session_id = 4;
+  bool needs_notice = 5;
+}
 
 // Requires worker.retirement.
 message RetireWorkerGenerationRequest {
@@ -731,6 +748,8 @@ message Delivery {
 
   // Display labels for the fixed first-turn notice. No Task or Message body.
   SeatingNotice seating_notice = 17;
+  // A Message previously held before Codex input must use a loaded socket.
+  bool require_loaded_codex = 18;
 }
 
 message SeatingNotice {

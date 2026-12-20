@@ -21,8 +21,18 @@ struct DirectOffer {
     window_id: Option<String>,
     handed_off: Option<bool>,
     retry_ready: bool,
+    codex_waiting: bool,
     withdrawn: bool,
     superseded_windows: HashSet<String>,
+}
+
+impl DirectOffer {
+    fn waits_for_codex(&self, window: &str, session: &str) -> bool {
+        self.codex_waiting
+            && !self.withdrawn
+            && self.window_id.as_deref() == Some(window)
+            && self.session == session
+    }
 }
 
 #[derive(Eq, PartialEq)]
@@ -267,6 +277,18 @@ impl WorkerConnections {
             .is_ok_and(|connection| connection.supports_direct_reconciliation())
     }
 
+    pub(in crate::workers) fn supports_codex_delivery_checks(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection.capabilities.iter().any(|capability| {
+                capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
+            })
+        })
+    }
+
     pub(in crate::workers) fn supports_direct_final_refusal(
         &self,
         node: &str,
@@ -311,6 +333,7 @@ impl WorkerConnections {
                 current.window_id = window_id;
                 current.handed_off = None;
                 current.retry_ready = false;
+                current.codex_waiting = false;
                 current.withdrawn = false;
             }
         }
@@ -403,7 +426,7 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        (failed, observed_session): (bool, Option<&str>),
+        (failed, observed_session, codex_waiting): (bool, Option<&str>, bool),
     ) -> bool {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
@@ -412,12 +435,91 @@ impl WorkerConnections {
             && offer.handed_off != Some(true)
         {
             offer.handed_off = Some(!failed);
+            offer.codex_waiting = codex_waiting;
             if observed_session.is_some_and(|observed| observed != offer.session) {
                 offer.retry_ready = true;
                 return true;
             }
         }
         false
+    }
+
+    pub(in crate::workers) fn codex_waits(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> HashMap<String, (String, String, String)> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .map(|direct| {
+                direct
+                    .offered
+                    .iter()
+                    .filter_map(|(id, offer)| {
+                        if !offer.codex_waiting || offer.withdrawn {
+                            return None;
+                        }
+                        Some((
+                            id.clone(),
+                            (
+                                offer.pane.clone(),
+                                offer.window_id.clone()?,
+                                offer.session.clone(),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn is_waiting_codex(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        session: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .and_then(|direct| direct.offered.get(delivery))
+            .is_some_and(|offer| offer.waits_for_codex(window, session))
+    }
+
+    pub(in crate::workers) fn retry_loaded_codex(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        session: &str,
+    ) -> bool {
+        let mut nodes = self.nodes();
+        let Some(direct) = current(&mut nodes, node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+        else {
+            return false;
+        };
+        let Some(offer) = direct
+            .offered
+            .get(delivery)
+            .filter(|offer| offer.waits_for_codex(window, session))
+        else {
+            return false;
+        };
+        let pane = offer.pane.clone();
+        for item in direct
+            .offered
+            .values_mut()
+            .filter(|item| item.waits_for_codex(window, session) && item.pane == pane)
+        {
+            item.retry_ready = true;
+        }
+        true
     }
 
     pub(in crate::workers) fn forget_completed_direct(
