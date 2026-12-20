@@ -343,14 +343,7 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(async move {
             resolve_claude(&self.socket, &destination.identity.target)
                 .await
-                .is_ok_and(|observed| {
-                    !observed.continuity_only
-                        && observed.generation() == destination.claude
-                        && observed.identity == destination.identity
-                        && observed.herdr_peer().is_some_and(|peer| {
-                            (peer.uid, peer.pid, peer.start) == destination.herdr
-                        })
-                })
+                .is_ok_and(|observed| observed.matches_reconnect(destination))
         })
     }
 
@@ -1233,6 +1226,15 @@ impl ClaudeObservation {
         self.foreground.herdr
     }
 
+    fn matches_reconnect(&self, destination: &ReconnectDestination) -> bool {
+        !self.continuity_only
+            && self.generation() == destination.claude
+            && self.identity == destination.identity
+            && self
+                .herdr_peer()
+                .is_some_and(|peer| (peer.uid, peer.pid, peer.start) == destination.herdr)
+    }
+
     fn into_verified_prompt(
         self,
         ancestry: &[(u32, std::num::NonZeroU64)],
@@ -1652,6 +1654,38 @@ mod tests {
         let reused = NonZeroU64::new(birth.get().checked_add(1).unwrap()).unwrap();
         assert_eq!(launch_state((pid, reused), uid), LaunchState::Ended);
         assert_eq!(launch_state((pid, birth), uid ^ 1), LaunchState::Unknown);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reconnect_recheck_refuses_a_conversation_switch_in_the_same_process() {
+        use crate::observation::{HerdrPeer, claude_identity};
+
+        let target = TargetId("pane".into());
+        let start = NonZeroU64::MIN;
+        let observed = |session: &str| ClaudeObservation {
+            identity: claude_identity(&target, session.into()),
+            foreground: ClaudeForeground {
+                herdr: Some(HerdrPeer {
+                    uid: 42,
+                    pid: 10,
+                    start,
+                }),
+                pid: 20,
+                generation: start,
+                path: None,
+            },
+            continuity_only: false,
+            version: None,
+        };
+        let first = observed("first");
+        let destination = ReconnectDestination {
+            identity: first.identity.clone(),
+            claude: first.generation(),
+            herdr: (42, 10, start),
+        };
+        assert!(first.matches_reconnect(&destination));
+        assert!(!observed("second").matches_reconnect(&destination));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
