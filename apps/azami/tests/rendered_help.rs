@@ -20,15 +20,19 @@ fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec
 }
 
 #[test]
-fn task_wait_help_explains_resume_in_either_mode() {
-    for (language, resume, skips) in [
+fn task_wait_help_covers_direct_delivery_and_explicit_resume() {
+    for (language, direct, fallback, resume, skips) in [
         (
             "en",
+            "If Reports arrive in your conversation, end your turn while waiting.",
+            "without direct delivery, or to wait in a script",
             "Resume a Result or Progress wait from next_cursor",
             "already returned Results are skipped",
         ),
         (
             "ja",
+            "会話に報告が届く席では、待つ間はターンを終えてください。",
+            "直接届かないコーディネーターの席やスクリプトでは azami task wait -p",
             "通常の待機と --progress のどちらでも next_cursor から続けます",
             "受け取り済みの Result も飛ばします",
         ),
@@ -41,7 +45,11 @@ fn task_wait_help_explains_resume_in_either_mode() {
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(
-            help.contains(resume) && help.contains(skips) && help.contains("[TASK]..."),
+            help.contains(direct)
+                && help.contains(fallback)
+                && help.contains(resume)
+                && help.contains(skips)
+                && help.contains("[TASK]..."),
             "{help}"
         );
     }

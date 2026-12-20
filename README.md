@@ -27,7 +27,7 @@ reusable Formation file defines team roles and work defaults.
 1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Assign two agent panes to Team roles](docs/getting-started.md#seat-the-panes).
-3. [Send one Task and read the Result](docs/getting-started.md#send-one-task-and-read-the-result).
+3. [Send one Task and receive the Result](docs/getting-started.md#send-one-task-and-read-the-result).
 
 ## One Formation across many machines
 

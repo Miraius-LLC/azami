@@ -32,6 +32,12 @@ its stored body expires.
 - **THEN** the coordinator's conversation receives the whole body without a wait command
 - **AND** a Result includes a close command on the first line
 
+#### Scenario: Guide a coordinator waiting for Reports
+
+- **WHEN** the coordinator can receive Reports in their conversation
+- **THEN** the guidance tells them to end their turn while waiting
+- **AND** the guidance keeps explicit wait available for scripts and seats without direct delivery
+
 #### Scenario: An explicit wait overlaps automatic Report delivery
 
 - **WHEN** the coordinator is waiting for that Task with `azami task wait`
