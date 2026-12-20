@@ -328,6 +328,33 @@ advisory lock. Pool checkout, PostgreSQL's migration session lock,
 and implicit writes such as a Worker display-name update are outside
 these timers.
 
+When native Delivery runs out of time before input, find
+`native_delivery_deadline` in the Worker log by `delivery_id`. Its
+`stage` is the last step reached. `before_adapter` means the Worker
+received Begin's acknowledgement and timed out before calling the input
+adapter. A `permit_remaining_ms_at_ack` of zero means less than one
+millisecond remained. If the record says `admission_unconfirmed`, follow
+its check command before resending. A macOS Claude foreground retry that
+exhausts its own budget appears in the selection diagnostic while time
+remains in the overall Delivery budget.
+
+For each Bind or Begin interval, add `bind_start_offset_ms` or
+`begin_start_offset_ms` to `started_at_unix_ms`, then add `bind_ms` or
+`begin_ms` to get the end. The durations include the RPC round trip.
+Begin also includes any existing admission retries. Compare each interval
+with Server `ledger_writer_slow` entries of the matching operation. For
+example, a Begin from 10,120 to 11,920 ms overlaps a Server interval
+from 10,300 to 11,700 ms with `phase=acquire` and an `entry` ending in
+`::append_delivery_input_with_guard`. That entry is a candidate for the
+wait. Bind uses the shared `append_command_with_admission` entry.
+The Server records have no Delivery ID, so
+concurrent requests can overlap. Only use the overlap to narrow candidates
+when the clock difference is known and materially smaller than the
+overlap. A missing writer record leaves the cause open because waits
+under one second and dropped records are absent. A null Worker timing
+means the step or acknowledgement was absent. The Worker diagnostic
+omits input text, credentials, and pane contents.
+
 ## Configuration files
 
 Server startup and migration read `/etc/azami/config.toml`, then

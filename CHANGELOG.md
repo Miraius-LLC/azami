@@ -8,6 +8,7 @@
 
 - **Locate Member observation failures.** The CLI identifies whether the local Herdr read, Server preparation, or Server execution lacked the observation.
 - **Identify slow Ledger writers.** The Server logs writer acquisitions and holds lasting at least one second on SQLite and PostgreSQL.
+- **Locate native Delivery timeouts before input.** The Worker logs the last stage, admission timings, and remaining input permit for the affected Delivery.
 
 ### Theme
 
