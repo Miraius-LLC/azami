@@ -308,29 +308,45 @@ async fn prove_window_session(
     let agent @ ("codex" | "claude") = session.agent_label.as_deref()? else {
         return None;
     };
-    if pane.window_id.is_none()
-        || Instant::now() >= deadline
-        || (agent == "claude" && claude.is_none())
-    {
+    if agent == "claude" && claude.is_none() {
         return None;
     }
-    let processes = tokio::time::timeout_at(deadline, foreground_processes(socket, &pane.target))
-        .await
-        .ok()?
-        .ok()?;
-    let [process] = processes.as_slice() else {
-        return None;
-    };
-    if process.name != agent {
-        return None;
-    }
-    let (pid, claude) = (process.pid, claude.cloned());
-    tokio::time::timeout_at(
-        deadline,
-        tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref())),
-    )
+    prove_in_current_window(socket, pane, deadline, async {
+        let processes = foreground_processes(socket, &pane.target).await.ok()?;
+        let [process] = processes.as_slice() else {
+            return None;
+        };
+        if process.name != agent {
+            return None;
+        }
+        let (pid, claude) = (process.pid, claude.cloned());
+        tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref()))
+            .await
+            .ok()?
+    })
     .await
-    .ok()?
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn prove_in_current_window(
+    socket: &Path,
+    pane: &PaneObservation,
+    deadline: Instant,
+    prove: impl Future<Output = Option<SessionId>>,
+) -> Option<SessionId> {
+    let window = pane.window_id.as_ref()?;
+    if Instant::now() >= deadline {
+        return None;
+    }
+    tokio::time::timeout_at(deadline, async {
+        // Each observation includes the socket generation in the window ID.
+        if window_id_at(socket, &pane.target).await.ok()?.as_ref() != Some(window) {
+            return None;
+        }
+        let owner = prove.await?;
+        (window_id_at(socket, &pane.target).await.ok()?.as_ref() == Some(window)).then_some(owner)
+    })
+    .await
     .ok()?
 }
 
@@ -398,8 +414,12 @@ fn codex_rollout_session(pid: u32) -> Option<String> {
     .join("sessions")
     .canonicalize()
     .ok()?;
-    let mut ids = codex_append_paths(pid)?
-        .into_iter()
+    let paths = codex_append_paths(pid)?;
+    if codex_append_paths(pid)? != paths {
+        return None;
+    }
+    let mut ids = paths
+        .into_values()
         .filter_map(|path| {
             let name = path.strip_prefix(&sessions).ok()?.file_name()?.to_str()?;
             let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
@@ -417,53 +437,55 @@ fn codex_rollout_session(pid: u32) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn codex_append_paths(pid: u32) -> Option<Vec<PathBuf>> {
-    let root = PathBuf::from("/proc").join(pid.to_string());
+fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
+    codex_append_paths_in(&Path::new("/proc").join(pid.to_string()))
+}
+
+#[cfg(target_os = "linux")]
+fn codex_append_paths_in(root: &Path) -> Option<BTreeMap<i32, PathBuf>> {
     let append = rustix::fs::OFlags::APPEND.bits();
-    Some(
-        std::fs::read_dir(root.join("fd"))
-            .ok()?
-            .flatten()
-            .filter_map(|fd| {
-                let info =
-                    std::fs::read_to_string(root.join("fdinfo").join(fd.file_name())).ok()?;
-                let flags = u32::from_str_radix(
-                    info.lines()
-                        .find_map(|line| line.strip_prefix("flags:\t"))?,
-                    8,
-                )
-                .ok()?;
-                (flags & append != 0 && flags & 3 != 0)
-                    .then(|| std::fs::read_link(fd.path()).ok())
-                    .flatten()
-            })
-            .collect(),
-    )
+    let mut paths = BTreeMap::new();
+    for fd in std::fs::read_dir(root.join("fd")).ok()? {
+        let fd = fd.ok()?;
+        let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name())).ok()?;
+        let flags = u32::from_str_radix(
+            info.lines()
+                .find_map(|line| line.strip_prefix("flags:\t"))?,
+            8,
+        )
+        .ok()?;
+        if flags & append != 0 && flags & 3 != 0 {
+            paths.insert(
+                fd.file_name().to_str()?.parse().ok()?,
+                std::fs::read_link(fd.path()).ok()?,
+            );
+        }
+    }
+    Some(paths)
 }
 
 #[cfg(target_os = "macos")]
-fn codex_append_paths(pid: u32) -> Option<Vec<PathBuf>> {
+fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
     use proc_pidinfo::{
         Pid, ProcFDInfo, ProcFDType, VnodeFdInfoWithPath, proc_pidfdinfo, proc_pidinfo_list,
     };
     // Darwin exposes FWRITE and FAPPEND in the kernel file flags.
     const FWRITE_APPEND: u32 = 0x02 | 0x08;
     let pid = Pid(pid);
-    Some(
-        proc_pidinfo_list::<ProcFDInfo>(pid)
-            .ok()?
-            .into_iter()
-            .filter_map(|fd| {
-                if fd.fd_type().ok()? != ProcFDType::VNODE {
+    let mut paths = BTreeMap::new();
+    for fd in proc_pidinfo_list::<ProcFDInfo>(pid).ok()? {
+        if fd.fd_type().ok()? == ProcFDType::VNODE {
+            let vnode = proc_pidfdinfo::<VnodeFdInfoWithPath>(pid, fd.proc_fd).ok()??;
+            if vnode.pfi.fi_openflags & FWRITE_APPEND == FWRITE_APPEND {
+                let path = vnode.path().ok()?;
+                if !path.is_absolute() {
                     return None;
                 }
-                let vnode = proc_pidfdinfo::<VnodeFdInfoWithPath>(pid, fd.proc_fd).ok()??;
-                (vnode.pfi.fi_openflags & FWRITE_APPEND == FWRITE_APPEND)
-                    .then(|| vnode.path().ok().map(Path::to_owned))
-                    .flatten()
-            })
-            .collect(),
-    )
+                paths.insert(fd.proc_fd.0, path.to_owned());
+            }
+        }
+    }
+    Some(paths)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2060,12 +2082,21 @@ mod tests {
                     || (pane["terminal_id"].is_string()
                         && matches!(session["agent"].as_str(), Some("codex" | "claude")))
             })
-            .map(|pane| pane["pane_id"].clone())
+            .map(|pane| {
+                (
+                    pane["pane_id"].clone(),
+                    pane["agent_session"]["agent"] == "codex",
+                )
+            })
             .collect::<Vec<_>>();
         let (mut wire, request) = accept_snapshot(listener).await;
-        reply_snapshot(&mut wire, &request, panes).await;
+        reply_snapshot(&mut wire, &request, panes.clone()).await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for id in process_probes {
+        for (id, window_check) in process_probes {
+            if window_check {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(&mut wire, &request, panes.clone()).await;
+            }
             let mut wire = accept(listener).await;
             let request = wire.frame().await.unwrap();
             assert_eq!(request["method"], "pane.process_info");
@@ -2137,6 +2168,84 @@ mod tests {
     ) -> (ObservationSubscription, Wire) {
         let (observed, subscription) = tokio::join!(observe(path), subscribe(listener, label));
         (observed.unwrap(), subscription)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn rebind_proof_stays_with_the_snapshot_window_and_socket_generation() {
+        for (terminal_after, reconnect, verified) in [
+            ("initial", false, true),
+            ("replacement", false, false),
+            ("initial", true, false),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("herdr.sock");
+            let mut listener = UnixListener::bind(&socket).unwrap();
+            let pane = PaneObservation {
+                target: TargetId("pane".into()),
+                window_id: Some(window_identity(
+                    &window_namespace(&socket).unwrap(),
+                    "initial",
+                )),
+                label: None,
+                session: None,
+            };
+            let (observed, ready) = tokio::sync::oneshot::channel();
+            let (proving, started) = tokio::sync::oneshot::channel();
+            let snapshot = async |listener: &UnixListener, terminal: &str| {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({"pane_id":"pane", "terminal_id":terminal})],
+                )
+                .await;
+            };
+            let serve = async {
+                snapshot(&listener, "initial").await;
+                started.await.unwrap();
+                if reconnect {
+                    std::fs::remove_file(&socket).unwrap();
+                    listener = UnixListener::bind(&socket).unwrap();
+                }
+                observed.send(()).unwrap();
+                snapshot(&listener, terminal_after).await;
+            };
+            let check = prove_in_current_window(
+                &socket,
+                &pane,
+                Instant::now() + Duration::from_secs(2),
+                async {
+                    proving.send(()).unwrap();
+                    ready.await.unwrap();
+                    Some(SessionId("verified-session".into()))
+                },
+            );
+            let (result, ()) =
+                timeout(Duration::from_secs(3), async { tokio::join!(check, serve) })
+                    .await
+                    .unwrap();
+            assert_eq!(result.is_some(), verified);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_incomplete_fd_scan_cannot_prove_the_rollout() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir(root.join("fd")).unwrap();
+        std::fs::create_dir(root.join("fdinfo")).unwrap();
+        std::os::unix::fs::symlink("/sessions/rollout.jsonl", root.join("fd/3")).unwrap();
+        std::fs::write(root.join("fdinfo/3"), "flags:\t02001\n").unwrap();
+        assert_eq!(codex_append_paths_in(root).unwrap().len(), 1);
+
+        // One remaining candidate cannot stand in for a descriptor whose
+        // flags or path disappeared during the scan.
+        std::fs::File::create(root.join("fd/4")).unwrap();
+        assert!(codex_append_paths_in(root).is_none());
+        std::fs::write(root.join("fdinfo/4"), "flags:\t02001\n").unwrap();
+        assert!(codex_append_paths_in(root).is_none());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

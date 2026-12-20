@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 
 use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
@@ -744,23 +744,48 @@ fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
     }
 }
 
+const REPORT_RETRY_FILE: &str = "AZAMI_REPORT_RETRY_FILE";
+
+fn preserved_report(prefix: &str, body: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(std::env::var_os(REPORT_RETRY_FILE)?);
+    let metadata = path.symlink_metadata().ok()?;
+    if path.parent()? != std::env::temp_dir()
+        || !path.file_name()?.to_str()?.starts_with(prefix)
+        || !metadata.is_file()
+        || metadata.len() != body.len() as u64
+    {
+        return None;
+    }
+    let mut saved = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(body.len() as u64 + 1)
+        .read_to_end(&mut saved)
+        .ok()?;
+    (saved == body.as_bytes()).then_some(path)
+}
+
 fn preserve_report_retry(
     error: ClientError,
     request: &azami_client::SubmitReportRequest,
     retry: String,
 ) -> Failure {
-    let saved = (|| {
-        let mut file = tempfile::Builder::new()
-            .prefix("azami-report-")
-            .tempfile()?;
-        file.as_file_mut().write_all(request.body.as_bytes())?;
-        let (_, path) = file.keep().map_err(|error| error.error)?;
-        Ok::<_, io::Error>(path)
-    })();
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(request.command_id.as_bytes());
+    let prefix = format!("azami-report-{}-", hex::encode(&digest[..8]));
+    let saved = preserved_report(&prefix, &request.body).map_or_else(
+        || {
+            let mut file = tempfile::Builder::new().prefix(&prefix).tempfile()?;
+            file.as_file_mut().write_all(request.body.as_bytes())?;
+            let (_, path) = file.keep().map_err(|error| error.error)?;
+            Ok::<_, io::Error>(path)
+        },
+        Ok,
+    );
     let retry_command = match saved {
         Ok(path) => {
             let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
-            format!("{retry} < {quoted} && rm -- {quoted}")
+            format!("{REPORT_RETRY_FILE}={quoted} {retry} < {quoted} && rm -- {quoted}")
         }
         Err(_) => retry,
     };

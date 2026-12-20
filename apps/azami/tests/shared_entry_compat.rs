@@ -7477,10 +7477,33 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.contains("立て直した席"));
     assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
-    let (status, refused) = fixture
-        .invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false)
-        .await;
-    assert!(!status.success(), "{refused}");
+    let retries = fixture.directory.path().join("result-retries");
+    std::fs::create_dir(&retries).unwrap();
+    let retry_count = || std::fs::read_dir(&retries).unwrap().count();
+    let shell = |pane| {
+        let mut shell = fixture_command(fixture.directory.path(), Path::new("/bin/sh"));
+        shell
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", &retries)
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .env("AZAMI_RETRY_FIXTURE_BINARY", binary)
+            .env("AZAMI_RETRY_FIXTURE_BODY", REPORT);
+        shell
+    };
+    let refused = shell(REVIEW_PANE)
+        .args([
+            "-c",
+            r#"printf '%s' "$AZAMI_RETRY_FIXTURE_BODY" | "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@""#,
+            "fixture",
+        ])
+        .args(WRITE)
+        .output()
+        .await
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let refused: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
     let retry = refused["next_commands"][0].as_str().unwrap();
     let (write, cleanup) = retry
         .split_once(" && ")
@@ -7491,37 +7514,30 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(command.contains("-c 'matrix-report'"), "{refused}");
     assert_eq!(cleanup, format!("rm -- {path}"));
     let path = Path::new(path.trim_matches('\''));
-    assert!(
-        path.file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("azami-report-")
-    );
     assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
-    let failed_retry = fixture_command(fixture.directory.path(), Path::new("/bin/sh"))
-        .args(["-c", &format!("azami() {{ return 1; }}; {retry}")])
+    assert_eq!(retry_count(), 1);
+
+    let command = format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#);
+    let failed_retry = shell(REVIEW_PANE)
+        .args(["-c", &command])
         .output()
         .await
         .unwrap();
-    assert!(!failed_retry.status.success());
-    assert!(path.exists());
-    let retried = fixture_command(fixture.directory.path(), Path::new("/bin/sh"))
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HERDR_PANE_ID", SUCCESSOR_PANE)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
-        .env("AZAMI_RETRY_FIXTURE_BINARY", binary)
-        .args([
-            "-c",
-            &format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#),
-        ])
+    assert!(!failed_retry.status.success(), "{failed_retry:?}");
+    let refused_again: serde_json::Value = serde_json::from_slice(&failed_retry.stderr).unwrap();
+    assert_eq!(refused_again["next_commands"][0], retry);
+    assert_eq!(retry_count(), 1);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
+
+    let retried = shell(SUCCESSOR_PANE)
+        .args(["-c", &command])
         .output()
         .await
         .unwrap();
     assert!(retried.status.success(), "{retried:?}");
     let report: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
-    assert!(!path.exists());
+    assert_eq!(retry_count(), 0);
     assert!(
         successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
             .await
