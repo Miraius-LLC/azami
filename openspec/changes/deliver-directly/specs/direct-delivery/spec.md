@@ -165,6 +165,11 @@ current turn to end.
 - **THEN** the Worker checks the same thread with the compatible thread read
 - **AND** steers only a confirmed active turn of that thread within the existing probe deadline
 
+#### Scenario: The read-only turn probe loses its connection
+
+- **WHEN** the Worker detects a disconnected App Server before any input RPC
+- **THEN** it reports a pre-input failure and follows the existing retry path
+
 #### Scenario: Codex accepts a Message into its queue
 
 - **WHEN** Codex accepts the Message into its queue

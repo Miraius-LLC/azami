@@ -174,7 +174,12 @@ for the same profile. An embedded or separately launched server can read
 persistent history and write to the shared queue without owning the live
 turn. The Worker only steers a turn that its selected server exposes as
 active. If the server explicitly lacks paginated turns, use the compatible
-thread read within the same probe deadline. An uncertain steer remains
+thread read within the same probe deadline. The
+[Codex 0.178 App Server schema](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/app-server-protocol/schema/json/v2/ThreadReadParams.json)
+exposes no way to request just the active turn through that fallback.
+A lost probe connection returns to pre-input retry. A timed-out or
+oversized read uses a fresh connection for the queue, so an outstanding
+read cannot interfere with the queue response. An uncertain steer remains
 subject to the existing reconciliation.
 
 A confirmed queue acceptance carries a distinct outcome route. Store its

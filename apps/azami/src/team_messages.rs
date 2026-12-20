@@ -1063,7 +1063,7 @@ mod tests {
         );
         assert_eq!(
             queued,
-            "Codex の順番待ち (Codex が次の入力を始めるまで待っています)"
+            "Codex の列に入れました (今の作業が終わると順に読みます)"
         );
         assert_eq!(
             render_message_notice(

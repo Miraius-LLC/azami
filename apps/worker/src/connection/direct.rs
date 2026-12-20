@@ -1553,6 +1553,97 @@ mod tests {
         assert!(attempts.try_recv().is_err());
     }
 
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_keeps_saved_receipt_and_original_reference_through_codex_outage() {
+        use futures_util::FutureExt as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut reconnected = DirectDeliveries::with_heartbeat(Arc::default(), ticks);
+        let available = AtomicBool::new(false);
+        let (sent, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, tracking: DirectTracking| {
+            let reconcile = offer.retransmission || tracking.codex_unconfirmed;
+            let outcome = if offer.delivery_id == "old" {
+                assert!(reconcile, "the old Message must never reach input again");
+                assert_eq!(offer.expected_session_id, "original");
+                assert_eq!(offer.short_reference, "1234abcd");
+                if available.load(Ordering::Relaxed) {
+                    // The live window now contains another conversation.
+                    AttemptOutcome::RecheckOnReconnect
+                } else {
+                    AttemptOutcome::AwaitCodexEndpoint
+                }
+            } else {
+                assert!(!reconcile);
+                assert_eq!(offer.expected_session_id, "replacement");
+                AttemptOutcome::Complete
+            };
+            sent.send(offer.delivery_id).unwrap();
+            std::future::ready(Ok(outcome))
+        };
+        let old = Delivery {
+            delivery_id: "old".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            expected_session_id: "original".into(),
+            short_reference: "1234abcd".into(),
+            retransmission: true,
+            ..Default::default()
+        };
+        reconnected.push_with_receipt(old.clone(), &submit, std::future::ready(true));
+        reconnected.push(
+            Delivery {
+                delivery_id: "fresh".into(),
+                expected_session_id: "replacement".into(),
+                short_reference: "4321abcd".into(),
+                retransmission: false,
+                ..old.clone()
+            },
+            &submit,
+        );
+        reconnected.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "fresh");
+        assert!(
+            tokio::time::timeout(REPLY_LOST_RETRY, reconnected.advance(&submit))
+                .await
+                .is_err(),
+            "the saved start Receipt should hold only the old reoffer"
+        );
+
+        reconnected.advance(&submit).await.unwrap();
+        reconnected.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "old");
+        assert_eq!(reconnected.waiting_for_codex.len(), 1);
+        assert!(reconnected.advance(&submit).now_or_never().is_none());
+
+        available.store(true, Ordering::Relaxed);
+        heartbeat.send_replace(true);
+        reconnected
+            .advance_with_endpoint(&submit, async || true)
+            .await
+            .unwrap();
+        reconnected.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "old");
+        assert!(reconnected.waiting_for_codex.is_empty());
+        assert!(attempts.try_recv().is_err());
+
+        // The next subscription sees the original reference again. Its
+        // saved Receipt can now reach the Server while input is still held.
+        let mut final_connection = DirectDeliveries::default();
+        final_connection.push_with_receipt(old.clone(), &submit, std::future::ready(true));
+        assert!(
+            tokio::time::timeout(REPLY_LOST_RETRY, final_connection.advance(&submit))
+                .await
+                .is_err()
+        );
+        final_connection.withdraw(&old);
+        final_connection.advance(&submit).await.unwrap();
+        assert!(attempts.try_recv().is_err());
+        assert!(final_connection.offers.is_empty());
+    }
+
     #[tokio::test]
     async fn a_fresh_offer_can_return_to_a_window_with_an_uncertain_older_offer() {
         let mut deliveries = DirectDeliveries::default();

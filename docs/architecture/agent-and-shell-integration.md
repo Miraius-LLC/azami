@@ -65,8 +65,8 @@ Azami can steer a working Codex thread when the window and Worker use the
 same local App Server. An ordinary Codex launch can discover the daemon
 for the same Codex home. A window launched with --no-daemon runs its own
 embedded server and receives Messages through the queue after its current
-turn ends. Tasks also use the queue. “Queued in Codex” means that Codex
-accepted a queue entry. The prompt submission hook confirms “Started
+turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports the last verified
+handoff to the queue. The prompt submission hook confirms “Started
 reading.”
 
 ## Delivery receipt hooks

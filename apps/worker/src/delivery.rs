@@ -2431,33 +2431,78 @@ pub mod native_input {
         }
 
         async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
+            self.read_reply(id).await.ok()
+        }
+
+        async fn read_reply(&mut self, id: u64) -> std::io::Result<serde_json::Value> {
             use futures_util::StreamExt as _;
+            use std::io::{Error, ErrorKind};
             use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
-            use tokio_tungstenite::tungstenite::Message;
+            use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 
             for _ in 0..32 {
                 let value: serde_json::Value = match self {
                     Self::Stdio(stdio) => {
                         let mut line = Vec::new();
                         let mut bounded = (&mut stdio.output).take(Self::MAX_REPLY_BYTES as u64);
-                        if bounded.read_until(b'\n', &mut line).await.ok()? == 0
-                            || !line.ends_with(b"\n")
-                        {
-                            return None;
+                        if bounded.read_until(b'\n', &mut line).await? == 0 {
+                            return Err(ErrorKind::UnexpectedEof.into());
                         }
-                        serde_json::from_slice(&line).ok()?
+                        if !line.ends_with(b"\n") {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        serde_json::from_slice(&line)?
                     }
-                    Self::Socket(socket) => match socket.next().await?.ok()? {
-                        Message::Text(text) => serde_json::from_str(text.as_str()).ok()?,
-                        Message::Close(_) => return None,
-                        _ => continue,
-                    },
+                    Self::Socket(socket) => {
+                        let frame = socket
+                            .next()
+                            .await
+                            .ok_or(ErrorKind::UnexpectedEof)?
+                            .map_err(|error| match error {
+                                SocketError::Capacity(_) => {
+                                    Error::new(ErrorKind::InvalidData, error)
+                                }
+                                SocketError::Io(error) => error,
+                                _ => Error::other(error),
+                            })?;
+                        match frame {
+                            Message::Text(text) => serde_json::from_str(text.as_str())?,
+                            Message::Close(_) => return Err(ErrorKind::UnexpectedEof.into()),
+                            _ => continue,
+                        }
+                    }
                 };
                 if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return Some(value);
+                    return Ok(value);
                 }
             }
-            None
+            Err(ErrorKind::InvalidData.into())
+        }
+
+        async fn probe_active_turn(&mut self, session: &str) -> std::io::Result<Option<String>> {
+            use std::io::ErrorKind;
+
+            self.send(&codex::latest_turn_request(session))
+                .await
+                .ok_or(ErrorKind::BrokenPipe)?;
+            let reply = self.read_reply(3).await?;
+            if reply["error"]["code"] == -32601 && matches!(self, Self::Socket(_)) {
+                self.send(&codex::compatible_turn_request(session))
+                    .await
+                    .ok_or(ErrorKind::BrokenPipe)?;
+                let reply = self.read_reply(5).await?;
+                return Ok(codex::compatible_active_turn_id(&reply, session));
+            }
+            Ok(codex::active_turn_id(&reply))
+        }
+
+        async fn open_initialized(endpoint: &CodexQueue, reconcile: bool) -> Option<Self> {
+            let mut connection = match (&endpoint.socket, reconcile) {
+                (Some(path), true) => Self::connect_socket(path).await.ok()?,
+                _ => Self::open(endpoint).await?,
+            };
+            connection.initialize().await?;
+            Some(connection)
         }
 
         async fn initialize(&mut self) -> Option<()> {
@@ -2513,11 +2558,10 @@ pub mod native_input {
                 NonSubmissionReason::RejectedBeforeInput
             }
         };
-        let ready = until(request.deadline, async {
-            let mut connection = CodexConnection::open(endpoint).await?;
-            connection.initialize().await?;
-            Some(connection)
-        })
+        let ready = until(
+            request.deadline,
+            CodexConnection::open_initialized(endpoint, reconciliation.is_some()),
+        )
         .await;
         let Some(Some(mut connection)) = ready else {
             if reconciliation.is_some() {
@@ -2556,23 +2600,28 @@ pub mod native_input {
             let probe_deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
-            let active_turn = until(probe_deadline, async {
-                connection
-                    .send(&codex::latest_turn_request(session))
-                    .await?;
-                let reply = connection.reply(3).await?;
-                if reply["error"]["code"] == -32601
-                    && matches!(connection, CodexConnection::Socket(_))
-                {
-                    connection
-                        .send(&codex::compatible_turn_request(session))
-                        .await?;
-                    return codex::compatible_active_turn_id(&connection.reply(5).await?, session);
-                }
-                codex::active_turn_id(&reply)
-            })
-            .await
-            .flatten();
+            let active_turn =
+                match until(probe_deadline, connection.probe_active_turn(session)).await {
+                    Some(Ok(turn)) => turn,
+                    Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
+                        return Err(before_input().into());
+                    }
+                    _ => {
+                        // A late or oversized probe response must not be read as
+                        // the reply to a later input on this connection.
+                        drop(connection);
+                        let Some(Some(fresh)) = until(
+                            request.deadline,
+                            CodexConnection::open_initialized(endpoint, false),
+                        )
+                        .await
+                        else {
+                            return Err(before_input().into());
+                        };
+                        connection = fresh;
+                        None
+                    }
+                };
             if let Some(turn) = active_turn {
                 verify_window().await?;
                 if Instant::now() >= request.deadline || permit_expired() {
@@ -4019,14 +4068,28 @@ done
                 socket: Some(path),
             };
             let server = async {
-                for status in ["steer", "active", "idle", "idle", "queued"] {
+                for status in [
+                    "probe-disconnect",
+                    "probe-oversized",
+                    "fresh-queue",
+                    "steer",
+                    "active",
+                    "idle",
+                    "idle",
+                    "queued",
+                ] {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                     let initialize = request(&mut socket).await;
                     assert_eq!(initialize["method"], "initialize");
                     reply(&mut socket, &initialize, json!({})).await;
                     assert_eq!(request(&mut socket).await["method"], "initialized");
-                    if status == "steer" {
+                    if status == "fresh-queue" {
+                        let enqueue = request(&mut socket).await;
+                        assert_eq!(enqueue["method"], "thread/queue/add");
+                        assert_eq!(enqueue["params"]["input"][0]["text"], text);
+                        reply(&mut socket, &enqueue, json!({})).await;
+                    } else if matches!(status, "steer" | "probe-disconnect" | "probe-oversized") {
                         let probe = request(&mut socket).await;
                         assert_eq!(probe["method"], "thread/turns/list");
                         let unsupported = json!({
@@ -4043,6 +4106,24 @@ done
                             compatible["params"],
                             json!({"threadId": SESSION, "includeTurns": true})
                         );
+                        if status == "probe-disconnect" {
+                            socket.close(None).await.unwrap();
+                            assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                            continue;
+                        }
+                        if status == "probe-oversized" {
+                            use tokio::io::AsyncWriteExt as _;
+
+                            // An oversized frame is rejected as soon as its
+                            // header is read, before the body can be written.
+                            let mut header = [0; 10];
+                            header[..2].copy_from_slice(&[0x81, 127]);
+                            let length = (CodexConnection::MAX_REPLY_BYTES as u64) + 1;
+                            header[2..].copy_from_slice(&length.to_be_bytes());
+                            socket.get_mut().write_all(&header).await.unwrap();
+                            assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                            continue;
+                        }
                         reply(
                             &mut socket,
                             &compatible,
@@ -4094,11 +4175,13 @@ done
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
                 for (reconciliation, expected) in [
-                    (None, QueueReply::Uncertain),
-                    (Some(reference), QueueReply::Uncertain),
-                    (Some(reference), QueueReply::Uncertain),
-                    (Some(reference), QueueReply::Uncertain),
-                    (Some(reference), QueueReply::Accepted),
+                    (None, Err(NonSubmissionReason::RejectedBeforeInput)),
+                    (None, Ok(QueueReply::Accepted)),
+                    (None, Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Accepted)),
                 ] {
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
@@ -4114,8 +4197,7 @@ done
                         },
                         (|| false, async || Ok(()), reconciliation),
                     )
-                    .await
-                    .unwrap();
+                    .await;
                     assert_eq!(outcome, expected);
                 }
             };
