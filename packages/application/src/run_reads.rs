@@ -328,31 +328,10 @@ impl RunLifecycle {
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let RunPrincipal::Member {
-            member,
-            role,
-            binding,
-            ..
-        } = principal
-        else {
+        let RunPrincipal::Member { member, role, .. } = principal else {
             return Err(denied().into());
         };
-        principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        if let Some(scope) = entry {
-            if scope.placement.seat.member != *member
-                || scope.placement.seat.role != *role
-                || scope.binding != binding
-            {
-                return Err(denied().into());
-            }
-            return self
-                .storage
-                .read_member_entry_recipients(id, scope)
-                .await
-                .map_err(LoadRunError::from)
-                .map_err(ReadRunError::from);
-        }
-        self.inspect_read_projection(principal, id, RunIntent::Status, None, |run, _| {
+        self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, _| {
             if run.is_ended() {
                 return Err(denied().into());
             }
