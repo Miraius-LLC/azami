@@ -459,6 +459,7 @@ pub enum Failure {
     },
     RunEnd {
         error: ClientError,
+        command_id: String,
         inspect_command: String,
         retry_command: String,
     },
@@ -519,6 +520,10 @@ pub struct FailureReport<'a> {
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
     next_note: Option<String>,
+    #[serde(skip)]
+    terminal_message: Option<String>,
+    #[serde(skip)]
+    terminal_details: bool,
     #[serde(skip)]
     log_code: &'static str,
 }
@@ -1370,7 +1375,35 @@ impl Failure {
                 &[("stage", MessageValue::Text(stage))],
             ));
         }
+        let outcome_command_id = if code == "client_outcome_unknown" {
+            match self {
+                Self::RunWrite { command_id, .. } => command_id.as_deref(),
+                Self::RunEnd { command_id, .. } => Some(command_id.as_str()),
+                Self::Message(failure) => failure.command_id.as_deref(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let terminal_message = if let Some(id) = outcome_command_id {
+            let id = crate::formation::escape_terminal_text(id, false);
+            Some(crate::diagnostics::render(
+                language,
+                "cli-error-command-outcome-unknown",
+                &[("command", MessageValue::Text(&id))],
+            ))
+        } else if matches!(self, Self::Message(failure) if failure.prepare_timed_out) {
+            Some(crate::diagnostics::render(
+                language,
+                "cli-message-prepare-timed-out-unsent",
+                &[],
+            ))
+        } else {
+            None
+        };
         FailureReport {
+            terminal_message,
+            terminal_details: outcome_command_id.is_some() && !matches!(self, Self::Message(_)),
             actor: None,
             observed_progress: None,
             next_cursor: None,
@@ -1959,6 +1992,9 @@ fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) ->
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
+    if error.code() == "codex_owned_launch_required" {
+        return "azami agent run codex --help";
+    }
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment
@@ -2115,7 +2151,9 @@ impl fmt::Display for FailureReport<'_> {
         write!(
             formatter,
             "{}: {}\nretry_safe: {}",
-            self.code, self.message, self.retry_safe
+            self.code,
+            self.terminal_message.as_deref().unwrap_or(&self.message),
+            self.retry_safe
         )?;
         if let Some(actor) = &self.actor {
             write!(
@@ -2141,6 +2179,13 @@ impl fmt::Display for FailureReport<'_> {
         }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
+        }
+        if self.terminal_details {
+            write!(
+                formatter,
+                "\n{}",
+                crate::formation::escape_terminal_text(&self.message, false)
+            )?;
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;

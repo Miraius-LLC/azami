@@ -1219,11 +1219,14 @@ async fn notice_observation_gap(replace_generation: bool) {
                     command_id: &command,
                     occurred_at: 2,
                 },
-                DeliveryHookEvidence {
-                    session_id: offer.expected_session_id.clone(),
-                    token_digest: [8; 32],
-                },
-                (Some("native".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: offer.expected_session_id.clone(),
+                        token_digest: [8; 32],
+                    },
+                    Some("native".into()),
+                ),
+                false,
                 Some(generation),
                 || Ok(()),
             )

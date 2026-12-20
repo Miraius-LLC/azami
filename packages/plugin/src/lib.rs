@@ -1,5 +1,8 @@
 //! Public contracts for azami's plugin hooks and Worker host services.
 
+pub mod picker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod unix_process;
 pub mod worker;
 pub use worker::{
     ContinuityLost, HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason,

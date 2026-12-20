@@ -29,6 +29,84 @@ struct LaunchAuthority {
     revoked: AtomicBool,
 }
 
+/// One placement selection shared by the tool stream and automatic Delivery.
+pub(super) struct OwnedSeat {
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    selection: FormationEntryActor,
+    authority: Arc<LaunchAuthority>,
+    pinned: tokio::sync::Mutex<Option<MemberTools>>,
+    read_placement: bool,
+}
+
+impl OwnedSeat {
+    /// Share one live launch and foreground check across tools and Delivery.
+    pub(super) fn checked(
+        worker: Client,
+        pane_id: String,
+        session_id: String,
+        generation: String,
+        selection: FormationEntryActor,
+        (live, read_placement): (watch::Receiver<bool>, bool),
+        foreground: impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            authority: Arc::new(LaunchAuthority {
+                live,
+                foreground: Box::new(foreground),
+                revoked: AtomicBool::new(false),
+            }),
+            pinned: tokio::sync::Mutex::new(None),
+            read_placement,
+        }
+    }
+
+    async fn select(&self) -> Result<MemberTools, Rejection> {
+        let mut pinned = self.pinned.lock().await;
+        if let Some(tools) = pinned.as_ref() {
+            return Ok(tools.clone());
+        }
+        let tools = self.resolve(&self.selection).await?;
+        *pinned = Some(tools.clone());
+        Ok(tools)
+    }
+
+    async fn resolve(&self, selection: &FormationEntryActor) -> Result<MemberTools, Rejection> {
+        MemberTools::select(
+            self.worker.clone(),
+            self.pane_id.clone(),
+            self.session_id.clone(),
+            self.generation.clone(),
+            selection.clone(),
+            self.authority.clone(),
+            self.read_placement,
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
+        let Ok(pinned) = self.select().await else {
+            return false;
+        };
+        if pinned.seat.team_id != team || pinned.seat.member_id != member {
+            return false;
+        }
+        let Ok(current) = self.resolve(&pinned.seat).await else {
+            return false;
+        };
+        current.seat.placement_event_id == pinned.seat.placement_event_id
+            && self.authority.confirm().await
+    }
+}
+
 impl LaunchAuthority {
     fn is_live(&self) -> bool {
         !self.revoked.load(Ordering::Relaxed)
@@ -110,31 +188,46 @@ impl MemberTools {
         generation: String,
         selection: FormationEntryActor,
         authority: Arc<LaunchAuthority>,
+        read_placement: bool,
     ) -> Result<Self, Rejection> {
-        if !session_id.starts_with("owned:") || pane_id.is_empty() || !authority.is_live() {
+        if !matches!(
+            azami_client::ExternalSession::classify(&session_id),
+            azami_client::ExternalSession::Owned { .. }
+        ) || pane_id.is_empty()
+            || !authority.is_live()
+        {
             return Err(Rejection::Unavailable);
         }
         let intent = Intent::TaskList {
             cursor: None,
             open_only: true,
         };
-        let prepared = worker
-            .clone()
-            .prepare_owned_formation_entry(PrepareFormationEntryRequest {
-                version: 1,
-                route: i32::from(intent.route() as u8).into(),
-                team_id: selection.team_id.clone(),
-                pane_id: pane_id.clone(),
-                session_id: session_id.clone(),
-                payload_digest: intent.payload_digest().to_vec(),
-                owned_actor: selection.clone().into(),
-                owned_generation: generation.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|_| Rejection::Unavailable)?;
-        let [seat] = prepared.scope.actors.as_slice() else {
-            return Err(Rejection::Unavailable);
+        let request = PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: selection.team_id.clone(),
+            pane_id: pane_id.clone(),
+            session_id: session_id.clone(),
+            payload_digest: intent.payload_digest().to_vec(),
+            owned_actor: selection.clone().into(),
+            owned_generation: generation.clone(),
+            ..Default::default()
+        };
+        let seat = if read_placement {
+            worker
+                .read_owned_placement(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?
+        } else {
+            let prepared = worker
+                .clone()
+                .prepare_owned_formation_entry(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?;
+            let [seat] = prepared.scope.actors.as_slice() else {
+                return Err(Rejection::Unavailable);
+            };
+            seat.clone()
         };
         if seat.team_id.is_empty()
             || seat.member_id.is_empty()
@@ -149,7 +242,7 @@ impl MemberTools {
             pane_id,
             session_id,
             generation,
-            seat: seat.clone(),
+            seat,
             authority,
         };
         tools.ensure_live()?;
@@ -332,6 +425,10 @@ mod local {
     pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
     pub(crate) const REFERENCE: &str = "AZAMI_OWNED_MCP_REFERENCE";
 
+    fn disabled(value: &bool) -> bool {
+        !*value
+    }
+
     #[derive(Serialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
@@ -347,6 +444,8 @@ mod local {
             team: &'a str,
             #[serde(skip_serializing_if = "str::is_empty")]
             member: &'a str,
+            #[serde(skip_serializing_if = "disabled")]
+            task_delivery_supported: bool,
         },
         Tool {
             key: &'a [u8; 32],
@@ -502,36 +601,7 @@ fn write_frame<'a, W: tokio::io::AsyncWrite + Unpin + Send, T: serde::Serialize>
     }
 }
 
-#[cfg(unix)]
-type Verifier = azami_plugin_herdr::OwnedLaunchVerifier;
-#[cfg(windows)]
-type Verifier = azami_plugin_herdr::windows_owned::OwnedLaunchVerifier;
-
-/// Dispatch over the exact stream whose peer the Worker already verified.
-pub(crate) async fn serve_verified(
-    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-    worker: Client,
-    pane_id: String,
-    session_id: String,
-    generation: String,
-    selection: FormationEntryActor,
-    (live, verifier): (watch::Receiver<bool>, Verifier),
-) -> std::io::Result<()> {
-    serve_checked(
-        stream,
-        worker,
-        pane_id,
-        session_id,
-        generation,
-        selection,
-        (live, move || {
-            let verifier = verifier.clone();
-            Box::pin(async move { verifier.verify().await })
-        }),
-    )
-    .await
-}
-
+#[cfg(test)]
 async fn serve_checked(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     worker: Client,
@@ -544,41 +614,42 @@ async fn serve_checked(
         impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
     ),
 ) -> std::io::Result<()> {
+    serve_seat(
+        stream,
+        &OwnedSeat::checked(
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            (live, false),
+            foreground,
+        ),
+    )
+    .await
+}
+
+pub(super) async fn serve_seat(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    seat: &OwnedSeat,
+) -> std::io::Result<()> {
     let (mut read, mut write) = tokio::io::split(stream);
-    let mut lifetime = live.clone();
-    let authority = Arc::new(LaunchAuthority {
-        live,
-        foreground: Box::new(foreground),
-        revoked: AtomicBool::new(false),
-    });
+    let mut lifetime = seat.authority.live.clone();
     let session = async move {
-        let mut pinned = None;
         loop {
             let request = read_frame(&mut read).await?;
-            if pinned.is_none() {
-                match MemberTools::select(
-                    worker.clone(),
-                    pane_id.clone(),
-                    session_id.clone(),
-                    generation.clone(),
-                    selection.clone(),
-                    authority.clone(),
-                )
-                .await
-                {
-                    Ok(tools) => pinned = Some(tools),
-                    Err(error) => {
-                        if !authority.confirm().await {
-                            return Ok(());
-                        }
-                        write_frame(&mut write, &Err::<Reply, _>(error)).await?;
-                        continue;
+            let tools = match seat.select().await {
+                Ok(tools) => tools,
+                Err(error) => {
+                    if !seat.authority.confirm().await {
+                        return Ok(());
                     }
+                    write_frame(&mut write, &Err::<Reply, _>(error)).await?;
+                    continue;
                 }
-            }
-            let Some(tools) = &pinned else { return Ok(()) };
-            let reply = tools.clone().dispatch(request).await;
-            if !authority.confirm().await {
+            };
+            let reply = tools.dispatch(request).await;
+            if !seat.authority.confirm().await {
                 return Ok(());
             }
             match reply {
@@ -596,7 +667,7 @@ async fn serve_checked(
         result = session => result,
     }
 }
-async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool)> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
 
@@ -609,7 +680,16 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
         }
         let mut bytes = vec![0; len];
         stream.read_exact(&mut bytes).await?;
-        String::from_utf8(bytes).map_err(io::Error::other)
+        let epoch = String::from_utf8(bytes).map_err(io::Error::other)?;
+        #[cfg(unix)]
+        let task_delivery = match stream.read_u8().await {
+            Ok(version) => version == 1,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+            Err(error) => return Err(error),
+        };
+        #[cfg(windows)]
+        let task_delivery = false;
+        Ok::<_, io::Error>((epoch, task_delivery))
     })
     .await
     .ok()
@@ -621,6 +701,7 @@ pub(crate) struct Launch {
     reference: zeroize::Zeroizing<[u8; 32]>,
     pane: String,
     epoch: String,
+    task_delivery: bool,
     executable: std::path::PathBuf,
     image: (u64, u64),
     selection: FormationEntryActor,
@@ -668,7 +749,7 @@ impl Launch {
         else {
             return Ok(None);
         };
-        let Some(epoch) = supported_epoch(&endpoint).await else {
+        let Some((epoch, task_delivery)) = supported_epoch(&endpoint).await else {
             return Ok(None);
         };
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
@@ -678,6 +759,7 @@ impl Launch {
             reference,
             pane,
             epoch,
+            task_delivery,
             executable,
             image,
             selection,
@@ -701,6 +783,7 @@ impl Launch {
         &self,
         id: &[u8; 16],
         provider_pid: u32,
+        task_delivery_supported: bool,
     ) -> std::io::Result<Stream> {
         let mut worker = connect(
             &self.endpoint,
@@ -713,11 +796,17 @@ impl Launch {
                 epoch: &self.epoch,
                 team: &self.selection.team_id,
                 member: &self.selection.member_id,
+                task_delivery_supported: task_delivery_supported && self.task_delivery,
             },
         )
         .await?;
         acknowledged(&mut worker).await?;
         Ok(worker)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn task_delivery_supported(&self) -> bool {
+        self.task_delivery
     }
 }
 
@@ -779,7 +868,8 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
     );
     server.insert("required".into(), toml::Value::Boolean(true));
     command.arg("-c").arg(format!(
-        "mcp_servers.azami_member={}",
+        "mcp_servers.{}={}",
+        azami_mcp::MEMBER_SERVER_NAME,
         toml::Value::Table(server)
     ));
     Ok(())
@@ -817,7 +907,7 @@ mod tests {
         let endpoint = root.path().join("owned.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let worker = tokio::spawn(async move {
-            for available in [false, true] {
+            for (available, automatic) in [(false, false), (true, false), (true, true)] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let len = stream.read_u16().await.unwrap();
                 let mut hello = vec![0; usize::from(len)];
@@ -831,13 +921,20 @@ mod tests {
                         .await
                         .unwrap();
                     stream.write_all(epoch).await.unwrap();
+                    if automatic {
+                        stream.write_u8(1).await.unwrap();
+                    }
                 }
             }
         });
         assert_eq!(supported_epoch(&endpoint).await, None);
         assert_eq!(
-            supported_epoch(&endpoint).await.as_deref(),
-            Some("negotiated-epoch")
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), false))
+        );
+        assert_eq!(
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), true))
         );
         worker.await.unwrap();
     }
@@ -850,6 +947,7 @@ mod tests {
             reference: zeroize::Zeroizing::new([78; 32]),
             pane: "fixture-pane".into(),
             epoch: "fixture-epoch".into(),
+            task_delivery: false,
             executable: "/tmp/codex".into(),
             image: (1, 2),
             selection: FormationEntryActor {
@@ -910,6 +1008,79 @@ mod tests {
                 .ends_with(" --history")
         );
         assert!(rejection.to_string().contains("authorized coordinator"));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn automatic_delivery_uses_the_mcp_placement_even_when_the_pane_has_other_seats() {
+        use axum::{Router, body::Body, response::Response, routing::post};
+        use azami_client::{Credential, formation_entry::PrepareFormationEntryResponse};
+        use azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+        let changed = Arc::new(AtomicBool::new(false));
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post({
+                let changed = Arc::clone(&changed);
+                move || async move {
+                    let actor = FormationEntryActor {
+                        team_id: "run:a".into(),
+                        member_id: "member-a".into(),
+                        placement_event_id: if changed.load(Ordering::SeqCst) {
+                            "new-placement".into()
+                        } else {
+                            "original-placement".into()
+                        },
+                        ..Default::default()
+                    };
+                    let reply = PrepareFormationEntryResponse {
+                        version: OWNED_PLACEMENT_READ_VERSION,
+                        actors: vec![actor],
+                        ..Default::default()
+                    };
+                    Response::builder()
+                        .header("content-type", "application/proto")
+                        .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (_live, active) = watch::channel(true);
+        let foreground = Arc::new(AtomicBool::new(true));
+        let seat = OwnedSeat::checked(
+            worker,
+            "pane".into(),
+            "owned:codex:0123456789abcdef0123456789abcdef".into(),
+            "generation".into(),
+            FormationEntryActor::default(),
+            (active, true),
+            {
+                let foreground = Arc::clone(&foreground);
+                move || Box::pin(std::future::ready(foreground.load(Ordering::SeqCst)))
+            },
+        );
+        let mcp = seat.select().await.unwrap();
+        assert_eq!(mcp.seat.team_id, "run:a");
+        assert!(!seat.allows_delivery("run:b", "member-b").await);
+        assert!(!seat.allows_delivery("run:a", "another").await);
+        assert!(seat.allows_delivery("run:a", "member-a").await);
+        changed.store(true, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        assert_eq!(
+            seat.select().await.unwrap().seat.placement_event_id,
+            "original-placement"
+        );
+        changed.store(false, Ordering::SeqCst);
+        foreground.store(false, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        server.abort();
     }
 
     #[tokio::test]
@@ -1045,7 +1216,7 @@ mod tests {
             socket,
             worker,
             "pane".into(),
-            "owned:codex:example".into(),
+            "owned:codex:fedcba9876543210fedcba9876543210".into(),
             "generation".into(),
             Default::default(),
             (receiver, check),

@@ -63,6 +63,22 @@ impl Popup {
             .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
             .unwrap();
         resize(&slave, 92, 29);
+        let manifest: toml::Table = toml::from_str(include_str!(
+            "../../../../plugins/herdr/popup/herdr-plugin.toml"
+        ))
+        .unwrap();
+        let command = manifest["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["id"].as_str() == Some("picker"))
+            .unwrap()["command"]
+            .as_array()
+            .unwrap();
+        let [executable, args @ ..] = command.as_slice() else {
+            panic!("picker command must name an executable");
+        };
+        assert_eq!(executable.as_str(), Some("azami"));
         let child = fixture
             .directory
             .azami()
@@ -79,7 +95,8 @@ impl Popup {
                 })
                 .to_string(),
             )
-            .args(["--lang", language, "herdr-picker-popup"])
+            .args(["--lang", language])
+            .args(args.iter().map(|arg| arg.as_str().unwrap()))
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave)
@@ -220,7 +237,7 @@ async fn capacity_stream(
                 panes: vec![ObservedPane {
                     pane_id: "lead-pane".into(),
                     session: ObservedSession {
-                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                        session_id: r#"["fixture","fixture-agent","lead-session"]"#.into(),
                         ..Default::default()
                     }
                     .into(),
@@ -279,12 +296,27 @@ pub(super) async fn exercise(
         "{initial}"
     );
     assert!(!initial.contains("lead-session"));
+    if !ja && guide == Guide::Supported {
+        assert!(initial.contains("lead desk�]52;unsafe"), "{initial}");
+        assert!(!initial.contains("\x1b]52;"), "{initial}");
+    }
 
     // Name the Team, assign both roles, and review. All inputs fit on the opening screen.
     popup.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame(review));
     assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    if !ja && guide == Guide::Supported {
+        assert!(
+            reviewed.contains("lead  →  lead desk�]52;unsafe"),
+            "{reviewed}"
+        );
+        assert!(
+            !reviewed.contains("\x1b]52;") && !reviewed.contains("lead-session"),
+            "{reviewed}"
+        );
+    }
+
     assert!(teams().await.is_empty());
 
     if !ja {
@@ -377,7 +409,7 @@ pub(super) async fn exercise(
         assert_eq!(offer.member_id, "member-1");
         assert_eq!(
             offer.expected_session_id,
-            r#"["fixture","codex","lead-session"]"#
+            r#"["fixture","fixture-agent","lead-session"]"#
         );
         assert_eq!(
             offer.message.coordinator_guide_team_name.as_deref(),

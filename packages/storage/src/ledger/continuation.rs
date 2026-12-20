@@ -528,7 +528,7 @@ async fn apply(
                     },
                     &mut run,
                     &rows,
-                    true,
+                    (rebind::RebindDelivery::Native, true),
                 )
                 .await?
                 .into_iter()

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Keep the Command ID visible when a write might have succeeded.** The first terminal error line includes the ID needed to check the result before resending.
+
 - **Locate Member observation failures.** The CLI identifies whether the local Herdr read, Server preparation, or Server execution lacked the observation.
 
 ### Theme
@@ -14,6 +16,8 @@
 - **Explain why Delivery is waiting for Worker support.** When the Server defers Delivery because a Worker lacks a required capability, it records the reason.
 
 ### Progress
+
+- **Deliver Tasks to an owned Codex pane.** On macOS and Linux, a verified, seated Codex conversation can receive its assigned Tasks automatically when idle. Tasks wait while you type, run a turn, or answer an approval.
 
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 

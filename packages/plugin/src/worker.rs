@@ -393,6 +393,15 @@ impl std::error::Error for HostUnavailable {}
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TargetId(pub String);
 
+/// Foreground processes observed in a pane of an authenticated terminal instance.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct TerminalForeground {
+    /// The terminal peer PID and OS process birth stamp.
+    pub instance: (u32, std::num::NonZeroU64),
+    /// Process IDs reported in the foreground of the requested pane.
+    pub pids: Vec<u32>,
+}
+
 /// An opaque session identity usable as a submission precondition.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionId(pub String);
@@ -593,6 +602,8 @@ pub struct OwnedLaunch {
     pub id: [u8; 16],
     /// The Worker connection under which the launch was verified.
     pub connection_generation: std::sync::Arc<str>,
+    /// Whether the verified owner negotiated the local Task Delivery exchange.
+    pub task_delivery_supported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

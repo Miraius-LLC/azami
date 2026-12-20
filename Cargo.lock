@@ -576,12 +576,16 @@ dependencies = [
 [[package]]
 name = "azami-plugin"
 version = "0.0.3-dev"
+dependencies = [
+ "proc_pidinfo",
+]
 
 [[package]]
 name = "azami-plugin-herdr"
 version = "0.0.3-dev"
 dependencies = [
  "azami-plugin",
+ "crossterm",
  "interprocess",
  "nix",
  "proc_pidinfo",
@@ -592,7 +596,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
+ "unicode-width",
  "widestring",
  "winsafe",
 ]

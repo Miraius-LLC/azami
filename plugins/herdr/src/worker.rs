@@ -7,6 +7,10 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "macos")]
+use azami_plugin::unix_process::macos_process_generation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
     ClaudeHookCaller, ClaudeReconnect, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
@@ -58,7 +62,7 @@ impl HerdrWorkerProvider {
             socket,
             launches: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            owned: Arc::default(),
+            owned: std::sync::OnceLock::new(),
         })
     }
 }
@@ -166,10 +170,34 @@ pub struct HerdrWorkerHost {
     pub(crate) socket: Arc<PathBuf>,
     launches: Arc<crate::observation::ClaudeLaunches>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) owned: Arc<crate::owned::Launches>,
+    owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
 }
 
 impl HerdrWorkerHost {
+    /// Attach the native launch observations to the existing pane subscription.
+    ///
+    /// # Errors
+    /// Returns an error if a launch subscription is already attached.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn enable_owned_observations(
+        &self,
+        observations: tokio::sync::watch::Receiver<crate::observation::PaneLaunches>,
+    ) -> Result<(), HostUnavailable> {
+        self.owned.set(observations).map_err(|_| HostUnavailable)
+    }
+
+    /// Read foreground process IDs from the current terminal instance.
+    ///
+    /// # Errors
+    /// Returns an error when the instance or pane cannot be verified.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub async fn terminal_foreground(
+        &self,
+        target: &azami_plugin::TargetId,
+    ) -> Result<azami_plugin::worker::TerminalForeground, HostUnavailable> {
+        crate::observation::terminal_foreground(&self.socket, target).await
+    }
+
     /// Resolve one selected target for a Member command.
     ///
     /// # Errors
@@ -196,14 +224,13 @@ impl WorkerHost for HerdrWorkerHost {
             Arc::clone(&self.socket),
             Arc::clone(&self.launches),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            self.supports_owned_observations()
-                .then(|| self.owned.subscribe()),
+            self.owned.get().cloned(),
         ))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn supports_owned_observations(&self) -> bool {
-        self.owned.executable.get().is_some()
+        self.owned.get().is_some()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -987,33 +1014,6 @@ fn transcript_records(
     Some(false)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let dir = PathBuf::from(format!("/proc/{pid}"));
-    if std::fs::metadata(&dir).ok()?.uid() != uid {
-        return None;
-    }
-    let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-    let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
-    let parent = fields.nth(1)?.parse().ok()?;
-    let generation = fields.nth(17)?.parse().ok()?;
-    Some((generation, parent))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-
-    i32::try_from(pid).ok()?;
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
-    if info.pbi_pid.0 != pid || info.pbi_uid != uid {
-        return None;
-    }
-    Some((macos_process_generation(&info)?, info.pbi_ppid.0))
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchState {
@@ -1511,14 +1511,6 @@ async fn claude_foreground(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn worker_effective_uid() -> Option<u32> {
-    use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
-
-    let info = proc_pidinfo_self::<ProcBSDInfo>().ok()??;
-    (info.pbi_pid.0 == std::process::id()).then_some(info.pbi_uid)
-}
-
-#[cfg(target_os = "macos")]
 fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
     let bytes = name.map(|byte| byte.to_ne_bytes()[0]);
     std::ffi::CStr::from_bytes_until_nul(&bytes)
@@ -1552,24 +1544,7 @@ fn macos_process_identity(
     if info.pbi_uid != uid {
         return Err(NativeRouteRejection::ProcessUidMismatch);
     }
-    macos_process_generation(&info).ok_or(unavailable)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn worker_effective_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    Some(std::fs::metadata("/proc/self").ok()?.uid())
-}
-
-#[cfg(target_os = "macos")]
-fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std::num::NonZeroU64> {
-    if info.pbi_start_tvusec >= 1_000_000 {
-        return None;
-    }
-    info.pbi_start_tvsec
-        .checked_mul(1_000_000)
-        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
-        .and_then(std::num::NonZeroU64::new)
+    macos_process_generation(info.pbi_start_tvsec, info.pbi_start_tvusec).ok_or(unavailable)
 }
 
 #[cfg(target_os = "macos")]

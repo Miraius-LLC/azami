@@ -178,6 +178,7 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
     Failure::RunEnd {
         error,
+        command_id: command_id.to_owned(),
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close --team={} --command-id={}",
@@ -407,6 +408,7 @@ impl<'a> From<&'a DeliveryReceipt> for ReceiptOutput<'a> {
                 Some(ReceiptSource::Server) => "server",
                 Some(ReceiptSource::Worker) => "worker",
                 Some(ReceiptSource::AgentHook) => "agent_hook",
+                Some(ReceiptSource::OwnedProvider) => "owned_provider",
                 Some(ReceiptSource::Unspecified) => "unspecified",
                 None => "unknown",
             },
@@ -631,6 +633,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                 route_code: match details.route.as_known() {
                     Some(DeliveryNativeRoute::SessionQueue) => "session_queue",
                     Some(DeliveryNativeRoute::SessionSocket) => "session_socket",
+                    Some(DeliveryNativeRoute::OwnedCodex) => "owned_codex",
                     Some(DeliveryNativeRoute::Unspecified) => "unspecified",
                     None => "unknown",
                 },

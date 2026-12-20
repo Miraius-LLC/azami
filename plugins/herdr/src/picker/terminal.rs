@@ -1,10 +1,9 @@
 use std::{
-    io::{self, IsTerminal as _, Write},
+    io::{self, Write},
     path::Path,
 };
 
-use azami_cli::Language;
-use azami_i18n::Catalog;
+use azami_plugin::picker::Host;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyEventKind, KeyModifiers},
@@ -14,32 +13,17 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Edit, Outcome, PaneState, Popup, Tab, label};
-use crate::{
-    brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, plain, wrap},
-};
-
-const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
+use super::{Activity, Display, Edit, Outcome, PaneState, Popup, Tab};
 
 pub(super) async fn run(
     popup: &mut Popup,
-    catalog: &Catalog,
-    language: Language,
+    host: &mut dyn Host,
+    output: &mut impl Write,
+    display: &Display<'_>,
 ) -> io::Result<()> {
-    let mut screen = Screen::open(io::stdout())?;
-    let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
     loop {
         let (width, height) = terminal::size()?;
-        draw(
-            screen.output(),
-            popup,
-            catalog,
-            language,
-            width,
-            height,
-            style,
-        )?;
+        draw(output, popup, display, width, height)?;
         if let Event::Key(key) = event::read()? {
             if matches!(key.kind, KeyEventKind::Release) {
                 continue;
@@ -61,7 +45,7 @@ pub(super) async fn run(
             {
                 continue;
             }
-            if !popup.key(key.code).await {
+            if !popup.key(host, key.code).await {
                 return Ok(());
             }
         }
@@ -78,7 +62,12 @@ fn review_fits(popup: &Popup, width: u16, height: u16, extra_header_rows: u16) -
         || popup.review.as_ref().is_none_or(|intent| {
             // The title and Team name precede one row per Role and one identity row per assignment.
             width >= MIN_REVIEW_WIDTH
-                && intent.formation.roles.len() + intent.seats.len()
+                && popup
+                    .draft
+                    .formation
+                    .as_ref()
+                    .map_or(0, |formation| formation.roles.len())
+                    + intent.seats.len()
                     <= body_height(height, extra_header_rows).saturating_sub(2)
         })
 }
@@ -86,13 +75,13 @@ fn review_fits(popup: &Popup, width: u16, height: u16, extra_header_rows: u16) -
 pub(super) fn draw(
     output: &mut impl Write,
     popup: &Popup,
-    catalog: &Catalog,
-    language: Language,
+    display: &Display<'_>,
     width: u16,
     height: u16,
-    style: Style,
 ) -> io::Result<()> {
-    let t = |key: &str| label(catalog, key);
+    let t = display.label;
+    let clip = display.clip;
+    let wrap = display.wrap;
     let margin = u16::from(width > 8) * 2;
     let available = width.saturating_sub(margin * 2);
     if !review_fits(popup, width, height, 0) {
@@ -108,10 +97,10 @@ pub(super) fn draw(
         return output.flush();
     }
     const MIN_BODY_ROWS_WITH_MARK: usize = 8;
-    let mark_rows = PICKER_LOGO.height();
+    let mark_rows = display.logo_rows;
     let extra = (mark_rows - 1) as u16;
     let settings_lines = (popup.tab == Tab::Settings).then(|| {
-        settings(popup, &t, language)
+        settings(popup, &t, display.language)
             .into_iter()
             .flat_map(|line| wrap(&line, available))
             .collect::<Vec<_>>()
@@ -126,7 +115,7 @@ pub(super) fn draw(
     } else {
         1
     };
-    let title = PICKER_LOGO.render(usize::from(available), title_rows, style);
+    let title = (display.logo)(usize::from(available), title_rows);
     let extra = title.len().saturating_sub(1) as u16;
     queue!(output, Clear(ClearType::All))?;
     for (row, line) in title.iter().enumerate() {
@@ -181,7 +170,7 @@ pub(super) fn draw(
         body_height(height, extra)
     };
     let (content, controls) = match popup.tab {
-        Tab::Picker => picker(popup, &t, body_height),
+        Tab::Picker => picker(popup, &t, display.plain, body_height),
         Tab::Teams => teams(popup, &t, body_height),
         Tab::Settings => (
             settings_lines.unwrap_or_default(),
@@ -198,8 +187,8 @@ pub(super) fn draw(
     }
     let pane_message = if popup.tab == Tab::Picker {
         match &popup.outcome {
-            Some(Outcome::Created { .. }) => Some("herdr-picker-prompt-unconfirmed"),
-            Some(Outcome::Unknown(_)) => None,
+            Some(Outcome::Created(_)) => Some("herdr-picker-prompt-unconfirmed"),
+            Some(Outcome::Unknown { .. }) => None,
             None => popup.pane_message,
         }
     } else {
@@ -229,8 +218,13 @@ pub(super) fn draw(
     output.flush()
 }
 
-fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
-    fn compact(id: &str) -> String {
+fn pane_identity(
+    index: Option<usize>,
+    node: &str,
+    pane: &str,
+    plain: fn(&str) -> String,
+) -> String {
+    fn compact(id: &str, plain: fn(&str) -> String) -> String {
         let id = plain(id);
         if id.chars().count() <= 14 {
             return id;
@@ -243,26 +237,39 @@ fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
     let row = index
         .map(|index| format!("#{}  ", index + 1))
         .unwrap_or_default();
-    format!("    {row}{} / {}", compact(node), compact(pane))
+    format!(
+        "    {row}{} / {}",
+        compact(node, plain),
+        compact(pane, plain)
+    )
 }
 
-fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {
+fn picker(
+    popup: &Popup,
+    t: &impl Fn(&str) -> String,
+    plain: fn(&str) -> String,
+    height: usize,
+) -> (Vec<String>, String) {
     if let Some(outcome) = &popup.outcome {
         return match outcome {
-            Outcome::Created { result, .. } => (
+            Outcome::Created(result) => (
                 vec![
                     t("herdr-picker-created"),
-                    format!("{}  {}", t("herdr-picker-name"), result.team_name),
+                    format!(
+                        "{}  {}",
+                        t("herdr-picker-name"),
+                        result.name.as_deref().unwrap_or_default()
+                    ),
                     t("herdr-picker-team-id"),
-                    result.run_id.clone(),
+                    result.id.clone(),
                 ],
                 t("herdr-picker-tabs-help"),
             ),
-            Outcome::Unknown(pending) => (
+            Outcome::Unknown { team_id } => (
                 vec![
                     t("herdr-picker-unknown"),
                     t("herdr-picker-team-id"),
-                    azami_client::start_run_id(&pending.command),
+                    team_id.clone(),
                     t("herdr-picker-unknown-next"),
                 ],
                 t("herdr-picker-unknown-help"),
@@ -285,13 +292,14 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             format!("{}  {}", t("herdr-picker-name"), intent.name),
         ];
         let mut seated = intent.seats.iter().peekable();
-        for role in &intent.formation.roles {
-            let Some(seat) = seated.next_if(|seat| seat.role == role.id.0) else {
-                lines.push(format!(
-                    "{} — {}",
-                    role.id.0,
-                    t("herdr-picker-review-unseated")
-                ));
+        for role in popup
+            .draft
+            .formation
+            .iter()
+            .flat_map(|formation| &formation.roles)
+        {
+            let Some(seat) = seated.next_if(|seat| seat.role == *role) else {
+                lines.push(format!("{} — {}", role, t("herdr-picker-review-unseated")));
                 continue;
             };
             let target = popup
@@ -308,11 +316,12 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
                 target.map(|(index, _)| index),
                 &seat.binding.node,
                 &seat.binding.pane,
+                plain,
             ));
         }
         return (
             lines,
-            t(if popup.enrolled.is_some() {
+            t(if popup.enrolled {
                 "herdr-picker-review-create-help"
             } else {
                 "herdr-picker-review-help"
@@ -350,10 +359,10 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             .roles
             .iter()
             .map(|role| {
-                if role.id == formation.coordinator {
-                    format!("{} ({})", role.id.0, t("herdr-picker-coordinator"))
+                if *role == formation.coordinator {
+                    format!("{} ({})", role, t("herdr-picker-coordinator"))
                 } else {
-                    role.id.0.clone()
+                    role.clone()
                 }
             })
             .collect();
@@ -363,7 +372,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             roles.join(" · ")
         ));
     }
-    if popup.enrolled.is_some() && popup.pane_message.is_none() {
+    if popup.enrolled && popup.pane_message.is_none() {
         lines.push(t("herdr-picker-source-hint"));
     } else if let Some(workspace) = &popup.workspace {
         lines.push(format!("{}  {}", t("herdr-picker-workspace"), workspace));
@@ -386,17 +395,13 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             .as_ref()
             .and_then(|binding| popup.draft.choice(binding))
             .and_then(|role| popup.draft.formation.as_ref()?.roles.get(role));
-        let role = role.map_or_else(|| t("herdr-picker-unassigned"), |role| role.id.0.clone());
+        let role = role.map_or_else(|| t("herdr-picker-unassigned"), |role| role.clone());
         let name = if pane.label.is_empty() {
             "—"
         } else {
             &pane.label
         };
-        let source = popup.enrolled.as_ref().is_some_and(|enrolled| {
-            pane.binding
-                .as_ref()
-                .is_some_and(|binding| enrolled.is_source(binding))
-        });
+        let source = pane.source;
         lines.push(format!(
             "{} {}. {}  ·  {}  ·  {}",
             if index == popup.draft.focus {
@@ -413,7 +418,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             }),
             role
         ));
-        lines.push(pane_identity(Some(index), &pane.node, &pane.id));
+        lines.push(pane_identity(Some(index), &pane.node, &pane.id, plain));
     }
     if popup.pane_message.is_none()
         && let Some(pane) = popup.panes.get(popup.draft.focus)
@@ -445,10 +450,10 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
     };
     let start = teams.focus.saturating_sub(capacity.saturating_sub(1));
     for (index, team) in teams.rows.iter().enumerate().skip(start).take(capacity) {
-        let title = team.team_name.as_deref().map_or_else(
-            || team.team_id.clone(),
-            |name| format!("{name}  ·  {}", team.team_id),
-        );
+        let title = team
+            .name
+            .as_deref()
+            .map_or_else(|| team.id.clone(), |name| format!("{name}  ·  {}", team.id));
         lines.push(format!(
             "{} {}",
             if index == teams.focus { "›" } else { " " },
@@ -457,44 +462,35 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
     }
     if let Some(detail) = &teams.detail {
         lines.push(String::new());
-        if let Some(name) = &detail.team_name {
-            lines.push(format!("{name}  ·  {}", detail.run_id));
+        if let Some(name) = &detail.team.name {
+            lines.push(format!("{name}  ·  {}", detail.team.id));
         } else {
-            lines.push(format!("{}  {}", t("herdr-picker-team-id"), detail.run_id));
+            lines.push(format!("{}  {}", t("herdr-picker-team-id"), detail.team.id));
         }
-        if let Some(overview) = detail.member_overview.as_option() {
-            for member in &overview.members {
-                let observation = member.observation.as_option();
-                let state = match observation {
-                    Some(observation) if observation.continuity == "stale" => {
-                        t("herdr-picker-stale")
-                    }
-                    Some(observation) if observation.available => observation
-                        .activity
-                        .clone()
-                        .unwrap_or_else(|| t("herdr-picker-observed")),
-                    _ => t("herdr-picker-unavailable"),
-                };
-                lines.push(format!(
-                    "{}  ·  {}  ·  {}",
-                    member.role_id, member.member_id, state
-                ));
-            }
+        for member in &detail.members {
+            let state = match &member.activity {
+                Activity::Stale => t("herdr-picker-stale"),
+                Activity::Available(activity) => activity
+                    .clone()
+                    .unwrap_or_else(|| t("herdr-picker-observed")),
+                Activity::Unavailable => t("herdr-picker-unavailable"),
+            };
+            lines.push(format!("{}  ·  {}  ·  {}", member.role, member.id, state));
         }
-        for role in &detail.vacant_role_ids {
+        for role in &detail.vacant_roles {
             lines.push(format!("{}  ·  {}", role, t("herdr-picker-vacant")));
         }
     }
     (lines, t("herdr-picker-teams-help"))
 }
 
-fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: Language) -> Vec<String> {
+fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Err(message) = &popup.client {
+    if let Some(message) = popup.teams_error {
         lines.push(t(message));
     }
     lines.push(t("herdr-picker-settings-readonly"));
-    if let Ok(settings) = &popup.settings {
+    if let Some(settings) = &popup.settings {
         let endpoint = settings.endpoint.as_deref().unwrap_or("—");
         let source = settings
             .endpoint_source
@@ -511,13 +507,13 @@ fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: Language) -> V
                 "{}  {}  ·  {}",
                 t("herdr-picker-language"),
                 t(match language {
-                    Language::English => "herdr-picker-language-en",
-                    Language::Japanese => "herdr-picker-language-ja",
+                    "ja" => "herdr-picker-language-ja",
+                    _ => "herdr-picker-language-en",
                 }),
                 language_source
             ),
         ]);
-        if popup.client.is_ok() {
+        if popup.teams_error.is_none() {
             lines.push(format!(
                 "{}  {}",
                 t("herdr-picker-authority"),

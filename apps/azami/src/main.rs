@@ -1537,7 +1537,7 @@ async fn run_command(
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            owned_codex::run(json, selection)
+            owned_codex::run(json, language, selection)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),
@@ -2931,9 +2931,16 @@ async fn run_worker(
                 });
                 client.with_worker_display_name(name)
             };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let owned_routes =
+                std::sync::Arc::new(owned_worker::OwnedTaskRelay::new(receipt_socket.clone()));
             let deliver = async |connected: &azami_client::ConnectedWorker,
                                  gate: &azami_worker::DeliveryInputGate,
-                                 delivery| {
+                                 delivery: azami_client::Delivery| {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if delivery.owned_binding_revision.is_some() {
+                    return owned_routes.deliver(connected, gate, delivery).await;
+                }
                 #[cfg(unix)]
                 if let Some(host) = host.as_deref() {
                     return azami_worker::native_input::handle_offer(
@@ -2959,7 +2966,19 @@ async fn run_worker(
                             token,
                             &with_display_name(client),
                             timing,
-                            (native_host, owned_worker::start_dispatch),
+                            (
+                                native_host,
+                                |receipt, executable, host, worker, generation| {
+                                    start_unix_owned_dispatch(
+                                        receipt,
+                                        executable,
+                                        host,
+                                        worker,
+                                        generation,
+                                        owned_routes.clone(),
+                                    )
+                                },
+                            ),
                             (shutdown, |event| notices.observe(event)),
                             deliver,
                         )
@@ -3056,12 +3075,13 @@ async fn run_worker(
                 .and_then(std::fs::File::open)
                 .ok()
                 .and_then(|executable| {
-                    owned_worker::start_dispatch(
+                    start_unix_owned_dispatch(
                         &receipt_socket,
                         &executable,
                         native_host,
                         client.clone(),
                         generation.clone(),
+                        owned_routes.clone(),
                     )
                 });
             #[cfg(unix)]
@@ -3084,6 +3104,11 @@ async fn run_worker(
                                     .await
                             {
                                 return Ok(ReceiptIntake::from_peer(request, peer));
+                            }
+                        }
+                        LocalHookReport::OwnedReceipt(request) => {
+                            if hook_listener.receipt_peer_pid(&peer) == Some(std::process::id()) {
+                                return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
                         LocalHookReport::Reconnect(request) => {
@@ -3148,6 +3173,8 @@ async fn run_worker(
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             let notices = worker_notices::WorkerNotices::new(json, language);
             build_identity::log("worker");
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let client = client.with_owned_task_delivery(_owned_relay.is_some());
             let result = worker_output
                 .run(&notices, async {
                     run_connection(
@@ -3299,6 +3326,32 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
         });
     }
     Ok(deadline)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_unix_owned_dispatch(
+    receipt: &Path,
+    executable: &std::fs::File,
+    host: std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>,
+    worker: Client,
+    generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
+    deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
+) -> Option<tokio::task::JoinSet<()>> {
+    let terminal = std::sync::Arc::clone(&host);
+    owned_worker::start_dispatch(
+        receipt,
+        executable,
+        (
+            move |observations| host.enable_owned_observations(observations),
+            std::sync::Arc::new(move |pane| {
+                let terminal = std::sync::Arc::clone(&terminal);
+                Box::pin(async move { terminal.terminal_foreground(&pane).await })
+            }),
+        ),
+        worker,
+        generation,
+        deliveries,
+    )
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {

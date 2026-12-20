@@ -63,7 +63,7 @@ without waiting for A2 or changing what existing installations do.
 
 ## 2. Preserve the owned Delivery boundary and extract runtime code
 
-- [ ] **2.1 Complete or confirm the owned route bridge.** Compare landed
+- [x] **2.1 Complete or confirm the owned route bridge.** Compare landed
   A2 with the design prerequisite before enabling the route. Keep its
   existing verified launch, revocation, negotiated generation, typed
   Bind evidence and Server gate. Close any missing dependency edge
@@ -83,7 +83,7 @@ without waiting for A2 or changing what existing installations do.
     3.4 follow this bridge. 4.2 shares managed-child status only if the
     bridge needs a status integration.
 
-- [ ] **2.2 Move Unix owned launch verification into the native owner.**
+- [x] **2.2 Move Unix owned launch verification into the native owner.**
   Move rendezvous, OS and lifetime verification from the adapter and
   preserve both foreground and managed bundled routes with the existing
   terminal facts.

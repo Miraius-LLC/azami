@@ -9,7 +9,10 @@ use azami_client::{
 
 use super::Intent;
 use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
-use azami_plugin::TargetId;
+use azami_plugin::{
+    TargetId,
+    picker::{PickerError, Team},
+};
 
 pub(super) struct Enrolled {
     client: Client,
@@ -20,14 +23,24 @@ pub(super) struct Enrolled {
 pub(super) struct Unconfirmed {
     pub(super) command: String,
     source: WorkerCreateSource,
+    client: Client,
 }
 
 pub(super) enum Outcome {
-    Created { result: StartRunResponse },
-    Unknown(Unconfirmed),
+    Created(Team),
+    Unknown(Box<Unconfirmed>),
 }
 
 impl Enrolled {
+    #[cfg(test)]
+    pub(super) fn fixture(client: Client, pane: &str, session: &str) -> Self {
+        Self {
+            client,
+            pane: pane.into(),
+            session: session.into(),
+        }
+    }
+
     pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
         let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
         let settings = configuration.resolve()?;
@@ -53,11 +66,8 @@ impl Enrolled {
         binding.pane == self.pane && binding.session == self.session
     }
 
-    pub(super) async fn confirm(
-        &self,
-        intent: Intent,
-        formation_toml: String,
-    ) -> Result<Outcome, ClientError> {
+    pub(super) async fn confirm(&self, intent: Intent) -> Result<Outcome, ClientError> {
+        let formation_toml = intent.formation;
         let mut source = enrolled_create_source(
             (&self.pane, &self.session),
             &(&intent.name, &formation_toml, &intent.seats, true),
@@ -92,35 +102,49 @@ impl Enrolled {
         )
         .await
         {
-            Ok(result) => Ok(Outcome::Created { result }),
+            Ok(result) => Ok(Outcome::Created(team(result))),
             Err(
                 ClientError::OutcomeUnknown
                 | ClientError::DeadlineExceeded
                 | ClientError::Unavailable
                 | ClientError::ServerErrorUnknown,
-            ) => Ok(Outcome::Unknown(Unconfirmed { command, source })),
+            ) => Ok(Outcome::Unknown(Box::new(Unconfirmed {
+                command,
+                source,
+                client: self.client.clone(),
+            }))),
             Err(error) => Err(error),
         }
     }
+}
 
-    pub(super) async fn lookup(&self, pending: &Unconfirmed) -> Option<StartRunResponse> {
-        lookup_enrolled_create(&self.client, &pending.source, &pending.command)
+impl Unconfirmed {
+    pub(super) async fn lookup(&self) -> Option<Team> {
+        lookup_enrolled_create(&self.client, &self.source, &self.command)
             .await
             .ok()
             .flatten()
+            .map(team)
     }
 }
 
-pub(super) fn refusal(error: ClientError) -> &'static str {
+fn team(result: StartRunResponse) -> Team {
+    Team {
+        id: result.run_id,
+        name: Some(result.team_name),
+    }
+}
+
+pub(super) fn refusal(error: ClientError) -> PickerError {
     match error.code() {
-        "team_name_conflict" => "herdr-picker-create-name-conflict",
-        "target_session_ineligible" | "seating_plan_stale" => "herdr-picker-create-changed",
+        "team_name_conflict" => PickerError::TeamNameConflict,
+        "target_session_ineligible" | "seating_plan_stale" => PickerError::SeatingChanged,
         "run_actor_required"
         | "client_authentication_failed"
-        | "client_member_credential_rejected" => "herdr-picker-create-denied",
-        "client_protocol_incompatible" => "herdr-picker-incompatible",
-        "client_unavailable" | "client_deadline_exceeded" => "herdr-picker-create-connection",
-        "ledger_contains_secret" => "herdr-picker-secret",
-        _ => "herdr-picker-create-refused",
+        | "client_member_credential_rejected" => PickerError::CreateDenied,
+        "client_protocol_incompatible" => PickerError::ProtocolIncompatible,
+        "client_unavailable" | "client_deadline_exceeded" => PickerError::CreateConnectionFailed,
+        "ledger_contains_secret" => PickerError::LedgerContainsSecret,
+        _ => PickerError::CreateRefused,
     }
 }

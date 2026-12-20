@@ -305,6 +305,7 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     let command = "azami team close --team='run-1' --command-id='end-1'";
     let status = "azami team show --team='run-1'";
     let failure = Failure::RunEnd {
+        command_id: "end-1".into(),
         error: ClientError::OutcomeUnknown,
         inspect_command: status.into(),
         retry_command: command.into(),
@@ -337,6 +338,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
         (ClientError::Unavailable, 8),
     ] {
         let failure = Failure::RunEnd {
+            command_id: "end-1".into(),
             error,
             inspect_command: "azami team show --team='run-1'".into(),
             retry_command: command.into(),
