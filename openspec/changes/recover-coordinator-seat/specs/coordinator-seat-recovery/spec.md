@@ -24,7 +24,7 @@ replacement binding on the same enrolled Node and target.
 
 - **WHEN** a Worker credential, a seated Member credential including a current coordinator, or an Operator of a different Team attempts to obtain a reference, execute owner recovery or reconcile its outcome
 - **THEN** the request is denied without disclosing the target or changing the seat
-- **AND** the CLI does not switch identity or assume owner authority from the same Node or target, including through [same-pane reconnect](../../../reconnect-member-seat/specs/coordinator-seat-recovery/spec.md)
+- **AND** the CLI does not switch identity or assume owner authority from the same Node or target, including through [same-pane reconnect](../../../archive/2026-12-21-reconnect-member-seat/specs/coordinator-seat-recovery/spec.md)
 
 #### Scenario: The confirmed session changes before recovery
 

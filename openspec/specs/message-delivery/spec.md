@@ -37,15 +37,25 @@ observations from a verified change of destination.
 
 ### Requirement: Distinguish pre-write deadlines after admission
 
-The Worker SHALL report a deadline as definitive non-submission when
-macOS socket setup or final observation expires after admission and before
-any input could have been sent. The report SHALL identify the original
-input admission.
+After admission, the Worker SHALL report definitive non-submission with
+the deadline reason if pre-write session observation or Claude socket
+preparation exhausts the deadline. The report SHALL identify the
+original input admission.
 
 #### Scenario: The deadline expires before the macOS socket can receive input
 
 - **WHEN** socket connection, write readiness, or the final socket observation expires before any input can be sent
 - **THEN** the Worker reports the existing deadline non-submission reason for the original admission
+
+#### Scenario: Session reobservation or Linux socket preparation expires
+
+- **WHEN** session reobservation, Linux socket connection, or final Linux socket observation expires before any input can be sent
+- **THEN** the Worker reports the existing deadline non-submission reason for the original admission
+
+#### Scenario: An operation fails before the deadline
+
+- **WHEN** connection fails or observation is unavailable before the deadline
+- **THEN** the Worker reports unavailability for the original admission
 
 #### Scenario: The deadline expires after partial socket input
 
@@ -99,3 +109,63 @@ file was already updated, the diagnostic SHALL report that partial result.
 
 - **WHEN** the final comparison finds settings different from the snapshot used to compute the update
 - **THEN** Azami returns `hook_settings_conflict` and preserves the newer settings
+
+### Requirement: Locate a native Delivery deadline before input
+
+The Worker SHALL emit one structured diagnostic for a known native
+Delivery deadline before input. It SHALL include the Delivery ID,
+attempt start, Bind and Begin start offsets and durations when attempted,
+permit time remaining at acknowledgement when available, and the last
+stage. It SHALL omit input text, credentials, and pane contents.
+
+#### Scenario: Admission or adapter work exhausts the budget
+
+- **WHEN** native Delivery expires before input during admission, session reobservation, or endpoint preparation
+- **THEN** the diagnostic identifies the last stage and includes the available admission timings
+- **AND** the Worker keeps the existing Delivery disposition and recovery behavior
+
+#### Scenario: A foreground retry reaches its own limit
+
+- **WHEN** macOS Claude foreground reobservation uses its retry budget while the overall Delivery budget still has time
+- **THEN** the Worker retains the selection diagnostic and its reobservation details
+
+#### Scenario: The admission wait ends without a reply
+
+- **WHEN** Bind or Begin reaches a known deadline without a conclusive reply
+- **THEN** the deadline diagnostic preserves the unconfirmed admission outcome and advises checking the Delivery before resending
+- **AND** an admission retry interrupted by Worker shutdown does not produce a deadline diagnostic
+
+#### Scenario: The deadline expires after Begin acknowledges
+
+- **WHEN** the Worker receives Begin's acknowledgement and the deadline expires before adapter invocation
+- **THEN** the deadline diagnostic identifies the stage after acknowledgement
+
+#### Scenario: Delivery sends input or has an uncertain handoff
+
+- **WHEN** the Worker sends input successfully or may already have submitted it
+- **THEN** it emits no pre-input deadline diagnostic for the attempt
+
+### Requirement: Codex delivery checks its thread store
+
+The Worker SHALL verify the exact pane thread before admission when it can
+pin the queue RPC to the same Codex endpoint. An inconclusive lookup
+SHALL preserve the existing binding and admission checks.
+
+#### Scenario: The selected executable cannot see the pane thread
+
+- **WHEN** the pinned Codex endpoint reports that the pane thread is absent
+- **THEN** the Worker defers delivery without requesting input admission or issuing the queue RPC
+- **AND** the delivery and Member observation show the store diagnostic
+
+#### Scenario: The queue RPC fails after admission
+
+- **WHEN** the Worker's Codex queue RPC fails or its reply is unavailable
+- **THEN** the Worker records a fixed diagnostic category
+- **AND** it preserves the uncertain outcome without recording the input body or the raw response
+
+#### Scenario: An unadmitted Message notice reaches a missing Codex thread
+
+- **WHEN** the pinned endpoint reports that the pane thread is absent before the notice is bound or admitted
+- **THEN** the Worker SHALL use the existing bounded notice retry
+- **AND** sender lookups SHALL show the cause during retries and after expiry
+- **AND** the first successful admission SHALL permit only one input

@@ -44,7 +44,7 @@ Use [the public host services](../extend-plugin-host-services/design.md)
 for conditional submission and [the Worker connection](../connect-workers-to-server/design.md)
 for observation and receipt reporting. The [Run lifecycle](../establish-formation-run-lifecycle/design.md)
 owns the one-host release acceptance Run. The
-[Formation picker](../add-herdr-formation-picker/design.md) and
+[Formation picker](../archive/2026-12-21-add-herdr-formation-picker/design.md) and
 [Formation CLI](../expose-formation-cli/design.md) read server state and
 leave handoffs to the Worker.
 

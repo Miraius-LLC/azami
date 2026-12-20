@@ -1,6 +1,6 @@
 > This design records the implementation before the v0.0.3 cutover.
 > The retained local operation is `azami operator forget`. See
-> [code-only enrollment](../use-code-enrollment-only/design.md) for acquisition
+> [code-only enrollment](../../use-code-enrollment-only/design.md) for acquisition
 > and ordinary credential selection.
 
 ## Context
