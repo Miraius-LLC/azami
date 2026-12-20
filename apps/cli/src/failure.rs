@@ -2267,11 +2267,11 @@ impl fmt::Display for FailureReport<'_> {
                 member.escape_debug()
             )?;
         }
-        if let Some(command) = self.retry_same_command {
-            write!(formatter, "\nnext: {command}")?;
-        }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
+        }
+        if let Some(command) = self.retry_same_command {
+            write!(formatter, "\nretry: {command}")?;
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;

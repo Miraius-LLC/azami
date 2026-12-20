@@ -1053,21 +1053,24 @@ pub(super) async fn dispatch_single_task(
                         error,
                         retry_command: retry,
                     },
-                    ClientError::OutcomeUnknown if !reconcile_only => {
-                        return report_outcome_unknown(&id, &selected.run)
-                            .for_member(&selected)
-                            .with_same_command_retry(retry, true);
+                    _ => {
+                        let failure = Failure::RunWrite {
+                            error,
+                            subcommand: "report",
+                            command_id: Some(id.clone()),
+                            inspect_command: Some(format!(
+                                "azami task read {} --team={} --history",
+                                azami_cli::quote_shell_word(&target),
+                                azami_cli::quote_shell_word(&selected.run)
+                            )),
+                        }
+                        .for_member(&selected);
+                        return if reconcile_only {
+                            failure
+                        } else {
+                            failure.with_same_command_retry(retry, true)
+                        };
                     }
-                    _ => Failure::RunWrite {
-                        error,
-                        subcommand: "report",
-                        command_id: Some(id.clone()),
-                        inspect_command: Some(format!(
-                            "azami task read {} --team={} --history",
-                            azami_cli::quote_shell_word(&target),
-                            azami_cli::quote_shell_word(&selected.run)
-                        )),
-                    },
                 };
                 failure.for_member(&selected)
             })?;
