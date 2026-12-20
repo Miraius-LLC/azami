@@ -441,6 +441,27 @@ pub(super) async fn record_window(
 }
 
 impl crate::Storage {
+    /// List the current window placements that still need a conversation on this Node.
+    ///
+    /// # Errors
+    /// Returns an error if the seat projection cannot be read.
+    pub async fn pending_window_sessions(
+        &self,
+        node: &str,
+    ) -> Result<Vec<(String, String)>, LedgerError> {
+        const SQL: &str = "SELECT pane_id, window_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND session_id = '' AND window_id IS NOT NULL";
+        let mut tx = self.begin_ledger_read().await?;
+        let pending = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(node).fetch_all(conn).await,
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_as(SQL).bind(node).fetch_all(conn).await
+            }
+        }
+        .map_err(|_| LedgerError::Read);
+        tx.finish(pending).await
+    }
+
     /// Attach a conversation observed for a current pending window.
     ///
     /// # Errors

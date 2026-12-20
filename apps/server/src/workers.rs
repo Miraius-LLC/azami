@@ -976,10 +976,14 @@ impl WorkerService for WorkerTransport {
         ctx: RequestContext,
         request: ServiceRequest<'_, WorkerHeartbeatRequest>,
     ) -> ServiceResult<impl Encodable<WorkerHeartbeatResponse> + Send + use<'a>> {
-        let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
-        self.connections
-            .renew(&node, &request.to_owned_message().connection_generation)?;
+        let admission = self.admission.lock().await;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let generation = request.to_owned_message().connection_generation;
+        self.connections.renew(&node, &generation)?;
+        drop(admission);
+        self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
+            .await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
 

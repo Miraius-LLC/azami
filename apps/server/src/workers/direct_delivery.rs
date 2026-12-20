@@ -12,6 +12,45 @@ use sha2::{Digest as _, Sha256};
 use super::registry::DirectWindow;
 
 impl WorkerTransport {
+    pub(super) async fn retry_pending_window_sessions(
+        &self,
+        node: &str,
+        generation: &str,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let Some(windows) = self.connections.direct_windows(node) else {
+            return;
+        };
+        if !windows
+            .values()
+            .any(|window| window.window_id.is_some() && window.session.is_some())
+        {
+            return;
+        }
+        // A stable observation may never change after a failed attachment.
+        // Recheck only placements still waiting in the Ledger.
+        let pending = match self.storage.pending_window_sessions(node).await {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::debug!(
+                    code = error.code(),
+                    "Could not read pending window sessions"
+                );
+                return;
+            }
+        };
+        for (pane, window_id) in pending {
+            if let Some(window) = windows.get(&pane)
+                && window.window_id.as_deref() == Some(&window_id)
+                && window.session.is_some()
+            {
+                self.complete_observed_window(node, generation, &pane, window, credential)
+                    .await;
+                self.push_direct_node(node, Some(&pane)).await;
+            }
+        }
+    }
+
     pub(super) async fn complete_observed_window(
         &self,
         node: &str,
