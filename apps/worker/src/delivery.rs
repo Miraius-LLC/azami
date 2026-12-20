@@ -963,14 +963,12 @@ pub mod native_input {
         };
         match route {
             NativeRoute::SessionQueue => {
-                if reconcile
-                    && (offer.expected_session_id != identity.id
-                        || offer.short_reference.is_empty())
-                {
+                let same_thread = offer.expected_session_id == identity.id
+                    || offer.expected_session_id == identity.binding.0;
+                if reconcile && (!same_thread || offer.short_reference.is_empty()) {
                     return Ok(DirectInput::CodexRecheckOnReconnect);
                 }
-                if !offer.expected_session_id.is_empty() && offer.expected_session_id != identity.id
-                {
+                if !offer.expected_session_id.is_empty() && !same_thread {
                     return Ok(DirectInput::Native(
                         Route::SessionQueue,
                         SubmissionOutcome::Unavailable,
@@ -3443,7 +3441,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             };
             let offer = Delivery {
                 action: DeliveryAction::DirectHandOff.into(),
-                expected_session_id: SESSION.into(),
+                expected_session_id: BINDING.into(),
                 window_id: Some(WINDOW.into()),
                 ..offer()
             };
