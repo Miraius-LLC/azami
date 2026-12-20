@@ -50,6 +50,7 @@
   - [Deferred Delivery investigation](research/deferred-delivery.md)
   - [Codex Delivery timing research](research/delivery-timing.md)
   - [Seating a fresh Codex pane](research/codex-fresh-seat.md)
+  - [Codex App Server turn-start frames](research/codex-app-server-turn-order.md)
   - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
   - [Historical seats and command retry](research/historical-seat-retry.md)
   - [Multi-machine validation results](research/phase1-acceptance.md)
