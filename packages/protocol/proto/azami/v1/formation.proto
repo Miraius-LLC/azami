@@ -688,7 +688,7 @@ message Delivery {
   string destination_team_name = 13;
 
   // Required for direct handoff. The Worker checks the live window before input.
-  optional string window_id = 14;
+  optional string window_id = 15;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

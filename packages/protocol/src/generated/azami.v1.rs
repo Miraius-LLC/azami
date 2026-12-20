@@ -11421,7 +11421,7 @@ pub struct Delivery {
     pub destination_team_name: ::buffa::alloc::string::String,
     /// Required for direct handoff. The Worker checks the live window before input.
     ///
-    /// Field 14: `window_id`
+    /// Field 15: `window_id`
     pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -11611,7 +11611,7 @@ impl ::buffa::Message for Delivery {
             ::buffa::types::put_string_field(13u32, &self.destination_team_name, buf);
         }
         if let Some(ref v) = self.window_id {
-            ::buffa::types::put_string_field(14u32, v, buf);
+            ::buffa::types::put_string_field(15u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11725,7 +11725,7 @@ impl ::buffa::Message for Delivery {
                 )?;
                 ::buffa::types::merge_string(&mut self.destination_team_name, buf)?;
             }
-            14u32 => {
+            15u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
                     ::buffa::encoding::WireType::LengthDelimited,
@@ -51394,7 +51394,7 @@ pub mod __buffa {
             pub destination_team_name: &'a str,
             /// Required for direct handoff. The Worker checks the live window before input.
             ///
-            /// Field 14: `window_id`
+            /// Field 15: `window_id`
             pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
@@ -51549,7 +51549,7 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
-                    14u32 => {
+                    15u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
                             ::buffa::encoding::WireType::LengthDelimited,
@@ -51767,7 +51767,7 @@ pub mod __buffa {
                     );
                 }
                 if let Some(ref v) = self.window_id {
-                    ::buffa::types::put_string_field(14u32, v, buf);
+                    ::buffa::types::put_string_field(15u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -51955,7 +51955,7 @@ pub mod __buffa {
             }
             /// Required for direct handoff. The Worker checks the live window before input.
             ///
-            /// Field 14: `window_id`
+            /// Field 15: `window_id`
             #[must_use]
             pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().window_id
