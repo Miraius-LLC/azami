@@ -1275,6 +1275,34 @@ struct Build {
     source_state: String,
 }
 
+impl Status {
+    fn selected_build_differs(&self) -> bool {
+        let Some(selected) = self
+            .selected_build
+            .as_deref()
+            .and_then(|text| text.strip_prefix("azami "))
+        else {
+            return false;
+        };
+        let Some(running) = self.running_build.as_ref() else {
+            return false;
+        };
+        let (version, identity) = selected.split_once(" (commit ").unwrap_or((selected, ""));
+        if version != running.version {
+            return true;
+        }
+        identity
+            .strip_suffix(')')
+            .and_then(|identity| identity.split_once("; source "))
+            .is_some_and(|(commit, source)| {
+                commit != "unknown" && running.commit != "unknown" && commit != running.commit
+                    || source != "unknown"
+                        && running.source_state != "unknown"
+                        && source != running.source_state
+            })
+    }
+}
+
 #[derive(Deserialize)]
 struct Startup {
     event: String,
@@ -1615,18 +1643,23 @@ async fn apply_action(
                 prepare_files(paths, definition_plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
-                let outcome = match job.as_ref() {
-                    Some(job) if job.state == "running" && job.pid.is_some() => {
-                        InstallOutcome::RestartRequired
-                    }
-                    None => InstallOutcome::LeftStopped,
-                    Some(job) if job.state == "stopped" => InstallOutcome::LeftStopped,
-                    Some(_) => InstallOutcome::Unconfirmed,
-                };
                 let mut result = describe_registration(paths, manager, false)
                     .await
                     .map_err(Failure::Service)?;
-                result.install_outcome = Some(outcome);
+                result.install_outcome = match (result.state.as_str(), result.pid) {
+                    ("running", Some(_)) => (result.managed.is_some()
+                        || result.selected_build_differs())
+                    .then_some(InstallOutcome::RestartRequired),
+                    ("not_loaded" | "stopped", _) => Some(InstallOutcome::LeftStopped),
+                    _ => Some(InstallOutcome::Unconfirmed),
+                };
+                if result.install_outcome != Some(InstallOutcome::RestartRequired)
+                    && !(path_updated && result.state == "running" && result.pid.is_some())
+                {
+                    result
+                        .next_commands
+                        .retain(|command| command != "azami worker restart");
+                }
                 result.path_updated = path_updated;
                 return Ok(result);
             }

@@ -29,66 +29,37 @@ fn a_reader_gate_defers_one_receipt_with_a_bounded_backoff() {
 }
 
 #[tokio::test]
-async fn a_full_hook_receipt_queue_pauses_intake_until_a_receipt_settles() {
+async fn hook_intake_applies_independent_capacity_after_receiving_each_receipt() {
     let slot = HookReceiptQueue::default();
-    for id in 0..MAX_PENDING_RECEIPTS {
-        slot.push(RecordDeliveryReceiptRequest {
-            command_id: id.to_string(),
-            ..Default::default()
-        });
-    }
-    let (received, mut observed) = tokio::sync::oneshot::channel();
-    let mut received = Some(received);
-    let (diagnostic, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
-    let intake = crate::diagnostics::with_sink(
-        move |priority, line| diagnostic.send((priority, line)).unwrap(),
-        slot.collect(
-            async || {
-                if let Some(received) = received.take() {
-                    received.send(()).unwrap();
-                    return Ok(RecordDeliveryReceiptRequest {
-                        command_id: "next".into(),
-                        ..Default::default()
-                    }
-                    .into());
-                }
-                pending().await
-            },
-            Duration::from_millis(1),
-        ),
+    let receipt = |id: usize, late| RecordDeliveryReceiptRequest {
+        command_id: id.to_string(),
+        require_input_admission: late,
+        ..Default::default()
+    };
+    let limit = MAX_PENDING_RECEIPTS;
+    let mut incoming = (0..limit)
+        .map(|id| receipt(id, false))
+        .chain([receipt(limit, false), receipt(0, false)])
+        .chain((0..limit).map(|id| receipt(id, true)))
+        .chain([receipt(limit, true)]);
+    let intake = slot.collect(
+        async || match incoming.next() {
+            Some(request) => Ok(request.into()),
+            None => Err(ClientError::InvalidConfiguration),
+        },
+        Duration::ZERO,
     );
-    tokio::pin!(intake);
-    for _ in 0..2 {
-        tokio::select! {
-            biased;
-            result = &mut intake => panic!("intake stopped: {result:?}"),
-            () = std::future::ready(()) => {}
-        }
-        slot.settled.notify_one();
-    }
-    let (priority, line) = diagnostics.try_recv().unwrap();
-    assert_eq!(priority, Priority::Routine);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
-        serde_json::json!({"event": "hook_receipt_intake_waiting", "reason": "queue_full"})
-    );
-    assert!(diagnostics.try_recv().is_err());
-    assert_eq!(
-        observed.try_recv(),
-        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    );
-
-    slot.pending.lock().unwrap().pop_front().unwrap();
-    slot.settled.notify_one();
-    tokio::select! {
-        biased;
-        result = &mut intake => panic!("intake stopped: {result:?}"),
-        result = &mut observed => result.unwrap(),
-        () = std::future::ready(()) => panic!("intake did not resume"),
-    }
+    assert_eq!(intake.await, Err(ClientError::InvalidConfiguration));
     let pending = slot.pending.lock().unwrap();
-    assert_eq!(pending.len(), MAX_PENDING_RECEIPTS);
-    assert_eq!(pending.back().unwrap().request.command_id, "next");
+    for late in [false, true] {
+        assert!(
+            pending
+                .iter()
+                .filter(|item| item.request.require_input_admission == late)
+                .map(|item| item.request.command_id.clone())
+                .eq((0..limit).map(|id| id.to_string()))
+        );
+    }
 }
 
 fn handoff_gate() -> DeliveryInputGate {

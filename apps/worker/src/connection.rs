@@ -313,21 +313,14 @@ async fn run_connection_inner(
         HookReceiptQueue,
     ),
 ) -> Result<(), ClientError> {
-    let stop_intake = Notify::new();
     let mut stopping = false;
     let shutdown = async {
         shutdown.await;
         stopping = true;
         observe(WorkerLifecycle::Stopping);
-        stop_intake.notify_one();
     };
-    let intake = async {
-        tokio::select! {
-            biased;
-            () = stop_intake.notified() => pending().await,
-            result = receipts.collect(receive_receipt, timing.reconnect_initial_delay) => result,
-        }
-    };
+    // Keep accepting and saving hook Receipts until the active Delivery drains.
+    let intake = receipts.collect(receive_receipt, timing.reconnect_initial_delay);
     let result = tokio::select! {
         biased;
         result = run_connections(
@@ -861,7 +854,6 @@ struct HookReceiptQueue {
     #[cfg(unix)]
     store: Mutex<Option<ReceiptStore>>,
     ready: Notify,
-    settled: Notify,
 }
 
 impl HookReceiptQueue {
@@ -879,7 +871,6 @@ impl HookReceiptQueue {
         let mut pending = self.pending.lock().expect("hook Receipt queue");
         *pending = requests.into_iter().map(PendingHookReceipt::new).collect();
         self.ready.notify_one();
-        self.settled.notify_one();
         Ok(())
     }
 
@@ -919,20 +910,7 @@ impl HookReceiptQueue {
         mut receive: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
         retry_delay: Duration,
     ) -> Result<(), ClientError> {
-        let queue_is_full =
-            || self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
         loop {
-            if queue_is_full() {
-                emit(
-                    Priority::Routine,
-                    format_args!(
-                        r#"{{"event":"hook_receipt_intake_waiting","reason":"queue_full"}}"#
-                    ),
-                );
-                while queue_is_full() {
-                    self.settled.notified().await;
-                }
-            }
             let request = match receive().await {
                 Err(error) if error.retry_safe() => {
                     sleep(retry_delay).await;
@@ -945,6 +923,24 @@ impl HookReceiptQueue {
                 #[cfg(unix)]
                 peer,
             } = request;
+            let (duplicate, full) = {
+                let pending = self.pending.lock().expect("hook Receipt queue");
+                (
+                    pending.iter().any(|item| item.request == request),
+                    pending
+                        .iter()
+                        .filter(|item| {
+                            item.request.require_input_admission == request.require_input_admission
+                        })
+                        .count()
+                        >= MAX_PENDING_RECEIPTS,
+                )
+            };
+            if full && !duplicate {
+                #[cfg(unix)]
+                log_intake_failure("persist", "queue_full", receipt_delivery_id(&request), None);
+                continue;
+            }
             #[cfg(unix)]
             {
                 let saved = self
@@ -963,12 +959,6 @@ impl HookReceiptQueue {
                     continue;
                 }
             }
-            let duplicate = self
-                .pending
-                .lock()
-                .expect("hook Receipt queue")
-                .iter()
-                .any(|item| item.request == request);
             if !duplicate {
                 self.push(request);
             }
@@ -1103,7 +1093,6 @@ async fn forward_receipts(
             .lock()
             .expect("hook Receipt queue")
             .remove(index);
-        receipts.settled.notify_one();
     }
 }
 

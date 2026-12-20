@@ -356,6 +356,79 @@ async fn stopping_precedes_successful_or_failed_receipt_drain() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_accepts_and_saves_a_receipt_from_the_draining_delivery() {
+    use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+    use tokio::{net::UnixStream, sync::oneshot, time::timeout};
+
+    let (client, server) = fixture(vec![Reply::Delivery]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let origin = "http://127.0.0.1:7420";
+    let store = ReceiptStore::open(directory.path(), origin).unwrap();
+    let receipt = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:fixture-delivery".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: "fixture-delivery".into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: "fixture-session".into(),
+            token_digest: vec![3; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let (mut peer, socket) = UnixStream::pair().unwrap();
+    let (send_receipt, receive_receipt) = oneshot::channel();
+    let mut send_receipt = Some(send_receipt);
+    let mut receive_receipt = Some(receive_receipt);
+    let mut socket = Some(socket);
+    let stop = Notify::new();
+    let stopping = Notify::new();
+    let run = run_connection_with_persistent_receipts_observed(
+        &client,
+        store,
+        immediate_timing(),
+        None,
+        (stop.notified(), |event| {
+            if event == WorkerLifecycle::Stopping {
+                stopping.notify_one();
+            }
+        }),
+        async |_, gate, delivery| {
+            assert_eq!(delivery.delivery_id, "fixture-delivery");
+            assert!(gate.is_open());
+            stop.notify_one();
+            stopping.notified().await;
+            send_receipt.take().unwrap().send(()).unwrap();
+            let mut ack = [0; 6];
+            peer.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, crate::hook_receipts::DURABLE_ACK);
+            let mut reopened = ReceiptStore::open(directory.path(), origin).unwrap();
+            reopened.select_node("node").unwrap();
+            assert_eq!(reopened.load().unwrap(), [receipt.clone()]);
+            Ok(())
+        },
+        async || {
+            let Some(ready) = receive_receipt.take() else {
+                return pending().await;
+            };
+            ready.await.unwrap();
+            Ok(ReceiptIntake::from_peer(
+                receipt.clone(),
+                socket.take().unwrap(),
+            ))
+        },
+    );
+    assert_eq!(timeout(Duration::from_secs(3), run).await.unwrap(), Ok(()));
+    server.await.unwrap();
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn stopping_precedes_successful_or_failed_delivery_drain() {

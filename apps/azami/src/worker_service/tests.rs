@@ -351,11 +351,13 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
         assert_eq!(status.pid, pid);
         assert_eq!(
             status.install_outcome,
-            Some(if pid.is_some() {
-                InstallOutcome::RestartRequired
-            } else {
-                InstallOutcome::LeftStopped
-            })
+            pid.is_none().then_some(InstallOutcome::LeftStopped)
+        );
+        assert!(
+            !status
+                .next_commands
+                .iter()
+                .any(|command| command == "azami worker restart")
         );
         assert_eq!(status.plan.as_ref(), Some(&plan));
         assert_eq!(status.provider_availability, "unknown");
@@ -1125,6 +1127,32 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
     manager.job.borrow_mut().as_mut().unwrap().state = "stopped".into();
     uninstall(&paths, &manager).await.unwrap();
     assert!(!paths.plist.exists() && !paths.manifest().exists());
+}
+
+#[tokio::test]
+async fn worker_install_uses_known_build_differences_for_restart_guidance() {
+    let (_temp, paths, plan) = fixture();
+    let manager = FakeManager::default();
+    let mut status = describe_registration(&paths, &manager, false)
+        .await
+        .unwrap();
+    status.running_build = Some(Build {
+        version: "0.0.3-dev".into(),
+        commit: "abc123".into(),
+        source_state: "clean".into(),
+    });
+    for (selected, differs) in [
+        ("azami 0.0.3-dev (commit abc123; source clean)", false),
+        ("azami 0.0.3-dev (commit def456; source clean)", true),
+        ("azami 0.0.3-dev (commit unknown; source unknown)", false),
+        ("azami 0.0.4", true),
+        ("azami 0.0.3-dev", false),
+    ] {
+        status.selected_build = Some(selected.into());
+        assert_eq!(status.selected_build_differs(), differs, "{selected}");
+    }
+    status.running_build = None;
+    assert!(!status.selected_build_differs());
 }
 
 #[tokio::test]

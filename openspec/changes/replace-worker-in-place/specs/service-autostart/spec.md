@@ -57,6 +57,12 @@ reconciled without replaying provider input as part of the update.
 - **THEN** the existing Worker keeps that Delivery pending and the update defers
 - **AND** the Delivery is not submitted as a first attempt to another conversation
 
+#### Scenario: A planned stop drains an active Delivery
+
+- **WHEN** the Worker starts shutting down while an admitted Delivery is still finishing
+- **THEN** the Worker continues accepting and saving valid hook Receipts until the Delivery drains
+- **AND** ordinary and late Receipts have separate 64-entry pending limits, applied after validation without blocking intake for the other kind
+
 ### Requirement: Report the outcome of a managed Worker replacement
 
 The service SHALL distinguish a confirmed candidate, a restored previous
@@ -106,6 +112,11 @@ Windows SHALL retain its foreground Worker behavior.
 - **WHEN** a new build is selected while a legacy host is running
 - **THEN** install describes the planned stop/start after active input and accepted Receipts settle
 - **AND** install does not stop the old host or launch a replacement
+
+#### Scenario: Install finds the selected build already running
+
+- **WHEN** the single-process Worker is running the selected build and the saved PATH is unchanged
+- **THEN** install leaves it running without restart guidance
 
 #### Scenario: Both Server and Worker are replaced
 
