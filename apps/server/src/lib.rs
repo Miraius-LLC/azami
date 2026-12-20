@@ -858,6 +858,7 @@ async fn serve_inner(
         match tls {
             Some(tls) => {
                 axum_server::from_tcp_rustls(listener, tls)?
+                    .map(|acceptor| acceptor.acceptor(axum_server::accept::NoDelayAcceptor::new()))
                     .handle(api_handle_for_server)
                     .serve(api_service)
                     .await
