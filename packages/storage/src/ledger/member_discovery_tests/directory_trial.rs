@@ -6,6 +6,8 @@ use azami_formation::DeliveryDeferralReason;
 
 const ORIGIN: &str = "https://directory.example.test";
 const DIGEST: [u8; 32] = [72; 32];
+// Include an ended Team that previously occupied the same seat.
+const MATCHING_BINDING_TEAMS: [usize; 3] = [0, 5, 13];
 // (total Events, Delivery Events, ended), with all source identities removed.
 const TEAMS: [(usize, usize, bool); 29] = [
     (30639, 24343, false),
@@ -96,7 +98,7 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
             "operator"
         };
         let mut seat = binding.clone();
-        if !matches!(index, 0 | 5 | 13) {
+        if !MATCHING_BINDING_TEAMS.contains(&index) {
             seat.pane_id = format!("pane-{index}");
             seat.session_id = format!("session-{index}");
         }
@@ -228,7 +230,20 @@ async fn trial(storage: Storage, backend: &str) {
         )
     };
     let expected = prepare(MemberEntryAccess::ReadSnapshot).await.unwrap();
-    assert_eq!(expected.len(), 2);
+    let active_binding_teams = MATCHING_BINDING_TEAMS
+        .into_iter()
+        .filter(|&index| !TEAMS[index].2);
+    let expected_placement_ids: Vec<_> = active_binding_teams
+        .clone()
+        .map(|index| format!("directory-{index:02}"))
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .map(|placement| placement.seat.run.0.as_str())
+            .collect::<Vec<_>>(),
+        expected_placement_ids
+    );
     let expected_ids: Vec<_> = TEAMS
         .iter()
         .enumerate()
@@ -240,7 +255,11 @@ async fn trial(storage: Storage, backend: &str) {
         .filter(|(_, _, ended)| !ended)
         .map(|(n, _, _)| n)
         .sum();
-    let selected_rows = TEAMS[0].0 + TEAMS[13].0;
+    // Both Prepare paths and the first pass of baseline Execute select only
+    // non-ended Teams with the matching binding. The second baseline pass
+    // still reads every Team, including ended Teams.
+    let selected_rows: usize = active_binding_teams.map(|index| TEAMS[index].0).sum();
+    let all_rows: usize = TEAMS.iter().map(|(n, _, _)| n).sum();
     for (label, access) in [
         ("baseline", MemberEntryAccess::ReadSnapshot),
         ("candidate", MemberEntryAccess::ActiveDirectory),
@@ -283,7 +302,7 @@ async fn trial(storage: Storage, backend: &str) {
         let counts = if matches!(access, MemberEntryAccess::ActiveDirectory) {
             (selected_rows, active_rows - selected_rows)
         } else {
-            (selected_rows, selected_rows + 71_091)
+            (selected_rows, selected_rows + all_rows)
         };
         assert_eq!((prepare_rows, execute_rows), counts);
         println!("{backend}\t{label}\t{prepare_rows}\t{execute_rows}");
