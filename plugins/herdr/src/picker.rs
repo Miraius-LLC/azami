@@ -12,10 +12,38 @@ use std::{
 };
 
 use azami_plugin::picker::{
-    Activity, Formation, Host, Outcome, Pane, PaneState, Review, Settings, Target, Team, TeamDetail,
+    Activity, Formation, Host, Outcome, Pane, PaneState, PickerError, Review, Settings, Target,
+    Team, TeamDetail,
 };
 use crossterm::event::KeyCode;
 use serde::Deserialize;
+
+fn error_message(error: PickerError) -> &'static str {
+    match error {
+        PickerError::SourceUnavailable => "herdr-picker-create-connect",
+        PickerError::ReadFailed => "herdr-picker-read-error",
+        PickerError::MissingDraft => "herdr-picker-required",
+        PickerError::InvalidTeamName => "herdr-picker-name-invalid",
+        PickerError::DraftTargetChanged => "herdr-picker-changed",
+        PickerError::ConflictingSeats => "herdr-picker-conflict",
+        PickerError::CoordinatorUnassigned => "herdr-picker-coordinator-required",
+        PickerError::CoordinatorNotSource => "herdr-picker-coordinator-local",
+        PickerError::MissingServerOrigin => "herdr-picker-endpoint-help",
+        PickerError::MissingOperatorCredential => "herdr-picker-operator-missing",
+        PickerError::UnreadableOperatorCredential => "herdr-picker-operator-unreadable",
+        PickerError::OperatorConnectionFailed => "herdr-picker-operator-endpoint",
+        PickerError::InvalidSettings => "herdr-picker-settings-error",
+        PickerError::ProtocolIncompatible => "herdr-picker-incompatible",
+        PickerError::ReadDenied => "herdr-picker-denied",
+        PickerError::TeamNameConflict => "herdr-picker-create-name-conflict",
+        PickerError::SeatingChanged => "herdr-picker-create-changed",
+        PickerError::CreateDenied => "herdr-picker-create-denied",
+        PickerError::CreateConnectionFailed => "herdr-picker-create-connection",
+        PickerError::LedgerContainsSecret => "herdr-picker-secret",
+        PickerError::CreateRefused => "herdr-picker-create-refused",
+        PickerError::PendingCreate => "herdr-picker-unknown-next",
+    }
+}
 
 #[derive(Default)]
 struct Draft {
@@ -232,7 +260,7 @@ impl Popup {
             panes: Vec::new(),
             teams: Teams::new(),
             settings: context.settings,
-            teams_error: context.teams_error,
+            teams_error: context.teams_error.map(error_message),
             message: None,
             pane_message: None,
             source_pane: None,
@@ -265,7 +293,7 @@ impl Popup {
             }
             Err(message) => {
                 self.clear_panes();
-                self.pane_message = Some(message);
+                self.pane_message = Some(error_message(message));
             }
         }
     }
@@ -319,7 +347,7 @@ impl Popup {
             }
             Err(error) => {
                 self.teams = Teams::new();
-                self.message = Some(error);
+                self.message = Some(error_message(error));
             }
         }
     }
@@ -331,7 +359,7 @@ impl Popup {
         {
             match host.team(row.id.clone()).await {
                 Ok(detail) => self.teams.detail = Some(detail),
-                Err(message) => self.message = Some(message),
+                Err(error) => self.message = Some(error_message(error)),
             }
         }
     }
@@ -339,7 +367,7 @@ impl Popup {
     fn begin_review(&mut self, host: &mut dyn Host) {
         match host.preview(&self.draft.name, &self.draft.source, &self.draft.placements) {
             Ok(review) => self.review = Some(review),
-            Err(message) => self.message = Some(message),
+            Err(error) => self.message = Some(error_message(error)),
         }
     }
 
@@ -353,7 +381,7 @@ impl Popup {
         }
         match host.apply().await {
             Ok(outcome) => self.outcome = Some(outcome),
-            Err(message) => self.message = Some(message),
+            Err(error) => self.message = Some(error_message(error)),
         }
     }
 
@@ -487,7 +515,7 @@ struct Context {
 /// Shared product presentation used by the picker and setup.
 pub struct Display<'a> {
     pub label: &'a dyn Fn(&str) -> String,
-    pub language_label: &'static str,
+    pub language: &'static str,
     pub logo_rows: usize,
     pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
     pub clip: fn(&str, u16) -> String,

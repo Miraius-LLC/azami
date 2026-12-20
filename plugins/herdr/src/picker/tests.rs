@@ -12,7 +12,7 @@ impl Host for Fixture {
     fn context(&self) -> Context {
         Context {
             settings: Some(Settings::default()),
-            teams_error: Some("herdr-picker-operator-missing"),
+            teams_error: Some(PickerError::MissingOperatorCredential),
         }
     }
 
@@ -20,11 +20,11 @@ impl Host for Fixture {
         unreachable!()
     }
 
-    fn teams(&mut self, _: String) -> PickerFuture<'_, Result<TeamPage, &'static str>> {
+    fn teams(&mut self, _: String) -> PickerFuture<'_, Result<TeamPage, PickerError>> {
         unreachable!()
     }
 
-    fn team(&self, _: String) -> PickerFuture<'_, Result<TeamDetail, &'static str>> {
+    fn team(&self, _: String) -> PickerFuture<'_, Result<TeamDetail, PickerError>> {
         unreachable!()
     }
 
@@ -37,7 +37,7 @@ impl Host for Fixture {
         name: &str,
         _: &str,
         seats: &[(Target, usize)],
-    ) -> Result<Review, &'static str> {
+    ) -> Result<Review, PickerError> {
         let roles = ["Lead", "Verify"];
         Ok(Review {
             name: name.into(),
@@ -51,7 +51,7 @@ impl Host for Fixture {
         })
     }
 
-    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, &'static str>> {
+    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, PickerError>> {
         assert!(self.submit);
         self.submitted += 1;
         Box::pin(async {
@@ -105,7 +105,7 @@ fn popup() -> Popup {
     popup
 }
 
-fn draw(popup: &Popup, language: &str, width: u16, height: u16) -> String {
+fn draw(popup: &Popup, language: &'static str, width: u16, height: u16) -> String {
     let labels = if language == "ja" {
         include_str!("../../../../locales/ja.ftl")
     } else {
@@ -132,11 +132,7 @@ fn draw(popup: &Popup, language: &str, width: u16, height: u16) -> String {
         popup,
         &Display {
             label: &label,
-            language_label: if language == "ja" {
-                "herdr-picker-language-ja"
-            } else {
-                "herdr-picker-language-en"
-            },
+            language,
             logo_rows: 5,
             logo: &|cols, rows| {
                 if cols >= 30 && rows >= 5 {
@@ -336,12 +332,12 @@ fn settings_and_specific_pane_failures_keep_their_guidance() {
     assert!(narrow.contains("Open without a binding"), "{narrow}");
     assert!(narrow.contains("To add a shortcut"), "{narrow}");
     for (message, expected) in [
-        ("herdr-picker-endpoint-help", "server_url"),
-        ("herdr-picker-operator-missing", "azami login SERVER"),
-        ("herdr-picker-operator-unreadable", "keyring"),
-        ("herdr-picker-settings-error", "azami config explain"),
+        (PickerError::MissingServerOrigin, "server_url"),
+        (PickerError::MissingOperatorCredential, "azami login SERVER"),
+        (PickerError::UnreadableOperatorCredential, "keyring"),
+        (PickerError::InvalidSettings, "azami config explain"),
     ] {
-        popup.teams_error = Some(message);
+        popup.teams_error = Some(error_message(message));
         let rendered = draw(&popup, "en", 34, 11);
         assert!(rendered.contains(expected), "{rendered}");
         if expected != "azami login SERVER" {

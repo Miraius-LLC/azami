@@ -100,7 +100,7 @@ pub(super) fn draw(
     let mark_rows = display.logo_rows;
     let extra = (mark_rows - 1) as u16;
     let settings_lines = (popup.tab == Tab::Settings).then(|| {
-        settings(popup, &t, display.language_label)
+        settings(popup, &t, display.language)
             .into_iter()
             .flat_map(|line| wrap(&line, available))
             .collect::<Vec<_>>()
@@ -484,7 +484,7 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
     (lines, t("herdr-picker-teams-help"))
 }
 
-fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language_label: &str) -> Vec<String> {
+fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: &str) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(message) = popup.teams_error {
         lines.push(t(message));
@@ -506,7 +506,10 @@ fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language_label: &str) ->
             format!(
                 "{}  {}  ·  {}",
                 t("herdr-picker-language"),
-                t(language_label),
+                t(match language {
+                    "ja" => "herdr-picker-language-ja",
+                    _ => "herdr-picker-language-en",
+                }),
                 language_source
             ),
         ]);

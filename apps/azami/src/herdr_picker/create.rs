@@ -9,7 +9,10 @@ use azami_client::{
 
 use super::Intent;
 use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
-use azami_plugin::{TargetId, picker::Team};
+use azami_plugin::{
+    TargetId,
+    picker::{PickerError, Team},
+};
 
 pub(super) struct Enrolled {
     client: Client,
@@ -25,10 +28,19 @@ pub(super) struct Unconfirmed {
 
 pub(super) enum Outcome {
     Created(Team),
-    Unknown(Unconfirmed),
+    Unknown(Box<Unconfirmed>),
 }
 
 impl Enrolled {
+    #[cfg(test)]
+    pub(super) fn fixture(client: Client, pane: &str, session: &str) -> Self {
+        Self {
+            client,
+            pane: pane.into(),
+            session: session.into(),
+        }
+    }
+
     pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
         let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
         let settings = configuration.resolve()?;
@@ -96,11 +108,11 @@ impl Enrolled {
                 | ClientError::DeadlineExceeded
                 | ClientError::Unavailable
                 | ClientError::ServerErrorUnknown,
-            ) => Ok(Outcome::Unknown(Unconfirmed {
+            ) => Ok(Outcome::Unknown(Box::new(Unconfirmed {
                 command,
                 source,
                 client: self.client.clone(),
-            })),
+            }))),
             Err(error) => Err(error),
         }
     }
@@ -123,16 +135,16 @@ fn team(result: StartRunResponse) -> Team {
     }
 }
 
-pub(super) fn refusal(error: ClientError) -> &'static str {
+pub(super) fn refusal(error: ClientError) -> PickerError {
     match error.code() {
-        "team_name_conflict" => "herdr-picker-create-name-conflict",
-        "target_session_ineligible" | "seating_plan_stale" => "herdr-picker-create-changed",
+        "team_name_conflict" => PickerError::TeamNameConflict,
+        "target_session_ineligible" | "seating_plan_stale" => PickerError::SeatingChanged,
         "run_actor_required"
         | "client_authentication_failed"
-        | "client_member_credential_rejected" => "herdr-picker-create-denied",
-        "client_protocol_incompatible" => "herdr-picker-incompatible",
-        "client_unavailable" | "client_deadline_exceeded" => "herdr-picker-create-connection",
-        "ledger_contains_secret" => "herdr-picker-secret",
-        _ => "herdr-picker-create-refused",
+        | "client_member_credential_rejected" => PickerError::CreateDenied,
+        "client_protocol_incompatible" => PickerError::ProtocolIncompatible,
+        "client_unavailable" | "client_deadline_exceeded" => PickerError::CreateConnectionFailed,
+        "ledger_contains_secret" => PickerError::LedgerContainsSecret,
+        _ => PickerError::CreateRefused,
     }
 }

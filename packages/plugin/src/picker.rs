@@ -31,7 +31,7 @@ pub struct Pane {
 
 pub struct PaneView {
     pub enrolled: bool,
-    pub panes: Result<Vec<Pane>, &'static str>,
+    pub panes: Result<Vec<Pane>, PickerError>,
 }
 
 #[derive(Clone, Default)]
@@ -43,7 +43,7 @@ pub struct Settings {
 
 pub struct Context {
     pub settings: Option<Settings>,
-    pub teams_error: Option<&'static str>,
+    pub teams_error: Option<PickerError>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,20 +95,46 @@ pub enum Outcome {
     Unknown { team_id: String },
 }
 
+/// A failed picker operation, independent of the presentation adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PickerError {
+    SourceUnavailable,
+    ReadFailed,
+    MissingDraft,
+    InvalidTeamName,
+    DraftTargetChanged,
+    ConflictingSeats,
+    CoordinatorUnassigned,
+    CoordinatorNotSource,
+    MissingServerOrigin,
+    MissingOperatorCredential,
+    UnreadableOperatorCredential,
+    OperatorConnectionFailed,
+    InvalidSettings,
+    ProtocolIncompatible,
+    ReadDenied,
+    TeamNameConflict,
+    SeatingChanged,
+    CreateDenied,
+    CreateConnectionFailed,
+    LedgerContainsSecret,
+    CreateRefused,
+    PendingCreate,
+}
+
 /// The host owns credentials, the reviewed draft, and any pending Command ID.
-/// Error values are keys in the bundled picker's message catalog.
 pub trait Host {
     fn context(&self) -> Context;
     fn panes(&mut self, source: String) -> PickerFuture<'_, PaneView>;
-    fn teams(&mut self, page: String) -> PickerFuture<'_, Result<TeamPage, &'static str>>;
-    fn team(&self, id: String) -> PickerFuture<'_, Result<TeamDetail, &'static str>>;
+    fn teams(&mut self, page: String) -> PickerFuture<'_, Result<TeamPage, PickerError>>;
+    fn team(&self, id: String) -> PickerFuture<'_, Result<TeamDetail, PickerError>>;
     fn formation(&self, source: &str, previous: &str) -> Option<(Formation, bool)>;
     fn preview(
         &mut self,
         name: &str,
         formation: &str,
         seats: &[(Target, usize)],
-    ) -> Result<Review, &'static str>;
-    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, &'static str>>;
+    ) -> Result<Review, PickerError>;
+    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, PickerError>>;
     fn lookup(&mut self) -> PickerFuture<'_, Option<Team>>;
 }

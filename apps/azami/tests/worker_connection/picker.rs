@@ -296,12 +296,27 @@ pub(super) async fn exercise(
         "{initial}"
     );
     assert!(!initial.contains("lead-session"));
+    if !ja && guide == Guide::Supported {
+        assert!(initial.contains("lead desk�]52;unsafe"), "{initial}");
+        assert!(!initial.contains("\x1b]52;"), "{initial}");
+    }
 
     // Name the Team, assign both roles, and review. All inputs fit on the opening screen.
     popup.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame(review));
     assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    if !ja && guide == Guide::Supported {
+        assert!(
+            reviewed.contains("lead  →  lead desk�]52;unsafe"),
+            "{reviewed}"
+        );
+        assert!(
+            !reviewed.contains("\x1b]52;") && !reviewed.contains("lead-session"),
+            "{reviewed}"
+        );
+    }
+
     assert!(teams().await.is_empty());
 
     if !ja {

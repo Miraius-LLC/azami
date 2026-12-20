@@ -17,8 +17,8 @@ use azami_client::{
 use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::{FormationDefinition, TeamName};
 use azami_plugin::picker::{
-    Activity, Context, Formation, Host, Member, Outcome, Pane, PaneState, PaneView, PickerFuture,
-    Review, Settings, Target, Team, TeamDetail, TeamPage,
+    Activity, Context, Formation, Host, Member, Outcome, Pane, PaneState, PaneView, PickerError,
+    PickerFuture, Review, Settings, Target, Team, TeamDetail, TeamPage,
 };
 use serde::Serialize;
 
@@ -52,12 +52,12 @@ struct Intent {
 
 struct PickerHost {
     settings: Option<Settings>,
-    operator: Result<Client, &'static str>,
+    operator: Result<Client, PickerError>,
     teams: HashSet<String>,
     enrolled: Option<Enrolled>,
     targets: HashMap<Target, Binding>,
     reviewed: Option<Intent>,
-    pending: Option<Unconfirmed>,
+    pending: Option<Box<Unconfirmed>>,
 }
 
 impl Host for PickerHost {
@@ -85,7 +85,7 @@ impl Host for PickerHost {
                         )
                     })
                     .map_err(create::refusal),
-                None => Err("herdr-picker-create-connect"),
+                None => Err(PickerError::SourceUnavailable),
             };
             PaneView {
                 enrolled: self.enrolled.is_some(),
@@ -94,7 +94,7 @@ impl Host for PickerHost {
         })
     }
 
-    fn teams(&mut self, page: String) -> PickerFuture<'_, Result<TeamPage, &'static str>> {
+    fn teams(&mut self, page: String) -> PickerFuture<'_, Result<TeamPage, PickerError>> {
         Box::pin(async move {
             if page.is_empty() {
                 self.teams.clear();
@@ -125,10 +125,10 @@ impl Host for PickerHost {
         })
     }
 
-    fn team(&self, id: String) -> PickerFuture<'_, Result<TeamDetail, &'static str>> {
+    fn team(&self, id: String) -> PickerFuture<'_, Result<TeamDetail, PickerError>> {
         Box::pin(async move {
             if !self.teams.contains(&id) {
-                return Err("herdr-picker-read-error");
+                return Err(PickerError::ReadFailed);
             }
             let client = self.operator.as_ref().map_err(|error| *error)?;
             let response = client
@@ -139,7 +139,7 @@ impl Host for PickerHost {
                 .await
                 .map_err(|error| read_error(&error))?;
             if response.run_id != id {
-                return Err("herdr-picker-read-error");
+                return Err(PickerError::ReadFailed);
             }
             let members = response
                 .member_overview
@@ -189,25 +189,31 @@ impl Host for PickerHost {
         name: &str,
         formation: &str,
         seats: &[(Target, usize)],
-    ) -> Result<Review, &'static str> {
+    ) -> Result<Review, PickerError> {
+        if self.pending.is_some() {
+            return Err(PickerError::PendingCreate);
+        }
         self.reviewed = None;
         let definition =
-            FormationDefinition::from_toml(formation).map_err(|_| "herdr-picker-required")?;
+            FormationDefinition::from_toml(formation).map_err(|_| PickerError::MissingDraft)?;
         if name.is_empty() {
-            return Err("herdr-picker-required");
+            return Err(PickerError::MissingDraft);
         }
-        TeamName::parse(name).map_err(|_| "herdr-picker-name-invalid")?;
+        TeamName::parse(name).map_err(|_| PickerError::InvalidTeamName)?;
         let mut indexed = Vec::new();
         let mut roles = HashSet::new();
         let mut panes = HashSet::new();
         for (target, index) in seats {
-            let binding = self.targets.get(target).ok_or("herdr-picker-changed")?;
+            let binding = self
+                .targets
+                .get(target)
+                .ok_or(PickerError::DraftTargetChanged)?;
             let role = definition
                 .roles
                 .get(*index)
-                .ok_or("herdr-picker-conflict")?;
+                .ok_or(PickerError::ConflictingSeats)?;
             if !roles.insert(*index) || !panes.insert((&binding.node, &binding.pane)) {
-                return Err("herdr-picker-conflict");
+                return Err(PickerError::ConflictingSeats);
             }
             indexed.push((
                 *index,
@@ -222,11 +228,11 @@ impl Host for PickerHost {
         let (_, coordinator, _) = indexed
             .iter()
             .find(|(_, seat, _)| seat.role == definition.coordinator.0)
-            .ok_or("herdr-picker-coordinator-required")?;
+            .ok_or(PickerError::CoordinatorUnassigned)?;
         if let Some(enrolled) = &self.enrolled
             && !enrolled.is_source(&coordinator.binding)
         {
-            return Err("herdr-picker-coordinator-local");
+            return Err(PickerError::CoordinatorNotSource);
         }
         indexed.sort_by_key(|(index, _, _)| *index);
         let (seats, reviewed) = indexed
@@ -250,13 +256,16 @@ impl Host for PickerHost {
         })
     }
 
-    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, &'static str>> {
+    fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, PickerError>> {
         Box::pin(async move {
+            if self.pending.is_some() {
+                return Err(PickerError::PendingCreate);
+            }
             let enrolled = self
                 .enrolled
                 .as_ref()
-                .ok_or("herdr-picker-create-connect")?;
-            let intent = self.reviewed.take().ok_or("herdr-picker-required")?;
+                .ok_or(PickerError::SourceUnavailable)?;
+            let intent = self.reviewed.take().ok_or(PickerError::MissingDraft)?;
             match enrolled.confirm(intent).await.map_err(create::refusal)? {
                 create::Outcome::Created(result) => Ok(Outcome::Created(result)),
                 create::Outcome::Unknown(pending) => {
@@ -384,27 +393,27 @@ fn public_settings() -> Result<Settings, Failure> {
     })
 }
 
-fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static str {
+fn operator_setup_error(error: Failure, settings_readable: bool) -> PickerError {
     match error {
-        Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
-        Failure::MissingOperatorCredential => "herdr-picker-operator-missing",
+        Failure::MissingFormationServerOrigin => PickerError::MissingServerOrigin,
+        Failure::MissingOperatorCredential => PickerError::MissingOperatorCredential,
         Failure::InvalidConfiguration { .. } if settings_readable => {
-            "herdr-picker-operator-unreadable"
+            PickerError::UnreadableOperatorCredential
         }
-        Failure::OperatorConnection(_) => "herdr-picker-operator-endpoint",
-        _ => "herdr-picker-settings-error",
+        Failure::OperatorConnection(_) => PickerError::OperatorConnectionFailed,
+        _ => PickerError::InvalidSettings,
     }
 }
 
-fn read_error(error: &azami_client::ClientError) -> &'static str {
+fn read_error(error: &azami_client::ClientError) -> PickerError {
     use azami_client::ClientError;
     match error {
-        ClientError::ProtocolIncompatible => "herdr-picker-incompatible",
+        ClientError::ProtocolIncompatible => PickerError::ProtocolIncompatible,
         ClientError::AuthenticationFailed
         | ClientError::RemoteAuthenticationRejected
-        | ClientError::MemberCredentialRejected => "herdr-picker-denied",
-        ClientError::RunRejected(_) if error.exit_code() == 6 => "herdr-picker-denied",
-        _ => "herdr-picker-read-error",
+        | ClientError::MemberCredentialRejected => PickerError::ReadDenied,
+        ClientError::RunRejected(_) if error.exit_code() == 6 => PickerError::ReadDenied,
+        _ => PickerError::ReadFailed,
     }
 }
 
@@ -415,7 +424,7 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
     let settings = public_settings().ok();
     let operator = super::configured_operator_client()
-        .map_err(|error| operator_setup_message(error, settings.is_some()));
+        .map_err(|error| operator_setup_error(error, settings.is_some()));
     let mut host = PickerHost {
         settings,
         operator,
@@ -431,10 +440,7 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     let logo = Logo::new(Layout::Horizontal, Surface::Picker);
     let display = azami_plugin_herdr::picker::Display {
         label: &|key| catalog.render(key, &[]).unwrap_or_else(|_| key.to_owned()),
-        language_label: match language {
-            Language::English => "herdr-picker-language-en",
-            Language::Japanese => "herdr-picker-language-ja",
-        },
+        language: language.tag(),
         logo_rows: logo.height(),
         logo: &|columns, rows| logo.render(columns, rows, style),
         clip,
