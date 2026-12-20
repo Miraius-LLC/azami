@@ -583,11 +583,7 @@ async fn serve_connection(
             if let Err(error) = worker.heartbeat().await {
                 return error;
             }
-            renewed_tx.send_if_modified(|value| {
-                let was_new = !*value;
-                *value = true;
-                was_new
-            });
+            renewed_tx.send_replace(true);
         }
     };
     let direct_input = reports.as_deref().map(ObservationReports::direct_input);
@@ -607,7 +603,8 @@ async fn serve_connection(
             .await
         }
     };
-    let mut direct_deliveries = DirectDeliveries::with_windows(direct_windows.clone());
+    let mut direct_deliveries =
+        DirectDeliveries::with_heartbeat(direct_windows.clone(), renewed_rx.clone());
     let report = async {
         match reports {
             Some(reports) => {

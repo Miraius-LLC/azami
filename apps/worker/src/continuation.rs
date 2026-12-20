@@ -25,7 +25,10 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::hook_receipts::{HookClear, HookUseReport, acknowledge_use};
+use crate::{
+    diagnostics::{Priority, emit, inherit_sink},
+    hook_receipts::{HookClear, HookUseReport, acknowledge_use},
+};
 
 const MAX_PENDING: usize = 8;
 const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
@@ -56,12 +59,13 @@ impl ContinuationIngress {
         mut peer: UnixStream,
         provider: Arc<dyn WorkerHost>,
         generation: String,
-        submit: impl FnOnce(VerifiedContinuationUse) -> F + Send + 'static,
+        submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
         let Some(pid) = report.peer_pid(&peer) else {
             return;
         };
         let Ok(permit) = Arc::clone(&self.pending).try_acquire_owned() else {
+            report_discard(report.prompt_id(), "ingress_full");
             return;
         };
         let Ok(previous) = self
@@ -84,14 +88,17 @@ impl ContinuationIngress {
         else {
             return;
         };
-        tokio::spawn(async move {
+        tokio::spawn(inherit_sink(async move {
             let _permit = permit;
-            let Ok(Ok(Some(caller))) = timeout_at(
+            let caller = timeout_at(
                 deadline,
                 provider.capture_claude_hook_caller(report.session_id(), pid),
             )
-            .await
-            else {
+            .await;
+            if caller.is_err() {
+                report_discard(report.prompt_id(), "caller_capture_expired");
+            }
+            let Ok(Ok(Some(caller))) = caller else {
                 return;
             };
             if let Some(clear) = report.clear() {
@@ -101,11 +108,16 @@ impl ContinuationIngress {
                         provider.record_claude_clear_end(report.session_id(), &caller)
                     }
                     HookClear::Start => {
-                        let _ = timeout_at(
+                        if timeout_at(
                             deadline,
                             provider.record_claude_clear(report.session_id(), &caller),
                         )
-                        .await;
+                        .await
+                        .is_err()
+                        {
+                            report_discard(report.prompt_id(), "clear_observation_expired");
+                            return;
+                        }
                     }
                 }
                 acknowledge_use(&mut peer).await;
@@ -113,12 +125,15 @@ impl ContinuationIngress {
             }
             acknowledge_use(&mut peer).await;
             drop(peer);
-            let Ok(Ok(Some(proof))) = timeout_at(
+            let proof = timeout_at(
                 deadline,
                 provider.verify_foreground_claude_prompt(report.session_id(), &caller),
             )
-            .await
-            else {
+            .await;
+            if proof.is_err() {
+                report_discard(report.prompt_id(), "foreground_evidence_expired");
+            }
+            let Ok(Ok(Some(proof))) = proof else {
                 return;
             };
             let Some((source_transcript, target_transcript)) =
@@ -126,7 +141,7 @@ impl ContinuationIngress {
             else {
                 return;
             };
-            submit(VerifiedContinuationUse {
+            let evidence = VerifiedContinuationUse {
                 generation,
                 order: previous + 1,
                 prompt: report.prompt_id().into(),
@@ -142,13 +157,28 @@ impl ContinuationIngress {
                 target_session: proof.identity.id,
                 target_pid: proof.process_id,
                 target_process: proof.process_generation,
-            })
-            .await;
-        });
+            };
+            submit(evidence, deadline).await;
+        }));
     }
 }
 
-/// Only verified provider identities are relayed to an authenticated delivery child.
+/// Describe evidence that could not be used without logging the prompt body.
+pub fn report_discard(prompt_id: &str, reason: &'static str) {
+    emit(
+        Priority::Cause,
+        format_args!(
+            "{}",
+            serde_json::json!({
+                "event": "continuation_evidence_discarded",
+                "prompt_id": prompt_id,
+                "reason": reason,
+            })
+        ),
+    );
+}
+
+/// Verified provider identities are submitted on their authenticated generation.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedContinuationUse {
@@ -170,6 +200,11 @@ pub struct VerifiedContinuationUse {
 }
 
 impl VerifiedContinuationUse {
+    /// The local prompt ID used to diagnose continuation evidence.
+    pub fn prompt_id(&self) -> &str {
+        &self.prompt
+    }
+
     /// Compare the observed revision and local launch on this generation.
     /// A possibly committed action is reconciled through the read-only operation.
     pub async fn submit(self, worker: &ConnectedWorker, provider: &dyn WorkerHost) {
@@ -178,8 +213,10 @@ impl VerifiedContinuationUse {
         }
         let Some(remaining) = suspend_aware_now().and_then(|now| self.expires.checked_sub(now))
         else {
+            report_discard(&self.prompt, "prompt_evidence_expired");
             return;
         };
+        let prompt = self.prompt.clone();
         let deadline = Instant::now() + remaining.min(OBSERVATION_WINDOW);
         let proof = ForegroundClaudePrompt {
             identity: NativeSessionIdentity {
@@ -249,6 +286,9 @@ impl VerifiedContinuationUse {
             }
         })
         .await;
+        if prepared.is_err() {
+            report_discard(&prompt, "seat_observation_expired");
+        }
         let Ok(Some(mut request)) = prepared else {
             return;
         };
@@ -365,9 +405,7 @@ mod tests {
                 peer,
                 host.clone(),
                 "generation".into(),
-                move |use_event| async move {
-                    sender.send(use_event).await.unwrap();
-                },
+                move |use_event, _| async move { sender.send(use_event).await.unwrap() },
             );
             let mut ack = [0; 6];
             hook.read_exact(&mut ack).await.unwrap();
@@ -393,9 +431,7 @@ mod tests {
             peer,
             host.clone(),
             "expired-generation".into(),
-            move |use_event| async move {
-                sender.send(use_event).await.unwrap();
-            },
+            move |use_event, _| async move { sender.send(use_event).await.unwrap() },
         );
         let mut ack = [0; 6];
         hook.read_exact(&mut ack).await.unwrap();
@@ -404,5 +440,42 @@ mod tests {
             verified.recv().await.is_none(),
             "expired evidence cannot be forwarded"
         );
+    }
+
+    #[tokio::test]
+    async fn a_saturated_ingress_identifies_the_unacknowledged_prompt() {
+        const PROMPT: &str = "20000000-0000-4000-8000-000000000001";
+        let queue = ContinuationIngress::default();
+        let _permits = queue.pending.try_acquire_many(MAX_PENDING as u32).unwrap();
+        let report = HookUseReport::from_prompt(
+            "20000000-0000-4000-8000-000000000000",
+            PROMPT.into(),
+            "fixture prompt",
+        )
+        .unwrap();
+        let (peer, mut hook) = UnixStream::pair().unwrap();
+        let (diagnostics, mut logged) = mpsc::unbounded_channel::<String>();
+        crate::diagnostics::with_sink(
+            move |_, line| {
+                let _ = diagnostics.send(line);
+            },
+            async {
+                queue.receive(
+                    report,
+                    peer,
+                    Arc::new(Host {
+                        delayed: Notify::new(),
+                    }),
+                    "generation".into(),
+                    |_, _| async { panic!("no capacity to verify") },
+                );
+                let mut ack = [0; 6];
+                assert_eq!(hook.read(&mut ack).await.unwrap(), 0);
+                let line = logged.try_recv().unwrap();
+                assert!(line.contains("ingress_full"));
+                assert!(line.contains(PROMPT));
+            },
+        )
+        .await;
     }
 }

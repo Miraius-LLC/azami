@@ -28,9 +28,7 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
-    CodexAwaitingIdleConfirmation,
-    #[cfg(unix)]
-    CodexBusy,
+    CodexEndpointUnavailable,
 }
 
 #[cfg(unix)]
@@ -702,7 +700,6 @@ pub mod native_input {
     pub(crate) enum CodexReconciliation {
         None,
         Check,
-        ConfirmIdle,
     }
 
     /// Route definitions and presentation messages for native Delivery.
@@ -1009,6 +1006,9 @@ pub mod native_input {
                     ));
                 }
                 let outcome = match find_queue(&identity.id, deadline).await {
+                    Err(NativeRouteRejection::SocketMissing) if reconcile => {
+                        return Ok(DirectInput::CodexEndpointUnavailable);
+                    }
                     Ok(endpoint)
                         if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
                     {
@@ -1028,10 +1028,7 @@ pub mod native_input {
                             (
                                 || !watch(&identity.id, Route::SessionQueue),
                                 async || verify_window().await.map_err(DirectQueueError::Window),
-                                reconcile.then_some((
-                                    offer.short_reference.as_str(),
-                                    reconciliation == CodexReconciliation::ConfirmIdle,
-                                )),
+                                reconcile.then_some(offer.short_reference.as_str()),
                             ),
                         )
                         .await
@@ -1042,11 +1039,15 @@ pub mod native_input {
                                     NonSubmissionReason::RejectedBeforeInput,
                                 )
                             }
-                            Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
-                            Ok(codex::QueueReply::AwaitingIdleConfirmation) => {
-                                return Ok(DirectInput::CodexAwaitingIdleConfirmation);
+                            Ok(codex::QueueReply::Uncertain)
+                                if reconcile && endpoint.socket.is_none() =>
+                            {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
                             }
-                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
+                            Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                            Ok(codex::QueueReply::EndpointUnavailable) => {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
+                            }
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
@@ -2120,10 +2121,26 @@ pub mod native_input {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
         let executable = resolve_codex_executable(None, None, deadline).await?;
-        let socket = codex_daemon_socket()
-            .await
-            .map_err(|_| NativeRouteRejection::NoEligibleRoute)?;
+        let socket = codex_daemon_socket().await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                NativeRouteRejection::SocketMissing
+            } else {
+                NativeRouteRejection::NoEligibleRoute
+            }
+        })?;
         Ok(CodexQueue { executable, socket })
+    }
+
+    /// Probe only the existing protected daemon. Never launch an app-server.
+    pub(crate) async fn codex_endpoint_ready() -> bool {
+        until(Instant::now() + Duration::from_secs(1), async {
+            let socket = codex_daemon_socket().await.ok().flatten()?;
+            let mut connection = CodexConnection::open_socket(&socket).await?;
+            connection.initialize().await
+        })
+        .await
+        .flatten()
+        .is_some()
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -2465,7 +2482,7 @@ pub mod native_input {
         (permit_expired, verify_window, reconciliation): (
             impl Fn() -> bool,
             impl Fn() -> F,
-            Option<(&str, bool)>,
+            Option<&str>,
         ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
@@ -2482,27 +2499,25 @@ pub mod native_input {
         })
         .await;
         let Some(Some(mut connection)) = ready else {
+            if reconciliation.is_some() {
+                return Ok(codex::QueueReply::EndpointUnavailable);
+            }
             return Err(before_input().into());
         };
-        if let Some((reference, confirm_idle)) = reconciliation {
+        if let Some(reference) = reconciliation {
             let found = until(
                 request.deadline,
                 codex::find_submission(&mut connection, session, delivery_id, reference),
             )
             .await
             .flatten();
-            match found {
-                Some(codex::SubmissionEvidence::Present) => return Ok(codex::QueueReply::Accepted),
-                Some(codex::SubmissionEvidence::Idle)
-                    if endpoint.socket.is_some() && confirm_idle => {}
-                Some(codex::SubmissionEvidence::Idle) if endpoint.socket.is_some() => {
-                    return Ok(codex::QueueReply::AwaitingIdleConfirmation);
+            return Ok(match found {
+                Some(codex::SubmissionEvidence::Present) => {
+                    verify_window().await?;
+                    codex::QueueReply::Accepted
                 }
-                Some(codex::SubmissionEvidence::Busy) if endpoint.socket.is_some() => {
-                    return Ok(codex::QueueReply::Busy);
-                }
-                _ => return Ok(codex::QueueReply::Uncertain),
-            }
+                _ => codex::QueueReply::Uncertain,
+            });
         }
         let message_id = match client_message_id {
             Some(id) => std::borrow::Cow::Borrowed(id),
@@ -3815,7 +3830,7 @@ done
         }
 
         #[tokio::test]
-        async fn direct_codex_reconciles_a_lost_reply_before_retrying() {
+        async fn direct_codex_reconciles_a_lost_reply_without_submitting_input() {
             use futures_util::{SinkExt as _, StreamExt as _};
             use serde_json::{Value, json};
             use tokio_tungstenite::tungstenite::Message;
@@ -3832,44 +3847,60 @@ done
                 "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
             }]}});
             use codex::QueueReply;
-            for (reads, confirm_idle, expected) in [
-                (vec![queued.clone()], false, QueueReply::Accepted),
-                (vec![empty.clone(), in_history], false, QueueReply::Accepted),
+            for (reads, expected) in [
+                (vec![queued.clone()], QueueReply::Accepted),
+                (vec![empty.clone(), in_history], QueueReply::Accepted),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
-                    false,
                     QueueReply::Accepted,
                 ),
                 (
                     vec![json!({"data": [], "nextCursor": "second-page"}), queued],
-                    false,
                     QueueReply::Accepted,
                 ),
                 (
                     vec![empty.clone(), Value::Null, empty.clone()],
-                    false,
                     QueueReply::Uncertain,
                 ),
                 (
                     vec![empty.clone(), hook_running.clone(), empty.clone()],
-                    false,
-                    QueueReply::Busy,
+                    QueueReply::Uncertain,
                 ),
                 (
                     vec![empty.clone(), hook_running, empty.clone()],
-                    true,
-                    QueueReply::Busy,
+                    QueueReply::Uncertain,
                 ),
                 (
                     vec![empty.clone(), idle.clone(), empty.clone()],
-                    false,
-                    QueueReply::AwaitingIdleConfirmation,
+                    QueueReply::Uncertain,
                 ),
-                (vec![empty.clone(), idle, empty], true, QueueReply::Accepted),
+                (vec![empty.clone(), idle, empty], QueueReply::Uncertain),
             ] {
-                let resend = confirm_idle && expected == QueueReply::Accepted;
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
+                let endpoint = CodexQueue {
+                    executable: PathBuf::new(),
+                    socket: Some(path.clone()),
+                };
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let reconcile = || {
+                    submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        delivery,
+                        Some(delivery),
+                        false,
+                        Submission {
+                            target: &target,
+                            expected_session: &session,
+                            text: &text,
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        },
+                        (|| false, async || Ok(()), Some(reference)),
+                    )
+                };
+                assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
                 let listener = tokio::net::UnixListener::bind(&path).unwrap();
                 let server = async {
                     let (stream, _) = listener.accept().await.unwrap();
@@ -3908,41 +3939,10 @@ done
                             .await
                             .unwrap();
                     }
-                    if resend {
-                        let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                        let request: Value = serde_json::from_str(&request).unwrap();
-                        assert_eq!(request["method"], "thread/queue/add");
-                        assert_eq!(request["params"]["clientUserMessageId"], delivery);
-                        assert_eq!(request["params"]["input"][0]["text"], text);
-                        socket
-                            .send(Message::Text(r#"{"id":2,"result":{}}"#.into()))
-                            .await
-                            .unwrap();
-                    }
                     assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
                 };
-                let endpoint = CodexQueue {
-                    executable: PathBuf::new(),
-                    socket: Some(path),
-                };
-                let target = TargetId("pane".into());
-                let session = SessionId(SESSION.into());
-                let submit = submit_codex::<NonSubmissionReason, _>(
-                    &endpoint,
-                    SESSION,
-                    delivery,
-                    Some(delivery),
-                    false,
-                    Submission {
-                        target: &target,
-                        expected_session: &session,
-                        text: &text,
-                        deadline: Instant::now() + Duration::from_secs(5),
-                    },
-                    (|| false, async || Ok(()), Some((reference, confirm_idle))),
-                );
                 let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                    tokio::join!(submit, server)
+                    tokio::join!(reconcile(), server)
                 })
                 .await
                 .unwrap();
@@ -3951,7 +3951,8 @@ done
         }
 
         #[tokio::test]
-        async fn direct_codex_retries_an_accepted_but_interrupted_steer_once_when_idle() {
+        async fn direct_codex_reconciles_an_accepted_steer_after_an_interruption_without_resubmitting()
+         {
             use futures_util::{SinkExt as _, StreamExt as _};
             use serde_json::{Value, json};
             use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -3984,8 +3985,7 @@ done
                 socket: Some(path),
             };
             let server = async {
-                let mut queue = Vec::new();
-                for status in ["steer", "active", "idle", "retry", "queued"] {
+                for status in ["steer", "active", "idle", "idle", "queued"] {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                     let initialize = request(&mut socket).await;
@@ -4025,25 +4025,17 @@ done
                                     if status == "active" { "active" } else { "idle" };
                                 json!({"thread": {"id": SESSION, "turns": [], "status": {"type": thread_status}}})
                             } else {
-                                json!({"data": queue})
+                                if status == "queued" {
+                                    json!({"data": [{"clientUserMessageId": delivery, "input": []}]})
+                                } else {
+                                    json!({"data": []})
+                                }
                             };
                             reply(&mut socket, &read, result).await;
-                        }
-                        if status == "retry" {
-                            let add = request(&mut socket).await;
-                            assert_eq!(add["method"], "thread/queue/add");
-                            assert_eq!(add["params"]["threadId"], SESSION);
-                            assert_eq!(add["params"]["clientUserMessageId"], delivery);
-                            assert_eq!(add["params"]["input"][0]["text"], text);
-                            queue.push(json!({
-                                "clientUserMessageId": delivery, "input": add["params"]["input"],
-                            }));
-                            reply(&mut socket, &add, json!({})).await;
                         }
                     }
                     assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
                 }
-                assert_eq!(queue.len(), 1);
             };
             let client = async {
                 use codex::QueueReply;
@@ -4051,13 +4043,10 @@ done
                 let session = SessionId(SESSION.into());
                 for (reconciliation, expected) in [
                     (None, QueueReply::Uncertain),
-                    (Some((reference, false)), QueueReply::Busy),
-                    (
-                        Some((reference, false)),
-                        QueueReply::AwaitingIdleConfirmation,
-                    ),
-                    (Some((reference, true)), QueueReply::Accepted),
-                    (Some((reference, false)), QueueReply::Accepted),
+                    (Some(reference), QueueReply::Uncertain),
+                    (Some(reference), QueueReply::Uncertain),
+                    (Some(reference), QueueReply::Uncertain),
+                    (Some(reference), QueueReply::Accepted),
                 ] {
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,

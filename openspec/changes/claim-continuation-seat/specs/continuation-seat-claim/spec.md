@@ -110,6 +110,12 @@ or Coordinator permissions.
 - **WHEN** the authenticated Worker presents matching observations and lineage evidence for its own Node
 - **THEN** the Server may move eligible seats without separate Owner or Coordinator approval
 
+#### Scenario: Local prompt evidence cannot be submitted
+
+- **WHEN** the Worker cannot accept or submit prompt evidence within its original deadline and authenticated generation
+- **THEN** the Worker records the prompt ID and reason without the prompt body
+- **AND** ordinary durable Receipt intake remains independent of prompt evidence submission
+
 ### Requirement: Resolve the source anchor from Server observations
 
 The source anchor SHALL resolve to a foreground session the Server

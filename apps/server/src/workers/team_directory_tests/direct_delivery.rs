@@ -82,7 +82,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             ),
             (
                 "run:legacy",
-                if sequence >= 3 {
+                if generation != "restarted" && sequence >= 4 {
                     "run:legacy"
                 } else {
                     "different-session"
@@ -452,7 +452,8 @@ async fn direct_delivery(url: &str, failures: bool) {
     .error_for_status()
     .unwrap();
     let later = send("run:b", "Second waiting Message").await;
-    assert_eq!(next(&mut first).await.message.message_id, later);
+    let later_offer = next(&mut first).await;
+    assert_eq!(later_offer.message.message_id, later);
     drop(first);
     let disconnected = lookup(&message).await;
     assert_eq!(disconnected.notice_state, "pending");
@@ -518,6 +519,12 @@ async fn direct_delivery(url: &str, failures: bool) {
     }
     let failure = next(&mut replacement).await;
     assert_eq!(failure.pane_id, "a");
+    assert_eq!(
+        failure.delivery_id,
+        format!("non-delivery:{}", retry.delivery_id)
+    );
+    assert!(failure.message.body.contains("could not be confirmed"));
+    assert!(failure.message.body.contains("azami message list --sent"));
     assert!(failure.message.body.contains(reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 
@@ -688,6 +695,15 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert!(notices.iter().all(|notice| {
         notice.pane_id == "a" && notice.window_id.as_deref() == Some("sender-window")
     }));
+    assert_eq!(
+        notices
+            .iter()
+            .filter(
+                |notice| notice.delivery_id == format!("non-delivery:{}", later_offer.delivery_id)
+            )
+            .count(),
+        1
+    );
     assert!(
         notices
             .iter()
@@ -718,10 +734,66 @@ async fn direct_delivery(url: &str, failures: bool) {
         "recipient-window",
     )
     .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err(),
+        "replacing the conversation must not cause a new input"
+    );
+    let fresh = send("run:b", "Fresh input to the replacement conversation").await;
+    let fresh_offer = next(&mut unrelated).await;
+    assert_eq!(fresh_offer.message.message_id, fresh);
+    assert_eq!(fresh_offer.expected_session_id, "cleared-conversation");
+    assert!(!fresh_offer.retransmission);
+    report(
+        "unrelated",
+        &fresh_offer.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    observe(
+        "unrelated",
+        3,
+        "moved-pane",
+        "new-conversation",
+        "recipient-window",
+    )
+    .await;
     let returned = next(&mut unrelated).await;
     assert_eq!(returned.pane_id, "moved-pane");
     assert_eq!(returned.delivery_id, original.delivery_id);
+    assert!(returned.retransmission);
     assert_eq!(next(&mut unrelated).await.message.message_id, later);
+    for _ in 0..2 {
+        report(
+            "unrelated",
+            &returned.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err(),
+        "settlement must not enqueue another notice"
+    );
+    assert!(
+        list_sent("a", false)
+            .await
+            .messages
+            .iter()
+            .any(|row| row.receipt.message_id == message
+                && row.receipt.delivery_stage.as_deref() == Some("handed_off"))
+    );
 
     let legacy_message = send(
         "run:legacy",
@@ -764,9 +836,9 @@ async fn direct_delivery(url: &str, failures: bool) {
     );
     observe(
         "unrelated",
-        3,
+        4,
         "moved-pane",
-        "cleared-conversation",
+        "new-conversation",
         "recipient-window",
     )
     .await;
@@ -1047,10 +1119,30 @@ async fn direct_delivery(url: &str, failures: bool) {
     {
         assert_ne!(other.run_id, "run:move");
     }
-    let message = send("run:move", "The delivery must follow the moved seat").await;
+    let message = send(
+        "run:move",
+        "An uncertain delivery must keep the original window",
+    )
+    .await;
     let previous = next(&mut restarted).await;
     assert_eq!(previous.message.message_id, message);
     assert_eq!(previous.window_id.as_deref(), Some("previous-window"));
+    report(
+        "restarted",
+        &previous.delivery_id,
+        "previous-window",
+        DirectDeliveryOutcome::InputUnknown,
+        "The input reply was lost.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let unknown = next(&mut restarted).await;
+    assert_eq!(
+        unknown.delivery_id,
+        format!("non-delivery:{}", previous.delivery_id)
+    );
+    assert_eq!(unknown.pane_id, "a");
     let team = RunId("run:move".into());
     let member = MemberId("leader".into());
     let storage = &fixture.transport.storage;
@@ -1081,8 +1173,8 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await
         .unwrap();
 
-    // Both forms of confirmation may arrive after the seat commits and before
-    // the old Worker receives any withdrawal. Neither may settle the new seat.
+    // The old RPC cannot credit a replacement seat. A late hook with the
+    // original reference can still confirm that this Message was received.
     report(
         "restarted",
         &previous.delivery_id,
@@ -1112,28 +1204,68 @@ async fn direct_delivery(url: &str, failures: bool) {
         Some(DeliveryAction::WithdrawDirect)
     );
     assert_eq!(withdrawal.delivery_id, previous.delivery_id);
-    let current = next(&mut restarted).await;
-    assert_eq!(
-        current.action.as_known(),
-        Some(DeliveryAction::DirectHandOff)
-    );
-    assert_eq!(current.delivery_id, previous.delivery_id);
-    assert_eq!(current.window_id.as_deref(), Some("new-window"));
-    assert_eq!(current.message.body, previous.message.body);
-
-    // A duplicate late hook from the previous window cannot withdraw the new offer.
     hook(&previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
-    hook(&current, "new-conversation")
-        .await
-        .error_for_status()
-        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), restarted.next())
+            .await
+            .is_err(),
+        "the late hook must not enqueue another notice or input"
+    );
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
     );
+    assert!(
+        list_sent("a", false)
+            .await
+            .messages
+            .iter()
+            .any(|row| row.receipt.message_id == message
+                && row.receipt.delivery_stage.as_deref() == Some("started"))
+    );
+
+    let unsent = send(
+        "run:b",
+        "A definite refusal can follow a conversation change",
+    )
+    .await;
+    let offer = next(&mut restarted).await;
+    assert_eq!(offer.message.message_id, unsent);
+    report(
+        "restarted",
+        &offer.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::NotHandedOff,
+        "The endpoint rejected input before accepting it.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        next(&mut restarted).await.delivery_id,
+        format!("non-delivery:{}", offer.delivery_id)
+    );
+    observe(
+        "restarted",
+        4,
+        "moved-pane",
+        "next-conversation",
+        "recipient-window",
+    )
+    .await;
+    let next_conversation = next(&mut restarted).await;
+    assert_eq!(
+        next_conversation.delivery_id,
+        offer.delivery_id,
+        "unexpected offer to {} with action {:?}",
+        next_conversation.run_id,
+        next_conversation.action.as_known()
+    );
+    assert_eq!(next_conversation.expected_session_id, "next-conversation");
+    assert!(!next_conversation.retransmission);
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
