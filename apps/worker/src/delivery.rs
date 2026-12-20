@@ -7514,7 +7514,14 @@ pub mod hook_receipts {
         uid: u32,
         node: Option<String>,
         origin: String,
-        _lock: File,
+        lock: File,
+    }
+
+    impl Drop for ReceiptStore {
+        fn drop(&mut self) {
+            // A child between fork and exec can still hold a copy of this descriptor.
+            let _ = self.lock.unlock();
+        }
     }
 
     #[derive(Deserialize, Serialize)]
@@ -7682,7 +7689,14 @@ pub mod hook_receipts {
             };
             check_private_path(&lock_path, uid, false)?;
             lock.try_lock()?;
-            let node = match read_private_file(&root.join("node-id"), uid, 4096) {
+            let mut store = Self {
+                root,
+                uid,
+                node: None,
+                origin,
+                lock,
+            };
+            store.node = match read_private_file(&store.root.join("node-id"), uid, 4096) {
                 Ok(bytes) => {
                     let node = String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
                     if node.is_empty() {
@@ -7693,13 +7707,7 @@ pub mod hook_receipts {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
-            Ok(Self {
-                root,
-                uid,
-                node,
-                origin,
-                _lock: lock,
-            })
+            Ok(store)
         }
 
         pub(crate) fn scope(&self) -> (&str, Option<&str>) {
@@ -8714,6 +8722,29 @@ pub mod hook_receipts {
                 result = listener.accept() => panic!("hook attempted a second submission: {result:?}"),
                 () = std::future::ready(()) => {}
             }
+        }
+
+        #[test]
+        fn receipt_store_releases_lock_even_if_a_child_still_has_the_descriptor() {
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let owner = ReceiptStore::open(root.path(), origin).unwrap();
+            // Model the descriptor inherited by a child between fork and exec.
+            let inherited_lock = owner.lock.try_clone().unwrap();
+            assert!(matches!(
+                ReceiptStore::open(root.path(), origin),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+            ));
+
+            drop(owner);
+            let replacement = ReceiptStore::open(root.path(), origin).unwrap();
+            drop(inherited_lock);
+            assert!(matches!(
+                ReceiptStore::open(root.path(), origin),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+            ));
+            drop(replacement);
+            assert!(ReceiptStore::open(root.path(), origin).is_ok());
         }
 
         #[tokio::test]
