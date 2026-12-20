@@ -84,6 +84,18 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
 told once with the reason.
 
+#### Scenario: A recorded Task cannot reach its assignee
+
+- **WHEN** the Server records that a Task could not be handed off
+- **THEN** the coordinator receives one notice naming the Task, the reason, and the next action
+- **AND** Task creation and the open Task list distinguish the saved Task from its delivery
+
+#### Scenario: Reseating after a Task was blocked before input
+
+- **WHEN** a placement changes and the Ledger proves that a waiting Task never reached input
+- **THEN** its next offer targets the newly verified placement
+- **AND** an uncertain previous input remains ineligible for automatic resubmission
+
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail

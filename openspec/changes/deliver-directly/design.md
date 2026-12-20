@@ -80,6 +80,19 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
 
+The Task offer path already records an input admission in the Ledger. Its
+deferral writes a coordinator notice alongside the Task outcome using the
+existing `non_delivery` row, keyed by the original Task. Waiting for the first
+turn of a newly seated window remains part of normal delivery. Rebind can
+reserve a successor when the predecessor was deferred before admission or has
+exact non-submission evidence. These proofs remain separate in the event format
+so an older reader cannot interpret the pre-admission case as a confirmed attempt.
+
+A live observation of the original session can establish the window identity
+even when no Message has been sent. A live change whose old and new
+observations report the same window can also record that identity for the old
+seat. A reused pane number leaves no evidence of window continuity.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. The delivery does not wait for that evidence.

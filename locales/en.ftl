@@ -94,7 +94,7 @@ cli-error-report-input-unreadable = Could not read the Report body from standard
 cli-error-report-input-encoding = The Report body on standard input is not valid UTF-8. Convert it to UTF-8, then submit the Report again.
 cli-assigned = Recorded Task { $id } (command { $command }).
 cli-task-create-queued = Delivery was queued for the Worker. Check Team status for a Receipt.
-cli-task-create-deferred = A Delivery deferral was recorded: { cli-delivery-reason }.
+cli-task-create-deferred = The Task has not been delivered yet: { cli-delivery-reason }.
 cli-task-create-worker-ended = Delivery not confirmed: the reserved Worker connection ended.
 cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-reason }, and the Server could not confirm recording the deferral.
 cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
@@ -614,6 +614,7 @@ cli-run-members-guidance = Observations do not establish Task progress or stoppi
 cli-run-members-template = Report template: replace TASK_ID with a complete ID above.
 cli-run-members-state-open = open
 cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+    [pending] delivery is still unconfirmed
     [waiting] waiting for automatic recovery
     [retrying] retrying; handoff remains unconfirmed
     [recovered] handoff evidence recorded

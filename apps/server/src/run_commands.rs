@@ -398,7 +398,7 @@ async fn start_run(
             renderer,
             None,
         );
-        if notified && let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        if let Ok(transport) = crate::workers_for_member(context.extensions()) {
             futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
                 transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
             }))
@@ -874,7 +874,10 @@ async fn create_task(
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    create_task_with_authority(lifecycle, workers, principal, request, None).await
+    let dispatcher = context
+        .extensions()
+        .get::<Arc<crate::workers::WorkerTransport>>();
+    create_task_with_authority(lifecycle, workers, principal, request, None, dispatcher).await
 }
 
 pub(super) async fn create_task_with_authority(
@@ -883,6 +886,7 @@ pub(super) async fn create_task_with_authority(
     principal: RunPrincipal,
     request: CreateAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    dispatcher: Option<&Arc<crate::workers::WorkerTransport>>,
 ) -> ServiceResult<CreateAssignmentResponse> {
     if !CreateAssignmentRequest::accepts_command_id(&request.command_id) {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
@@ -993,6 +997,17 @@ pub(super) async fn create_task_with_authority(
         }
         None => (TaskCreateDeliveryStatus::Unspecified, None),
     };
+    if status == TaskCreateDeliveryStatus::Deferred
+        && let Some(dispatcher) = dispatcher
+        && let Some(member) = result
+            .projection
+            .occupant(&result.projection.start_facts().definition.coordinator)
+    {
+        dispatcher.wake_report(azami_formation::message::MessageEndpoint {
+            team: run,
+            member: member.clone(),
+        });
+    }
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
         delivery_status: status.into(),

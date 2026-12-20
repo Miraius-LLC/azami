@@ -280,6 +280,58 @@ pub(in crate::ledger) async fn register_report(
     Ok(())
 }
 
+pub(in crate::ledger) async fn register_task_failure(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    task: &azami_formation::TaskId,
+    reason: DeliveryDeferralReason,
+) -> Result<Option<MessageEndpoint>, LedgerError> {
+    let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
+        return Ok(None);
+    };
+    let (english, japanese) = match reason {
+        DeliveryDeferralReason::BindingChanged => (
+            "The assignee's seated conversation changed.",
+            "担当の席の会話が変わりました。",
+        ),
+        DeliveryDeferralReason::ObservationUnavailable => (
+            "The assignee's window could not be verified.",
+            "担当の窓を確認できませんでした。",
+        ),
+        DeliveryDeferralReason::AwaitingFirstTurn => return Ok(None),
+        reason => (
+            legacy_deferral_explanation(reason)
+                .unwrap_or("The assignee's Worker could not accept the delivery."),
+            "担当の Worker が配送を受け付けられませんでした。",
+        ),
+    };
+    let body = format!(
+        "Task {} はまだ届いていません。{japanese} azami task list で確認してください。\nTask {} has not been delivered yet. {english} Check azami task list.",
+        task.0, task.0
+    );
+    let endpoint = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+             SELECT $1, 'non_delivery', run_id, $4, sequence, $5
+             FROM azami_ledger_events
+             WHERE run_id = $2 AND assignment_id = $3 AND event_type = 'assignment_issued'
+             ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
+        )
+        .bind(format!("{NON_DELIVERY_PREFIX}{}", task.0))
+        .bind(&run.id().0)
+        .bind(&task.0)
+        .bind(&coordinator.0)
+        .bind(body)
+        .fetch_optional(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    Ok(endpoint.map(|(team, member)| MessageEndpoint {
+        team: RunId(team),
+        member: MemberId(member),
+    }))
+}
+
 /// Move undelivered Reports under the same write fence as the coordinator's placement.
 pub(in crate::ledger) async fn retarget_waiting_reports(
     tx: &mut LedgerWriteTx,
@@ -700,7 +752,10 @@ impl Storage {
                            WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)
                          OR EXISTS (SELECT 1 FROM azami_report_content r
                            JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7))",
+                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7)
+                         OR (d.kind = 'non_delivery' AND EXISTS (SELECT 1 FROM azami_ledger_events e
+                           WHERE e.sequence = d.event_sequence AND e.event_type = 'assignment_issued'
+                             AND e.occurred_at > $7)))",
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0).execute(conn)
@@ -991,7 +1046,9 @@ impl Storage {
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
-                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5))
+                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
+                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
+                         AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n

@@ -62,6 +62,7 @@ const SCHEMA_VERSION: i64 = 1;
 const ENROLLED_CREATE_VERSION: i64 = 2;
 const FENCED_OFFER_VERSION: i64 = 2;
 const CONTINUATION_REBIND_VERSION: i64 = 2;
+const UNADMITTED_REBIND_VERSION: i64 = 2;
 const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
@@ -1857,6 +1858,7 @@ impl Storage {
             confirm_connection,
         )
         .await
+        .map(|recorded| recorded.map(|(event, _)| event))
     }
 
     /// Records a deferral after revalidating the supplied Worker credential.
@@ -1871,7 +1873,8 @@ impl Storage {
         occurred_at: i64,
         (non_submission, credential): WorkerDeferralEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<String>, LedgerError> {
+    ) -> Result<Option<(String, Option<azami_formation::message::MessageEndpoint>)>, LedgerError>
+    {
         let (node, generation) = worker;
         let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
         let mut transaction = crate::ledger::ledger_write!(self).await?;
@@ -1924,6 +1927,7 @@ impl Storage {
                 }
                 Ok(())
             };
+            let mut sender = None;
             if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
                 if !matching_delivery_retry(&prior.entry, &entry) {
                     if prior.entry.node_id.as_deref() == Some(node)
@@ -1958,9 +1962,20 @@ impl Storage {
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
                 append_worker_event_in_write(&mut transaction, &entry).await?;
+                if !projection.is_cancellation_delivery(delivery)
+                    && let Some((task, _)) = projection.delivery_binding(delivery)
+                {
+                    sender = messages::direct::register_task_failure(
+                        &mut transaction,
+                        &projection,
+                        task,
+                        reason,
+                    )
+                    .await?;
+                }
             }
             confirm_connection()?;
-            Ok(Some(event_id))
+            Ok(Some((event_id, sender)))
         }
         .await;
         transaction.finish(outcome).await
@@ -2937,6 +2952,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 
     match transition {
+        RunTransition::RegisterReboundDelivery {
+            before_admission: true,
+            ..
+        } => UNADMITTED_REBIND_VERSION,
         RunTransition::RebindMessageNotice {
             source_pane: Some(_),
             ..
@@ -4138,6 +4157,12 @@ async fn append_in_transaction(
         }
         sequences.push(sequence);
     }
+    if let Some([_, outcome]) = &delivery_events
+        && let RunTransition::IssueTask { task, .. } = &first.event.transition
+        && let RunTransition::DeferDelivery { reason, .. } = outcome.event.transition
+    {
+        messages::direct::register_task_failure(transaction, &projection, &task.id, reason).await?;
+    }
     if moves_coordinator {
         messages::direct::retarget_waiting_reports(transaction, &projection).await?;
     }
@@ -4961,6 +4986,11 @@ impl EventRow {
             }
             CONTINUATION_REBIND_VERSION
                 if self.event_type == GatedEventKind::MemberRebound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            UNADMITTED_REBIND_VERSION
+                if self.event_type == GatedEventKind::DeliveryReboundRegistered.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
@@ -6822,14 +6852,14 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         .unwrap();
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
-        Ok(Some(saved_detail.clone()))
+        Ok(Some((saved_detail.0.clone(), None)))
     );
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NativeExecutableMissing).await,
         Err(LedgerError::CommandConflict)
     );
     let detail_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
-    assert_eq!(detail_event.entry.event_id, saved_detail);
+    assert_eq!(detail_event.entry.event_id, saved_detail.0);
     assert_eq!(detail_event.schema_version, DETAILED_DEFERRAL_VERSION);
     assert!(matches!(
         detail_event.entry.event.transition,
@@ -6876,11 +6906,11 @@ async fn worker_delivery_fence_contract(storage: Storage) {
 
     let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
-    assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
+    assert_eq!(defer_oversized().await, Ok(Some((saved.0.clone(), None))));
     let events = storage.read_run_events(&run).await.unwrap();
     assert_eq!(events.len(), before_deferral.len() + 1);
     let last = events.last().unwrap();
-    assert_eq!(last.entry.event_id, saved);
+    assert_eq!(last.entry.event_id, saved.0);
     assert_eq!(last.schema_version, PAYLOAD_SIZE_DEFERRAL_VERSION);
     assert!(matches!(
         &last.entry.event.transition,

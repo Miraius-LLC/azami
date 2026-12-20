@@ -152,6 +152,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 super::CONTINUATION_REBIND_VERSION,
             ),
             (
+                GatedEventKind::DeliveryReboundRegistered.name(),
+                super::UNADMITTED_REBIND_VERSION,
+            ),
+            (
                 GatedEventKind::MessageNoticeRebound.name(),
                 super::CROSS_PANE_NOTICE_VERSION,
             ),

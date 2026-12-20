@@ -41,6 +41,98 @@ async fn sqlite_window_seating_uses_the_current_session_after_new() {
 }
 
 #[tokio::test]
+async fn an_unmarked_seat_recovers_only_the_previously_observed_window() {
+    let fixture = Fixture::new().await;
+    for team in ["same-window", "reused-pane"] {
+        fixture.seed(team, "owner").await;
+    }
+    let transport = &fixture.transport;
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let snapshot = |sequence, panes: &[(&str, &str, &str)]| ReportObservationsRequest {
+        connection_generation: "generation".into(),
+        sequence,
+        report: Some(report_observations_request::Report::Snapshot(Box::new(
+            ObservationSnapshot {
+                panes: panes
+                    .iter()
+                    .map(|(pane, session, window)| ObservedPane {
+                        pane_id: (*pane).into(),
+                        window_id: Some((*window).into()),
+                        session: ObservedSession {
+                            session_id: (*session).into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    };
+    // Keep the old observation without going through a send or binding its window.
+    transport
+        .connections
+        .report_observations(
+            "node",
+            snapshot(
+                1,
+                &[
+                    ("same-window", "same-window", "stable"),
+                    ("reused-pane", "reused-pane", "original"),
+                ],
+            ),
+        )
+        .unwrap();
+    let window = async |team: &str| {
+        transport
+            .storage
+            .direct_seats_for_team(&RunId(team.into()))
+            .await
+            .unwrap()
+            .remove("leader")
+            .unwrap()
+            .2
+    };
+    assert_eq!(window("same-window").await, None);
+    assert_eq!(window("reused-pane").await, None);
+
+    report_observations_request(
+        &fixture,
+        snapshot(
+            2,
+            &[
+                ("same-window", "new-conversation", "stable"),
+                ("reused-pane", "unrelated", "replacement"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(window("same-window").await.as_deref(), Some("stable"));
+    assert_eq!(window("reused-pane").await, None);
+}
+
+async fn report_observations_request(fixture: &Fixture, request: ReportObservationsRequest) {
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(encode_proto(&request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};

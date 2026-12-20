@@ -1350,6 +1350,18 @@ impl WorkerService for WorkerTransport {
                     continue;
                 }
                 if let Some(window) = after.get(pane) {
+                    if let Some(previous) = before.as_ref().and_then(|panes| panes.get(pane))
+                        && let (Some(window_id), Some(previous_session)) =
+                            (&previous.window_id, &previous.session)
+                        && window.window_id.as_ref() == Some(window_id)
+                        && window.session.as_ref() != Some(previous_session)
+                        && let Err(error) = self
+                            .storage
+                            .remember_direct_window(&node, pane, previous_session, window_id)
+                            .await
+                    {
+                        tracing::warn!(%error, "Could not bind the previous conversation's window");
+                    }
                     self.complete_observed_window(
                         &node,
                         &generation,
@@ -1730,7 +1742,7 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
-        let event_id = self
+        let (event_id, task_sender) = self
             .lifecycle
             .defer_delivery_with_credential(
                 (&node, Some((origin, &digest))),
@@ -1749,6 +1761,9 @@ impl WorkerService for WorkerTransport {
             self.connections.forget_input_admission(&id);
         }
         drop(_admission);
+        if let Some(sender) = task_sender {
+            self.push_direct_to(&sender).await;
+        }
         match self
             .storage
             .record_legacy_delivery_failure(&id, reason)
