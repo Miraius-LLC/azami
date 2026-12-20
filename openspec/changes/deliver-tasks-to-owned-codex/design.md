@@ -179,11 +179,20 @@ the original destination, and the admission. It treats the session ID as
 opaque. Provider names and external ID syntax stay outside Formation.
 
 The shared protocol adapter owns the construction and interpretation of
-external owned session IDs. The client re-exports that contract for the
-Worker and CLI. Server observation adapters use the same contract with the
-existing typed launch, while the terminal plugin supplies only verified
-process and pane facts. The Server converts existing Bind wire fields to
-the corresponding Formation evidence after checking live placement.
+external owned session IDs. It distinguishes a native session, a known
+owned identity, and an invalid reserved owned identity. Unknown providers
+and malformed reserved IDs stay ineligible. A valid owned ID only selects
+a candidate, and the current typed launch must still match it. The client
+re-exports that contract for the Worker and CLI. The terminal plugin
+supplies process and pane facts. Server checks use the current Worker
+generation, Member binding, placement event and observation revision.
+
+Before a Bind exists, the Server derives the route from the verified
+observation and the existing offer. It passes a typed route into the
+existing writer for pre-admission deferral, Worker Receipts and rebind
+eligibility. The writer rechecks the original destination before using
+that decision. Formation uses a provider-neutral owned route. Wire
+and Ledger codecs retain the existing `owned_codex` representation.
 
 Keep the wire fields and stored Event payloads unchanged. The Ledger
 codec maps Bind versions 1 and 2 to native evidence, and maps version 3 to
@@ -191,9 +200,18 @@ owned evidence. Version 3 reads and writes the existing revision digest
 in the same stored field. The old field name exists only in the codec.
 New and replayed transitions use the typed evidence in both directions.
 A source mismatch, missing required evidence, or mismatched original
-admission remains invalid. Stage 3.1 uses the shared external identity at
-its entry boundary and retains the old native evidence path for a
-legitimate late Receipt. The Event Registry keeps all advertised versions.
+admission remains invalid. Stage 3.1 interprets stored stock identifiers
+at its compatibility boundary and passes the classification into the
+writer for the same placement and eligibility checks. Its rejection
+before rebind and its late Receipt after rebind are separate cases. An old
+stock Receipt can reconcile only its recorded native Bind and admission.
+Storage does not depend on the protocol adapter. The Event Registry keeps
+all advertised versions.
+
+Verification covers replay of native Bind v1 with rejection of a new
+Begin, native Bind v2, owned Bind v3, and legacy Workers that continue to
+receive native offers only. Product code interprets the reserved owned
+prefix at the shared external ID boundary.
 
 ### Share behavior and qualify platform prerequisites
 
