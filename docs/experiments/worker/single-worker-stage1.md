@@ -128,3 +128,76 @@ transport fixture distinct from the production Worker, server, and
 provider identity checks. The earlier same-PID prototype remains a
 separate record. A hook connecting after the old process stops tests
 new intake during the gap.
+
+For the delivery comparison, keep the Server and seated CLI at
+`3cfca80d345d2c50b3c42cec85b799571927e`. Compare a fresh launch of the
+managed Worker at that revision with a fresh launch of the integrated
+single-process Worker. Run the same isolated Linux Codex, Herdr and
+loopback fixture in the shared queue. Assign each arm its own SQLite
+Ledger in shared memory. After three warm-ups per arm, collect 100
+samples each of Message, Task and Report, from CLI invocation to model
+pickup. Repeat the baseline and candidate to bound within-version
+variation, using A/A/B/B/A order. Report p50, p95, and p99. Count RPCs,
+write calls, and decoded Event rows separately in ten Message samples
+per Worker, with instrumentation outside the latency cohorts. Treat a
+missing or repeated fixture marker as a failure and keep the failed
+cohort's output. Treat a latency change inside the repeated baseline's
+spread as inconclusive.
+
+## Restart intake conditions
+
+Run [the service fixture](single-worker-stage1-restart.py) as
+`python3 single-worker-stage1-restart.py retry 20` and then with
+`manager 20`. It uses a disposable Linux user unit or macOS user
+LaunchAgent. Linux paced trials waited 2.2 seconds with the service up
+before each stop. macOS waited for eleven seconds of service age when
+the age was under one minute. An isolated receiver appends and syncs
+each line before sending its ACK. It uses neither a production Worker
+nor a production spool or Ledger. The published harness combines the
+successful Linux pacing and macOS descriptor checks.
+
+The retry arm models
+`apps/worker/src/delivery.rs:7596` at `865d44df5e` and the manager arm
+uses conditional descriptor adoption. Each comparison varies the
+listener's owner and how the receiver is started. This measures the
+service restart gap and local transport. System load variation and
+same-arm repeatability for the paced cohorts are unmeasured.
+
+## Restart intake results
+
+| Platform | Intake | Restarts | Saved / sent | Duplicates | p50 / p95 / p99 | Max |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| Linux | Hook retry | 20 | 120 / 120 | 0 | 153.98 / 206.27 / 242.87 ms | 243.38 ms |
+| Linux | OS listener | 20 | 120 / 120 | 0 | 103.75 / 137.12 / 193.85 ms | 195.70 ms |
+| macOS | Hook retry | 20 | 120 / 120 | 0 | 227.44 / 267.30 / 282.52 ms | 283.04 ms |
+| macOS | OS listener | 20 | 120 / 120 | 0 | 106.63 / 121.23 / 152.19 ms | 152.31 ms |
+
+Wait times are descriptive and depend on service manager scheduling.
+The [per-restart records](single-worker-stage1-restart.jsonl) contain
+each ACK and its duration. The SHA-256 is
+`47fb6128d2dd546ef75956b62caaa10bd4dcdcb754c3b5728d6c72584b356369`.
+The unpaced Linux attempt passed twenty retry cycles and stopped after
+four manager cycles when systemd hit its start limit. Two initial macOS
+manager runs stopped before recording a cycle when the fixture compared
+the descriptor's reported path with the configured path. The final
+fixture checks the descriptor family and the socket at the configured
+endpoint. The measured hooks connect to that endpoint and require
+their matching stored records.
+
+The product retry adds 35 lines and removes 12 before tests, including
+explicit release of the listener lock after socket cleanup. The
+activation alternative only exists in the fixture. Its receiver and
+manager integration occupy about 90 lines within the 198-line combined
+harness. Product detection and service lifecycle changes for activation
+were estimated at 100–200 lines and were not implemented.
+
+## Restart intake decision
+
+Use the bounded retry. Both transports preserved every hook in the
+completed service trials. A connected hook keeps the existing one-write
+path. A hook that encounters a missing socket with an owned
+`receipt.lock` may reconnect within its existing 900 ms deadline.
+After writing starts, it does not resend on an ambiguous failure.
+Deployment still depends on the product delivery comparison and the
+existing managed Claude reconnect boundary. An outage that exceeds the
+hook deadline can still lose an unaccepted Receipt.

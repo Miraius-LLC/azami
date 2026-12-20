@@ -111,7 +111,7 @@ Windows SHALL retain its foreground Worker behavior.
 #### Scenario: Install finds an active legacy host
 
 - **WHEN** a new build is selected while a legacy host is running
-- **THEN** install describes the planned stop/start after active input and accepted Receipts settle
+- **THEN** install describes the restart that lets active input and accepted Receipts settle during shutdown
 - **AND** install does not stop the old host or launch a replacement
 
 #### Scenario: Install finds the selected build already running
