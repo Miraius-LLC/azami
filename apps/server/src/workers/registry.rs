@@ -1975,20 +1975,18 @@ impl DeliveryRecovery {
             // Bound how long that Delivery can hold up others on this stream.
             if let Some(prior) = &mut self.in_flight
                 && self.connections.recovery_now() < prior.deadline
-            {
-                if prior
+                && prior
                     .waiting(&self.storage, &self.lifecycle, &self.generation)
                     .await?
-                {
-                    #[cfg(test)]
-                    self.connections.recovery_waiting_for_admission.notify_one();
-                    let remaining = prior
-                        .deadline
-                        .saturating_duration_since(self.connections.recovery_now());
-                    sleep(prior.retry.min(remaining)).await;
-                    prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
-                    continue;
-                }
+            {
+                #[cfg(test)]
+                self.connections.recovery_waiting_for_admission.notify_one();
+                let remaining = prior
+                    .deadline
+                    .saturating_duration_since(self.connections.recovery_now());
+                sleep(prior.retry.min(remaining)).await;
+                prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
+                continue;
             }
             self.in_flight = None;
             if let Some(offer) = self.next_cancellation_offer().await? {
