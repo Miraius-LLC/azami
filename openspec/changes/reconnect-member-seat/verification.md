@@ -46,3 +46,12 @@ The initial SQLite contract attempt stopped with exit 101 before
 reconnect. Its fixture used a bind Event ID that did not identify the
 reserved delivery generation. The fixture now uses the same Event ID
 format as the existing delivery tests.
+
+The corrected contract passed on SQLite and PostgreSQL 19, 1 test each
+with exit 0. It verified that the writer refused a different pane, a
+different Herdr generation, missing or inconclusive history, a live
+source and two eligible Teams without a selection. Two competing
+commands produced one placement move. The unadmitted notice was handed
+off and the admitted notice was not replayed. The recorded successor
+could look up the result without old evidence, while another caller or
+intent received no outcome.

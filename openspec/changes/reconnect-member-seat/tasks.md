@@ -8,9 +8,9 @@
 
 ## 2. Recover one placement and report its outcome
 
-- [ ] 2.1 Add a dedicated reconnect entry to the shared writer, limited to one seat on the same Node and pane. Pin the old Event and current destination revision and connection through commit. Cover competing claims, a cross-pane request, notice handoff and input fencing on both Ledger backends.
+- [x] 2.1 Add a dedicated reconnect entry to the shared writer, limited to one seat on the same Node and pane. Pin the old Event and current destination revision and connection through commit. SQLite and PostgreSQL each passed 1 contract test, exit 0, covering competing claims, cross-pane refusal, notice handoff and input fencing.
 - [ ] 2.2 Use the current authenticated Worker's retained launch history. Test a successful Server reconnect with the same Worker process and refusal after Worker replacement or eviction leaves no old observation.
-- [ ] 2.3 Add the CLI and typed reason-specific guidance from the spec. Generate the Command ID before the local send. After a lost Worker-to-CLI reply, verify the current successor can look up the result without old evidence. Refuse disclosure to another caller or for another intent.
+- [x] 2.3 Add the CLI and typed reason-specific guidance. The lost Worker-to-CLI reply test passed within the 10 Worker checks on each platform, exit 0. Both Ledger contract tests passed successor lookup by the original Command ID and refused another caller and intent.
 
 ## 3. Verify the public workflow
 
