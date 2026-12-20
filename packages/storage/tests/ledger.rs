@@ -416,6 +416,22 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
     let body = body.unwrap();
     assert!(body.contains("seated conversation changed"));
     assert!(body.contains("azami member rebind --team="));
+    f.storage
+        .record_direct_message_outcome(
+            terminal,
+            node,
+            window,
+            (origin, &credential),
+            DirectMessageOutcome::NotHandedOff("Stopped before input."),
+        )
+        .await
+        .unwrap();
+    let (reference, retry, _) = claim(terminal).await.unwrap();
+    assert!(
+        !retry,
+        "a definitive pre-input rejection can be offered again"
+    );
+    assert_eq!(reference, old_reference);
     let (reference, retry, _) = claim(terminal).await.unwrap();
     assert!(retry, "a lost outcome only permits reconciliation");
     assert_eq!(reference, old_reference);

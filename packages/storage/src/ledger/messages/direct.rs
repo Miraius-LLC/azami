@@ -902,6 +902,7 @@ impl Storage {
             } else {
                 None
             };
+            let is_task_notice = task_body.is_some();
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
@@ -921,8 +922,9 @@ impl Storage {
                              WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
-                       AND (d.kind <> 'message' OR d.offer_route IS DISTINCT FROM 'direct'
+                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> ''
+                             AND (NOT $10 OR s.session_id = $9))
+                       AND ((d.kind <> 'message' AND NOT $10) OR d.offer_route IS DISTINCT FROM 'direct'
                          OR d.input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
                              WHERE r.delivery_id = d.delivery_id AND r.direct_node = $2
@@ -939,7 +941,7 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).execute(conn)
+                .bind(session).bind(is_task_notice).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -963,13 +965,13 @@ impl Storage {
             })?;
             let existing = query!(&mut tx, |conn| {
                 sqlx::query_as::<_, (String, bool)>(
-                    "SELECT direct_reference, d.kind <> 'message' OR d.input_unknown <> 0
+                    "SELECT direct_reference, (d.kind <> 'message' AND NOT $5) OR d.input_unknown <> 0
                      FROM azami_delivery_references r JOIN azami_direct_deliveries d USING (delivery_id)
                      WHERE r.delivery_id = $1 AND direct_node = $2 AND direct_window = $3
                        AND direct_session = $4
                        AND direct_reference IS NOT NULL",
                 )
-                .bind(delivery).bind(node).bind(window).bind(session).fetch_optional(conn)
+                .bind(delivery).bind(node).bind(window).bind(session).bind(is_task_notice).fetch_optional(conn)
             })?;
             if let Some((reference, retry)) = existing {
                 return Ok(Some((reference, retry, task_body)));
@@ -1403,7 +1405,7 @@ impl Storage {
                          input_unknown = CASE
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
-                             WHEN d.kind = 'message' THEN 2
+                             WHEN d.kind = 'message' OR $8 THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
@@ -1419,6 +1421,7 @@ impl Storage {
                 .bind(node)
                 .bind(window)
                 .bind(input_unknown)
+                .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .fetch_optional(conn)
             })?;
             let Some(kind) = row else {
