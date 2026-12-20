@@ -8345,6 +8345,20 @@ async fn await_fixture_native_input(capture: &Path, body: &str) {
 
 #[tokio::test]
 async fn codex_fixture_exits_when_its_home_is_removed_while_withholding_a_reply() {
+    let (directory, child, _input) = codex_fixture_withheld_reply().await;
+    directory.close().unwrap();
+    assert_fixture_codex_exits(child).await;
+}
+
+#[tokio::test]
+async fn codex_fixture_exits_on_parent_pipe_eof_while_withholding_a_reply() {
+    let (directory, child, input) = codex_fixture_withheld_reply().await;
+    drop(input);
+    assert_fixture_codex_exits(child).await;
+    assert!(directory.path().join("home/lose-native-reply").is_file());
+}
+
+async fn codex_fixture_withheld_reply() -> (TempDir, Child, tokio::process::ChildStdin) {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -8372,10 +8386,13 @@ async fn codex_fixture_exits_when_its_home_is_removed_while_withholding_a_reply(
         .unwrap();
     await_fixture_native_input(&home.join("native-input"), "fixture reply withheld").await;
 
-    directory.close().unwrap();
+    (directory, child, input)
+}
+
+async fn assert_fixture_codex_exits(mut child: Child) {
     let status = timeout(Duration::from_secs(2), child.wait())
         .await
-        .expect("fake Codex should exit when the fixture is removed")
+        .expect("fake Codex should exit when the fixture or its input is gone")
         .unwrap();
     assert!(status.success(), "{status}");
 }
@@ -8441,9 +8458,18 @@ case "$*" in
     if [ -f "$HOME/lose-native-reply" ]; then lose_reply=yes; fi
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
-      # The test may exit before signaling the lost reply.
-      while [ -d "$HOME" ] && [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
-      exit 0
+      # Replace the fixture process so parent EOF also ends the withheld reply.
+      exec /usr/bin/python3 -c '
+import os
+import select
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+while home.is_dir() and not (home / "drop-native-reply").exists():
+    readable, _, _ = select.select([0], [], [], 0.01)
+    if readable and not os.read(0, 4096):
+        break
+'
     fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
