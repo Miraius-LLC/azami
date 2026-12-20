@@ -3990,6 +3990,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         panic!("a rejected reconnect reached commitment")
     };
     let ended = BTreeMap::from([(source.clone(), SourceState::Ended)]);
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, "missing-history", &destination, &BTreeMap::new()),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::MissingHistory,
+    );
     for state in [
         SourceState::Alive,
         SourceState::Unknown,
@@ -4022,6 +4033,46 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             .await
             .unwrap(),
         ReconnectOutcome::NoPlacement,
+    );
+
+    // Preserve the ambiguity of two recorded seats in the same pane.
+    let other_team = RunId("run:reconnect-other".into());
+    let other_lead = Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: other_team.clone(),
+                member: lead.placement.seat.member.clone(),
+                role: lead.placement.seat.role.clone(),
+                team_name: None,
+            },
+            event_id: format!("{}-lead", other_team.0),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            session_id: "other-recorded-claude".into(),
+            ..lead.binding.clone()
+        },
+        digest: lead.digest,
+    };
+    seed_team_seats(&storage, &other_team, "owner", None, &[other_lead]).await;
+    let both_ended = BTreeMap::from([
+        (source.clone(), SourceState::Ended),
+        ("other-recorded-claude".into(), SourceState::Ended),
+    ]);
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                ReconnectWrite {
+                    team: None,
+                    ..request(&team, "ambiguous", &destination, &both_ended)
+                },
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::Ambiguous(vec![team.clone(), other_team]),
     );
 
     let pending = send(&storage, &member, MessageRoute::OwnCoordinator, "Pending").await;
@@ -4089,12 +4140,12 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let (first, second) = tokio::join!(
         storage.reconnect_member(
             credential,
-            request(&team, "reconnect-a", &destination, &ended),
+            request(&team, "reconnect-a", &destination, &both_ended),
             async || ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
-            request(&team, "reconnect-b", &destination, &ended),
+            request(&team, "reconnect-b", &destination, &both_ended),
             async || ((), Ok(()))
         ),
     );
