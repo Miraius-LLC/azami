@@ -104,14 +104,14 @@ including the target COMMIT. Windows of simultaneous COMMIT are
 inferred from logged end times and durations. Device flush await
 and CPU I/O wait are peak one-second interval averages.
 
-| Run | Revision | Roles max (ms) | Report max (ms) | Roles / Report concurrent COMMIT | Device flush await (ms) | CPU I/O wait (%) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | A | 274.125 | 96.495 | 5 / 5 | 102.57 | 21 |
-| 2 | B | 86.509 | 9.492 | 5 / 6 | 220.50 | 24 |
-| 3 | B | 293.926 | 227.676 | 8 / 8 | 45.00 | 19 |
-| 4 | A | 448.141 | 301.723 | 4 / 4 | 43.63 | 17 |
-| 5 | A | 86.726 | 574.372 | 2 / 6 | 69.57 | 7 |
-| 6 | B | 19.225 | 38.953 | 3 / 4 | 9.14 | 4 |
+| Run | Revision | Passed / failed | Cohort max COMMIT (ms) | Roles max (ms) | Report max (ms) | Roles / Report concurrent COMMIT | Device flush await (ms) | CPU I/O wait (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | A | 76 / 0 | 341.057 | 274.125 | 96.495 | 5 / 5 | 102.57 | 21 |
+| 2 | B | 76 / 0 | 198.700 | 86.509 | 9.492 | 5 / 6 | 220.50 | 24 |
+| 3 | B | 76 / 0 | 523.829 | 293.926 | 227.676 | 8 / 8 | 45.00 | 19 |
+| 4 | A | 76 / 0 | 505.109 | 448.141 | 301.723 | 4 / 4 | 43.63 | 17 |
+| 5 | A | 76 / 0 | 607.552 | 86.726 | 574.372 | 2 / 6 | 69.57 | 7 |
+| 6 | B | 76 / 0 | 172.229 | 19.225 | 38.953 | 3 / 4 | 9.14 | 4 |
 
 In run 3, the two target peaks ended in the same logged millisecond.
 The longest COMMIT anywhere in the primary comparison was 607.552 ms, in
@@ -158,10 +158,11 @@ control does not assign a causal effect size or reconstruct the old
 The revision comparison provides no evidence of a candidate-specific
 write regression. Large cross-database COMMIT stalls already occur at
 the baseline, and the controls observe waiting for WAL writes and
-sync in both revisions on ext4. A shared storage delay best explains
-the old failure signature. CPU scheduling and storage pressure at
-those original instants are unverified. The exact deadline failure did
-not recur, and the existing 1,200 ms budget remains exposed to a shared
+sync in both revisions on ext4. Shared resource contention may have
+contributed to the original timeouts. The available logs leave their
+cause undetermined. CPU scheduling and storage pressure at those
+instants are unverified. The original roughly 1.17-second COMMIT did
+not recur in the comparison. The existing 1,200 ms budget remains exposed to a shared
 stall near that duration. Keep the existing test behavior and deadlines.
 The storage result depends on the host, filesystem and competing I/O.
 
