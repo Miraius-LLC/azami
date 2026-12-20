@@ -122,6 +122,42 @@ async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> Stri
     url.into()
 }
 
+/// Expire a fixture Message and return its previous deadline.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot be expired.
+pub async fn expire_fixture_message(storage: &Storage, delivery: &str) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let deadline = crate::ledger::database_time_ms(&mut tx).await? - 1;
+    let select = "SELECT m.expires_ms FROM azami_messages m
+        JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence WHERE d.delivery_id = $1";
+    let update = "UPDATE azami_messages SET expires_ms = $2 WHERE sequence =
+        (SELECT message_sequence FROM azami_direct_deliveries WHERE delivery_id = $1)";
+    let result = async {
+        macro_rules! update_expiry {
+            ($conn:expr) => {{
+                let previous = sqlx::query_scalar::<_, i64>(select)
+                    .bind(delivery)
+                    .fetch_one(&mut *$conn)
+                    .await?;
+                sqlx::query(update)
+                    .bind(delivery)
+                    .bind(deadline)
+                    .execute(&mut *$conn)
+                    .await?;
+                Ok(previous)
+            }};
+        }
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => update_expiry!(conn),
+            LedgerConnection::Postgres(conn) => update_expiry!(conn),
+        }
+    }
+    .await
+    .map_err(|_: sqlx::Error| LedgerError::Write);
+    tx.finish(result).await
+}
+
 /// Replace the body of a fixture Message with invalid UTF-8.
 ///
 /// # Errors

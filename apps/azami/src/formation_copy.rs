@@ -4,7 +4,7 @@ use azami_cli::team_messages::{escape_body, render as render_message};
 use azami_i18n::{Catalog, Language, MessageValue};
 use azami_message::formation::{self, Activity, Seat};
 use azami_server::FormationNoticeCopy;
-use azami_storage::messages::{DirectDeliveryNotice, LEGACY_EXPIRED_WAITING};
+use azami_storage::messages::{CODEX_HOLD_EXPIRED, DirectDeliveryNotice, LEGACY_EXPIRED_WAITING};
 
 const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/formation_catalogs.rs"));
 
@@ -113,6 +113,7 @@ pub(super) enum DeliveryIssue {
     Window,
     Checking,
     CodexAwaitingPickup,
+    CodexHoldExpired,
     LegacyTimeout,
     WaitingForWindow,
     TooLarge,
@@ -139,6 +140,7 @@ impl DeliveryIssue {
             | "awaiting_first_turn" => Self::Checking,
             "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
             "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,
+            CODEX_HOLD_EXPIRED => Self::CodexHoldExpired,
             LEGACY_EXPIRED_WAITING => Self::WaitingForWindow,
             "The previous delivery route could not accept the Message size." => Self::TooLarge,
             "Could not confirm delivery. The body may already be in the recipient's window."
@@ -157,6 +159,7 @@ impl DeliveryIssue {
             Self::Checking => "formation-delivery-reason-checking",
             Self::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
             Self::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
+            Self::CodexHoldExpired => "formation-delivery-reason-codex-hold-expired",
             Self::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
             Self::TooLarge => "formation-delivery-reason-size",
             Self::Unconfirmed => "formation-delivery-reason-unconfirmed",
@@ -173,6 +176,9 @@ pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'
         (_, true) => "formation-delivery-action-confirm",
         (Some(DeliveryIssue::WaitingForWindow), false) => {
             "formation-delivery-action-wait-for-window"
+        }
+        (Some(DeliveryIssue::CodexHoldExpired), false) => {
+            "formation-delivery-action-message-status"
         }
         (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
         _ => "formation-delivery-action-window",
@@ -217,6 +223,8 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
         "cli-message-delivery-handed-off"
     } else if unknown {
         "cli-message-delivery-unknown"
+    } else if matches!(issue, Some(DeliveryIssue::CodexHoldExpired)) {
+        "cli-message-notice-short-expired"
     } else {
         "cli-message-delivery-waiting"
     };

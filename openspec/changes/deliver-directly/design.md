@@ -221,4 +221,7 @@ waiting row and sends a bodyless recovery check on the existing heartbeat,
 with one read per window and conversation. If the thread is loaded, the
 Server claims a fresh offer in ledger order before the Worker attempts input. If the
 thread is still unloaded, the Server records the existing sender notice once.
-The Worker leaves thread resumption to the recipient's Codex client.
+The Worker leaves thread resumption to the recipient's Codex client. The
+loaded-socket requirement survives reoffers and definitive pre-input failures.
+The existing Message sweep registers any missing sender notice when a held
+Message expires.

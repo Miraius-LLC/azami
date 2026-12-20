@@ -1386,6 +1386,7 @@ formation-delivery-preview-empty = 本文の抜粋なし
 formation-delivery-reason-window = 宛先の窓を確認できませんでした。
 formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
 formation-delivery-reason-codex-awaiting-pickup = Codex の列に入りましたが、会話が読み始めたことは確認できていません。
+formation-delivery-reason-codex-hold-expired = 宛先の Codex の会話を確認できないまま、便りの期限が切れました。
 formation-delivery-reason-legacy-timeout = 以前の配送経路は、届いたことを確かめる前に時間切れになりました。
 formation-delivery-reason-waiting-for-window = 便りはまだ受け手の窓に届いていません。
 formation-delivery-reason-size = 以前の配送経路では、この長さの便りを送れませんでした。

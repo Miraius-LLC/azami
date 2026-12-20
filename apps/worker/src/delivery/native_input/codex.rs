@@ -774,6 +774,21 @@ mod tests {
                 .await;
                 if case == "held-missing" {
                     assert_eq!(result, Ok(QueueReply::NotLoaded));
+                    let host = DedicatedCodexHost {
+                        socket: endpoint.window.clone().unwrap(),
+                        change_session: false,
+                        observations: AtomicUsize::new(0),
+                    };
+                    assert_eq!(
+                        super::super::check_codex_delivery(
+                            &host,
+                            &AgentCatalog::bundled().unwrap(),
+                            ("pane", WINDOW, SESSION),
+                        )
+                        .await,
+                        Some(false),
+                        "a vanished socket after a hold produces a notice result"
+                    );
                 } else {
                     assert_eq!(result, Err(NonSubmissionReason::RejectedBeforeInput));
                 }

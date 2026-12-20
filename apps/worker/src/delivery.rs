@@ -2462,21 +2462,27 @@ pub mod native_input {
             {
                 return None;
             }
-            let dedicated = host
-                .native_socket_for_window(&identity, window)
-                .await
-                .ok()?;
-            let path = match &dedicated {
-                Some(socket) => socket.path.clone(),
-                None => codex_daemon_socket().await.ok().flatten()?,
-            };
-            let mut connection =
-                CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
+            let loaded = async {
+                let dedicated = host
+                    .native_socket_for_window(&identity, window)
                     .await
                     .ok()?;
-            connection.initialize().await?;
-            let status = codex::thread_status(&mut connection, &identity.id).await?;
-            Some(status.is_loaded())
+                let path = match &dedicated {
+                    Some(socket) => socket.path.clone(),
+                    None => codex_daemon_socket().await.ok().flatten()?,
+                };
+                let mut connection =
+                    CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
+                        .await
+                        .ok()?;
+                connection.initialize().await?;
+                let status = codex::thread_status(&mut connection, &identity.id).await?;
+                Some(status.is_loaded())
+            }
+            .await;
+            // The live conversation still matches the held Message. A missing
+            // endpoint also warrants the existing unverified-conversation notice.
+            Some(loaded.unwrap_or(false))
         })
         .await
         .flatten()

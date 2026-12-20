@@ -151,6 +151,8 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
+    codex_heartbeat_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
@@ -184,6 +186,8 @@ impl WorkerTransport {
             before_message_observation_recheck: Mutex::default(),
             #[cfg(test)]
             fail_next_direct_claim: Arc::default(),
+            #[cfg(test)]
+            codex_heartbeat_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),

@@ -1386,6 +1386,7 @@ formation-delivery-preview-empty = No preview
 formation-delivery-reason-window = Azami could not verify the recipient's window.
 formation-delivery-reason-checking = Azami is still checking the recipient's window.
 formation-delivery-reason-codex-awaiting-pickup = Codex queued the delivery, but Azami has not confirmed that the conversation started reading it.
+formation-delivery-reason-codex-hold-expired = The Message expired before Azami could verify the recipient’s Codex conversation.
 formation-delivery-reason-legacy-timeout = The previous route timed out before confirming delivery.
 formation-delivery-reason-waiting-for-window = The Message has not reached the recipient’s window yet.
 formation-delivery-reason-size = The previous route could not accept the Message size.

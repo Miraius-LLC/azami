@@ -28,8 +28,11 @@ struct WaitingRow {
     written_ms: Option<i64>,
     original_unknown: Option<bool>,
     legacy_expiry_waiting: bool,
+    codex_body_expired: bool,
     original_delivered: Option<bool>,
     require_loaded_codex: bool,
+    waiting_for_codex_load: bool,
+    expires_ms: Option<i64>,
 }
 
 /// A waiting direct delivery for a currently seated recipient.
@@ -46,6 +49,8 @@ pub struct DirectMessage {
     pub report: Option<DirectReport>,
     pub notice: Option<DirectDeliveryNotice>,
     pub require_loaded_codex: bool,
+    pub waiting_for_codex_load: bool,
+    pub expires_ms: Option<i64>,
 }
 
 /// The recorded notice and original delivery facts available to presentation.
@@ -139,6 +144,8 @@ impl WaitingRow {
             report,
             notice,
             require_loaded_codex: self.require_loaded_codex,
+            waiting_for_codex_load: self.waiting_for_codex_load,
+            expires_ms: self.expires_ms,
         })
     }
 
@@ -167,7 +174,9 @@ impl WaitingRow {
                 .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
                 .strip_suffix(NON_DELIVERY_STATUS_HINT)
         })?;
-        let reason = if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
+        let reason = if reason == CODEX_THREAD_MISSING && self.codex_body_expired {
+            CODEX_HOLD_EXPIRED
+        } else if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
             LEGACY_EXPIRED_WAITING
         } else {
             reason
@@ -723,7 +732,8 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET offer_route = 'direct', outcome_ms = NULL,
-                         reason = CASE WHEN d.input_unknown = 2 THEN NULL ELSE d.reason END,
+                         reason = CASE WHEN d.input_unknown = 2 AND d.reason IS DISTINCT FROM $10
+                                  THEN NULL ELSE d.reason END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
                                   OR (d.kind = 'message' AND d.input_unknown <> 2))
@@ -749,11 +759,19 @@ impl Storage {
                            WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)
                          OR EXISTS (SELECT 1 FROM azami_report_content r
                            JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7))",
+                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7)
+                         OR (d.kind = 'non_delivery' AND EXISTS (
+                           SELECT 1 FROM azami_messages m
+                           JOIN azami_direct_deliveries original
+                             ON original.delivery_id = substr(d.delivery_id, $11)
+                           WHERE m.sequence = d.message_sequence AND m.expires_ms > $7
+                             AND original.reason = $10)))",
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).execute(conn)
+                .bind(session).bind(CODEX_THREAD_MISSING)
+                .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
+                .execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -1004,7 +1022,7 @@ impl Storage {
         // from turning the optional lookup into a scan of all delivery rows.
         let postgres = matches!(tx.0.connection(), LedgerConnection::Postgres(_));
         let original = if postgres {
-            "LATERAL (SELECT delivery_id, team_id, member_id, input_unknown, state, started_ms, offer_route
+            "LATERAL (SELECT delivery_id, team_id, member_id, input_unknown, state, started_ms, offer_route, reason
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1036,9 +1054,13 @@ impl Storage {
                             AS original_unknown,
                         COALESCE(original.offer_route = 'direct' OR ({direct_waiting}), FALSE)
                             AS legacy_expiry_waiting,
+                        COALESCE(original.reason = $7 AND m.expires_ms <= $3, FALSE)
+                            AS codex_body_expired,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered,
-                        (d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex
+                        (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
+                        (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
+                        m.expires_ms
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
                  LEFT JOIN {original}
@@ -1049,7 +1071,8 @@ impl Storage {
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
-                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5))
+                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
+                     OR (d.kind = 'non_delivery' AND original.reason = $7 AND m.expires_ms > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n
@@ -1098,7 +1121,7 @@ impl Storage {
             let changed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
-                     SET outcome_ms = $5, reason = $6,
+                     SET outcome_ms = $5, reason = CASE WHEN d.reason = $8 THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
                                   OR d.kind = 'message')
@@ -1113,7 +1136,7 @@ impl Storage {
                              AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)",
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).execute(conn)
+                .bind(unknown_only).bind(CODEX_THREAD_MISSING).execute(conn)
             })?;
             if changed == 0 {
                 return Ok(None);
@@ -1139,11 +1162,13 @@ impl Storage {
                  FROM azami_direct_deliveries d
                  JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
                  WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-                   AND d.reason = $3 AND n.state = 'waiting'",
+                   AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3))
+                   AND n.state = 'waiting'",
             )
             .bind(&team.0)
             .bind(NON_DELIVERY_PREFIX)
             .bind(MOVED_SEAT_REASON)
+            .bind(CODEX_THREAD_MISSING)
             .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -1227,7 +1252,9 @@ impl Storage {
             };
             let row = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
+                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3,
+                         reason = CASE WHEN $2 = 'waiting' AND d.reason = $9
+                                  THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
@@ -1249,6 +1276,7 @@ impl Storage {
                 .bind(window)
                 .bind(input_unknown)
                 .bind(matches!(outcome, DirectMessageOutcome::CodexStillNotLoaded))
+                .bind(CODEX_THREAD_MISSING)
                 .fetch_optional(conn)
             })?;
             let Some(kind) = row else {
@@ -1270,6 +1298,43 @@ impl Storage {
     }
 }
 
+/// Queue one fallback notice from the same bounded batch that expires the bodies.
+pub(super) async fn notice_expired_codex(
+    tx: &mut LedgerWriteTx,
+    now: i64,
+    limit: i64,
+    wake: &mut Vec<MessageEndpoint>,
+) -> Result<(), MessageError> {
+    let sql = format!(
+        "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id
+         FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
+         JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
+         WHERE d.state = 'waiting' AND d.reason = $3",
+        super::MESSAGE_SWEEP_BATCH,
+    );
+    let held = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(now)
+            .bind(limit)
+            .bind(CODEX_THREAD_MISSING)
+            .fetch_all(conn)
+    })?;
+    for (delivery, team, member) in held {
+        if let Some(sender) = register_non_delivery(tx, &delivery, CODEX_HOLD_EXPIRED).await? {
+            wake.push(sender);
+        }
+        // An expired head no longer blocks the following Messages.
+        wake.push(MessageEndpoint {
+            team: RunId(team),
+            member: MemberId(member),
+        });
+    }
+    Ok(())
+}
+
+/// A held Message expired before the recipient's conversation could be verified.
+pub const CODEX_HOLD_EXPIRED: &str =
+    "The Message expired before the recipient's Codex conversation could be verified.";
 const CODEX_THREAD_MISSING: &str = "The recipient's Codex conversation could not be verified.";
 
 pub(in crate::ledger) fn legacy_deferral_explanation(
@@ -1314,7 +1379,8 @@ pub(in crate::ledger) async fn record_moved_message_notices(
     let moved = query!(tx, |conn| {
         sqlx::query_scalar::<_, String>(
             "UPDATE azami_direct_deliveries AS d
-             SET outcome_ms = COALESCE(d.outcome_ms, $2), reason = $3,
+             SET outcome_ms = COALESCE(d.outcome_ms, $2),
+                 reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
                AND d.offer_route = 'direct' AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
@@ -1338,6 +1404,7 @@ pub(in crate::ledger) async fn record_moved_message_notices(
         .bind(NON_DELIVERY_PREFIX)
         .bind(member.map(|member| member.0.as_str()))
         .bind(window)
+        .bind(CODEX_THREAD_MISSING)
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
     for delivery in moved {

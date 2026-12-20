@@ -17,7 +17,7 @@ use super::{
     transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
-pub use direct::{CODEX_QUEUED, DirectMessageOutcome};
+pub use direct::{CODEX_HOLD_EXPIRED, CODEX_QUEUED, DirectMessageOutcome};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -1658,7 +1658,7 @@ impl Storage {
             .map(|(counts, _)| counts)
     }
 
-    /// Sweep expired Messages and return the senders with newly queued notices.
+    /// Sweep expired Messages and return the direct delivery recipients to wake.
     ///
     /// # Errors
     /// Returns a Storage error if the sweep cannot commit.
@@ -1668,7 +1668,8 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            let senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
+            let mut senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
+            direct::notice_expired_codex(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN

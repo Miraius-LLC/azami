@@ -249,10 +249,20 @@ impl WorkerTransport {
     }
 
     pub(super) async fn check_waiting_codex(&self, node: &str, generation: &str) {
-        let waiting = self.connections.codex_waits(node, generation);
+        let Ok(now) = now_ms() else {
+            return;
+        };
+        self.check_waiting_codex_at(node, generation, now).await;
+    }
+
+    pub(super) async fn check_waiting_codex_at(&self, node: &str, generation: &str, now: i64) {
+        let waiting = self.connections.codex_waits(node, generation, now);
         if waiting.is_empty() {
             return;
         }
+        #[cfg(test)]
+        self.codex_heartbeat_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let checks = match self.storage.codex_delivery_checks(node).await {
             Ok(checks) => checks,
             Err(error) => {
@@ -664,9 +674,8 @@ impl DirectDispatcher {
             let Some(window) = message.window_id.as_deref() else {
                 continue;
             };
-            if message.message_id.starts_with("message:") && blocked_codex.contains(window) {
-                continue;
-            }
+            let blocked =
+                message.message_id.starts_with("message:") && blocked_codex.contains(window);
             if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
                 blocked_codex.insert(window.to_owned());
             }
@@ -678,6 +687,22 @@ impl DirectDispatcher {
                 && matching.next().is_none()
                 && let Some(session) = observation.session.as_deref()
             {
+                if message.require_loaded_codex
+                    && (!self
+                        .connections
+                        .supports_codex_delivery_checks(node, generation)
+                        || (message.waiting_for_codex_load
+                            && !self.connections.codex_ready_to_claim(
+                                (node, generation),
+                                &message,
+                                (pane, window, session),
+                            )))
+                {
+                    continue;
+                }
+                if blocked {
+                    continue;
+                }
                 if !self.connections.needs_direct_offer(
                     node,
                     generation,
@@ -685,13 +710,6 @@ impl DirectDispatcher {
                     pane,
                     window,
                 ) {
-                    continue;
-                }
-                if message.require_loaded_codex
-                    && !self
-                        .connections
-                        .supports_codex_delivery_checks(node, generation)
-                {
                     continue;
                 }
                 let reference = preferred_reference(&message);
@@ -774,12 +792,14 @@ impl DirectDispatcher {
                 {
                     message.body = body;
                 }
+                let expires_ms = message.expires_ms;
                 self.connections.send_direct(
                     node,
                     generation,
                     wire_offer(message, session, reference, retransmission),
+                    expires_ms,
                 );
-            } else {
+            } else if !blocked {
                 let notice = async {
                     #[cfg(test)]
                     if self
