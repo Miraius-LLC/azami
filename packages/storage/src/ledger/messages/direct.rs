@@ -1164,6 +1164,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         outcome: DirectMessageOutcome<'_>,
     ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+        // A fresh offer can establish queue evidence after an earlier unknown outcome.
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
             DirectMessageOutcome::HandedOff => (None, None, false),
@@ -1204,7 +1205,7 @@ impl Storage {
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND (NOT $8 OR (d.kind = 'message' AND d.input_unknown <> 2
-                           AND d.outcome_ms IS NULL AND (d.reason IS NULL OR d.reason = $4)
+                           AND d.outcome_ms IS NULL
                            AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
