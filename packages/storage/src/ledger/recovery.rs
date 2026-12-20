@@ -123,59 +123,6 @@ pub struct DeliveryRecoveryCandidate {
 }
 
 impl Storage {
-    /// Reserve the first offer of a committed rebind successor.
-    ///
-    /// The existing fenced reoffer path recovers a reservation whose send is interrupted.
-    pub async fn reserve_rebound_first_offer(
-        &self,
-        run: &RunId,
-        delivery: &DeliveryId,
-        destination: &SeatBinding,
-        generation: &str,
-        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<bool, LedgerError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            let mut projection = load_reoffer_run(&mut tx, run).await?;
-            if !projection.rebound_delivery_was_unadmitted(delivery)
-                || projection.delivery_recovery_target(delivery) != Some(destination)
-            {
-                return Ok(false);
-            }
-            require_active(
-                &mut tx,
-                GatedEventKind::DeliveryFencedOfferReserved.name(),
-                FENCED_OFFER_VERSION,
-            )
-            .await?;
-            let entry = NewLedgerEvent {
-                event_id: format!("recovery-offer:{}", delivery.0),
-                occurred_at: database_time_ms(&mut tx).await?,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: Some(destination.node_id.clone()),
-                command_id: None,
-                causation_id: Some(delivery.0.clone()),
-                event: RunEvent {
-                    run: run.clone(),
-                    transition: RunTransition::ReserveFencedDeliveryOffer {
-                        delivery: delivery.clone(),
-                        generation: generation.to_owned(),
-                        previous_generation: None,
-                    },
-                },
-            };
-            projection
-                .apply(&entry.event)
-                .map_err(LedgerError::DeliveryTransition)?;
-            append_worker_event_in_write(&mut tx, &entry).await?;
-            confirm()?;
-            Ok(true)
-        }
-        .await;
-        tx.finish(result).await
-    }
-
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(
@@ -225,7 +172,13 @@ impl Storage {
         generation: &str,
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<DeliveryId>, LedgerError> {
+    ) -> Result<
+        (
+            Option<DeliveryId>,
+            Option<azami_formation::message::MessageEndpoint>,
+        ),
+        LedgerError,
+    > {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -248,7 +201,7 @@ impl Storage {
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
             {
-                return Ok(None);
+                return Ok((None, None));
             }
             confirm_binding()?;
             let now = database_time_ms(&mut tx).await?;
@@ -285,7 +238,14 @@ impl Storage {
                 append_worker_event_in_write(&mut tx, &event).await?;
             }
             if outcome != DeliveryRecoveryOutcome::Ready {
-                return Ok(None);
+                let notice = super::messages::direct::register_task_failure(
+                    &mut tx,
+                    &projection,
+                    &candidate.delivery,
+                    false,
+                )
+                .await?;
+                return Ok((None, notice));
             }
             let delivery = if projection.rebound_delivery_awaits_first_offer(&candidate.delivery) {
                 candidate.delivery.clone()
@@ -321,7 +281,7 @@ impl Storage {
                 .apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut tx, &event).await?;
-            Ok(Some(delivery))
+            Ok((Some(delivery), None))
         }
         .await;
         tx.finish(result).await

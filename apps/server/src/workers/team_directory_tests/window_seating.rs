@@ -346,7 +346,7 @@ async fn exercise_observed_rebind(url: &str) {
             .iter()
             .filter(|notice| notice.recipient.team == collision
                 && notice.recipient.member == lead
-                && notice.body.contains(&blocked_task.0))
+                && notice.delivery_id == format!("non-delivery:{}", blocked_task.0))
             .count(),
         1
     );

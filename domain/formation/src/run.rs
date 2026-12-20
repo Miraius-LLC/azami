@@ -1298,7 +1298,6 @@ impl Run {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         if self.rebound_delivery_awaits_first_offer(delivery)
-            && !self.rebound_delivery_was_unadmitted(delivery)
             && self.delivery_recovery_outcome(delivery) != Some(DeliveryRecoveryOutcome::Ready)
         {
             return Err(TransitionError::InvalidReceiptEvidence);

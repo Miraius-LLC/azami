@@ -289,30 +289,24 @@ pub(in crate::ledger) async fn register_report(
 pub(in crate::ledger) async fn register_task_failure(
     tx: &mut LedgerWriteTx,
     run: &Run,
-    task: &azami_formation::TaskId,
-    reason: DeliveryDeferralReason,
+    delivery: &DeliveryId,
+    blocked_window: bool,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    let coordinator = run.occupant(&run.start_facts().definition.coordinator);
-    let (english, japanese) = match reason {
-        DeliveryDeferralReason::BindingChanged => (
-            "The assignee's seated conversation changed.",
-            "担当の席の会話が変わりました。",
-        ),
-        DeliveryDeferralReason::ObservationUnavailable => (
-            "The assignee's window could not be verified.",
-            "担当の窓を確認できませんでした。",
-        ),
-        DeliveryDeferralReason::AwaitingFirstTurn => return Ok(None),
-        reason => (
-            legacy_deferral_explanation(reason)
-                .unwrap_or("The assignee's Worker could not accept the delivery."),
-            "担当の Worker が配送を受け付けられませんでした。",
-        ),
+    if run
+        .task_delivery_failure(delivery, blocked_window)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let Some((task, _)) = run.delivery_binding(delivery) else {
+        return Ok(None);
     };
-    let body = format!(
-        "Task {} はまだ届いていません。{japanese} azami task list で確認してください。\nTask {} has not been delivered yet. {english} Check azami task list.",
-        task.0, task.0
-    );
+    let coordinator = run.occupant(&run.start_facts().definition.coordinator);
+    let blocked_offer = if blocked_window {
+        delivery.0.as_str()
+    } else {
+        ""
+    };
     let endpoint = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "INSERT INTO azami_direct_deliveries
@@ -327,7 +321,7 @@ pub(in crate::ledger) async fn register_task_failure(
         .bind(&run.id().0)
         .bind(&task.0)
         .bind(coordinator.map(|member| member.0.as_str()))
-        .bind(body)
+        .bind(blocked_offer)
         .fetch_optional(conn)
     })
     .map_err(|_| LedgerError::Write)?;
@@ -335,6 +329,32 @@ pub(in crate::ledger) async fn register_task_failure(
         team: RunId(team),
         member: MemberId(member),
     }))
+}
+
+fn task_failure_body(task: &str, outcome: azami_formation::DeliveryRecoveryOutcome) -> String {
+    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+    let (english, japanese) = match outcome {
+        Outcome::BindingChanged => (
+            "The assignee's seated conversation changed.",
+            "担当者の席の会話が変わりました。",
+        ),
+        Outcome::InvalidIdentity => (
+            "The assignee's conversation identity could not be verified.",
+            "担当者の会話の識別情報を確認できませんでした。",
+        ),
+        Outcome::UnsupportedRuntime => (
+            "The assignee's Worker or agent does not support this delivery.",
+            "担当者の Worker またはエージェントがこの配送に対応していません。",
+        ),
+        Outcome::PayloadTooLarge => (
+            "The Task message is too large for the assignee's delivery route.",
+            "Task の本文が担当者の配送経路で扱える大きさを超えています。",
+        ),
+        _ => unreachable!("Task failure requires a blocked outcome"),
+    };
+    format!(
+        "Task {task} has not reached the assignee. {english} Check azami task list.\nTask {task} は担当者にまだ届いていません。{japanese} azami task list で確認してください。"
+    )
 }
 
 /// Move undelivered Reports under the same write fence as the coordinator's placement.
@@ -756,12 +776,37 @@ impl Storage {
         finish(tx, result, true).await
     }
 
+    /// Claim a direct offer and return its reference and retransmission flag.
+    ///
+    /// # Errors
+    /// Returns a storage error if the offer cannot be claimed.
+    pub async fn claim_direct_offer(
+        &self,
+        delivery: &str,
+        node: &str,
+        window: &str,
+        session: &str,
+        recipient: (&MemberId, &str),
+        preferred_reference: &str,
+    ) -> Result<Option<(String, bool)>, MessageError> {
+        self.claim_direct_offer_with_body(
+            delivery,
+            node,
+            window,
+            session,
+            recipient,
+            preferred_reference,
+        )
+        .await
+        .map(|claim| claim.map(|(reference, retry, _)| (reference, retry)))
+    }
+
     /// Pin a waiting row to direct delivery and register its hook reference
     /// before sending the offer. An already reserved legacy offer keeps its route.
     ///
     /// # Errors
     /// Returns a storage error if the choice or the hook reference cannot commit.
-    pub async fn claim_direct_offer(
+    pub async fn claim_direct_offer_with_body(
         &self,
         delivery: &str,
         node: &str,
@@ -769,7 +814,7 @@ impl Storage {
         session: &str,
         (member, pane): (&MemberId, &str),
         preferred_reference: &str,
-    ) -> Result<Option<(String, bool)>, MessageError> {
+    ) -> Result<Option<(String, bool, Option<String>)>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -777,6 +822,25 @@ impl Storage {
                 .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
             let next_prefix = format!("message-notice-offer:{delivery};");
+            let mut task_body = None;
+            if delivery.starts_with(NON_DELIVERY_PREFIX)
+                && let Some((team, task, blocked_offer)) = query!(&mut tx, |conn| {
+                    sqlx::query_as::<_, (String, String, String)>(
+                        "SELECT d.team_id, e.assignment_id, d.notice_body
+                         FROM azami_direct_deliveries d JOIN azami_ledger_events e
+                           ON e.sequence = d.event_sequence
+                         WHERE d.delivery_id = $1 AND d.state = 'waiting' AND d.member_id = $2
+                           AND e.event_type = 'assignment_issued' AND e.occurred_at > $3",
+                    )
+                    .bind(delivery).bind(&member.0).bind(report_cutoff).fetch_optional(conn)
+                })?
+            {
+                let run = crate::ledger::load_reoffer_run(&mut tx, &RunId(team)).await?;
+                let reason = run.task_delivery_failure_reason(&azami_formation::TaskId(task.clone()))
+                    .or_else(|| run.task_delivery_failure(&DeliveryId(blocked_offer), true));
+                let Some(reason) = reason else { return Ok(None) };
+                task_body = Some(task_failure_body(&task, reason));
+            }
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
@@ -848,8 +912,8 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(session).fetch_optional(conn)
             })?;
-            if let Some(claim) = existing {
-                return Ok(Some(claim));
+            if let Some((reference, retry)) = existing {
+                return Ok(Some((reference, retry, task_body)));
             }
             for attempt in 0..8 {
                 let reference = if attempt == 0 {
@@ -871,7 +935,7 @@ impl Storage {
                     .bind(&reference).execute(conn)
                 })?;
                 if inserted != 0 {
-                    return Ok(Some((reference, false)));
+                    return Ok(Some((reference, false, task_body)));
                 }
             }
             Err(MessageError::Storage)

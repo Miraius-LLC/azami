@@ -1972,17 +1972,13 @@ impl Storage {
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
                 append_worker_event_in_write(&mut transaction, &entry).await?;
-                if !projection.is_cancellation_delivery(delivery)
-                    && let Some((task, _)) = projection.delivery_binding(delivery)
-                {
-                    sender = messages::direct::register_task_failure(
-                        &mut transaction,
-                        &projection,
-                        task,
-                        reason,
-                    )
-                    .await?;
-                }
+                sender = messages::direct::register_task_failure(
+                    &mut transaction,
+                    &projection,
+                    delivery,
+                    false,
+                )
+                .await?;
             }
             confirm_connection()?;
             Ok(Some((event_id, sender)))
@@ -4168,10 +4164,9 @@ async fn append_in_transaction(
         sequences.push(sequence);
     }
     if let Some([_, outcome]) = &delivery_events
-        && let RunTransition::IssueTask { task, .. } = &first.event.transition
-        && let RunTransition::DeferDelivery { reason, .. } = outcome.event.transition
+        && let RunTransition::DeferDelivery { delivery, .. } = &outcome.event.transition
     {
-        messages::direct::register_task_failure(transaction, &projection, &task.id, reason).await?;
+        messages::direct::register_task_failure(transaction, &projection, delivery, false).await?;
     }
     for entry in entries {
         if let RunTransition::ChangeSeat(change) = &entry.event.transition {

@@ -221,8 +221,8 @@ impl Storage {
                             && let Some(sender) = messages::direct::register_task_failure(
                                 &mut tx,
                                 &run,
-                                &id,
-                                DeliveryDeferralReason::BindingChanged,
+                                &DeliveryId(task.current_delivery_id.clone()),
+                                true,
                             )
                             .await?
                         {

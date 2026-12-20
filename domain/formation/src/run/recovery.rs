@@ -183,18 +183,6 @@ impl Run {
         })
     }
 
-    /// A rebind of a Task deferred before admission can use ordinary first-offer admission.
-    pub fn rebound_delivery_was_unadmitted(&self, delivery: &DeliveryId) -> bool {
-        self.rebound_delivery_awaits_first_offer(delivery)
-            && self.deliveries[delivery]
-                .predecessor
-                .as_ref()
-                .is_some_and(|prior| {
-                    self.delivery_recovery_proof(prior)
-                        == Some(DeliveryRecoveryProof::BeforeAdmission)
-                })
-    }
-
     /// A deferred or newly rebound head that can be inspected without sending input.
     pub fn delivery_recovery_target(&self, delivery: &DeliveryId) -> Option<&SeatBinding> {
         let state = self.deliveries.get(delivery)?;
@@ -323,6 +311,49 @@ pub struct DeliveryRecoverySummary {
 }
 
 impl Run {
+    /// A current, definitive reason a Task could not reach its assignee.
+    pub fn task_delivery_failure(
+        &self,
+        delivery: &DeliveryId,
+        blocked_window: bool,
+    ) -> Option<DeliveryRecoveryOutcome> {
+        let (state, _) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || state.retired
+            || !state.receipts.is_empty()
+            || state.input_unresolved()
+            || state.input_abandoned
+            || self.is_cancellation_delivery(delivery)
+        {
+            return None;
+        }
+        if let Some(outcome) = state.recovery_outcome {
+            return outcome.is_blocked().then_some(outcome);
+        }
+        if blocked_window {
+            return Some(DeliveryRecoveryOutcome::BindingChanged);
+        }
+        match state.deferred? {
+            DeliveryDeferralReason::BindingChanged => Some(DeliveryRecoveryOutcome::BindingChanged),
+            DeliveryDeferralReason::PayloadTooLarge => {
+                Some(DeliveryRecoveryOutcome::PayloadTooLarge)
+            }
+            DeliveryDeferralReason::WorkerIncompatible
+            | DeliveryDeferralReason::NativeAgentUnsupported => {
+                Some(DeliveryRecoveryOutcome::UnsupportedRuntime)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<DeliveryRecoveryOutcome> {
+        self.deliveries.iter().find_map(|(delivery, state)| {
+            (state.task.as_ref() == Some(task))
+                .then(|| self.task_delivery_failure(delivery, false))
+                .flatten()
+        })
+    }
+
     pub fn delivery_recovery_summaries(&self) -> Vec<DeliveryRecoverySummary> {
         let mut summaries = Vec::new();
         for (root, original) in &self.deliveries {

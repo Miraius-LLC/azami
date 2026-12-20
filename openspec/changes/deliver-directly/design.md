@@ -80,6 +80,16 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
 
+A direct Task failure notice renders the current blocking reason when it is
+claimed. A Receipt, a successful recovery, or a closed Task suppresses the
+notice. Temporary observation gaps, capacity limits, and missing connections
+remain waiting.
+
+A rebound successor goes through the existing deferred-delivery scan before
+its first offer. Upgrade the Ledger readers before writing
+`delivery_rebound_registered` v2 for work deferred before admission.
+
+
 The Task offer path already records an input admission in the Ledger. Its
 deferral writes a notice to the coordinator who issued the Task alongside its
 outcome using the existing `non_delivery` row, keyed by the original Task.

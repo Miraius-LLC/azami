@@ -82,7 +82,7 @@ impl WorkerConnections {
         identity: (&str, &str, &str),
         outcome: DeliveryRecoveryOutcome,
         credential: (&str, &[u8; 32]),
-    ) -> Result<(), ConnectError> {
+    ) -> Result<Option<azami_formation::message::MessageEndpoint>, ConnectError> {
         let (generation, id, delivery) = identity;
         let check = {
             let mut checks = self.recovery_checks.lock().unwrap();
@@ -90,7 +90,7 @@ impl WorkerConnections {
                 .get_mut(node)
                 .filter(|check| check.generation == generation && check.id == id)
             else {
-                return Ok(());
+                return Ok(None);
             };
             if check.candidate.delivery.0 != delivery {
                 return Err(super::super::delivery_receipt_error(
@@ -98,7 +98,7 @@ impl WorkerConnections {
                 ));
             }
             if check.result.is_some() || check.processing {
-                return Ok(());
+                return Ok(None);
             }
             // Claim under the same lock used by expiry, before any database wait.
             check.processing = true;
@@ -116,7 +116,7 @@ impl WorkerConnections {
             .then_some(())
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
         };
-        let successor = match storage
+        let (successor, notice) = match storage
             .recover_deferred_delivery(&check.candidate, outcome, generation, credential, confirm)
             .await
         {
@@ -132,7 +132,7 @@ impl WorkerConnections {
                     .lock()
                     .unwrap()
                     .insert(check.candidate.delivery.clone());
-                None
+                (None, None)
             }
             Err(error) => return Err(recovery_error(error)),
         };
@@ -169,7 +169,7 @@ impl WorkerConnections {
             current.processing = false;
         }
         DropGuard::dismiss(completion);
-        Ok(())
+        Ok(notice)
     }
 }
 

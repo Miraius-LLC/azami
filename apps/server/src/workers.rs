@@ -1567,7 +1567,8 @@ impl WorkerService for WorkerTransport {
             Some(W::PayloadTooLarge) => D::PayloadTooLarge,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
-        self.connections
+        let notice = self
+            .connections
             .complete_recovery_check(
                 &self.storage,
                 &node,
@@ -1580,6 +1581,10 @@ impl WorkerService for WorkerTransport {
                 (origin, &digest),
             )
             .await?;
+        drop(_admission);
+        if let Some(notice) = notice {
+            self.push_direct_to(&notice).await;
+        }
         Ok(Response::new(
             azami_protocol::azami::v1::ReportDeliveryRecoveryResponse {
                 check_id: request.check_id,

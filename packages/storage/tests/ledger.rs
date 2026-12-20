@@ -269,23 +269,27 @@ async fn task_deferral_notice(fixture: Fixture) {
     };
     assert_eq!(notice.delivery_id, "non-delivery:assignment");
     assert_eq!(notice.recipient.member, fixture.lead);
-    assert!(notice.body.contains("seated conversation changed"));
-    assert!(notice.body.contains("azami task list"));
-    assert!(
+    let claim = async |window: &str, binding: &SeatBinding| {
         fixture
             .storage
-            .claim_direct_offer(
+            .claim_direct_offer_with_body(
                 &notice.delivery_id,
-                &fixture.lead_binding.node_id,
-                "coordinator-window",
-                &fixture.lead_binding.session_id,
-                (&fixture.lead, &fixture.lead_binding.pane_id),
+                &binding.node_id,
+                window,
+                &binding.session_id,
+                (&fixture.lead, &binding.pane_id),
                 "3a303120",
             )
             .await
             .unwrap()
-            .is_some()
-    );
+    };
+    let (_, retry, body) = claim("coordinator-window", &fixture.lead_binding)
+        .await
+        .unwrap();
+    assert!(!retry);
+    let body = body.unwrap();
+    assert!(body.contains("seated conversation changed"));
+    assert!(body.contains("azami task list"));
 
     let origin = "http://127.0.0.1:7413";
     fixture
@@ -346,16 +350,69 @@ async fn task_deferral_notice(fixture: Fixture) {
                 }
             )
     }));
-    for expected in [true, false] {
-        assert_eq!(
-            fixture
-                .storage
-                .reserve_rebound_first_offer(&fixture.run, rebound, &destination, "new", || Ok(()))
-                .await
-                .unwrap(),
-            expected
-        );
-    }
+    let (_, candidates) = fixture
+        .storage
+        .deferred_delivery_candidates(
+            &destination.node_id,
+            0,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| &candidate.delivery == rebound)
+        .unwrap();
+    assert_eq!(candidate.destination, destination);
+    let (recorded, _) = fixture
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            "new",
+            (origin, &[32; 32]),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.as_ref(), Some(rebound));
+    fixture
+        .storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            "current-window",
+        )
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
+
+    use azami_formation::{DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage};
+    let mut receipt = fixture.event(
+        "rebound-received",
+        "rebound-received",
+        LedgerActor::default(),
+        RunTransition::RecordDeliveryReceipt {
+            delivery: rebound.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "rebound-received".into(),
+                occurred_at: 1,
+                source_at: None,
+                stage: DeliveryReceiptStage::Received,
+                source: DeliveryReceiptSource::Worker,
+                after_run_end: false,
+            },
+            hook_evidence: None,
+        },
+    );
+    receipt.node_id = Some(destination.node_id.clone());
+    fixture
+        .storage
+        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
 }
 
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
