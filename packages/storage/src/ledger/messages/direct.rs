@@ -991,7 +991,7 @@ impl Storage {
         // Look up only the original of a selected notice. Keep PostgreSQL
         // from turning the optional lookup into a scan of all delivery rows.
         let original = if matches!(tx.0.connection(), LedgerConnection::Postgres(_)) {
-            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route, outcome_ms
+            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1018,8 +1018,8 @@ impl Storage {
                             AS sender_team_name,
                         COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
                         (original.input_unknown = 1 OR (original.input_unknown = 0
-                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)
-                            AND original.outcome_ms IS NOT NULL)) AS original_unknown,
+                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
+                            AS original_unknown,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered
                  FROM azami_delivery_seats s

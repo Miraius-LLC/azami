@@ -26,6 +26,18 @@ pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
 
+/// Reason shared by the sender notice and the sent list while direct delivery is still possible.
+pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
+
+// Older builds could reserve the legacy offer without setting offer_route.
+pub(super) const DIRECT_WAITING_AFTER_LEGACY_EXPIRY: &str =
+    "d.state = 'waiting' AND d.offer_route IS NULL AND d.started_ms IS NULL
+     AND d.input_unknown = 0
+     AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
+         WHERE event_id >= 'message-notice-offer:' || d.delivery_id || ':'
+           AND event_id < 'message-notice-offer:' || d.delivery_id || ';'
+           AND causation_id = d.delivery_id)";
+
 macro_rules! db {
     ($tx:expr, |$connection:ident| $query:expr, $error:expr) => {
         match $tx.connection() {
@@ -675,29 +687,34 @@ pub(super) async fn expire(
     now: i64,
     limit: i64,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
+    let sql = format!(
+        "UPDATE azami_message_notices SET state = 'expired'
+         WHERE delivery_id IN (SELECT delivery_id FROM azami_message_notices
+             WHERE state = 'pending' AND deadline_ms <= $1
+             ORDER BY deadline_ms, delivery_id LIMIT $2)
+         RETURNING delivery_id, EXISTS (SELECT 1 FROM azami_direct_deliveries d
+             WHERE d.delivery_id = azami_message_notices.delivery_id
+               AND ({DIRECT_WAITING_AFTER_LEGACY_EXPIRY}))"
+    );
     let expired = db!(
         tx,
-        |c| sqlx::query_scalar::<_, String>(
-            "UPDATE azami_message_notices SET state = 'expired'
-             WHERE delivery_id IN (SELECT delivery_id FROM azami_message_notices
-                 WHERE state = 'pending' AND deadline_ms <= $1
-                 ORDER BY deadline_ms, delivery_id LIMIT $2)
-             RETURNING delivery_id"
-        )
-        .bind(now)
-        .bind(limit)
-        .fetch_all(c),
+        |c| sqlx::query_as::<_, (String, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(now)
+            .bind(limit)
+            .fetch_all(c),
         LedgerError::Write
     )?;
     let mut senders = Vec::new();
-    for delivery in expired {
-        if let Some(sender) = messages::direct::register_legacy_failure(
-            tx,
-            &DeliveryId(delivery),
-            "The previous delivery route timed out before confirming input.",
-        )
-        .await
-        .map_err(|_| LedgerError::Write)?
+    for (delivery, direct_waiting) in expired {
+        let reason = if direct_waiting {
+            LEGACY_EXPIRED_WAITING
+        } else {
+            "The previous delivery route timed out before confirming input."
+        };
+        if let Some(sender) =
+            messages::direct::register_legacy_failure(tx, &DeliveryId(delivery), reason)
+                .await
+                .map_err(|_| LedgerError::Write)?
         {
             senders.push(sender);
         }
