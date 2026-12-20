@@ -179,6 +179,256 @@ fn binding(name: &str) -> SeatBinding {
     }
 }
 
+#[tokio::test]
+async fn sqlite_task_notice_rechecks_current_delivery() {
+    task_notice_rechecks_current_delivery(Fixture::new().await, None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_notice_rechecks_current_delivery() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_task_notice_recheck")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_task_notice_recheck");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        storage,
+        RunId("task-notice-recheck".into()),
+    )
+    .await;
+    task_notice_rechecks_current_delivery(fixture, Some(isolated.as_str())).await;
+}
+
+async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>) {
+    use azami_formation::{
+        DeliveryDeferralReason as Reason, DeliveryReceiptRecord, DeliveryReceiptSource,
+        DeliveryReceiptStage, DeliveryRecoveryOutcome as Outcome,
+    };
+    use azami_storage::messages::DirectMessageOutcome;
+
+    let node = &f.lead_binding.node_id;
+    let origin = "http://127.0.0.1:7413";
+    let credential = [32; 32];
+    f.storage
+        .create_worker_pairing(node, origin, &[31; 32], std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[31; 32], &credential)
+        .await
+        .unwrap();
+    let window = "task-notice-coordinator";
+    f.storage
+        .remember_direct_window(
+            node,
+            &f.lead_binding.pane_id,
+            &f.lead_binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+
+    for (command, reason) in [
+        ("terminal", Reason::BindingChanged),
+        ("cancelled", Reason::BindingChanged),
+        ("recovered", Reason::ObservationUnavailable),
+        ("temporary", Reason::ObservationUnavailable),
+    ] {
+        let mut entry = f.create_task();
+        entry.event_id = command.into();
+        entry.command_id = Some(command.into());
+        entry.occurred_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        let RunTransition::IssueTask { task, .. } = &mut entry.event.transition else {
+            unreachable!();
+        };
+        task.id = TaskId(format!("task:{command}"));
+        // Replaying a successful create must never register another notice.
+        for _ in 0..2 {
+            f.storage
+                .append_task_fenced_delivery(&entry, &f.lead_binding, |_, _| Err(reason))
+                .await
+                .unwrap();
+        }
+    }
+    let waiting = async || {
+        let waiting = f
+            .storage
+            .waiting_direct_messages_for_window(node, Some(&f.lead_binding.pane_id), Some(window))
+            .await
+            .unwrap();
+        assert!(waiting.malformed.is_empty());
+        waiting
+            .ready
+            .into_iter()
+            .map(|row| row.delivery_id)
+            .collect::<Vec<_>>()
+    };
+    let terminal = "non-delivery:task-notice:task:terminal";
+    let recovered = "non-delivery:task-notice:task:recovered";
+    let cancelled = "non-delivery:task-notice:task:cancelled";
+    assert_eq!(waiting().await, [terminal, cancelled]);
+    // A queued notice can outlive the failure that caused it. Seed only the
+    // queued row, then drive recovery and the Receipt through the real Ledger.
+    let stale_notice = "INSERT INTO azami_direct_deliveries
+        (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+        SELECT $1, 'non_delivery', run_id, $2, sequence, ''
+        FROM azami_ledger_events WHERE run_id = $3 AND event_id = 'recovered'";
+    if let Some(url) = pg_url {
+        let mut connection = PgConnection::connect(url).await.unwrap();
+        sqlx::query(stale_notice)
+            .bind(recovered)
+            .bind(&f.lead.0)
+            .bind(&f.run.0)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    } else {
+        let mut connection = SqliteConnection::connect(&format!(
+            "sqlite://{}",
+            f._directory.path().join("ledger.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        sqlx::query(stale_notice)
+            .bind(recovered)
+            .bind(&f.lead.0)
+            .bind(&f.run.0)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    assert_eq!(waiting().await, [terminal, cancelled, recovered]);
+    let claim = async |notice: &str| {
+        f.storage
+            .claim_direct_offer_with_body(
+                notice,
+                node,
+                window,
+                &f.lead_binding.session_id,
+                &f.lead,
+                "3a303120",
+            )
+            .await
+            .unwrap()
+    };
+
+    let cancel = f.event(
+        "task-notice-cancel",
+        "task-notice-cancel",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("task:cancelled".into()),
+            reason: "Withdrawn".into(),
+        },
+    );
+    f.storage
+        .append_task_cancellation(&cancel, &f.operator, None)
+        .await
+        .unwrap();
+    assert!(claim(cancelled).await.is_none());
+
+    let (_, candidates) = f
+        .storage
+        .deferred_delivery_candidates(node, 0, &mut std::collections::HashSet::new())
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.task.id.0 == "task:recovered")
+        .unwrap();
+    let (successor, _) = f
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            Outcome::Ready,
+            "replacement",
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        claim(recovered).await.is_none(),
+        "recovery alone supersedes the notice"
+    );
+    let mut receipt = f.event(
+        "task-notice-received",
+        "task-notice-received",
+        LedgerActor::default(),
+        RunTransition::RecordDeliveryReceipt {
+            delivery: successor.unwrap(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "task-notice-received".into(),
+                occurred_at: 2,
+                source_at: None,
+                stage: DeliveryReceiptStage::Received,
+                source: DeliveryReceiptSource::Worker,
+                after_run_end: false,
+            },
+            hook_evidence: None,
+        },
+    );
+    receipt.node_id = Some(node.clone());
+    receipt.occurred_at = 2;
+    f.storage
+        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .await
+        .unwrap();
+    assert!(claim(recovered).await.is_none());
+
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.task.id.0 == "task:temporary")
+        .unwrap();
+    let (_, wake) = f
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            Outcome::UnsupportedRuntime,
+            "replacement",
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wake.unwrap().member, f.lead);
+    let (_, _, body) = claim("non-delivery:task-notice:task:temporary")
+        .await
+        .unwrap();
+    assert!(body.unwrap().contains("does not support this delivery"));
+
+    let (_, retry, body) = claim(terminal).await.unwrap();
+    assert!(!retry);
+    let body = body.unwrap();
+    assert!(body.contains("seated conversation changed"));
+    assert!(body.contains("azami task list"));
+    f.storage
+        .record_direct_message_outcome(
+            terminal,
+            node,
+            window,
+            (origin, &credential),
+            DirectMessageOutcome::HandedOff,
+        )
+        .await
+        .unwrap();
+    assert!(claim(terminal).await.is_none());
+}
+
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
     LedgerActor {
         expected_placement_event: None,

@@ -640,7 +640,7 @@ impl DirectDispatcher {
                         return Err(azami_storage::messages::MessageError::Storage);
                     }
                     self.storage
-                        .claim_direct_offer(
+                        .claim_direct_offer_with_body(
                             &message.delivery_id,
                             node,
                             window,
@@ -651,11 +651,11 @@ impl DirectDispatcher {
                         .await
                 }
                 .await;
-                let held = matches!(&claim, Ok(Some((_, true))))
+                let held = matches!(&claim, Ok(Some((_, true, _))))
                     && !self
                         .connections
                         .supports_direct_reconciliation(node, generation);
-                let (reference, retransmission) = match claim {
+                let (reference, retransmission, task_body) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
                         let reason = if held {
@@ -691,7 +691,9 @@ impl DirectDispatcher {
                     }
                 };
                 message.pane_id.clone_from(pane);
-                if let Some(report) = &message.report {
+                if let Some(body) = task_body {
+                    message.body = body;
+                } else if let Some(report) = &message.report {
                     let language = report.language.as_deref().unwrap_or("en");
                     let team = &message.recipient.team.0;
                     let task = &report.task;

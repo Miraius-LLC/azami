@@ -167,6 +167,16 @@ pub(crate) struct WorkerTransport {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn remember_seating_windows(
+        &self,
+        team: &RunId,
+        windows: &[(MemberId, String, String)],
+    ) {
+        if let Err(error) = self.storage.remember_seating_windows(team, windows).await {
+            tracing::warn!(%error, "Could not record verified seating windows");
+        }
+    }
+
     pub(crate) fn new(
         storage: Arc<Storage>,
         lease_timeout: Duration,
@@ -1534,7 +1544,8 @@ impl WorkerService for WorkerTransport {
             Some(W::PayloadTooLarge) => D::PayloadTooLarge,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
-        self.connections
+        let notice = self
+            .connections
             .complete_recovery_check(
                 &self.storage,
                 &node,
@@ -1547,6 +1558,10 @@ impl WorkerService for WorkerTransport {
                 (origin, &digest),
             )
             .await?;
+        drop(_admission);
+        if let Some(notice) = notice {
+            self.push_direct_to(&notice).await;
+        }
         Ok(Response::new(
             azami_protocol::azami::v1::ReportDeliveryRecoveryResponse {
                 check_id: request.check_id,
@@ -1710,7 +1725,7 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
-        let event_id = self
+        let (event_id, notice) = self
             .lifecycle
             .defer_delivery_with_credential(
                 (&node, Some((origin, &digest))),
@@ -1729,6 +1744,9 @@ impl WorkerService for WorkerTransport {
             self.connections.forget_input_admission(&id);
         }
         drop(_admission);
+        if let Some(notice) = notice {
+            self.push_direct_to(&notice).await;
+        }
         match self
             .storage
             .record_legacy_delivery_failure(&id, reason)

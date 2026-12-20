@@ -166,7 +166,13 @@ impl Storage {
         generation: &str,
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<DeliveryId>, LedgerError> {
+    ) -> Result<
+        (
+            Option<DeliveryId>,
+            Option<azami_formation::message::MessageEndpoint>,
+        ),
+        LedgerError,
+    > {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -189,7 +195,7 @@ impl Storage {
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
             {
-                return Ok(None);
+                return Ok((None, None));
             }
             confirm_binding()?;
             let now = database_time_ms(&mut tx).await?;
@@ -226,7 +232,13 @@ impl Storage {
                 append_worker_event_in_write(&mut tx, &event).await?;
             }
             if outcome != DeliveryRecoveryOutcome::Ready {
-                return Ok(None);
+                let notice = super::messages::direct::register_task_failure(
+                    &mut tx,
+                    &projection,
+                    &candidate.delivery,
+                )
+                .await?;
+                return Ok((None, notice));
             }
             let delivery = if projection.rebound_delivery_awaits_first_offer(&candidate.delivery) {
                 candidate.delivery.clone()
@@ -262,7 +274,7 @@ impl Storage {
                 .apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut tx, &event).await?;
-            Ok(Some(delivery))
+            Ok((Some(delivery), None))
         }
         .await;
         tx.finish(result).await

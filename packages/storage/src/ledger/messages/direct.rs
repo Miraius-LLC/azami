@@ -60,6 +60,7 @@ pub struct DirectDeliveryNotice {
 }
 
 const NON_DELIVERY_PREFIX: &str = "non-delivery:";
+const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
 const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list --sent for the latest status.";
@@ -284,6 +285,89 @@ pub(in crate::ledger) async fn register_report(
     })
     .map_err(|_| LedgerError::Write)?;
     Ok(())
+}
+
+pub(in crate::ledger) async fn record_seating_window(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    placement: &str,
+    window: &str,
+) -> Result<(), LedgerError> {
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_delivery_seats SET window_id = $4
+             WHERE team_id = $1 AND member_id = $2 AND placement_event_id = $3 AND window_id IS NULL",
+        )
+        .bind(&team.0)
+        .bind(&member.0)
+        .bind(placement)
+        .bind(window)
+        .execute(conn)
+    }).map_err(|_| LedgerError::Write)?;
+    Ok(())
+}
+
+pub(in crate::ledger) async fn register_task_failure(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    delivery: &DeliveryId,
+) -> Result<Option<MessageEndpoint>, LedgerError> {
+    if run.task_delivery_failure(delivery).is_none() {
+        return Ok(None);
+    }
+    let Some((task, _)) = run.delivery_binding(delivery) else {
+        return Ok(None);
+    };
+    let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
+        return Ok(None);
+    };
+    let inserted = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+             SELECT $1, 'non_delivery', run_id, $4, sequence, ''
+             FROM azami_ledger_events
+             WHERE run_id = $2 AND assignment_id = $3 AND event_type = 'assignment_issued'
+             ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
+        )
+        .bind(format!("{TASK_FAILURE_PREFIX}{}", task.0))
+        .bind(&run.id().0)
+        .bind(&task.0)
+        .bind(&coordinator.0)
+        .fetch_optional(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    Ok(inserted.map(|_| MessageEndpoint {
+        team: run.id().clone(),
+        member: coordinator.clone(),
+    }))
+}
+
+fn task_failure_body(task: &str, outcome: azami_formation::DeliveryRecoveryOutcome) -> String {
+    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+    let (english, japanese) = match outcome {
+        Outcome::BindingChanged => (
+            "The assignee's seated conversation changed.",
+            "担当者の席の会話が変わりました。",
+        ),
+        Outcome::InvalidIdentity => (
+            "The assignee's conversation identity could not be verified.",
+            "担当者の会話の識別情報を確認できませんでした。",
+        ),
+        Outcome::UnsupportedRuntime => (
+            "The assignee's Worker or agent does not support this delivery.",
+            "担当者の Worker またはエージェントがこの配送に対応していません。",
+        ),
+        Outcome::PayloadTooLarge => (
+            "The Task message is too large for the assignee's delivery route.",
+            "Task の本文が担当者の配送経路で扱える大きさを超えています。",
+        ),
+        _ => unreachable!("Task failure requires a blocked outcome"),
+    };
+    format!(
+        "Task {task} has not reached the assignee. {english} Check azami task list.\nTask {task} は担当者にまだ届いていません。{japanese} azami task list で確認してください。"
+    )
 }
 
 /// Move undelivered Reports under the same write fence as the coordinator's placement.
@@ -686,11 +770,10 @@ impl Storage {
         finish(tx, result, true).await
     }
 
-    /// Pin a waiting row to direct delivery and register its hook reference
-    /// before sending the offer. An already reserved legacy offer keeps its route.
+    /// Claim a direct offer and return its reference and retransmission flag.
     ///
     /// # Errors
-    /// Returns a storage error if the choice or the hook reference cannot commit.
+    /// Returns a storage error if the offer cannot be claimed.
     pub async fn claim_direct_offer(
         &self,
         delivery: &str,
@@ -700,6 +783,32 @@ impl Storage {
         member: &MemberId,
         preferred_reference: &str,
     ) -> Result<Option<(String, bool)>, MessageError> {
+        self.claim_direct_offer_with_body(
+            delivery,
+            node,
+            window,
+            session,
+            member,
+            preferred_reference,
+        )
+        .await
+        .map(|claim| claim.map(|(reference, retry, _)| (reference, retry)))
+    }
+
+    /// Pin a waiting row to direct delivery and register its hook reference
+    /// before sending the offer. An already reserved legacy offer keeps its route.
+    ///
+    /// # Errors
+    /// Returns a storage error if the choice or the hook reference cannot commit.
+    pub async fn claim_direct_offer_with_body(
+        &self,
+        delivery: &str,
+        node: &str,
+        window: &str,
+        session: &str,
+        member: &MemberId,
+        preferred_reference: &str,
+    ) -> Result<Option<(String, bool, Option<String>)>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -707,6 +816,26 @@ impl Storage {
                 .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
             let next_prefix = format!("message-notice-offer:{delivery};");
+            let mut task_body = None;
+            if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
+                let team = query!(&mut tx, |conn| {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT team_id FROM azami_direct_deliveries
+                         WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $2",
+                    )
+                    .bind(delivery).bind(&member.0).fetch_optional(conn)
+                })?;
+                let Some(team) = team else { return Ok(None) };
+                let run = crate::ledger::load_reoffer_run(&mut tx, &RunId(team)).await?;
+                if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
+                    return Ok(None);
+                }
+                let Some(reason) = run.task_delivery_failure_reason(&azami_formation::TaskId(task.into()))
+                else {
+                    return Ok(None);
+                };
+                task_body = Some(task_failure_body(task, reason));
+            }
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
@@ -737,7 +866,10 @@ impl Storage {
                            WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)
                          OR EXISTS (SELECT 1 FROM azami_report_content r
                            JOIN azami_ledger_events e ON e.sequence = r.event_sequence
-                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7))",
+                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7)
+                         OR (d.kind = 'non_delivery' AND EXISTS (SELECT 1 FROM azami_ledger_events e
+                           WHERE e.sequence = d.event_sequence AND e.event_type = 'assignment_issued'
+                             AND e.occurred_at > $7)))",
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
@@ -773,8 +905,8 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(session).fetch_optional(conn)
             })?;
-            if let Some(claim) = existing {
-                return Ok(Some(claim));
+            if let Some((reference, retry)) = existing {
+                return Ok(Some((reference, retry, task_body)));
             }
             for attempt in 0..8 {
                 let reference = if attempt == 0 {
@@ -796,7 +928,7 @@ impl Storage {
                     .bind(&reference).execute(conn)
                 })?;
                 if inserted != 0 {
-                    return Ok(Some((reference, false)));
+                    return Ok(Some((reference, false, task_body)));
                 }
             }
             Err(MessageError::Storage)
@@ -821,6 +953,29 @@ impl Storage {
         let result = suppress_failed_legacy_notice(&mut tx, delivery, explanation)
             .await
             .map(|(_, sender)| sender);
+        finish(tx, result, true).await
+    }
+
+    /// Record verified windows only for the newly committed placements.
+    ///
+    /// # Errors
+    /// Returns a storage error if the seat projection cannot be updated.
+    pub async fn remember_seating_windows(
+        &self,
+        team: &RunId,
+        windows: &[(MemberId, String, String)],
+    ) -> Result<(), MessageError> {
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            for (member, placement, window) in windows {
+                record_seating_window(&mut tx, team, member, placement, window).await?;
+            }
+            Ok(())
+        }
+        .await;
         finish(tx, result, true).await
     }
 
@@ -1032,7 +1187,9 @@ impl Storage {
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
-                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5))
+                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
+                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
+                         AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n

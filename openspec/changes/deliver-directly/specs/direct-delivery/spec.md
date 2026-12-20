@@ -84,6 +84,13 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
 told once with the reason.
 
+#### Scenario: A recorded Task cannot reach its assignee
+
+- **WHEN** a Task is blocked by a confirmed delivery failure
+- **THEN** the coordinator SHALL receive at most one notice naming the Task, the current reason, and the next action
+- **AND** the Server SHALL skip the notice if the Task is closed or delivery recovers before the claim
+- **AND** temporary capacity, observation, and connection gaps SHALL remain waiting without a failure notice
+
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail

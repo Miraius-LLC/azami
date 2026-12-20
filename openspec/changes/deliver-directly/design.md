@@ -80,6 +80,17 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
 
+Task delivery can remain pending across a Worker reconnect. An explicit
+blocking outcome records one direct coordinator notice keyed by the Task.
+The claim checks the current delivery before rendering the reason. If the
+Task is closed or the delivery has recovered, the notice is skipped.
+Temporary observation gaps, Worker downtime, and capacity limits remain
+waiting outcomes.
+
+For a newly recorded placement, the Server can keep the window identity
+from the matching Worker observation. A window mark belongs to the specific
+placement Event. A retried seating command does not mark older placements.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. An idle or unverified Codex conversation needs pickup evidence

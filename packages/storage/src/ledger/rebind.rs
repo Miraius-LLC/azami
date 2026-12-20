@@ -433,8 +433,9 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
+            let placement = format!("member-rebind:{}", request.command_id);
             let entry = NewLedgerEvent {
-                event_id: format!("member-rebind:{}", request.command_id),
+                event_id: placement.clone(),
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
@@ -460,6 +461,16 @@ impl Storage {
             let finalize = async {
                 let window = checked?;
                 authority.confirm_live()?;
+                if let Some(window) = &window {
+                    messages::direct::record_seating_window(
+                        &mut tx,
+                        request.run,
+                        request.member,
+                        &placement,
+                        window,
+                    )
+                    .await?;
+                }
                 messages::direct::record_moved_message_notices(
                     &mut tx,
                     request.run,
