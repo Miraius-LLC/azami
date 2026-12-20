@@ -6,6 +6,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Records
 
+- [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
@@ -20,6 +21,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
 | 2026-12-20 | Diagnosis | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
 | 2026-12-15 | Latency | Qualify Server replacement after ordering command drain | Adopted | All four same-revision replacements completed 67 operations with zero failures, duplicate or missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#ordered-drain-qualification) |
 | 2026-12-15 | Latency | Check reconnect and readiness gates in a TLS Server swap | Adopted | Both drain regressions passed and the isolated TLS replacement completed all 67 operations without failure, duplication, missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#drain-gaps-tls) |
@@ -30,6 +32,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-18 | Latency | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | Diagnosis | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-15 | Latency | Replace a development Server under active PostgreSQL work | On hold | Cold replacement preserved acknowledged effects but surfaced command failures and barred rollback to the old reader. | [Record](../server/develop-server-swap.md) |
@@ -63,6 +66,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
 - **Qualify independent Server and managed Worker replacements** — Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback. ([Record](../server/operational-replacement-acceptance.md#preregistration))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))

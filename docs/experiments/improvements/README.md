@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | check | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
+| 2026-12-20 | server | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
 | 2026-12-20 | server | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
 | 2026-12-20 | storage | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
 | 2026-12-20 | storage | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
@@ -82,6 +83,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | server | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
 | 2026-12-20 | storage | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | storage | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
@@ -201,6 +203,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
 - **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Identify long PostgreSQL Ledger writer holders** — Use a tagged writer-hold event to identify the live holder. If it is notice reconciliation, compare Team-bounded sweeps against the same eight-Team PostgreSQL 19 workload and verify notice progress and outcomes. ([Record](../storage/ledger-writer-holders.md))
