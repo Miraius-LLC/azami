@@ -58,6 +58,9 @@ thread with no matching history, confirmed again after three seconds. A
 matching start hook still suppresses the retry. If the reads are inconclusive
 or that submission is unconfirmed, the outcome remains unknown. A fresh
 Worker connection can check the same evidence.
+While Codex reports work in progress, the Worker uses its existing retry
+timer to read the status again without submitting input. Seeing work in
+progress clears any previous idle observation.
 
 ## What remains checked
 

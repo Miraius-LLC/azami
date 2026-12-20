@@ -37,6 +37,7 @@ pub(super) enum AttemptOutcome {
     Retry,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
+    RecheckBusyCodex,
     ConfirmCodexIdle,
     Uncertain,
     RecheckOnReconnect,
@@ -65,6 +66,9 @@ pub(super) enum DirectFailure {
     #[error("Codex did not confirm input.")]
     CodexUnconfirmed,
     #[cfg(unix)]
+    #[error("Codex is still working in the recipient's thread. The Worker will check again.")]
+    CodexBusy,
+    #[cfg(unix)]
     #[error("Codex was idle and the Worker will check again before resending.")]
     CodexAwaitingIdleConfirmation,
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
@@ -88,6 +92,8 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         #[cfg(unix)]
         Err(DirectFailure::CodexUnconfirmed) => AttemptOutcome::CodexRetryUnconfirmed,
+        #[cfg(unix)]
+        Err(DirectFailure::CodexBusy) => AttemptOutcome::RecheckBusyCodex,
         #[cfg(unix)]
         Err(DirectFailure::CodexAwaitingIdleConfirmation) => AttemptOutcome::ConfirmCodexIdle,
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
@@ -150,15 +156,17 @@ pub(super) async fn submit(
                 "event": "direct_delivery_attempt",
                 "delivery_id": offer.delivery_id,
                 "route": format!("{route:?}"),
-                "outcome": if outcome.is_ok() { "handed_off" } else if matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckOnReconnect) {
+                "outcome": if outcome.is_ok() { "handed_off" } else if matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckBusyCodex | AttemptOutcome::RecheckOnReconnect) {
                     "unconfirmed"
                 } else { "not_handed_off" },
             })
         ),
     );
     if retrying
-        && (disposition == AttemptOutcome::Retry
-            || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
+        && (matches!(
+            disposition,
+            AttemptOutcome::Retry | AttemptOutcome::RecheckBusyCodex
+        ) || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
     {
         return Ok(disposition);
     }
@@ -169,6 +177,7 @@ pub(super) async fn submit(
                 disposition,
                 AttemptOutcome::RetryUnconfirmed
                     | AttemptOutcome::CodexRetryUnconfirmed
+                    | AttemptOutcome::RecheckBusyCodex
                     | AttemptOutcome::Uncertain
                     | AttemptOutcome::RecheckOnReconnect
             ) =>
@@ -316,6 +325,11 @@ async fn submit_current(
         DirectInput::CodexAwaitingIdleConfirmation => (
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexAwaitingIdleConfirmation),
+        ),
+        #[cfg(unix)]
+        DirectInput::CodexBusy => (
+            DirectDeliveryRoute::SessionQueue,
+            Err(DirectFailure::CodexBusy),
         ),
         #[cfg(unix)]
         DirectInput::Native(route, outcome) => {
@@ -532,10 +546,15 @@ impl DirectDeliveries {
                         AttemptOutcome::Retry
                         | AttemptOutcome::RetryUnconfirmed
                         | AttemptOutcome::CodexRetryUnconfirmed
+                        | AttemptOutcome::RecheckBusyCodex
                         | AttemptOutcome::ConfirmCodexIdle => {
                             attempt.codex_idle_seen = outcome == AttemptOutcome::ConfirmCodexIdle;
                             attempt.codex_unconfirmed |= attempt.codex_idle_seen
-                                || outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                                || matches!(
+                                    outcome,
+                                    AttemptOutcome::CodexRetryUnconfirmed
+                                        | AttemptOutcome::RecheckBusyCodex
+                                );
                             attempt.retransmission |= outcome != AttemptOutcome::Retry;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
@@ -1122,7 +1141,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
-    async fn a_codex_idle_confirmation_does_not_hold_later_input() {
+    async fn a_busy_codex_thread_requires_two_new_idle_reads_without_holding_later_input() {
         let mut deliveries = DirectDeliveries::default();
         let (sent, mut received) = mpsc::unbounded_channel();
         let started = tokio::time::Instant::now();
@@ -1133,13 +1152,16 @@ mod tests {
                 started.elapsed(),
             ))
             .unwrap();
-            std::future::ready(Ok(
-                if offer.delivery_id == "uncertain" && !tracking.codex_idle_seen {
-                    AttemptOutcome::ConfirmCodexIdle
-                } else {
-                    AttemptOutcome::Complete
-                },
-            ))
+            let outcome = if offer.delivery_id != "uncertain" {
+                AttemptOutcome::Complete
+            } else if started.elapsed() == REPLY_LOST_RETRY * 2 {
+                AttemptOutcome::RecheckBusyCodex
+            } else if !tracking.codex_idle_seen {
+                AttemptOutcome::ConfirmCodexIdle
+            } else {
+                AttemptOutcome::Complete
+            };
+            std::future::ready(Ok(outcome))
         };
         // The uncertain item comes from a fresh subscription, before there
         // has been a new write to Codex.
@@ -1165,7 +1187,7 @@ mod tests {
             },
             &submit,
         );
-        for _ in 0..4 {
+        for _ in 0..8 {
             deliveries.advance(&submit).await.unwrap();
         }
         assert_eq!(
@@ -1175,6 +1197,14 @@ mod tests {
         assert_eq!(
             received.try_recv().unwrap(),
             ("uncertain".into(), true, REPLY_LOST_RETRY * 2)
+        );
+        assert_eq!(
+            received.try_recv().unwrap(),
+            ("uncertain".into(), false, REPLY_LOST_RETRY * 4)
+        );
+        assert_eq!(
+            received.try_recv().unwrap(),
+            ("uncertain".into(), true, REPLY_LOST_RETRY * 5)
         );
         assert!(deliveries.events.is_empty());
     }

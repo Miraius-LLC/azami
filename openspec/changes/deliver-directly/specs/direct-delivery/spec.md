@@ -95,6 +95,7 @@ told once with the reason.
 - **WHEN** the delivery has left the queue but has yet to appear in the thread history
 - **AND** Codex still reports the thread as active
 - **THEN** the Worker records the outcome as unknown without resubmitting
+- **AND** the next idle observation starts a new pair of checks, without using an earlier idle result
 
 #### Scenario: Handoff and turn start are separate evidence
 

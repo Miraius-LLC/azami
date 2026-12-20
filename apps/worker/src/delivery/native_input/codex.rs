@@ -108,6 +108,13 @@ pub(super) enum QueueReply {
     Refused,
     Uncertain,
     AwaitingIdleConfirmation,
+    Busy,
+}
+
+pub(super) enum SubmissionEvidence {
+    Present,
+    Idle,
+    Busy,
 }
 
 /// Read the live queue on both sides of history, so a submission moving
@@ -117,9 +124,10 @@ pub(super) async fn find_submission(
     session: &str,
     delivery: &str,
     reference: &str,
-) -> Option<bool> {
+) -> Option<SubmissionEvidence> {
     let mut request_id = 3;
     let mut incomplete = false;
+    let mut busy = false;
     for read_history in [false, true, false] {
         if read_history {
             let result = read(
@@ -132,21 +140,27 @@ pub(super) async fn find_submission(
             match result
                 .and_then(|result| history_has_submission(&result, session, delivery, reference))
             {
-                Some(true) => return Some(true),
-                Some(false) => {}
+                Some(SubmissionEvidence::Present) => return Some(SubmissionEvidence::Present),
+                Some(SubmissionEvidence::Idle) => {}
+                Some(SubmissionEvidence::Busy) => busy = true,
                 None => incomplete = true,
             }
         } else {
             match queue_has_submission(connection, &mut request_id, session, delivery, reference)
                 .await
             {
-                Some(true) => return Some(true),
-                Some(false) => {}
+                Some(SubmissionEvidence::Present) => return Some(SubmissionEvidence::Present),
+                Some(SubmissionEvidence::Idle) => {}
+                Some(SubmissionEvidence::Busy) => busy = true,
                 None => incomplete = true,
             }
         }
     }
-    (!incomplete).then_some(false)
+    (!incomplete).then_some(if busy {
+        SubmissionEvidence::Busy
+    } else {
+        SubmissionEvidence::Idle
+    })
 }
 
 async fn read(
@@ -173,7 +187,7 @@ async fn queue_has_submission(
     session: &str,
     delivery: &str,
     reference: &str,
-) -> Option<bool> {
+) -> Option<SubmissionEvidence> {
     let mut cursor = Value::Null;
     let mut cursors = std::collections::HashSet::new();
     let mut empty = true;
@@ -191,11 +205,17 @@ async fn queue_has_submission(
             if entry.get("clientUserMessageId").and_then(Value::as_str) == Some(delivery)
                 || content_has_reference(entry.get("input")?, reference)?
             {
-                return Some(true);
+                return Some(SubmissionEvidence::Present);
             }
         }
         cursor = match result.get("nextCursor") {
-            None | Some(Value::Null) => return empty.then_some(false),
+            None | Some(Value::Null) => {
+                return Some(if empty {
+                    SubmissionEvidence::Idle
+                } else {
+                    SubmissionEvidence::Busy
+                });
+            }
             Some(Value::String(next)) if cursors.insert(next.clone()) => {
                 Value::String(next.clone())
             }
@@ -209,7 +229,7 @@ fn history_has_submission(
     session: &str,
     delivery: &str,
     reference: &str,
-) -> Option<bool> {
+) -> Option<SubmissionEvidence> {
     let thread = result.get("thread")?;
     if thread.get("id")?.as_str()? != session {
         return None;
@@ -224,11 +244,15 @@ fn history_has_submission(
                 && (item.get("clientId").and_then(Value::as_str) == Some(delivery)
                     || content_has_reference(item.get("content")?, reference)?)
             {
-                return Some(true);
+                return Some(SubmissionEvidence::Present);
             }
         }
     }
-    (!partial && thread["status"]["type"] == "idle").then_some(false)
+    match thread["status"]["type"].as_str()? {
+        "active" => Some(SubmissionEvidence::Busy),
+        "idle" if !partial => Some(SubmissionEvidence::Idle),
+        _ => None,
+    }
 }
 
 fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {

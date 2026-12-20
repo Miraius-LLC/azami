@@ -29,6 +29,8 @@ pub(crate) enum DirectInput {
     CodexRecheckOnReconnect,
     #[cfg(unix)]
     CodexAwaitingIdleConfirmation,
+    #[cfg(unix)]
+    CodexBusy,
 }
 
 #[cfg(unix)]
@@ -1021,6 +1023,7 @@ pub mod native_input {
                             Ok(codex::QueueReply::AwaitingIdleConfirmation) => {
                                 return Ok(DirectInput::CodexAwaitingIdleConfirmation);
                             }
+                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
@@ -2454,10 +2457,14 @@ pub mod native_input {
             .await
             .flatten();
             match found {
-                Some(true) => return Ok(codex::QueueReply::Accepted),
-                Some(false) if endpoint.socket.is_some() && confirm_idle => {}
-                Some(false) if endpoint.socket.is_some() => {
+                Some(codex::SubmissionEvidence::Present) => return Ok(codex::QueueReply::Accepted),
+                Some(codex::SubmissionEvidence::Idle)
+                    if endpoint.socket.is_some() && confirm_idle => {}
+                Some(codex::SubmissionEvidence::Idle) if endpoint.socket.is_some() => {
                     return Ok(codex::QueueReply::AwaitingIdleConfirmation);
+                }
+                Some(codex::SubmissionEvidence::Busy) if endpoint.socket.is_some() => {
+                    return Ok(codex::QueueReply::Busy);
                 }
                 _ => return Ok(codex::QueueReply::Uncertain),
             }
@@ -3576,12 +3583,12 @@ printf '%s\n' '{"id":2,"result":{}}'
                 (
                     vec![empty.clone(), hook_running.clone(), empty.clone()],
                     false,
-                    QueueReply::Uncertain,
+                    QueueReply::Busy,
                 ),
                 (
                     vec![empty.clone(), hook_running, empty.clone()],
                     true,
-                    QueueReply::Uncertain,
+                    QueueReply::Busy,
                 ),
                 (
                     vec![empty.clone(), idle.clone(), empty.clone()],
