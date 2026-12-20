@@ -250,6 +250,80 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn warm_member_recipients_do_not_read_the_full_team_history() {
+    use azami_protocol::azami::v1::ReadRunStatusRequest;
+    use azami_storage::{
+        ActiveMemberSeat, MemberEntryAccess, MemberPlacement, MemberReadScope,
+        test_fixtures::{count_cold_snapshot_replays, count_run_event_reads},
+    };
+
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "operator").await;
+    let transport = &fixture.transport;
+    let run = RunId("a".into());
+    let member = MemberId("leader".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+        window_id: None,
+    };
+    let (_, _, event_id) = transport
+        .storage
+        .read_member_placement_snapshot(&run, &member)
+        .await
+        .unwrap()
+        .unwrap();
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: run.clone(),
+            team_name: None,
+            member: member.clone(),
+            role: role.clone(),
+        },
+        event_id,
+        ended: false,
+        inferred_task: None,
+    };
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member,
+        role,
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    let credential = digest("directory-worker");
+    let read = || {
+        crate::formation_reads::read_status_with_entry(
+            &transport.lifecycle,
+            &transport.connections,
+            &principal,
+            ReadRunStatusRequest {
+                run_id: run.0.clone(),
+                message_recipients_only: true,
+                ..Default::default()
+            },
+            Some(MemberReadScope {
+                placement: &placement,
+                binding: &binding,
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|| Ok(()),
+                proof_access: Some(MemberEntryAccess::SharedReadSnapshot),
+            }),
+        )
+    };
+    let ((response, cold_reads), full_reads) =
+        count_run_event_reads(count_cold_snapshot_replays(read())).await;
+    let response = response.unwrap().body;
+    let recipients = response.message_recipients.as_option().unwrap();
+    assert_eq!(recipients.member_ids, ["leader"]);
+    assert_eq!(recipients.recipients[0].role_id, "lead");
+    assert_eq!(full_reads, (0, 0));
+    assert_eq!(cold_reads, (0, 0));
+}
+
+#[tokio::test]
 async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
