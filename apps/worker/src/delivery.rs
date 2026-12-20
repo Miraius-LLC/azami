@@ -1114,6 +1114,16 @@ pub mod native_input {
         }
         let payload = claude_payload(&identity.id, text);
         verify_window.await?;
+        let Some(Ok((current, observed))) =
+            until(deadline, host.native_socket_with_identity(target)).await
+        else {
+            return Ok(SubmissionOutcome::Unavailable);
+        };
+        if current != socket || observed != identity {
+            return Ok(SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::SessionMismatch,
+            ));
+        }
         if !watch(
             &identity.id,
             azami_client::DirectDeliveryRoute::SessionSocket,
@@ -4055,6 +4065,66 @@ done
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
+        async fn direct_claude_checks_the_session_after_connecting_before_writing() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: true,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let (accepted, connected) = tokio::sync::oneshot::channel();
+            let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    submit_direct_claude(
+                        &host,
+                        &target,
+                        "body",
+                        Instant::now() + Duration::from_secs(5),
+                        |_, _| panic!("the changed session must be refused before marking input"),
+                        async {
+                            connected.await.unwrap();
+                            Ok(())
+                        },
+                    ),
+                    async {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        accepted.send(()).unwrap();
+                        let mut bytes = Vec::new();
+                        stream.read_to_end(&mut bytes).await.unwrap();
+                        bytes
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome.unwrap(),
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            );
+            assert!(bytes.is_empty());
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
         async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
@@ -4067,7 +4137,7 @@ done
                 socket: Some(NativeSocket {
                     path: socket,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::new(1).unwrap(),
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -4646,7 +4716,7 @@ done
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -5369,7 +5439,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -5447,7 +5517,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     let socket = NativeSocket {
                         path,
                         process_id: std::process::id(),
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         process_generation: std::num::NonZeroU64::MIN,
                         #[cfg(target_os = "macos")]
                         identity: identity.clone(),
@@ -5554,6 +5624,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path: directory.path().join("missing.sock"),
                 process_id: std::process::id(),
+                process_generation: std::num::NonZeroU64::MIN,
             };
             let host = Host {
                 agent: "claude",
@@ -5619,7 +5690,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path,
                 process_id: std::process::id(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 process_generation: std::num::NonZeroU64::MIN,
                 #[cfg(target_os = "macos")]
                 identity: identity.clone(),
@@ -5712,7 +5783,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -6862,6 +6933,7 @@ pub mod hook_receipts {
     pub(crate) enum HookClear {
         End,
         Start,
+        Observed,
     }
 
     impl HookUseReport {
@@ -6876,6 +6948,24 @@ pub mod hook_receipts {
                 clear: None,
             };
             report.valid().then_some(report)
+        }
+
+        /// Build a report for a provider lifecycle observation.
+        pub fn from_session_start(session: String) -> Option<Self> {
+            Self::from_clear(session, HookClear::Observed)
+        }
+
+        /// The initial or replacement session named by this report.
+        #[must_use]
+        pub fn observed_session(&self) -> Option<&str> {
+            matches!(self.clear, Some(HookClear::Start | HookClear::Observed))
+                .then_some(&self.session_id)
+        }
+
+        /// Whether only the discovery source needs this report.
+        #[must_use]
+        pub fn observation_only(&self) -> bool {
+            matches!(self.clear, Some(HookClear::Observed))
         }
 
         pub fn from_clear_start(session_id: String) -> Option<Self> {
@@ -7248,7 +7338,8 @@ pub mod hook_receipts {
     pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
     const USE_ACK: &[u8; 6] = b"heard\n";
 
-    pub(crate) async fn acknowledge_use(peer: &mut UnixStream) {
+    /// Acknowledge a lifecycle report accepted for local discovery.
+    pub async fn acknowledge_use(peer: &mut UnixStream) {
         let _ = timeout(Duration::from_millis(25), peer.write_all(USE_ACK)).await;
     }
     pub use crate::connection::{
@@ -7790,6 +7881,12 @@ pub mod hook_receipts {
         }
 
         /// Receive same-user hook evidence while retaining the live caller socket.
+        /// Return the kernel PID of a local hook caller.
+        #[must_use]
+        pub fn receipt_peer_pid(&self, peer: &UnixStream) -> Option<u32> {
+            hook_peer_pid(peer)
+        }
+
         pub async fn receive_hook(
             &self,
             read_budget: Duration,

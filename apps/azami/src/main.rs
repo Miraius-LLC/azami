@@ -162,6 +162,12 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         };
         let submission = match submission {
             azami_cli::ClaudeHook::Prompt(submission) => submission,
+            azami_cli::ClaudeHook::Observed(session) => {
+                if let Some(report) = HookUseReport::from_session_start(session) {
+                    let _ = forward_use_until(&socket, &report, deadline).await;
+                }
+                return;
+            }
             azami_cli::ClaudeHook::ClearStart(session) => {
                 if let Some(report) = HookUseReport::from_clear_start(session) {
                     let _ = forward_use_until(&socket, &report, deadline).await;
@@ -2172,15 +2178,23 @@ impl MemberConfiguration {
     fn capture() -> Result<Self, Failure> {
         // Check for a local Member before reading Worker configuration. The
         // provider and the Worker still verify the pane session and server seat.
+        let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         let pane = std::env::var("HERDR_PANE_ID")
             .ok()
             .filter(|pane| !pane.trim().is_empty())
-            .map(TargetId)
-            .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
-                MemberBindingFailure::NoPaneContext,
-            )))?;
+            .map(TargetId);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let pane = pane.or_else(|| {
+            claude_session
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .and_then(azami_worker::claude::ClaudeHost::local_caller_target)
+        });
+        let pane = pane.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
         let mut configuration = Self::for_pane(pane)?;
-        configuration.claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
+        configuration.claude_session = claude_session;
         Ok(configuration)
     }
 
@@ -2258,7 +2272,7 @@ async fn configured_member_binding(
     configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
-) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
+) -> Result<(std::sync::Arc<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let (host, binding) = observe_member_connection(configuration, settings).await?;
     verify_selected_binding(verified_binding.as_ref(), &binding)?;
     // Pin the first locally verified binding before making any Server calls.
@@ -2319,27 +2333,47 @@ fn selected_binding_cannot_follow_the_same_seat_into_another_session() {
 async fn observe_member_connection(
     configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
-) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
+) -> Result<(std::sync::Arc<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let no_observation = || {
         Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::ObservationMissing,
         ))
     };
-    let host = member_host(settings)?;
     let deadline = member_phase_deadline(settings)?;
     let pane = &configuration.pane;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let observation = host.member_session(
-        pane,
-        configuration
-            .claude_session
-            .as_deref()
-            .and_then(std::ffi::OsStr::to_str),
-    );
+    let local = pane.0.starts_with("tty:");
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let local = false;
+    let plugin = if local {
+        None
+    } else {
+        Some(member_host(settings)?)
+    };
     let observation = async {
-        let observation = host.observe().await?;
-        Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let caller = configuration
+                .claude_session
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str);
+            if let Some(plugin) = &plugin {
+                return plugin.member_session(pane, caller).await;
+            }
+            if let Some(caller) = caller {
+                return azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await;
+            }
+            Ok(None)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let observation = plugin
+                .as_ref()
+                .expect("terminal provider")
+                .observe()
+                .await?;
+            Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
+        }
     };
     let session = tokio::time::timeout_at(deadline, observation)
         .await
@@ -2353,6 +2387,7 @@ async fn observe_member_connection(
         })?
         .ok_or_else(no_observation)?;
     if let Some(caller) = &configuration.claude_session
+        && !local
         && !caller.to_str().is_some_and(|caller| {
             azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(&session, caller)
         })
@@ -2370,6 +2405,13 @@ async fn observe_member_connection(
             .to_string(),
         pane: pane.clone(),
         session: session.clone(),
+    };
+    let host: std::sync::Arc<dyn WorkerHost> = match plugin {
+        Some(plugin) => std::sync::Arc::new(plugin),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None => std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None)),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        None => unreachable!("native terminals are disabled on this platform"),
     };
     Ok((host, binding))
 }
@@ -2739,7 +2781,7 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
-            let host = {
+            let plugin = {
                 let socket = settings
                     .worker_provider_socket
                     .as_ref()
@@ -2751,6 +2793,12 @@ async fn run_worker(
                     })?;
                 Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
             };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(plugin));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            let host = plugin;
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
@@ -2921,7 +2969,7 @@ async fn run_worker(
                         LocalHookReport, ReceiptIntake, validate_intake,
                     };
 
-                    let (report, peer) = hook_listener
+                    let (report, mut peer) = hook_listener
                         .receive_hook(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
@@ -2935,6 +2983,19 @@ async fn run_worker(
                             }
                         }
                         LocalHookReport::Use(report) => {
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            if let Some(session) = report.observed_session()
+                                && let Some(pid) = hook_listener.receipt_peer_pid(&peer)
+                            {
+                                local_host
+                                    .refresh_local_terminal(session.to_owned(), pid)
+                                    .await;
+                            }
+                            if report.observation_only() {
+                                azami_worker::hook_receipts::acknowledge_use(&mut peer).await;
+                                continue;
+                            }
+
                             let worker = generation.borrow().clone();
                             if let Some(worker) =
                                 worker.filter(|worker| worker.supports_continuations())

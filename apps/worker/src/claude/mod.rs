@@ -1,0 +1,375 @@
+//! Ordinary Claude terminals and their union with optional plugin observations.
+
+mod mixed;
+mod plain;
+mod terminal;
+
+use std::sync::Arc;
+
+use azami_plugin::{
+    HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
+    TargetId, WorkerHost,
+    claude_process::claude_hook_matches,
+    worker::{
+        ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSessionIdentity,
+        NativeSocket, ReceiptSessionMatch,
+    },
+};
+
+/// A local native observer with an optional terminal adapter.
+pub struct ClaudeHost {
+    plain: plain::PlainClaude,
+    terminal: Option<Arc<dyn WorkerHost>>,
+    windows: mixed::Windows,
+}
+
+impl ClaudeHost {
+    /// Attach plugin observations to an independently observed native terminal set.
+    pub fn new(terminal: Option<Arc<dyn WorkerHost>>) -> Self {
+        Self {
+            plain: plain::PlainClaude::new(),
+            terminal,
+            windows: mixed::Windows::default(),
+        }
+    }
+
+    /// Resolve a CLI caller using its own verified process ancestry.
+    pub fn local_caller_target(session: &str) -> Option<TargetId> {
+        plain::calling_target(session)
+    }
+
+    /// Verify the ordinary terminal's current session before starting a Member exchange.
+    pub async fn local_member_session(
+        target: &TargetId,
+        caller: &str,
+    ) -> Result<Option<SessionId>, HostUnavailable> {
+        Ok(plain::calling_identity(caller.to_owned())
+            .await?
+            .filter(|identity| &identity.target == target)
+            .map(|identity| identity.binding))
+    }
+
+    /// Refresh observed configuration paths from a local lifecycle hook.
+    pub async fn refresh_local_terminal(&self, session: String, peer: u32) {
+        self.plain.refresh(session, peer).await;
+    }
+
+    fn native_target(&self, target: &TargetId) -> Option<TargetId> {
+        if target.0.starts_with("tty:") {
+            return Some(target.clone());
+        }
+        self.windows.alias(target).map(|(target, _)| target)
+    }
+
+    fn plugin_target(&self, target: &TargetId) -> Option<&dyn WorkerHost> {
+        if self.native_target(target).is_some() || self.windows.hidden(target) {
+            return None;
+        }
+        self.terminal.as_deref()
+    }
+
+    async fn local_socket(
+        &self,
+        target: &TargetId,
+        native: &TargetId,
+    ) -> Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection> {
+        let (socket, identity) = self.plain.socket(native).await?;
+        if target == native {
+            return Ok((socket, identity));
+        }
+        let (current, observation) = self
+            .windows
+            .alias(target)
+            .ok_or(NativeRouteRejection::ForegroundChanged)?;
+        if &current != native {
+            return Err(NativeRouteRejection::ForegroundChanged);
+        }
+        let identity = NativeSessionIdentity {
+            target: target.clone(),
+            binding: observation
+                .session
+                .ok_or(NativeRouteRejection::AgentSessionMissing)?
+                .id,
+            ..identity
+        };
+        #[cfg(target_os = "macos")]
+        let socket = NativeSocket {
+            identity: identity.clone(),
+            ..socket
+        };
+        Ok((socket, identity))
+    }
+
+    fn plugin_session(&self, session: &str) -> bool {
+        let identities = self.plain.identities();
+        !self
+            .windows
+            .project_native(identities)
+            .iter()
+            .any(|identity| identity.id == session)
+    }
+}
+
+impl WorkerHost for ClaudeHost {
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        match &self.terminal {
+            Some(terminal) => Box::pin(self.windows.observe(&self.plain, terminal.clone())),
+            None => self.plain.observe(),
+        }
+    }
+
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(async move {
+            if let Some(native) = self.native_target(target) {
+                if self.local_socket(target, &native).await.is_err() {
+                    return Ok(None);
+                }
+                if &native == target {
+                    return Ok(Some(target.0.clone()));
+                }
+                return Ok(self
+                    .windows
+                    .alias(target)
+                    .and_then(|(_, observation)| observation.window_id));
+            }
+            match self.plugin_target(target) {
+                Some(terminal) => terminal.window_id_at(target).await,
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+        expected: Option<&'a SessionId>,
+    ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
+        Box::pin(async move {
+            if let Some(native) = self.native_target(target) {
+                return Ok(self
+                    .local_socket(target, &native)
+                    .await
+                    .ok()
+                    .map(|(_, identity)| identity.binding)
+                    .filter(|binding| expected.is_none_or(|expected| expected == binding)));
+            }
+            match self.plugin_target(target) {
+                Some(terminal) => terminal.member_binding_at(target, expected).await,
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn native_sessions(
+        &self,
+    ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        Box::pin(async move {
+            let mut identities = self.windows.project_native(self.plain.identities());
+            if let Some(terminal) = &self.terminal
+                && let Ok(plugin) = terminal.native_sessions().await
+            {
+                identities.extend(
+                    plugin
+                        .into_iter()
+                        .filter(|identity| self.plugin_target(&identity.target).is_some()),
+                );
+            }
+            Ok(identities)
+        })
+    }
+
+    fn native_sessions_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        Box::pin(async move {
+            if let Some(native) = self.native_target(target) {
+                return Ok(self
+                    .local_socket(target, &native)
+                    .await
+                    .ok()
+                    .map(|(_, identity)| identity)
+                    .into_iter()
+                    .collect());
+            }
+            match self.plugin_target(target) {
+                Some(terminal) => terminal.native_sessions_at(target).await,
+                None => Ok(Vec::new()),
+            }
+        })
+    }
+
+    fn native_socket_with_identity<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
+        Box::pin(async move {
+            if let Some(native) = self.native_target(target) {
+                return self.local_socket(target, &native).await;
+            }
+            self.plugin_target(target)
+                .ok_or(NativeRouteRejection::PaneMismatch)?
+                .native_socket_with_identity(target)
+                .await
+        })
+    }
+
+    fn native_socket_diagnostic<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+        Box::pin(async move {
+            self.native_socket_with_identity(target)
+                .await
+                .map(|(socket, _)| socket)
+        })
+    }
+
+    fn native_socket<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        Box::pin(async move {
+            match self.native_socket_diagnostic(target).await {
+                Ok(socket) => Ok(Some(socket)),
+                Err(
+                    NativeRouteRejection::ObservationUnavailable
+                    | NativeRouteRejection::PaneMismatch,
+                ) => Err(HostUnavailable),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            if let Some(native) = self.native_target(target) {
+                return Ok(self
+                    .local_socket(target, &native)
+                    .await
+                    .is_ok_and(|(socket, _)| socket.process_id == pid));
+            }
+            match self.plugin_target(target) {
+                Some(terminal) => terminal.is_foreground_process(target, pid).await,
+                None => Ok(false),
+            }
+        })
+    }
+
+    fn receipt_session_match<'a>(
+        &'a self,
+        session_id: &'a str,
+        peer_pid: Option<u32>,
+    ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
+        Box::pin(async move {
+            if let Some(peer) = peer_pid {
+                let id = session_id.to_owned();
+                if let Some(matches) =
+                    tokio::task::spawn_blocking(move || claude_hook_matches(peer, &id))
+                        .await
+                        .map_err(|_| HostUnavailable)?
+                {
+                    return Ok(if matches {
+                        ReceiptSessionMatch::Match
+                    } else {
+                        ReceiptSessionMatch::Mismatch
+                    });
+                }
+            }
+            match &self.terminal {
+                Some(terminal) => terminal.receipt_session_match(session_id, peer_pid).await,
+                None => Ok(ReceiptSessionMatch::Missing),
+            }
+        })
+    }
+
+    fn capture_claude_hook_caller<'a>(
+        &'a self,
+        session: &'a str,
+        peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(async move {
+            match &self.terminal {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal.capture_claude_hook_caller(session, peer_pid).await
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
+    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
+        if let Some(terminal) = &self.terminal {
+            terminal.record_claude_clear_end(session, caller);
+        }
+    }
+
+    fn record_claude_clear<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(async move {
+            match &self.terminal {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal.record_claude_clear(session, caller).await
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(async move {
+            match &self.terminal {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal
+                        .verify_foreground_claude_prompt(session, caller)
+                        .await
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
+    fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            match self.plugin_target(&prompt.identity.target) {
+                Some(terminal) => terminal.confirm_foreground_claude_prompt(prompt).await,
+                None => Ok(false),
+            }
+        })
+    }
+
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        match self.plugin_target(submission.target) {
+            Some(terminal) => terminal.submit(submission),
+            None => Box::pin(std::future::ready(SubmissionOutcome::Unavailable)),
+        }
+    }
+
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        match self.plugin_target(submission.target) {
+            Some(terminal) => terminal.submit_to_window(submission, expected_window_id),
+            None => Box::pin(std::future::ready(SubmissionOutcome::Unavailable)),
+        }
+    }
+}

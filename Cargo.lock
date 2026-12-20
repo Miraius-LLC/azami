@@ -574,6 +574,15 @@ dependencies = [
 [[package]]
 name = "azami-plugin"
 version = "0.0.3-dev"
+dependencies = [
+ "nix",
+ "proc_pidinfo",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+]
 
 [[package]]
 name = "azami-plugin-herdr"
@@ -680,6 +689,8 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "nix",
+ "proc_pidinfo",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

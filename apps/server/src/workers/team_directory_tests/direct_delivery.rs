@@ -709,7 +709,8 @@ async fn direct_delivery(url: &str) {
             .unwrap()
             .into_iter()
             .map(|item| item.delivery_id)
-            .collect::<Vec<_>>(),
+            .collect::<Vec<_>>()
+            .as_slice(),
         std::slice::from_ref(&started.delivery_id)
     );
     for _ in 0..2 {

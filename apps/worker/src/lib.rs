@@ -1,6 +1,8 @@
 //! Node Worker application surface for azami.
 
 mod catalog;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod claude;
 mod connection;
 #[cfg(unix)]
 pub mod continuation;
