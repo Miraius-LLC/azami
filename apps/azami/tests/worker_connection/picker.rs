@@ -122,6 +122,7 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
+            .env("NO_COLOR", "1")
             .env("HERDR_SOCKET_PATH", opening)
             .env("PATH", command_path)
             .env("XDG_RUNTIME_DIR", opening.parent().unwrap())
@@ -186,14 +187,31 @@ impl Popup {
             assert!(count > 0);
             output.extend_from_slice(&buffer[..count]);
             let rendered = String::from_utf8_lossy(&output);
-            if let Some(start) = rendered.rfind("\x1b[2J")
-                && rendered[start..].contains(expected)
-                && rendered[start..].contains("Esc")
-            {
-                return rendered[start..].into();
+            if let Some(start) = rendered.rfind("\x1b[2J") {
+                let frame = terminal_text(&rendered[start..]);
+                if frame.contains(expected) && frame.contains("Esc") {
+                    return frame;
+                }
             }
         }
     }
+}
+
+fn terminal_text(frame: &str) -> String {
+    let mut text = String::new();
+    let mut input = frame.chars().peekable();
+    while let Some(ch) = input.next() {
+        if ch == '\x1b' && input.next_if_eq(&'[').is_some() {
+            for end in input.by_ref() {
+                if ('@'..='~').contains(&end) {
+                    break;
+                }
+            }
+        } else {
+            text.push(ch);
+        }
+    }
+    text
 }
 
 impl Drop for Popup {
@@ -516,7 +534,7 @@ pub(super) async fn exercise(
     let expected = if ja { "チーム demo" } else { "Team demo" };
     let frame = tokio::task::block_in_place(|| seated.frame(expected));
     assert!(
-        frame.contains("demo  ·  lead") && frame.contains("lead desk"),
+        frame.contains("demo · lead") && frame.contains("lead desk"),
         "{frame}"
     );
     assert!(
@@ -582,8 +600,10 @@ pub(super) async fn exercise(
             .unwrap();
         assert_eq!(status.seated_roles, 2);
 
-        assert!(frame.contains("Space select"), "{frame}");
-        seated.press(b"\x1b[B\x1b[Bndocs\r\x1b[Bntest\r\r");
+        assert!(!frame.contains("Space select"), "{frame}");
+        seated.press(b"\x1b[B\x1b[B");
+        tokio::task::block_in_place(|| seated.frame("Space select"));
+        seated.press(b"ndocs\r\x1b[Bntest\r\r");
         let mut review = tokio::task::block_in_place(|| seated.frame("Review seats to add"));
         assert!(
             review.contains("docs  →  docs desk") && review.contains("test  →  test desk"),
@@ -614,7 +634,7 @@ pub(super) async fn exercise(
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
         change_addition_window(false);
         seated.press(b"r");
-        tokio::task::block_in_place(|| seated.frame("test desk  ·  Ready"));
+        tokio::task::block_in_place(|| seated.frame("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
         tokio::task::block_in_place(|| seated.frame("Review seats to add"));
         seated.press(b"c");
@@ -1017,7 +1037,7 @@ pub(super) async fn exercise_read_guards(
     drop(listener);
 
     let mut changing = Popup::open(fixture, socket, "en");
-    let frame = tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    let frame = tokio::task::block_in_place(|| changing.frame("Session changed"));
     assert!(frame.contains("verify desk"), "{frame}");
     changing.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
@@ -1033,9 +1053,9 @@ pub(super) async fn exercise_read_guards(
     );
     change_local_session(false);
     changing.press(b"\x1b");
-    tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    tokio::task::block_in_place(|| changing.frame("Session changed"));
     changing.press(b"r");
-    tokio::task::block_in_place(|| changing.frame("verify desk  ·  Ready"));
+    tokio::task::block_in_place(|| changing.frame("verify desk"));
     changing.press(b"\x1b[D\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
     assert!(review.contains("verify  →  verify desk"), "{review}");
@@ -1098,7 +1118,7 @@ pub(super) async fn exercise_read_guards(
     );
     assert!(!shown.contains("verify desk"), "{shown}");
     timeout.press(b"l");
-    let shown = tokio::task::block_in_place(|| timeout.frame("Repository unverified"));
+    let shown = tokio::task::block_in_place(|| timeout.frame("Repo unverified"));
     assert!(shown.contains("verify desk"), "{shown}");
 }
 

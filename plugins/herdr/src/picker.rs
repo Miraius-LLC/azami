@@ -234,6 +234,12 @@ impl Activity {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum PickerAgent {
+    Claude,
+    Codex,
+}
+
 /// Display metadata only. Seating still requires a binding from the Server.
 pub struct PickerWindow {
     pub id: String,
@@ -242,6 +248,7 @@ pub struct PickerWindow {
     pub group_id: String,
     pub nearby: bool,
     pub activity: Activity,
+    pub agent: Option<PickerAgent>,
     pub session: Option<SessionId>,
     pub window_id: Option<String>,
     pub repo_unverified: bool,
@@ -444,6 +451,12 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
+                agent: match pane.agent_session.as_ref().map(AgentSession::agent) {
+                    Some("claude") => Some(PickerAgent::Claude),
+                    Some("codex") => Some(PickerAgent::Codex),
+                    _ if pane.native_session.is_some() => Some(PickerAgent::Claude),
+                    _ => None,
+                },
                 session: pane.session(),
                 window_id: pane.window_id.clone(),
                 repo_unverified,

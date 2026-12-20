@@ -24,7 +24,7 @@ use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
 use azami_plugin_herdr::picker::{
-    Activity, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
+    Activity, PickerAgent, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
 };
 use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
@@ -91,6 +91,7 @@ struct Pane {
     state: PaneState,
     binding: Option<Binding>,
     activity: Activity,
+    agent: Option<PickerAgent>,
     group: Option<(String, String)>,
     place: Place,
     source: bool,
@@ -295,6 +296,7 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 } else {
                     Activity::Unknown
                 },
+                agent: None,
                 group: None,
                 place: Place::Nearby,
                 source: false,
@@ -325,6 +327,7 @@ fn place_windows(
                 state: PaneState::Unavailable,
                 binding: None,
                 activity: Activity::Unknown,
+                agent: None,
                 group: None,
                 place: Place::Nearby,
                 source: false,
@@ -345,6 +348,7 @@ fn place_windows(
         }
         pane.source = is_source;
         pane.activity = window.activity;
+        pane.agent = window.agent;
         pane.group = Some((window.group_id, window.group));
         pane.place = if window.nearby {
             Place::Nearby
@@ -689,6 +693,7 @@ impl Popup {
                             })
                             .and_then(|observation| observation.activity.as_deref()),
                     ),
+                    agent: None,
                     group: None,
                     place: if node == Some(seat.node_id.as_str()) {
                         Place::Elsewhere
