@@ -799,30 +799,6 @@ pub(super) async fn dispatch_team_mutation(
         preparation_deadline,
     )
     .await;
-    let prepared = if matches!(
-        action,
-        RunSubcommand::End {
-            command_id: Some(_),
-            ..
-        }
-    ) && prepared.as_ref().is_err_and(|error| {
-        matches!(
-            error.report().code,
-            "member_selection_no_match" | "member_pane_unseated" | "run_ended"
-        )
-    }) {
-        prepare(
-            &selector,
-            intent,
-            Some(&id),
-            true,
-            binding,
-            preparation_deadline,
-        )
-        .await
-    } else {
-        prepared
-    };
     let prepared = prepared
         .and_then(|prepared| prepared.ok_or_else(incompatible))
         .map_err(|error| {
