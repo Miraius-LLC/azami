@@ -111,6 +111,11 @@ Picker SHALL use one Formation TOML and the existing enrolled Worker create
 path. It SHALL display eligible vacant windows from the shared read and
 keep their exact binding revisions for submission.
 
+#### Scenario: The Formation path is not a regular file
+
+- **WHEN** the Formation path points to a non-regular file
+- **THEN** Picker reports the existing file-read failure without waiting for input from that file
+
 #### Scenario: Confirm initial seating
 
 - **WHEN** the user selects a valid Team name and initial seats with the coordinator in the invoking agent window
@@ -299,6 +304,11 @@ The seating writer SHALL accept one Message per occupied seat in the
 seating transaction. The current renderer SHALL supply only the
 coordinator's Message. Picker SHALL preview its format. Delivery failure
 SHALL leave seating committed.
+
+#### Scenario: The Formation path is not a regular file
+
+- **WHEN** the Formation path points to a non-regular file
+- **THEN** Picker reports the existing file-read failure without waiting for input from that file
 
 #### Scenario: Confirm initial seating
 

@@ -138,19 +138,17 @@ struct Draft {
 }
 
 impl Draft {
-    fn load(&mut self) -> bool {
-        let Ok(source) = fs::read_to_string(&self.path) else {
-            return false;
-        };
-        let Ok(formation) = FormationDefinition::from_toml(&source) else {
-            return false;
-        };
+    fn load(&mut self) -> io::Result<()> {
+        let mut source = String::new();
+        open_regular_file(Path::new(&self.path))?.read_to_string(&mut source)?;
+        let formation = FormationDefinition::from_toml(&source)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if self.formation.as_ref() != Some(&formation) {
             self.placements.clear();
         }
         self.formation = Some(formation);
         self.source = source;
-        true
+        Ok(())
     }
 
     fn choice(&self, binding: &Binding) -> Option<usize> {
@@ -434,18 +432,29 @@ fn open_shortcuts() -> Option<Vec<String>> {
 
 const HERDR_CONFIG_LIMIT: u64 = 256 * 1024;
 
-fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
+fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags, open};
 
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() && metadata.len() <= HERDR_CONFIG_LIMIT => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
-        _ => return None,
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidData, "Expected a regular file");
+    if !fs::metadata(path)?.is_file() {
+        return Err(not_regular());
     }
-    // The path may change after metadata inspection. Never wait for a FIFO writer.
+    // The path can change after metadata inspection. Never wait for a FIFO writer.
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = fs::File::from(open(path, flags, Mode::empty()).ok()?);
-    if !file.metadata().ok()?.is_file() {
+    let file = fs::File::from(open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
+
+fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
+    let file = match open_regular_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    if file.metadata().ok()?.len() > HERDR_CONFIG_LIMIT {
         return None;
     }
     let mut config = String::new();
@@ -1053,7 +1062,7 @@ impl Popup {
                                 &mut self.draft.path,
                                 path.to_string_lossy().into_owned(),
                             );
-                            if !self.draft.load() {
+                            if self.draft.load().is_err() {
                                 self.draft.path = old;
                                 self.message = Some("herdr-picker-file-error");
                             }
@@ -1599,8 +1608,11 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
             .join("formation.toml")
             .to_string_lossy()
             .into_owned();
-        if !popup.draft.load() {
+        if let Err(error) = popup.draft.load() {
             popup.draft.path.clear();
+            if error.kind() != io::ErrorKind::NotFound {
+                popup.message = Some("herdr-picker-file-error");
+            }
         }
     }
     popup.read_panes();
