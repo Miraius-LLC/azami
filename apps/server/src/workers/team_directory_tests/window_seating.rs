@@ -135,7 +135,35 @@ async fn exercise(url: &str) {
         .unwrap();
     let created: StartRunResponse = decode_proto(&create.bytes().await.unwrap()).unwrap();
     let run = RunId(created.run_id);
+    let duplicate_team = fixture
+        .rpc("FormationService/StartRun", "directory-operator")
+        .body(
+            encode_proto(&StartRunRequest {
+                command_id: "duplicate-window-team".into(),
+                team_name: "duplicate-window".into(),
+                formation_toml: FORMATION.into(),
+                initial_seats: vec![
+                    seat("lead", target("lead")),
+                    seat("reader", target("reader")),
+                ],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(!duplicate_team.status().is_success());
     let store = &fixture.transport.storage;
+    assert!(
+        store
+            .read_run_events(&RunId(azami_protocol::start_run_id(
+                "duplicate-window-team"
+            )))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let original_reader = MemberId("reader-member".into());
     let read = async || {
         let rows = store.read_run_events(&run).await.unwrap();
