@@ -1091,6 +1091,7 @@ async fn contract(storage: Storage) {
             .is_none()
     );
     notice_scan_restores_each_team_once(&storage).await;
+    Box::pin(prepare_entry_message_with_multiple_teams(&storage)).await;
     announcement_contract(&storage).await;
     member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
     // Keep the rebind transaction futures off the stack of this shared contract.
@@ -1100,7 +1101,6 @@ async fn contract(storage: Storage) {
     // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
-    Box::pin(prepare_entry_message_with_multiple_teams(&storage)).await;
 }
 
 async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
