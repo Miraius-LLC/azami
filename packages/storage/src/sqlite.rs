@@ -872,12 +872,34 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(digest, [37; 32]);
     assert_eq!(history().await.unwrap(), expected);
-    migrate(&pool, startup_deadline()).await.unwrap();
     let names = MIGRATIONS
         .iter()
         .find(|migration| migration.version == 19)
         .unwrap();
     expected.push((19, names.checksum.to_vec()));
+    let through_names = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 19)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_names, startup_deadline())
+        .await
+        .unwrap();
+    assert_eq!(history().await.unwrap(), expected);
+    assert_eq!(
+        migrate(&pool, startup_deadline()).await,
+        Err(MigrationFailure::RequiresMigration)
+    );
+    migrate(&pool, None).await.unwrap();
+    let seats = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 20)
+        .unwrap();
+    expected.push((20, seats.checksum.to_vec()));
     assert_eq!(history().await.unwrap(), expected);
     assert_eq!(
         migrate_with(&pool, &through_enrollment, startup_deadline()).await,

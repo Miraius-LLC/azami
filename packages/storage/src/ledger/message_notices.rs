@@ -1057,6 +1057,12 @@ impl Storage {
         let result = async {
             let node = &offer.destination.node_id;
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            if !enrolled_seats::current_member_seat(&mut tx.0, &offer.team, &offer.member)
+                .await?
+                .is_some_and(|seat| seat.binding() == offer.destination)
+            {
+                return Ok(false);
+            }
             let mut run = load_reoffer_run(&mut tx, &offer.team).await?;
             let Some((destination, previous_generation)) =
                 run.message_notice_offer_target(&offer.delivery, generation)

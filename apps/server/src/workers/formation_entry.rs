@@ -580,7 +580,7 @@ impl WorkerTransport {
             binding: &binding,
             authorize: team_name
                 .as_ref()
-                .filter(|_| !short_targets)
+                .filter(|_| !short_targets && scope.route != Route::MessageWrite)
                 .map(|_| match scope.route {
                     Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
                     _ => MemberEntryAuthorization::Require(&authorize),

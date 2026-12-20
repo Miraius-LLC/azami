@@ -1127,11 +1127,11 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
     let first = lead.team();
     let body = "A message for the selected Team";
     let mut prepared = Vec::new();
-    for (scope, chosen, candidates, histories) in [
-        (None, None, 3, 3),
-        (None, Some(&first), 3, 4),
-        (None, Some(&last), 3, 4),
-        (Some(&first), Some(&first), 1, 1),
+    for (scope, chosen, candidates) in [
+        (None, None, 3),
+        (None, Some(&first), 3),
+        (None, Some(&last), 3),
+        (Some(&first), Some(&first), 1),
     ] {
         REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
         let result = storage
@@ -1167,8 +1167,8 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
             .await
             .unwrap();
         let sample = REPLAY_SAMPLE.take().unwrap();
-        assert_eq!(sample.histories, histories);
-        assert_eq!(sample.rows, histories * 3);
+        assert_eq!(sample.histories, 0);
+        assert_eq!(sample.rows, 0);
         if let Some(team) = chosen {
             prepared.push((team, result.unwrap()));
         } else {
@@ -4187,8 +4187,9 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
     operation.await;
     let sample = REPLAY_SAMPLE.take().unwrap();
-    assert_eq!(sample.histories, 1, "{label}");
-    assert_eq!(sample.rows, 20_000, "{label}");
+    let expected = usize::from(!matches!(label, "message" | "message-named"));
+    assert_eq!(sample.histories, expected, "{label}");
+    assert_eq!(sample.rows, 20_000 * expected, "{label}");
     println!(
         "replay_sample {label} histories={} rows={}",
         sample.histories, sample.rows

@@ -4859,6 +4859,21 @@ const READ_DISCOVERY_HISTORIES: &str = select_discovery_histories!(
             WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'))"
 );
 
+const READ_CURRENT_BINDING_HISTORIES: &str = select_discovery_histories!(
+    "run_id IN (SELECT team_id FROM azami_delivery_seats
+        WHERE node_id = $1 AND pane_id = $2 AND session_id = $3)"
+);
+
+const READ_PLACEMENT_EVENT: &str = select_discovery_histories!("run_id = $1 AND event_id = $2");
+
+const READ_MESSAGE_TEAM_START: &str = concat!(
+    select_discovery_histories!(
+        "run_id = $1 AND event_type IN
+        ('run_started', 'run_started_with_communication', 'run_started_with_name')"
+    ),
+    " LIMIT 1",
+);
+
 // Both run_id columns are non-null. Gather the ended IDs once for the full
 // directory scan instead of probing a Team's history for every Event row.
 const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
@@ -4888,13 +4903,9 @@ async fn recipient_has_unique_team(
     team: &RunId,
     member: &MemberId,
 ) -> Result<bool, LedgerError> {
-    let mut seats = Vec::new();
-    let targets = HashSet::from([(destination.node_id.clone(), destination.pane_id.clone())]);
-    enrolled_seats::visit_target_histories(tx.connection(), &targets, |history| {
-        collect_discovery_seats(history, destination, &mut seats)
-    })
-    .await?;
-    Ok(matches!(seats.as_slice(), [seat] if &seat.run == team && &seat.member == member))
+    let seats = enrolled_seats::members_at_binding(tx.connection(), destination).await?;
+    Ok(matches!(seats.as_slice(), [(current_team, current_member)]
+        if current_team == &team.0 && current_member == &member.0))
 }
 
 async fn read_discovery_seats(
@@ -4902,7 +4913,7 @@ async fn read_discovery_seats(
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
     let mut seats = Vec::new();
-    enrolled_seats::visit_binding_histories(connection, binding, false, |history| {
+    enrolled_seats::visit_binding_histories(connection, binding, true, |history| {
         collect_discovery_seats(history, binding, &mut seats)
     })
     .await?;

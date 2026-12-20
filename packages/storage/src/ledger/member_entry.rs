@@ -381,7 +381,10 @@ async fn read_placements(
             query.binding,
             query.team,
             query.team_name,
-            active_only,
+            active_only
+                || (query.team.is_none()
+                    && query.team_name.is_none()
+                    && !query.allow_ended_coordinator),
             visit,
         )
         .await?;
