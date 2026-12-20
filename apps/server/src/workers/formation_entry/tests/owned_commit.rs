@@ -345,6 +345,9 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     .await;
 
     seed_retired_deliveries(storage, &lifecycle, &team, &binding, &transport, &ctx).await;
+    // Before rebind retires the original Delivery, the stock policy alone
+    // must reject this old-form Receipt without input admission.
+    verify_retired_receipts(storage, &transport, &team, &ctx, false).await;
     let coordinator = SeatBinding {
         pane_id: "third".into(),
         session_id: "third".into(),
@@ -489,7 +492,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         .unwrap();
     assert_eq!(received.receipt, message.receipt);
     assert_eq!(received.body.as_deref(), Some(message_body));
-    verify_retired_receipts(storage, &transport, &team, &ctx).await;
+    verify_retired_receipts(storage, &transport, &team, &ctx, true).await;
 }
 
 const RETIRED_DELIVERIES: [(&str, &str, bool); 3] = [
@@ -638,6 +641,7 @@ async fn verify_retired_receipts(
     transport: &WorkerTransport,
     team: &RunId,
     ctx: &RequestContext,
+    verify_admitted: bool,
 ) {
     use azami_formation::RunTransition;
     use azami_protocol::azami::v1::{
@@ -646,7 +650,7 @@ async fn verify_retired_receipts(
     };
 
     for (delivery, reference, admitted) in RETIRED_DELIVERIES {
-        if delivery == "retired-non-submission" {
+        if delivery == "retired-non-submission" || (admitted && !verify_admitted) {
             continue;
         }
         let before = storage.read_run_events(team).await.unwrap();
