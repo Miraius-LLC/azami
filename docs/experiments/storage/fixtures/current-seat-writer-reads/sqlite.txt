@@ -1,0 +1,27 @@
+baseline-1
+replay_sample message histories=1 rows=20000
+replay_sample message-named histories=1 rows=20000
+replay_sample task histories=1 rows=20000
+replay_sample result histories=1 rows=20000
+replay_sample close histories=1 rows=20000
+baseline-2
+replay_sample message histories=1 rows=20000
+replay_sample message-named histories=1 rows=20000
+replay_sample task histories=1 rows=20000
+replay_sample result histories=1 rows=20000
+replay_sample close histories=1 rows=20000
+point-events-1
+replay_sample message histories=0 rows=0 point_events=2
+replay_sample message-named histories=0 rows=0 point_events=4
+replay_sample task histories=1 rows=20000 point_events=0
+replay_sample result histories=1 rows=20000 point_events=0
+replay_sample close histories=1 rows=20000 point_events=0
+point-events-2
+replay_sample message histories=0 rows=0 point_events=2
+replay_sample message-named histories=0 rows=0 point_events=4
+replay_sample task histories=1 rows=20000 point_events=0
+replay_sample result histories=1 rows=20000 point_events=0
+replay_sample close histories=1 rows=20000 point_events=0
+delivery-events
+seat_history_rows delivery_stale rows=0
+seat_history_rows delivery_current rows=6300
