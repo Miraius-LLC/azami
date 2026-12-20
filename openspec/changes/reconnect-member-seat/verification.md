@@ -55,3 +55,19 @@ commands produced one placement move. The unadmitted notice was handed
 off and the admitted notice was not replayed. The recorded successor
 could look up the result without old evidence, while another caller or
 intent received no outcome.
+
+The live Linux fixture passed with Herdr 0.9.5 and Claude Code 2.1.353,
+1 test with exit 0. The coordinator exited after SIGTERM and the Member
+after SIGKILL. Each replacement restored the original seat with one
+CLI invocation. Both used an isolated SQLite Ledger, Worker and Herdr
+session with a loopback model stub. Neither replacement received an
+Operator credential. The Member call omitted the Claude session marker,
+and the fixture waited for a new Server observation revision after
+forcing the same Worker process to reopen its connection.
+
+Two earlier Linux attempts stopped before reconnect. One had an error
+in the test-only launcher script. The other invoked the version-named
+executable directly and the foreground check did not settle. The
+passing trial used the standard `claude` launcher basename. The live
+trial did not force a same-process conversation switch between the two
+local checks.
