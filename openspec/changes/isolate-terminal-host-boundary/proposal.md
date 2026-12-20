@@ -10,16 +10,22 @@ and orders Delivery with the lifetime of an agent conversation.
 
 ## What Changes
 
-- Make the terminal adapter supply pane inventory, ordered changes,
-  foreground process observations, and guarded terminal actions.
-- Put native conversation resolution, owned-channel verification, seat
-  evidence and Delivery policy in the existing Azami native and Worker
-  modules. Wire Herdr into those modules at the executable's composition
-  boundary.
-- Extract the owned launch boundary before adding automatic Task Delivery.
-  Move the independent Claude and terminal UI call sites in later steps.
-- Keep current RPCs, saved identities and Ledger records compatible
-  throughout the extraction.
+- Use the Herdr-free CLI workflow to assign responsibility. Seating,
+  Task and Message commands, waiting, Results and `azami agent run codex`
+  belong to Azami. A Member workflow without Herdr needs verified
+  placement and caller evidence before those commands are available.
+- Move features that require Herdr into its adapter, including pane
+  inventory, guarded pane actions, popup presentation, plugin
+  registration and Herdr-specific service discovery. Keep shared
+  command authorization and the primary setup and service flows in
+  Azami.
+- Keep native provider and owned-channel verification in the existing
+  native and Worker modules. Preserve current seat and Delivery
+  guarantees during extraction. Qualify any additional terminal-free
+  authority path separately before enabling it.
+- Propose a build and smoke test with the Herdr adapter absent. The
+  refactor keeps current RPCs, saved identities and Ledger records
+  compatible.
 
 ## Capabilities
 
