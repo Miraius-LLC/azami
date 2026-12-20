@@ -2419,6 +2419,10 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     ///
     /// Field 4: `reason`
     pub reason: ::buffa::alloc::string::String,
+    /// Identity from the offer whose outcome this request reports.
+    ///
+    /// Field 6: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -2429,6 +2433,7 @@ impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
             .field("connection_generation", &self.connection_generation)
             .field("outcome", &self.outcome)
             .field("reason", &self.reason)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -2438,6 +2443,18 @@ impl ReportDirectDeliveryOutcomeRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+}
+impl ReportDirectDeliveryOutcomeRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReportDirectDeliveryOutcomeRequest);
 impl ::buffa::MessageName for ReportDirectDeliveryOutcomeRequest {
@@ -2477,6 +2494,9 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         if !self.reason.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2501,6 +2521,9 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         }
         if !self.reason.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.reason, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2545,6 +2568,18 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.reason, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2557,6 +2592,7 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         self.connection_generation.clear();
         self.outcome = ::buffa::EnumValue::from(0);
         self.reason.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -33346,6 +33382,10 @@ pub mod __buffa {
             ///
             /// Field 4: `reason`
             pub reason: &'a str,
+            /// Identity from the offer whose outcome this request reports.
+            ///
+            /// Field 6: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a>
@@ -33417,6 +33457,13 @@ pub mod __buffa {
                         )?;
                         view.reason = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -33450,6 +33497,7 @@ pub mod __buffa {
                     connection_generation: self.connection_generation.to_string(),
                     outcome: self.outcome,
                     reason: self.reason.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -33488,6 +33536,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.reason) as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -33517,6 +33568,9 @@ pub mod __buffa {
                 }
                 if !self.reason.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.reason, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -33642,6 +33696,13 @@ pub mod __buffa {
             #[must_use]
             pub fn reason(&self) -> &'_ str {
                 self.0.reborrow().reason
+            }
+            /// Identity from the offer whose outcome this request reports.
+            ///
+            /// Field 6: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<
