@@ -4381,11 +4381,19 @@ mod worker_connection {
         } else {
             None
         };
+        let lead_label = if matches!(
+            popup,
+            Some(picker::Scenario::Create("en", picker::Guide::Supported))
+        ) {
+            "lead desk\x1b]52;unsafe"
+        } else {
+            "lead desk"
+        };
         let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
                 let panes = [
-                    ("lead-pane", "lead desk", Some("lead-session")),
+                    ("lead-pane", lead_label, Some("lead-session")),
                     ("verify-pane", "verify desk", verification_session),
                 ]
                 .into_iter()

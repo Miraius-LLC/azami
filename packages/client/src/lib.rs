@@ -3501,10 +3501,18 @@ fn acknowledged_input_permit_expires_during_host_suspend() {
 }
 
 #[cfg(test)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_reader_without_input_support_rejects_admission_after_binding() {
     use axum::{Router, body::Bytes, routing::post};
     use azami_protocol::azami::v1::{BindDeliverySessionResponse, WorkerConnection};
+
+    // Real loopback I/O may wait while the runtime is idle. Keep the paused
+    // clock from auto-advancing until the protocol exchange is complete.
+    let started = Instant::now();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock_guard = tokio::task::spawn_blocking(move || {
+        let _ = hold_clock.recv();
+    });
 
     let advertised = Arc::new(std::sync::Mutex::new(Vec::new()));
     let omitted = Arc::new(std::sync::Mutex::new(None));
@@ -3636,7 +3644,7 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
             "{missing}"
         );
     }
-    let advertised = advertised.lock().unwrap();
+    let advertised = advertised.lock().unwrap().clone();
     assert!(
         !advertised[0]
             .iter()
@@ -3649,6 +3657,9 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
         input_supported
     );
     server.abort();
+    assert_eq!(Instant::now(), started);
+    drop(release_clock);
+    clock_guard.await.unwrap();
 }
 
 #[cfg(test)]

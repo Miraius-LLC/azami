@@ -630,6 +630,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
+            command_id: "cmd-1".into(),
             inspect_command: "azami team show --team=fixture".into(),
             error: ClientError::OutcomeUnknown,
             retry_command: "azami team close".into(),
@@ -814,6 +815,7 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         as_member: "lead".into(),
     };
     let failure = Failure::RunEnd {
+        command_id: "original".into(),
         error: ClientError::Unavailable,
         inspect_command: "azami team show --team='run:a'".into(),
         retry_command: "azami team close --team='run:a' --command-id='original'".into(),
@@ -848,6 +850,7 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         azami_client::ClientError::OutcomeUnknown,
     ] {
         let failure = Failure::RunEnd {
+            command_id: "close:fixture".into(),
             error,
             inspect_command: "azami team show --team=run:fixture".into(),
             retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),
@@ -1333,6 +1336,48 @@ fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_language
             );
             assert_eq!(json["diagnostic"]["observation_stage"], stage.as_str());
             assert!(json["message"].as_str().unwrap().contains(phrase));
+        }
+    }
+}
+
+#[test]
+fn outcome_unknown_first_line_keeps_formation_command_ids() {
+    let run = "run:fixture";
+    let command_id = "original-command";
+    let member = crate::MemberArgs {
+        run: run.into(),
+        as_member: "coordinator".into(),
+    };
+    for failure in [
+        Failure::RunWrite {
+            error: ClientError::OutcomeUnknown,
+            subcommand: "report",
+            command_id: Some(command_id.into()),
+            inspect_command: Some("azami task list --team run:fixture".into()),
+        }
+        .for_member(&member),
+        crate::formation::team_close_failure(ClientError::OutcomeUnknown, run, command_id)
+            .for_operator(),
+    ] {
+        let json = serde_json::to_value(failure.report()).unwrap();
+        assert_eq!(json["code"], "client_outcome_unknown");
+        assert_eq!(json["exit_code"], 9);
+        assert_eq!(json["retry_safe"], false);
+        assert!(json.get("command_id").is_none());
+
+        for language in [Language::English, Language::Japanese] {
+            let report = failure.terminal_report(language);
+            let terminal = report.to_string();
+            let first = terminal.lines().next().unwrap();
+            assert!(
+                first.starts_with("client_outcome_unknown: Command ID \"original-command\""),
+                "{terminal}"
+            );
+            assert!(
+                terminal
+                    .lines()
+                    .any(|line| line == format!("next: {}", report.next_commands[0]))
+            );
         }
     }
 }
