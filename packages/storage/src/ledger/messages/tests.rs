@@ -246,6 +246,7 @@ async fn writer_history_transactions(url: &str) {
             node_id: lead.binding.node_id.clone(),
             pane_id: "peer-pane".into(),
             session_id: "peer-session".into(),
+            window_id: None,
         },
     };
     let entries = [

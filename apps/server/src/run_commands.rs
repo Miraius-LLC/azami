@@ -2158,6 +2158,7 @@ pub(crate) mod tests {
                 node_id: "recorded-node".into(),
                 pane_id: "recorded-pane".into(),
                 session_id: "recorded-session".into(),
+                window_id: None,
             },
         };
         let mut replay_add = request_to_add;
