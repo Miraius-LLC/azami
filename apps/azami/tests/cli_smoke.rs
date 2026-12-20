@@ -7561,7 +7561,7 @@ mod worker_connection {
                     let rendered = native["message"]["content"].as_str().unwrap();
                     assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
                     assert!(!rendered.contains("azami message read "));
-                    assert_eq!(rendered.matches(ANNOUNCEMENT).count(), 1);
+                    assert!(rendered.contains(body));
                     assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
                     assert_eq!(rendered.contains("Operator"), operator_sender);
                     let mail = invoke_seated(
