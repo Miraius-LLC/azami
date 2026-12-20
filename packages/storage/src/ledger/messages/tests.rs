@@ -596,6 +596,165 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
 }
 
 #[tokio::test]
+async fn sqlite_closure_notice_rechecks_placements_and_retracts_pending_input() {
+    closure_notice_rechecks_placements_and_retracts_pending_input("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_closure_notice_rechecks_placements_and_retracts_pending_input() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    closure_notice_rechecks_placements_and_retracts_pending_input(&url).await;
+}
+
+async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "closure-review-node";
+    worker(&storage, node, 42).await;
+    let [lead, review, idle] = seed_team_with_roles(
+        &storage,
+        "run:closure-review",
+        "owner",
+        Some(TeamName::parse("closure-review").unwrap()),
+        [("lead", node, 42), ("review", node, 42), ("idle", node, 42)],
+    )
+    .await;
+    let team = lead.team();
+    let owner = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let command = "closure-review-end";
+    let end = NewLedgerEvent {
+        event_id: command.into(),
+        occurred_at: 10,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some(command.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::End,
+        },
+    };
+    let original = storage
+        .register_run_end_notices(
+            &end,
+            &owner,
+            None,
+            |_| Some("The Team will close".into()),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.len(), 3);
+    let advance = format!("team-close:advance:{command}");
+    for (seat, window, reference) in [
+        (&lead, "lead-window", "abcdef12"),
+        (&review, "review-window", "abcdef23"),
+    ] {
+        storage
+            .remember_direct_window(
+                node,
+                &seat.binding.pane_id,
+                &seat.binding.session_id,
+                window,
+            )
+            .await
+            .unwrap();
+        let delivery = formation_notice_delivery_id(&advance, &seat.placement.seat.member);
+        assert!(
+            storage
+                .claim_direct_offer(&delivery, node, window, &seat.binding.session_id, reference)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        if window == "lead-window" {
+            let digest = Sha256::digest(reference).into();
+            assert_eq!(
+                storage
+                    .record_direct_start(
+                        &digest,
+                        node,
+                        &seat.binding.session_id,
+                        (ORIGIN, &seat.digest),
+                        |_| None,
+                    )
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(delivery.as_str())
+            );
+        }
+    }
+    assert_eq!(
+        storage
+            .formation_notice_status(&advance, &lead.placement.seat.member)
+            .await,
+        "received"
+    );
+    let [moved, idle] = swap(&storage, &review, &idle, "closure-review-swap").await;
+    assert!(matches!(
+        storage
+            .append_run_end_with_admission(&end, &owner, None, None, Some(&original))
+            .await,
+        Err(LedgerError::ClosureSeatsChanged)
+    ));
+    let corrected = storage
+        .cancel_run_end_notices(&team, command, &original, |_| {
+            Some("The Team will stay open".into())
+        })
+        .await
+        .unwrap();
+    let corrected: std::collections::BTreeSet<_> =
+        corrected.into_iter().map(|seat| seat.member.0).collect();
+    assert_eq!(corrected, ["lead".into(), "review".into()].into());
+    let canceled = format!("team-close:cancel:{command}");
+    assert_eq!(
+        storage
+            .formation_notice_status(&canceled, &idle.placement.seat.member)
+            .await,
+        "not_registered"
+    );
+    let idle_advance = message_id(&formation_notice_command(
+        &advance,
+        &idle.placement.seat.member,
+    ));
+    assert!(
+        storage
+            .read_message(idle.scope(), &idle_advance)
+            .await
+            .unwrap()
+            .body
+            .is_none()
+    );
+    let review_correction = message_id(&formation_notice_command(
+        &canceled,
+        &moved.placement.seat.member,
+    ));
+    assert_eq!(
+        storage
+            .read_message(moved.scope(), &review_correction)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("The Team will stay open")
+    );
+    let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
+    assert!(
+        !waiting
+            .iter()
+            .any(|item| item.body == "The Team will close"),
+        "no advance notice may be offered after correction"
+    );
+}
+
+#[tokio::test]
 async fn expired_legacy_fallback_queues_one_sender_notice() {
     let storage = Storage::connect("sqlite://:memory:").await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();

@@ -7,7 +7,8 @@ use azami_formation::{
     Task, TaskId,
 };
 use azami_storage::{
-    LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
+    ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
+    NewLedgerEvent,
 };
 use thiserror::Error;
 
@@ -791,7 +792,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.end_with_entry(command, principal, None).await
+        self.end_with_entry(command, principal, None, None).await
     }
 
     /// Register the announcement before closing.
@@ -804,7 +805,7 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         render: impl FnMut(&Run) -> Option<String> + Send,
         admission: Option<MemberWriteAdmission<'_>>,
-    ) -> Result<Vec<(MemberId, String)>, RunCommandError> {
+    ) -> Result<Option<Vec<ClosureRecipient>>, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
             .await?;
@@ -828,6 +829,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         admission: Option<MemberWriteAdmission<'_>>,
+        announced: Option<&[ClosureRecipient]>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
@@ -840,7 +842,7 @@ impl RunLifecycle {
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_run_end_with_admission(&entry, &actor, expected, admission)
+            .append_run_end_with_admission(&entry, &actor, expected, admission, announced)
             .await?)
     }
 

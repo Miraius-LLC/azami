@@ -34,6 +34,7 @@ pub(super) enum Disband {
     Ready,
     Missing,
     NewTask,
+    SeatChange,
     Cli,
 }
 
@@ -1146,6 +1147,15 @@ async fn picker_withdraws_the_notice_if_work_arrives_during_disband() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_requires_fresh_confirmation_when_a_seat_is_added() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-disband-seat-change"),
+        Some(Scenario::Disband(Disband::SeatChange)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_fixture_cli_closure_uses_the_same_notice() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-disband-cli"),
@@ -1174,7 +1184,10 @@ pub(super) async fn exercise_disband(
     for (pane, session, label) in [
         ("lead-pane", "lead-session", "lead desk"),
         ("verify-pane", "verify-session", "verify desk"),
-    ] {
+    ]
+    .into_iter()
+    .chain((case == Disband::SeatChange).then_some(("docs-pane", "docs-session", "docs desk")))
+    {
         panes.push(ObservedPane {
             pane_id: pane.into(),
             label: Some(label.into()),
@@ -1345,6 +1358,21 @@ pub(super) async fn exercise_disband(
                 let created = create().await.unwrap();
                 assert!(created.status.success(), "{created:?}");
             }
+            if case == Disband::SeatChange && announced.len() == 1 {
+                let added = invoke(&[
+                    "member",
+                    "add",
+                    "--team",
+                    team,
+                    "--new-role",
+                    "docs@docs desk",
+                    "--command-id",
+                    "disband-seat-added",
+                ])
+                .await
+                .unwrap();
+                assert!(added.status.success(), "{added:?}");
+            }
             if missing && offer.pane_id == "verify-pane" {
                 continue;
             }
@@ -1369,7 +1397,22 @@ pub(super) async fn exercise_disband(
         assert!(result.status.success(), "{result:?}");
         let parsed: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(parsed["result"]["team_id"], team.as_str());
-    } else if case == Disband::NewTask {
+        let reconciled = invoke(&[
+            "--json",
+            "team",
+            "close",
+            "--team",
+            team,
+            "--command-id",
+            "cli-disband",
+        ])
+        .await
+        .unwrap();
+        assert!(reconciled.status.success(), "{reconciled:?}");
+        let parsed: serde_json::Value = serde_json::from_slice(&reconciled.stdout).unwrap();
+        assert_eq!(parsed["result"]["closure_notice_status"], "replayed");
+        assert!(parsed["result"].get("unconfirmed_notice_roles").is_none());
+    } else if matches!(case, Disband::NewTask | Disband::SeatChange) {
         let mut withdrawn = std::collections::BTreeSet::new();
         while withdrawn.len() < 2 {
             let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
@@ -1385,12 +1428,43 @@ pub(super) async fn exercise_disband(
                 })
             {
                 assert!(withdrawn.insert(offer.pane_id));
+                if case == Disband::SeatChange {
+                    worker
+                        .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: offer.delivery_id,
+                            window_id: offer.window_id,
+                            outcome: DirectDeliveryOutcome::HandedOff.into(),
+                            route: DirectDeliveryRoute::Terminal.into(),
+                            ..Default::default()
+                        })
+                        .await
+                        .unwrap();
+                }
             }
         }
-        tokio::task::block_in_place(|| popup.as_mut().unwrap().frame("The Team did not close."));
+        let popup = popup.as_mut().unwrap();
+        if case == Disband::SeatChange {
+            let frame = tokio::task::block_in_place(|| {
+                popup.frame_for("Review the closure again.", Duration::from_secs(8))
+            });
+            assert!(!frame.contains("C confirm closure"), "{frame}");
+            popup.press(b"c");
+            assert_eq!(read().await.unwrap().seated_roles, 3);
+        } else {
+            let frame = tokio::task::block_in_place(|| {
+                popup.frame_for(
+                    "Correction notice handoff unconfirmed",
+                    Duration::from_secs(8),
+                )
+            });
+            assert!(
+                frame.contains("The Team did not close.") && frame.contains("verify"),
+                "{frame}"
+            );
+        }
         let status = read().await.unwrap();
         assert!(!status.ended);
-        assert_eq!(status.open_assignments, 1);
+        assert_eq!(status.open_assignments, u64::from(case == Disband::NewTask));
         return;
     } else {
         let finished = tokio::task::block_in_place(|| {

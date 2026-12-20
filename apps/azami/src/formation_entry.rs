@@ -78,9 +78,11 @@ pub(super) async fn close_from_picker(
         ..Default::default()
     };
     let result = proof
-        .execute(command.into())
+        .execute_team_close(command.into())
         .await
-        .map_err(Failure::MemberConnection)?;
+        .map_err(|failure| {
+            azami_cli::team_close_notice_failure(failure, &selected.run, command_id)
+        })?;
     match result {
         WireResult::ClosedTeam(result) if result.run_id == selected.run => Ok(*result),
         _ => Err(Failure::MemberConnection(ClientError::OutcomeUnknown)),
@@ -796,38 +798,68 @@ pub(super) async fn dispatch_team_mutation(
         binding,
         preparation_deadline,
     )
-    .await
-    .and_then(|prepared| prepared.ok_or_else(incompatible))
-    .map_err(|error| {
-        if matches!(error, Failure::SelectedMember { .. }) {
-            return error;
+    .await;
+    let prepared = if matches!(
+        action,
+        RunSubcommand::End {
+            command_id: Some(_),
+            ..
         }
-        let error = match error.report().code {
-            "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
-                inspect: azami_cli::team_inspection_command(&selector.run, true),
-            },
-            "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
-                inspect: format!(
-                    "azami team show --operator --team {}",
-                    azami_cli::quote_shell_word(&selector.run)
-                ),
-            },
-            _ => error,
-        };
-        Failure::SelectedActor {
-            mode: "member",
-            error: Box::new(error),
-        }
-    })?;
+    ) && prepared.as_ref().is_err_and(|error| {
+        matches!(
+            error.report().code,
+            "member_selection_no_match" | "member_pane_unseated" | "run_ended"
+        )
+    }) {
+        prepare(
+            &selector,
+            intent,
+            Some(&id),
+            true,
+            binding,
+            preparation_deadline,
+        )
+        .await
+    } else {
+        prepared
+    };
+    let prepared = prepared
+        .and_then(|prepared| prepared.ok_or_else(incompatible))
+        .map_err(|error| {
+            if matches!(error, Failure::SelectedMember { .. }) {
+                return error;
+            }
+            let error = match error.report().code {
+                "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
+                    inspect: azami_cli::team_inspection_command(&selector.run, true),
+                },
+                "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show --operator --team {}",
+                        azami_cli::quote_shell_word(&selector.run)
+                    ),
+                },
+                _ => error,
+            };
+            Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(error),
+            }
+        })?;
     let selected = actor(&prepared)?;
-    let result = prepared.execute(request).await.map_err(|error| {
-        if rename {
-            azami_cli::team_rename_failure(error, &selected.run, &id, false)
-        } else {
-            azami_cli::team_close_failure(error, &selected.run, &id)
-        }
-        .for_member(&selected)
-    })?;
+    let result = if rename {
+        prepared.execute(request).await.map_err(|error| {
+            azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)
+        })?
+    } else {
+        prepared
+            .execute_team_close(request)
+            .await
+            .map_err(|error| {
+                azami_cli::team_close_notice_failure(error, &selected.run, &id)
+                    .for_member(&selected)
+            })?
+    };
     let mut output = Vec::new();
     let recorded = match result {
         WireResult::RenamedTeam(result) if rename => Some(azami_cli::write_team_rename_result(

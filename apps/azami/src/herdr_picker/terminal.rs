@@ -326,7 +326,7 @@ fn picker(
                     status.seated_roles
                 ));
                 lines.push(t("herdr-picker-close-keeps-windows"));
-                if review.can_close() {
+                let controls = if review.can_close() {
                     lines.push(t("herdr-picker-close-announce"));
                     "herdr-picker-close-confirm-help"
                 } else {
@@ -368,25 +368,41 @@ fn picker(
                         lines.push(t("herdr-picker-close-cancel-task"));
                     }
                     "herdr-picker-close-refresh-help"
+                };
+                if let Some(roles) = &review.previous_correction {
+                    lines.push(t("herdr-picker-close-seats-changed"));
+                    if !roles.is_empty() {
+                        lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                        lines.extend(roles.iter().cloned());
+                    }
                 }
+                controls
             }
             Closure::Unavailable => {
                 lines.push(t("herdr-picker-close-unavailable"));
                 "herdr-picker-close-refresh-help"
             }
-            Closure::Finished(roles) => {
+            Closure::Finished(reported, roles) => {
                 lines.push(t("herdr-picker-close-finished"));
                 lines.push(t("herdr-picker-close-keeps-windows"));
-                if !roles.is_empty() {
+                if reported == &Some(false) {
+                    lines.push(t("herdr-picker-close-notice-replayed"));
+                } else if reported.is_none() {
+                    lines.push(t("herdr-picker-close-notice-unsupported"));
+                } else if !roles.is_empty() {
                     lines.push(t("herdr-picker-close-unconfirmed"));
                     lines.extend(roles.iter().cloned());
                 }
                 "herdr-picker-close-back-help"
             }
-            Closure::Refused(reason) => {
+            Closure::Refused(reason, roles) => {
                 lines.push(t("herdr-picker-close-refused"));
                 if *reason != "herdr-picker-close-refused" {
                     lines.push(t(reason));
+                }
+                if !roles.is_empty() {
+                    lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                    lines.extend(roles.iter().cloned());
                 }
                 "herdr-picker-close-refresh-help"
             }

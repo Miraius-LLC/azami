@@ -128,3 +128,11 @@ refused, the Server records a correction for seats that had an advance
 Message. Advance and correction Messages have separate IDs derived from
 the Close command and recipient. A replay cannot register either twice.
 Window and conversation ownership remains with Herdr.
+
+The Close writer compares current placements with the placements captured
+when the advance notices were recorded. A change requires a fresh review.
+On a definite refusal, the existing Message expiry and offer withdrawal
+stop unsent advance notices. The correction goes to current Members whose
+previous notice was or might have been handed off. A recorded turn start
+counts as handoff. The result distinguishes unconfirmed corrections,
+a replay with unknown per-seat outcomes, and a Server without notices.

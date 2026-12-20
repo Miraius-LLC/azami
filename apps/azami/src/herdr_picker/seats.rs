@@ -300,6 +300,7 @@ impl Team {
 pub(super) struct ClosureReview {
     pub(super) status: ReadRunStatusResponse,
     pub(super) command: String,
+    pub(super) previous_correction: Option<Vec<String>>,
 }
 
 impl ClosureReview {
@@ -311,7 +312,6 @@ impl ClosureReview {
             .flat_map(|member| &member.open_tasks);
         if status.run_id != actor.run
             || status.ended
-            || status.close_ready.is_none()
             || status.open_assignments != u64::try_from(tasks.clone().count()).ok()?
             || tasks
                 .into_iter()
@@ -325,11 +325,14 @@ impl ClosureReview {
         Some(Self {
             status,
             command: azami_cli::team_close_command_id(None),
+            previous_correction: None,
         })
     }
 
     pub(super) fn can_close(&self) -> bool {
-        self.status.close_ready == Some(true) && self.status.open_assignments == 0
+        self.previous_correction.is_none()
+            && self.status.close_ready != Some(false)
+            && self.status.open_assignments == 0
     }
 }
 

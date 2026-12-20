@@ -120,7 +120,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         };
         let reconcilable = matches!(
             route,
-            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind
+            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind | Route::TeamClose
         );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
@@ -1603,6 +1603,11 @@ impl WorkerTransport {
                     None,
                     Intent::TeamClose,
                 )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
                 let response = end_run_with_authority(
                     &self.lifecycle,
                     &principal,
@@ -2495,6 +2500,18 @@ fn validate_recorded_intent(
             || matches!(scope.targets.as_slice(), [selected] if selected == target)
     };
     match record {
+        RecordedMemberCommand::TeamClose
+            if scope.route == Route::TeamClose
+                && scope.payload_digest == Intent::TeamClose.payload_digest() =>
+        {
+            return Ok(WireResult::ClosedTeam(Box::new(
+                azami_protocol::azami::v1::EndRunResponse {
+                    run_id: team.into(),
+                    closure_notices_reported: Some(false),
+                    ..Default::default()
+                },
+            )));
+        }
         RecordedMemberCommand::Create(task) if scope.route == Route::TaskCreate => {
             let digest = Intent::TaskCreate {
                 recipient: &task.member.0,

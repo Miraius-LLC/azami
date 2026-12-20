@@ -1637,6 +1637,7 @@ pub(crate) async fn end_run_with_authority(
         occurred_at: now()?,
     };
     let mut unconfirmed_notice_roles = Vec::new();
+    let mut closure_notices_reported = None;
     if let (Some(transport), Some(language)) =
         (transport, request.closure_notice_language.as_deref())
         && let Some(renderer) = transport.formation_notice_renderer
@@ -1650,40 +1651,56 @@ pub(crate) async fn end_run_with_authority(
             )
             .await
             .map_err(command_error)?;
-        unconfirmed_notice_roles = transport
-            .wait_for_closure_notices(&run, &request.command_id, recipients.clone())
-            .await;
+        closure_notices_reported = Some(recipients.is_some());
+        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        if let Some(recipients) = &recipients {
+            unconfirmed_notice_roles = transport
+                .announce_closure(&run, &request.command_id, recipients.clone(), deadline)
+                .await;
+        }
         let closing = RunCommand {
             occurred_at: now()?,
             ..command
         };
         if let Err(error) = lifecycle
-            .end_with_entry(&closing, principal, admission)
+            .end_with_entry(&closing, principal, admission, recipients.as_deref())
             .await
         {
-            if !recipients.is_empty()
+            if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
                 && !matches!(
                     &error,
                     RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
                 )
             {
-                transport
-                    .cancel_closure_notices(&run, command.command_id, &recipients, |team| {
-                        render_end_notice(renderer, team, language, true)
-                    })
+                let unconfirmed_correction_roles = transport
+                    .cancel_closure_notices(
+                        &run,
+                        command.command_id,
+                        &recipients,
+                        deadline,
+                        |team| render_end_notice(renderer, team, language, true),
+                    )
                     .await;
+                return Err(command_error(error).with_detail(ErrorDetail::from_message(
+                    "azami.v1.ClosureNoticeRefusal",
+                    &azami_protocol::azami::v1::ClosureNoticeRefusal {
+                        unconfirmed_correction_roles,
+                        ..Default::default()
+                    },
+                )));
             }
             return Err(command_error(error));
         }
     } else {
         lifecycle
-            .end_with_entry(&command, principal, admission)
+            .end_with_entry(&command, principal, admission, None)
             .await
             .map_err(command_error)?;
     }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
         unconfirmed_notice_roles,
+        closure_notices_reported,
         ..Default::default()
     }))
 }
@@ -1893,6 +1910,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenTasks
+        | LedgerError::ClosureSeatsChanged
         | LedgerError::ManagedRestartPending
         | LedgerError::ManagedChildRunning
         | LedgerError::ManagedParentUnavailable

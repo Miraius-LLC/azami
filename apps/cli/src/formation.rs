@@ -185,8 +185,25 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
 
 /// Keep the immutable Team and command ID in Team close recovery guidance.
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
+    team_close_notice_failure(
+        azami_client::TeamCloseError {
+            error,
+            unconfirmed_correction_roles: Vec::new(),
+        },
+        run,
+        command_id,
+    )
+}
+
+/// Keep the original closure refusal and the seats whose corrections are unconfirmed.
+pub fn team_close_notice_failure(
+    failure: azami_client::TeamCloseError,
+    run: &str,
+    command_id: &str,
+) -> Failure {
     Failure::RunEnd {
-        error,
+        error: failure.error,
+        unconfirmed_correction_roles: failure.unconfirmed_correction_roles,
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close --team={} --command-id={}",
@@ -279,23 +296,30 @@ pub fn write_run_end_notice_result(
     language: Language,
 ) -> Result<(), Failure> {
     let missing = &result.unconfirmed_notice_roles;
-    if missing.is_empty() {
+    let notice_message = match result.closure_notices_reported {
+        Some(true) => None,
+        Some(false) => Some(("replayed", "herdr-picker-close-notice-replayed")),
+        None => Some(("unsupported", "herdr-picker-close-notice-unsupported")),
+    };
+    if missing.is_empty() && notice_message.is_none() {
         return write_run_end_result(output, &result.run_id, command_id, json, language);
     }
     if json {
-        return write_json(
-            output,
-            &serde_json::json!({
-                "result": {
-                    "command_id": command_id,
-                    "team_id": result.run_id,
-                    "unconfirmed_notice_roles": missing
-                }
-            }),
-        )
-        .map_err(Failure::OutputFailed);
+        let mut body = serde_json::json!({"command_id": command_id, "team_id": result.run_id});
+        if let Some((status, _)) = notice_message {
+            body["closure_notice_status"] = status.into();
+        } else {
+            body["unconfirmed_notice_roles"] = serde_json::json!(missing);
+        }
+        return write_json(output, &serde_json::json!({"result": body}))
+            .map_err(Failure::OutputFailed);
     }
     write_run_end_result(&mut output, &result.run_id, command_id, false, language)?;
+    if let Some((_, key)) = notice_message
+        && let Some(message) = render_run_message(language, key, &[])
+    {
+        return writeln!(output, "{message}").map_err(Failure::OutputFailed);
+    }
     let label = render_run_message(language, "herdr-picker-close-unconfirmed", &[])
         .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
     for role in missing {
@@ -3667,14 +3691,14 @@ impl RunSubcommand {
                 let id = team_close_command_id(command_id.as_deref());
                 let run = run.ok_or(Failure::InvalidArguments)?;
                 let result = client
-                    .end_run(EndRunRequest {
+                    .end_run_with_notices(EndRunRequest {
                         run_id: run.clone(),
                         command_id: id.clone(),
                         closure_notice_language: Some(language.tag().into()),
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| team_close_failure(error, &run, &id))?;
+                    .map_err(|error| team_close_notice_failure(error, &run, &id))?;
                 return write_run_end_notice_result(output, &result, &id, json, language)
                     .map(|()| None);
             }

@@ -188,6 +188,20 @@ the Team keeps the windows and conversations open.
 - **THEN** the Team remains active and the Server records one localized cancellation notice for the same seats
 - **AND** repeating the same confirmation does not record duplicate notices or closure
 
+#### Scenario: Seating changes while the notices are being delivered
+
+- **WHEN** a Member is seated, unseated, or placed again before the Close writer runs
+- **THEN** Close refuses and the Picker requests a fresh review of the current seats
+- **AND** the Server withdraws the advance notices that could still be offered
+- **AND** it corrects notices with confirmed or possible handoff for Members still seated on the Team
+- **AND** the result lists seats whose correction is unconfirmed
+
+#### Scenario: A closure has no fresh notice result
+
+- **WHEN** the Client reconciles the original committed Command ID or uses a Server without closure notices
+- **THEN** the result distinguishes the unavailable per-seat outcomes from a Server that sent no notices
+- **AND** the Client still reports the successful Close
+
 ### Requirement: Show the result and next action
 
 The popup SHALL show the committed Team name and ID, or explain what

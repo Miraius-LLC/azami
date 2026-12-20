@@ -575,8 +575,8 @@ struct Popup {
 enum Closure {
     Review(Box<seats::ClosureReview>),
     Unavailable,
-    Finished(Vec<String>),
-    Refused(&'static str),
+    Finished(Option<bool>, Vec<String>),
+    Refused(&'static str, Vec<String>),
     Unknown(String),
 }
 
@@ -781,19 +781,43 @@ impl Popup {
         }
         self.review_scroll = 0;
         self.closure = Some(match team.close(review, self.language).await {
-            Ok(reply) => Closure::Finished(reply.unconfirmed_notice_roles),
-            Err(Failure::MemberConnection(azami_client::ClientError::OutcomeUnknown)) => {
+            Ok(reply) => Closure::Finished(
+                reply.closure_notices_reported,
+                reply.unconfirmed_notice_roles,
+            ),
+            Err(error) if error.report().code == "client_outcome_unknown" => {
                 Closure::Unknown(format!(
                     "azami team close --team={} --command-id={}",
                     azami_cli::quote_shell_word(&review.status.run_id),
                     azami_cli::quote_shell_word(&review.command),
                 ))
             }
-            Err(error) => Closure::Refused(match error.report().code {
-                "run_has_open_assignments" => "herdr-picker-close-new-tasks",
-                "delivery_input_unresolved" => "herdr-picker-close-input",
-                _ => "herdr-picker-close-refused",
-            }),
+            Err(error) => {
+                let failure = error.report();
+                let roles = failure
+                    .unconfirmed_correction_roles
+                    .unwrap_or_default()
+                    .to_vec();
+                if failure.code == "closure_seats_changed" {
+                    if let Some(enrolled) = &self.enrolled
+                        && let Some(mut fresh) = team.review_closure(enrolled).await
+                    {
+                        fresh.previous_correction = Some(roles);
+                        Closure::Review(Box::new(fresh))
+                    } else {
+                        Closure::Refused("herdr-picker-close-seats-changed", roles)
+                    }
+                } else {
+                    Closure::Refused(
+                        match failure.code {
+                            "run_has_open_assignments" => "herdr-picker-close-new-tasks",
+                            "delivery_input_unresolved" => "herdr-picker-close-input",
+                            _ => "herdr-picker-close-refused",
+                        },
+                        roles,
+                    )
+                }
+            }
         });
     }
 
@@ -1020,7 +1044,7 @@ impl Popup {
                 KeyCode::Char('r' | 'R')
                     if !matches!(
                         self.closure,
-                        Some(Closure::Finished(_) | Closure::Unknown(_))
+                        Some(Closure::Finished(..) | Closure::Unknown(_))
                     ) =>
                 {
                     self.review_closure().await

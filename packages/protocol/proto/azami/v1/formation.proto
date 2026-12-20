@@ -1217,6 +1217,14 @@ message EndRunResponse {
 
   // Role names for which the closure notice did not reach a window before Close.
   repeated string unconfirmed_notice_roles = 2;
+
+  // True for a fresh notice result, false when replayed, absent without notice support.
+  optional bool closure_notices_reported = 3;
+}
+
+message ClosureNoticeRefusal {
+  // Seats whose correction was not confirmed at the time of the refusal.
+  repeated string unconfirmed_correction_roles = 1;
 }
 
 message AbandonDeliveryInputRequest {

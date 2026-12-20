@@ -681,6 +681,7 @@ pub enum RecordedMemberCommand {
         kind: azami_formation::ReportKind,
         body_sha256: [u8; 32],
     },
+    TeamClose,
 }
 
 impl Storage {
@@ -744,7 +745,11 @@ async fn committed_member_command(
     let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);
     };
-    if projection.is_ended()
+    let closed_here = projection.is_ended()
+        && matches!(row.entry.event.transition, RunTransition::End)
+        && query.team == Some(&team)
+        && role == &projection.start_facts().definition.coordinator;
+    if (projection.is_ended() && !closed_here)
         || projection.occupant(role) != Some(member)
         || projection.seat_binding(member) != Some(query.binding)
         || row.entry.command_id.as_deref() != Some(command)
@@ -761,10 +766,11 @@ async fn committed_member_command(
         event_id: placement_event_id(&rows, member)
             .ok_or(LedgerError::InvalidEvent)?
             .to_owned(),
-        ended: false,
+        ended: closed_here,
         inferred_task: None,
     };
     let record = match &row.entry.event.transition {
+        RunTransition::End if closed_here => RecordedMemberCommand::TeamClose,
         RunTransition::IssueTask { by, task } if by == &placement.seat.member => {
             let expected_delivery = DeliveryId(format!("delivery:{command}"));
             // A legacy issue-only command can leave a Task without the Delivery

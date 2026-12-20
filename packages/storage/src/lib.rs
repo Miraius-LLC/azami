@@ -32,7 +32,7 @@ pub use ledger::{
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
-pub use ledger::{FormationNotice, messages};
+pub use ledger::{ClosureRecipient, FormationNotice, messages};
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

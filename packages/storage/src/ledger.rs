@@ -364,6 +364,14 @@ pub struct LedgerEvent {
 pub type FormationNotice =
     dyn Fn(&Run, &[NewLedgerEvent]) -> HashMap<MemberId, String> + Send + Sync;
 
+/// The seat that was present when a closure announcement was registered.
+#[derive(Clone, Debug)]
+pub struct ClosureRecipient {
+    pub member: MemberId,
+    pub role: String,
+    placement: String,
+}
+
 /// Event sequences and Run state at the end of a committed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerCommandResult {
@@ -415,6 +423,7 @@ pub enum LedgerError {
     DeliveryTransition(TransitionError),
     TaskClosure(TransitionError),
     RunHasOpenTasks,
+    ClosureSeatsChanged,
     TargetSessionIneligible,
     ContainsSecret,
     ReportBodyTooLarge,
@@ -481,6 +490,7 @@ impl LedgerError {
                 _ => "ledger_invalid_event",
             },
             Self::RunHasOpenTasks => "run_has_open_assignments",
+            Self::ClosureSeatsChanged => "closure_seats_changed",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
             Self::ReportBodyTooLarge => "report_body_too_large",
@@ -556,6 +566,7 @@ impl std::fmt::Display for LedgerError {
             Self::RunEnded => f.write_str("The Run has ended."),
             Self::DeliveryTransition(error) | Self::TaskClosure(error) => error.fmt(f),
             Self::RunHasOpenTasks => f.write_str("The Run has open Assignments."),
+            Self::ClosureSeatsChanged => f.write_str("The Team seats changed. Review the closure again."),
             Self::TargetSessionIneligible => {
                 f.write_str("Refresh the Worker observation and select an eligible session.")
             }
@@ -905,7 +916,7 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_run_end_with_admission(entry, actor, expected, None)
+        self.append_run_end_with_admission(entry, actor, expected, None, None)
             .await
     }
 
@@ -919,6 +930,7 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
         admission: Option<MemberWriteAdmission<'_>>,
+        announced: Option<&[ClosureRecipient]>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if entry.event.transition != RunTransition::End
             || !matches!(
@@ -939,6 +951,7 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
+                announced,
             },
             || Ok(()),
             admission,
@@ -957,7 +970,7 @@ impl Storage {
         expected: Option<&SeatBinding>,
         mut render: impl FnMut(&Run) -> Option<String> + Send,
         admission: Option<MemberWriteAdmission<'_>>,
-    ) -> Result<Vec<(MemberId, String)>, LedgerError> {
+    ) -> Result<Option<Vec<ClosureRecipient>>, LedgerError> {
         let command = entry
             .command_id
             .as_deref()
@@ -965,7 +978,7 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             if let (Some(binding), Some(admission)) = (expected, admission) {
                 crate::workers::require_worker_on_connection(
@@ -981,27 +994,20 @@ impl Storage {
             let run = history.projection()?;
             validate_end_actor(run, actor, expected)?;
             apply_single(run.clone(), entry)?;
-            let recipients: Vec<_> = run
-                .effective_roles()
-                .filter_map(|role| {
-                    let member = run.occupant(&role.id)?;
-                    run.seat_binding(member)?;
-                    Some((member.clone(), role.id.0.clone()))
-                })
-                .collect();
-            if let Some(body) = render(run) {
+            let run = run.clone();
+            let recipients = closure_recipients(&mut tx, &run).await?;
+            if let Some(body) = render(&run) {
                 let messages = recipients
                     .iter()
-                    .map(|(member, _)| (member.clone(), body.clone()))
+                    .map(|seat| (seat.member.clone(), body.clone()))
                     .collect();
                 let notice = format!("team-close:advance:{command}");
-                let run = run.clone();
                 messages::try_formation_notices(&mut tx, &notice, &run, messages).await?;
             }
             if let Some(admission) = admission {
                 (admission.confirm_live)()?;
             }
-            Ok(recipients)
+            Ok(Some(recipients))
         }
         .await;
         tx.finish(result).await
@@ -1015,9 +1021,9 @@ impl Storage {
         &self,
         team: &RunId,
         command: &str,
-        recipients: &[(MemberId, String)],
+        recipients: &[ClosureRecipient],
         render: impl FnOnce(&Run) -> Option<String> + Send,
-    ) -> Result<Vec<(MemberId, String)>, LedgerError> {
+    ) -> Result<Vec<ClosureRecipient>, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if recorded_range(tx.connection(), command).await?.is_some() {
@@ -1028,29 +1034,31 @@ impl Storage {
             if run.is_ended() {
                 return Ok(Vec::new());
             }
-            let Some(body) = render(&run) else {
-                return Ok(Vec::new());
-            };
+            let current = closure_recipients(&mut tx, &run).await?;
             let mut registered = Vec::new();
             let advance = format!("team-close:advance:{command}");
-            for (member, role) in recipients {
-                if run.seat_binding(member).is_some()
-                    && messages::formation_notice_was_recorded(&mut tx, &advance, member).await?
+            for original in recipients {
+                let possibly_handed_off =
+                    messages::retract_formation_notice(&mut tx, &advance, &original.member).await?;
+                if possibly_handed_off
+                    && let Some(seat) = current.iter().find(|seat| seat.member == original.member)
                 {
-                    registered.push((member.clone(), role.clone()));
+                    registered.push(seat.clone());
                 }
             }
-            let messages = registered
-                .iter()
-                .map(|(member, _)| (member.clone(), body.clone()))
-                .collect();
-            messages::try_formation_notices(
-                &mut tx,
-                &format!("team-close:cancel:{command}"),
-                &run,
-                messages,
-            )
-            .await?;
+            if let Some(body) = render(&run) {
+                let messages = registered
+                    .iter()
+                    .map(|seat| (seat.member.clone(), body.clone()))
+                    .collect();
+                messages::try_formation_notices(
+                    &mut tx,
+                    &format!("team-close:cancel:{command}"),
+                    &run,
+                    messages,
+                )
+                .await?;
+            }
             Ok(registered)
         }
         .await;
@@ -1097,6 +1105,7 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
+                announced: None,
             },
             || Ok(()),
             admission,
@@ -1135,6 +1144,7 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: Some(&confirm_lease),
+                announced: None,
             },
         )
         .await
@@ -3247,6 +3257,7 @@ enum CommandWrite<'a> {
         actor: &'a SeatingActor,
         expected: Option<&'a SeatBinding>,
         confirm_lease: Option<InputLeaseCheck<'a>>,
+        announced: Option<&'a [ClosureRecipient]>,
     },
 }
 
@@ -3400,6 +3411,29 @@ fn validate_end_actor(
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     apply_command_event(&mut run, entry)?;
     Ok(run)
+}
+
+async fn closure_recipients(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+) -> Result<Vec<ClosureRecipient>, LedgerError> {
+    enrolled_seats::current_team_seats(&mut tx.0, run.id())
+        .await?
+        .into_iter()
+        .map(|seat| {
+            let member = MemberId(seat.member_id);
+            let role = run
+                .member_role(&member)
+                .ok_or(LedgerError::InvalidEvent)?
+                .0
+                .clone();
+            Ok(ClosureRecipient {
+                member,
+                role,
+                placement: seat.placement_event_id,
+            })
+        })
+        .collect()
 }
 
 async fn validate_unkeyed_legacy_transition(
@@ -4323,10 +4357,27 @@ async fn project_command(
             apply_single(projection, first)
         }
         CommandWrite::End {
-            actor, expected, ..
+            actor,
+            expected,
+            announced,
+            ..
         } => {
             let projection = projection.ok_or(LedgerError::InvalidEvent)?;
             validate_end_actor(&projection, actor, expected)?;
+            if let Some(announced) = announced {
+                let current = closure_recipients(transaction, &projection).await?;
+                let expected: HashSet<_> = announced
+                    .iter()
+                    .map(|seat| (&seat.member, &seat.placement))
+                    .collect();
+                let actual: HashSet<_> = current
+                    .iter()
+                    .map(|seat| (&seat.member, &seat.placement))
+                    .collect();
+                if expected != actual {
+                    return Err(LedgerError::ClosureSeatsChanged);
+                }
+            }
             let outcome = apply_single(projection, first);
             if let Some((check, admitted_at, deadline, now)) = lease
                 && (outcome.is_ok()

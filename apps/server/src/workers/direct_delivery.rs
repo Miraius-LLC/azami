@@ -6,6 +6,7 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
+use azami_storage::ClosureRecipient;
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 
@@ -16,50 +17,84 @@ impl WorkerTransport {
         &self,
         team: &RunId,
         command: &str,
-        recipients: &[(azami_formation::MemberId, String)],
+        recipients: &[ClosureRecipient],
+        deadline: tokio::time::Instant,
         render: impl FnOnce(&azami_formation::Run) -> Option<String> + Send,
-    ) {
-        match self
+    ) -> Vec<String> {
+        let advance = format!("team-close:advance:{command}");
+        let ids: std::collections::HashSet<_> = recipients
+            .iter()
+            .map(|seat| {
+                azami_storage::messages::formation_notice_delivery_id(&advance, &seat.member)
+            })
+            .collect();
+        let gates = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
+        let canceled = self
             .storage
             .cancel_run_end_notices(team, command, recipients, render)
-            .await
-        {
-            Ok(recipients) => self.push_closure_notices(team, &recipients).await,
+            .await;
+        self.connections
+            .withdraw_direct_where(|delivery, _, _, _, _| ids.contains(delivery));
+        drop(gates);
+        match canceled {
+            Ok(recipients) => {
+                self.push_closure_notices(team, &recipients).await;
+                self.wait_for_closure_notices(
+                    &format!("team-close:cancel:{command}"),
+                    recipients,
+                    deadline,
+                )
+                .await
+            }
             Err(error) => {
-                tracing::warn!(%error, "Could not record the Team closure cancellation notices")
+                tracing::warn!(%error, "Could not record the Team closure cancellation notices");
+                recipients.iter().map(|seat| seat.role.clone()).collect()
             }
         }
     }
 
-    async fn push_closure_notices(
-        &self,
-        team: &RunId,
-        recipients: &[(azami_formation::MemberId, String)],
-    ) {
-        futures_util::future::join_all(recipients.iter().map(|(member, _)| async move {
+    async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
+        futures_util::future::join_all(recipients.iter().map(|seat| async move {
             self.push_direct_to(&MessageEndpoint {
                 team: team.clone(),
-                member: member.clone(),
+                member: seat.member.clone(),
             })
             .await;
         }))
         .await;
     }
 
-    pub(crate) async fn wait_for_closure_notices(
+    pub(crate) async fn announce_closure(
         &self,
         team: &RunId,
         command: &str,
-        mut recipients: Vec<(azami_formation::MemberId, String)>,
+        recipients: Vec<ClosureRecipient>,
+        deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let notice = format!("team-close:advance:{command}");
-        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        let _ =
+            tokio::time::timeout_at(deadline, self.push_closure_notices(team, &recipients)).await;
+        self.wait_for_closure_notices(&notice, recipients, deadline)
+            .await
+    }
+
+    async fn wait_for_closure_notices(
+        &self,
+        notice: &str,
+        mut recipients: Vec<ClosureRecipient>,
+        deadline: tokio::time::Instant,
+    ) -> Vec<String> {
         let _ = tokio::time::timeout_at(deadline, async {
-            self.push_closure_notices(team, &recipients).await;
             while !recipients.is_empty() {
                 let mut index = 0;
-                while let Some((member, _)) = recipients.get(index) {
-                    if self.storage.formation_notice_status(&notice, member).await == "received" {
+                while let Some(seat) = recipients.get(index) {
+                    if matches!(
+                        self.storage
+                            .formation_notice_status(notice, &seat.member)
+                            .await
+                            .as_str(),
+                        "received" | "turn_started"
+                    ) {
                         recipients.remove(index);
                     } else {
                         index += 1;
@@ -71,7 +106,7 @@ impl WorkerTransport {
             }
         })
         .await;
-        recipients.into_iter().map(|(_, role)| role).collect()
+        recipients.into_iter().map(|seat| seat.role).collect()
     }
     pub(super) async fn retry_pending_window_sessions(
         &self,
