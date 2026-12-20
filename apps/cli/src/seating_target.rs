@@ -120,7 +120,11 @@ mod tests {
         }
         .into();
         let mut window = pending.clone();
-        window.pane.window_id = Some("fresh-window".into());
+        window.pane = ObservedPane {
+            window_id: Some("fresh-window".into()),
+            ..window.pane.into_option().unwrap()
+        }
+        .into();
         window.seating_issue = Default::default();
         let view = ReadPickerViewResponse {
             panes: vec![window],
