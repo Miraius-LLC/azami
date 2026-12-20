@@ -1852,7 +1852,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
         SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
     };
     use azami_worker::{
-        hook_receipts::{Listener, ReceiptStore, try_forward_until},
+        hook_receipts::{Listener, ReceiptStore},
         native_input::HookReceiptValidationError,
         receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
     };
@@ -2078,59 +2078,15 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
     let current_child = identity(&current, "current-child");
     assert_ne!(original.generation, current_child.generation);
 
-    // The first intake happens after the old session and connection are gone.
-    for (session, observer, expected) in [
-        (
-            "ambiguous",
-            Some(&provider as &dyn WorkerHost),
-            HookReceiptValidationError::SessionMismatch,
-        ),
-        (
-            NATIVE_SESSION,
-            None,
-            HookReceiptValidationError::ObservationUnavailable,
-        ),
-    ] {
-        let (received, acknowledged) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(
-                host.receive(&listener, observer, budget),
-                try_forward_until(
-                    &socket,
-                    session,
-                    &frame,
-                    tokio::time::Instant::now() + budget
-                )
-            )
-        })
-        .await
-        .unwrap();
-        assert!(
-            matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
-        );
-        assert!(acknowledged.is_err());
-    }
-
-    let herdr_socket = root.path().join("herdr.sock");
-    let herdr_listener =
-        herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
-    let terminal = std::sync::Arc::new(
-        azami_plugin_herdr::HerdrWorkerProvider::default()
-            .host(Some(&herdr_socket))
-            .unwrap(),
-    );
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let observer = terminal;
     let codex_home = root.path().join("codex");
     std::fs::create_dir(&codex_home).unwrap();
-    let hook = serde_json::json!({
-        "hook_event_name": "UserPromptSubmit",
-        "session_id": NATIVE_SESSION,
-        "turn_id": "fixture-turn",
-        "prompt": frame,
-    });
-    let hook = async {
+    let send_receipt = async |session: &str| {
+        let hook = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": session,
+            "turn_id": "fixture-turn",
+            "prompt": frame,
+        });
         let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["hook-receipt", "--worker-socket"])
             .arg(&socket)
@@ -2152,6 +2108,49 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
             .unwrap();
         process.wait_with_output().await.unwrap()
     };
+
+    // The first intake happens after the old session and connection are gone.
+    for (session, observer, expected) in [
+        (
+            "ambiguous",
+            Some(&provider as &dyn WorkerHost),
+            HookReceiptValidationError::SessionMismatch,
+        ),
+        (
+            NATIVE_SESSION,
+            None,
+            HookReceiptValidationError::ObservationUnavailable,
+        ),
+    ] {
+        let (received, output) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                host.receive(&listener, observer, budget),
+                send_receipt(session)
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Hook receipt not acknowledged"),
+            "{output:?}"
+        );
+    }
+
+    let herdr_socket = root.path().join("herdr.sock");
+    let herdr_listener =
+        herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
+    let terminal = std::sync::Arc::new(
+        azami_plugin_herdr::HerdrWorkerProvider::default()
+            .host(Some(&herdr_socket))
+            .unwrap(),
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let observer = terminal;
     let snapshot = async {
         if let Some(listener) = herdr_listener {
             let (stream, _) = listener.accept().await.unwrap();
@@ -2173,7 +2172,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
     let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(
             host.receive(&listener, Some(&observer), budget),
-            hook,
+            send_receipt(NATIVE_SESSION),
             snapshot
         )
     })

@@ -5,8 +5,27 @@ use azami_plugin::{
     TargetId, worker::NativeSessionIdentity,
 };
 use azami_worker::hook_receipts::try_forward_until;
+use std::os::unix::process::CommandExt as _;
 
 const ORIGIN: &str = "http://127.0.0.1:1234";
+const RECEIPT_SENDER_PATH: &str = "AZAMI_TEST_RECEIPT_SENDER_PATH";
+
+#[tokio::test]
+async fn send_fixture_receipt() {
+    let Some(path) = std::env::var_os(RECEIPT_SENDER_PATH) else {
+        return;
+    };
+    let session = std::env::var("AZAMI_TEST_RECEIPT_SESSION").unwrap();
+    let prompt = std::env::var("AZAMI_TEST_RECEIPT_PROMPT").unwrap();
+    try_forward_until(
+        Path::new(&path),
+        &session,
+        &prompt,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .await
+    .unwrap();
+}
 
 #[tokio::test]
 async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged() {
@@ -217,12 +236,23 @@ impl Fixture {
         let prompt = DeliveryFrame::new(delivery, &token.repeat(64))
             .unwrap()
             .append_to("fixture input");
-        let (saved, acknowledged) = tokio::join!(
+        // The fixture observes Codex. Give the socket peer that identity instead of
+        // borrowing the test runner's agent ancestry.
+        let mut sender = std::process::Command::new(std::env::current_exe().unwrap());
+        sender
+            .arg0("codex")
+            .args(["--exact", "managed_worker::tests::send_fixture_receipt"])
+            .env_clear()
+            .env(RECEIPT_SENDER_PATH, &path)
+            .env("AZAMI_TEST_RECEIPT_SESSION", session)
+            .env("AZAMI_TEST_RECEIPT_PROMPT", prompt);
+        let (saved, output) = tokio::join!(
             self.receipts.receive(&listener, Some(&Provider), budget),
-            try_forward_until(&path, session, &prompt, Instant::now() + budget),
+            Command::from(sender).kill_on_drop(true).output(),
         );
         saved.unwrap();
-        acknowledged.unwrap();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
