@@ -21,16 +21,19 @@ impl WorkerTransport {
         }
         let _dispatch = Self::lock_direct_dispatch(gates).await;
         match self.storage.direct_seats_for_team(team).await {
-            Ok(seats) => self
-                .connections
-                .withdraw_direct_where(|_, node, run, member, pane| {
-                    run == team.0
-                        && !seats
-                            .get(member)
-                            .is_some_and(|(current_node, current_pane)| {
-                                current_node == node && current_pane == pane
-                            })
-                }),
+            Ok(seats) => {
+                self.connections
+                    .withdraw_direct_where(|_, node, run, member, pane, window| {
+                        run == team.0
+                            && !seats.get(member).is_some_and(
+                                |(current_node, current_pane, current_window)| {
+                                    current_node == node
+                                        && current_pane == pane
+                                        && current_window.as_deref() == window
+                                },
+                            )
+                    })
+            }
             Err(error) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }
@@ -40,7 +43,7 @@ impl WorkerTransport {
     pub(super) async fn withdraw_started_direct_offer(&self, delivery: &str) {
         let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
         self.connections
-            .withdraw_direct_where(|id, _, _, _, _| id == delivery);
+            .withdraw_direct_where(|id, _, _, _, _, _| id == delivery);
     }
 
     async fn lock_direct_dispatch(

@@ -134,11 +134,12 @@ impl Storage {
     pub async fn direct_seats_for_team(
         &self,
         team: &RunId,
-    ) -> Result<HashMap<String, (String, String)>, MessageError> {
+    ) -> Result<HashMap<String, (String, String, Option<String>)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let result = query!(&mut read, |conn| {
-            sqlx::query_as::<_, (String, String, String)>(
-                "SELECT member_id, node_id, pane_id FROM azami_delivery_seats WHERE team_id = $1",
+            sqlx::query_as::<_, (String, String, String, Option<String>)>(
+                "SELECT member_id, node_id, pane_id, window_id
+                 FROM azami_delivery_seats WHERE team_id = $1",
             )
             .bind(&team.0)
             .fetch_all(conn)
@@ -146,12 +147,12 @@ impl Storage {
         read.finish(Ok(())).await?;
         Ok(result?
             .into_iter()
-            .map(|(member, node, pane)| (member, (node, pane)))
+            .map(|(member, node, pane, window)| (member, (node, pane, window)))
             .collect())
     }
 
-    /// Apply a late start hook to its original direct offer, independent of
-    /// the Worker's current connection generation or the recipient's current seat.
+    /// Recognize a late start hook even after the Worker reconnects. The
+    /// outcome can settle the delivery only while its window still holds the seat.
     ///
     /// # Errors
     /// Returns an error when a direct reference exists but its evidence does
@@ -163,7 +164,7 @@ impl Storage {
         session: &str,
         credential: (&str, &[u8; 32]),
         observe_session: impl FnOnce(&str) -> Option<String> + Send,
-    ) -> Result<Option<String>, MessageError> {
+    ) -> Result<Option<(String, bool)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let offered = query!(&mut read, |conn| {
             sqlx::query_as::<_, (String, String, String, String)>(
@@ -202,16 +203,22 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             let found = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries
+                    "UPDATE azami_direct_deliveries AS d
                      SET state = 'handed_off', started_ms = COALESCE(started_ms, $2),
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
-                     WHERE delivery_id = $1 AND offer_route = 'direct' RETURNING delivery_id",
+                     WHERE delivery_id = $1 AND offer_route = 'direct'
+                       AND EXISTS (SELECT 1 FROM azami_delivery_seats s
+                           WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                             AND s.node_id = $3 AND s.window_id = $4)
+                     RETURNING delivery_id",
                 )
-                .bind(delivery)
+                .bind(&delivery)
                 .bind(now)
+                .bind(node)
+                .bind(&offer_window)
                 .fetch_optional(conn)
             })?;
-            found.map(Some).ok_or(MessageError::NotRecorded)
+            Ok(Some((delivery, found.is_some())))
         }
         .await;
         finish(tx, result, true).await

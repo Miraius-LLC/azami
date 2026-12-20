@@ -194,7 +194,7 @@ impl WorkerConnections {
 
     pub(in crate::workers) fn withdraw_direct_where(
         &self,
-        mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str) -> bool,
+        mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str, Option<&str>) -> bool,
     ) {
         for (node, entry) in self.nodes().iter_mut() {
             let Some(direct) = entry
@@ -207,7 +207,14 @@ impl WorkerConnections {
             for (delivery, offer) in &mut direct.offered {
                 if offer.withdrawn
                     || offer.handed_off == Some(true)
-                    || !should_withdraw(delivery, node, &offer.team, &offer.member, &offer.pane)
+                    || !should_withdraw(
+                        delivery,
+                        node,
+                        &offer.team,
+                        &offer.member,
+                        &offer.pane,
+                        offer.window_id.as_deref(),
+                    )
                 {
                     continue;
                 }

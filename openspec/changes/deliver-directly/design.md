@@ -33,6 +33,10 @@ When a Worker connects, or a Member's window appears or changes, the Server
 sends the waiting rows for that window, oldest first. The Worker submits one
 item at a time per window, and different windows proceed independently.
 
+The previous window may receive one input between the seat move committing
+and its Worker receiving the withdrawal. The new seat still receives the
+Message without waiting for that Worker's acknowledgment.
+
 ## Outcomes
 
 - **Handed off**: the native route accepted the whole input, or the terminal

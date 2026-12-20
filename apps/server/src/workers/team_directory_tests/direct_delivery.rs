@@ -78,6 +78,11 @@ async fn direct_delivery(url: &str) {
                 },
                 "legacy-window",
             ),
+            if generation == "restarted" && sequence >= 3 {
+                ("run:move", "new-conversation", "new-window")
+            } else {
+                ("run:move", "run:move", "previous-window")
+            },
         ]
         .into_iter()
         .map(|(pane, session, window)| ObservedPane {
@@ -743,8 +748,8 @@ async fn direct_delivery(url: &str) {
     assert_eq!(offered.message.message_id, message);
     drop(unrelated);
     let mut restarted = connect("restarted");
-    let hook = async |session: &str| {
-        let reference = &offered.short_reference;
+    let hook = async |offer: &Delivery, session: &str| {
+        let reference = &offer.short_reference;
         let digest = Sha256::digest(reference.as_bytes());
         fixture
             .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
@@ -774,9 +779,14 @@ async fn direct_delivery(url: &str) {
             .await
             .unwrap()
     };
-    assert!(!hook("another-session").await.status().is_success());
+    assert!(
+        !hook(&offered, "another-session")
+            .await
+            .status()
+            .is_success()
+    );
     for _ in 0..2 {
-        hook("run:c").await.error_for_status().unwrap();
+        hook(&offered, "run:c").await.error_for_status().unwrap();
     }
     assert!(
         fixture
@@ -805,12 +815,119 @@ async fn direct_delivery(url: &str) {
     )
     .await;
     // The same window can start input in a new conversation without reseating.
-    hook("cleared-independent")
+    hook(&offered, "cleared-independent")
         .await
         .error_for_status()
         .unwrap();
     // Another observed conversation on the same Node is still unrelated.
-    assert!(!hook("cleared-conversation").await.status().is_success());
+    assert!(
+        !hook(&offered, "cleared-conversation")
+            .await
+            .status()
+            .is_success()
+    );
+
+    fixture.seed("run:move", "owner").await;
+    observe(
+        "restarted",
+        2,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    while let Ok(Some(Ok(other))) =
+        tokio::time::timeout(Duration::from_millis(50), restarted.next()).await
+    {
+        assert_ne!(other.run_id, "run:move");
+    }
+    let message = send("run:move", "The delivery must follow the moved seat").await;
+    let previous = next(&mut restarted).await;
+    assert_eq!(previous.message.message_id, message);
+    assert_eq!(previous.window_id.as_deref(), Some("previous-window"));
+    let team = RunId("run:move".into());
+    let member = MemberId("leader".into());
+    let storage = &fixture.transport.storage;
+    let authority = azami_storage::RebindAuthority::Owner("owner");
+    let (_, previous_placement) = storage
+        .read_rebind_placement(&team, &authority, &member)
+        .await
+        .unwrap();
+    storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &team,
+                member: &member,
+                previous_placement: &previous_placement,
+                destination: &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: "run:move".into(),
+                    session_id: "new-conversation".into(),
+                    window_id: Some("new-window".into()),
+                },
+                binding_revision: "fixture-revision",
+                command_id: "move-seat-with-an-offer-in-flight",
+                occurred_at: 2,
+            },
+            authority,
+            async |_| Ok(((), Ok(()))),
+        )
+        .await
+        .unwrap();
+
+    // Both forms of confirmation may arrive after the seat commits and before
+    // the old Worker receives any withdrawal. Neither may settle the new seat.
+    report(
+        "restarted",
+        &previous.delivery_id,
+        "previous-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    hook(&previous, "run:move")
+        .await
+        .error_for_status()
+        .unwrap();
+    fixture.transport.withdraw_moved_direct_offers(&team).await;
+    observe(
+        "restarted",
+        3,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    let withdrawal = next(&mut restarted).await;
+    assert_eq!(
+        withdrawal.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawal.delivery_id, previous.delivery_id);
+    let current = next(&mut restarted).await;
+    assert_eq!(
+        current.action.as_known(),
+        Some(DeliveryAction::DirectHandOff)
+    );
+    assert_eq!(current.delivery_id, previous.delivery_id);
+    assert_eq!(current.window_id.as_deref(), Some("new-window"));
+    assert_eq!(current.message.body, previous.message.body);
+
+    // A duplicate late hook from the previous window cannot withdraw the new offer.
+    hook(&previous, "run:move")
+        .await
+        .error_for_status()
+        .unwrap();
+    hook(&current, "new-conversation")
+        .await
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("started")
+    );
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
