@@ -110,6 +110,13 @@ or Coordinator permissions.
 - **WHEN** the authenticated Worker presents matching observations and lineage evidence for its own Node
 - **THEN** the Server may move eligible seats without separate Owner or Coordinator approval
 
+#### Scenario: The local relay has no capacity
+
+- **WHEN** the managed Worker has verified fresh prompt evidence and the relay buffer is full
+- **THEN** the evidence waits for capacity within its original observation deadline and Worker generation
+- **AND** when capacity or the original generation cannot be recovered, the Worker records the prompt ID and reason without the prompt body
+- **AND** the ordinary durable Receipt intake is independent of this wait
+
 ### Requirement: Resolve the source anchor from Server observations
 
 The source anchor SHALL resolve to a foreground session the Server

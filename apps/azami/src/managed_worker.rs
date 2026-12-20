@@ -19,7 +19,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
-    continuation::{ContinuationIngress, VerifiedContinuationUse},
+    continuation::{ContinuationIngress, VerifiedContinuationUse, report_discard},
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
     managed_connection::{AdmissionProgress, GenerationReady, ManagedConnection, Retirement},
@@ -1413,10 +1413,12 @@ pub(crate) async fn run_host(
                                     peer,
                                     provider,
                                     child.generation,
-                                    move |evidence| async move {
-                                        let _ = uses.try_send(evidence);
+                                    move |evidence, deadline| async move {
+                                        evidence.relay_until(&uses, deadline).await;
                                     },
                                 );
+                            } else {
+                                report_discard(report.prompt_id(), "provider_unavailable");
                             }
                         },
                     )
@@ -1442,17 +1444,23 @@ pub(crate) async fn run_host(
         status: &status,
         stop,
     };
-    let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
-    tokio::pin!(host);
-    let host = tokio::select! {
-        biased;
-        () = shutdown => {
-            activation.mark_stopping();
-            stop_signal.send_replace(true);
-            host.await
+    let host = {
+        let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
+        tokio::pin!(host);
+        tokio::select! {
+            biased;
+            () = shutdown => {
+                activation.mark_stopping();
+                stop_signal.send_replace(true);
+                host.await
+            }
+            result = &mut host => result,
         }
-        result = &mut host => result,
     };
+    continuation_uses.close();
+    while let Ok(evidence) = continuation_uses.try_recv() {
+        report_discard(evidence.prompt_id(), "relay_stopped");
+    }
     receipt_task.abort();
     if let Some(task) = observation_task {
         task.abort();
@@ -1614,7 +1622,12 @@ async fn serve_host(
                     && current.committing.is_none()
                     && current.identity.as_ref().is_some_and(|identity| identity.generation == evidence.generation)
                 {
-                    current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+                    let prompt = evidence.prompt_id().to_owned();
+                    current.link.send(&ToChild::Continuation(Box::new(evidence))).await.inspect_err(|_| {
+                        report_discard(&prompt, "child_link_closed");
+                    })?;
+                } else {
+                    report_discard(evidence.prompt_id(), "child_generation_unavailable");
                 }
             }
             _ = tick.tick() => {
@@ -1796,7 +1809,10 @@ async fn child_bridge(
                     {
                         let connection = connection.clone();
                         let provider = Arc::clone(&provider);
-                        uses.spawn(async move { evidence.submit(&connection, provider.as_ref()).await });
+                        uses.spawn(inherit_sink(async move { evidence.submit(&connection, provider.as_ref()).await }));
+                    } else {
+                        let reason = if uses.len() >= 8 { "child_full" } else { "child_generation_unavailable" };
+                        report_discard(evidence.prompt_id(), reason);
                     }
                 }
                 Some(ToChild::Prepare { transition, generation }) => {

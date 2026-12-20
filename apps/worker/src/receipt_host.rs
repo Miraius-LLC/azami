@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
+    continuation::report_discard,
     hook_receipts::{
         HookUseReport, Listener, LocalHookReport, MAX_PENDING_RECEIPTS, ReceiptStore,
         acknowledge_intake, log_intake_failure, receipt_delivery_id, same_receipt_evidence,
@@ -220,6 +221,8 @@ impl ReceiptHost {
                     let child = self.queue.lock().expect("receipt host queue").child.clone();
                     if let Some(child) = child {
                         use_hook(report, peer, child);
+                    } else {
+                        report_discard(report.prompt_id(), "child_generation_unavailable");
                     }
                 }
             }

@@ -435,11 +435,10 @@ impl DirectDispatcher {
         if self.connections.direct_retry(node, generation).is_none() {
             return true;
         }
-        let Some(windows) = self.connections.direct_windows(node) else {
-            return true;
-        };
+        let observed = self.connections.direct_windows(node);
+        let windows = observed.as_ref();
         let mut failed = false;
-        for (target, observation) in &windows {
+        for (target, observation) in windows.into_iter().flatten() {
             if pane.is_none_or(|pane| pane == target)
                 && let (Some(session), Some(window)) =
                     (&observation.session, &observation.window_id)
@@ -453,7 +452,7 @@ impl DirectDispatcher {
             }
         }
         let observed_window = pane
-            .and_then(|pane| windows.get(pane))
+            .and_then(|pane| windows?.get(pane))
             .and_then(|window| window.window_id.as_deref());
         let waiting = match self
             .storage
@@ -491,14 +490,13 @@ impl DirectDispatcher {
                 continue;
             };
             let mut matching = windows
-                .iter()
+                .into_iter()
+                .flatten()
                 .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
             if let Some((pane, observation)) = matching.next()
                 && matching.next().is_none()
+                && let Some(session) = observation.session.as_deref()
             {
-                let Some(session) = observation.session.as_deref() else {
-                    continue;
-                };
                 if !self.connections.needs_direct_offer(
                     node,
                     generation,
@@ -531,7 +529,27 @@ impl DirectDispatcher {
                 .await;
                 let (reference, retransmission) = match claim {
                     Ok(Some(claim)) => claim,
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        match self
+                            .storage
+                            .record_direct_window_unavailable(
+                                &message.delivery_id,
+                                node,
+                                &message.pane_id,
+                                window,
+                                true,
+                            )
+                            .await
+                        {
+                            Ok(Some(sender)) => notices.push(sender),
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::debug!(%error, "Could not record an unconfirmed delivery");
+                                failed = true;
+                            }
+                        }
+                        continue;
+                    }
                     Err(error) => {
                         tracing::debug!(%error, "Could not commit the direct delivery offer");
                         failed = true;
@@ -563,6 +581,7 @@ impl DirectDispatcher {
                         node,
                         &message.pane_id,
                         window,
+                        windows.is_none(),
                     )
                     .await
                 {
@@ -698,15 +717,13 @@ impl DirectDeliveryService for WorkerTransport {
                 _ => "unknown",
             };
             tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
-            if !input_unknown || reported_route != Some(DirectDeliveryRoute::SessionQueue) {
-                self.connections.finish_direct_offer(
-                    &node,
-                    generation,
-                    delivery,
-                    window,
-                    failure.is_some(),
-                );
-            }
+            self.connections.finish_direct_offer(
+                &node,
+                generation,
+                delivery,
+                window,
+                failure.is_some(),
+            );
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;

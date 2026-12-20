@@ -34,10 +34,10 @@ pub(super) enum AttemptOutcome {
     Retry,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
-    RecheckBusyCodex,
-    ConfirmCodexIdle,
     Uncertain,
     RecheckOnReconnect,
+    #[cfg(unix)]
+    AwaitCodexEndpoint,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,17 +62,14 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("Codex did not confirm input.")]
     CodexUnconfirmed,
-    #[cfg(unix)]
-    #[error("Codex is still working in the recipient's thread. The Worker will check again.")]
-    CodexBusy,
-    #[cfg(unix)]
-    #[error("Codex was idle and the Worker will check again before resending.")]
-    CodexAwaitingIdleConfirmation,
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
     #[cfg(unix)]
-    #[error("Codex could not confirm delivery. The Worker will check after reconnecting.")]
+    #[error("Could not confirm input in the original conversation.")]
     CodexRecheckOnReconnect,
+    #[cfg(unix)]
+    #[error("Could not confirm input while the Codex endpoint was unavailable.")]
+    CodexEndpointUnavailable,
 }
 
 fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
@@ -89,13 +86,11 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         #[cfg(unix)]
         Err(DirectFailure::CodexUnconfirmed) => AttemptOutcome::CodexRetryUnconfirmed,
-        #[cfg(unix)]
-        Err(DirectFailure::CodexBusy) => AttemptOutcome::RecheckBusyCodex,
-        #[cfg(unix)]
-        Err(DirectFailure::CodexAwaitingIdleConfirmation) => AttemptOutcome::ConfirmCodexIdle,
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         #[cfg(unix)]
         Err(DirectFailure::CodexRecheckOnReconnect) => AttemptOutcome::RecheckOnReconnect,
+        #[cfg(unix)]
+        Err(DirectFailure::CodexEndpointUnavailable) => AttemptOutcome::AwaitCodexEndpoint,
         _ => AttemptOutcome::Complete,
     }
 }
@@ -150,9 +145,16 @@ pub(super) async fn submit(
         return Ok(AttemptOutcome::Complete);
     }
     let disposition = disposition(&outcome);
-    if disposition == AttemptOutcome::ConfirmCodexIdle {
-        return Ok(disposition);
-    }
+    let awaiting_endpoint = match disposition {
+        #[cfg(unix)]
+        AttemptOutcome::AwaitCodexEndpoint => {
+            if retrying {
+                return Ok(disposition);
+            }
+            true
+        }
+        _ => false,
+    };
     if disposition == AttemptOutcome::Uncertain {
         tracking.window.remember_uncertain(&offer);
     }
@@ -164,31 +166,29 @@ pub(super) async fn submit(
                 "event": "direct_delivery_attempt",
                 "delivery_id": offer.delivery_id,
                 "route": format!("{route:?}"),
-                "outcome": if outcome.is_ok() { "handed_off" } else if matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckBusyCodex | AttemptOutcome::RecheckOnReconnect) {
+                "outcome": if outcome.is_ok() { "handed_off" } else if awaiting_endpoint || matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckOnReconnect) {
                     "unconfirmed"
                 } else { "not_handed_off" },
             })
         ),
     );
     if retrying
-        && (matches!(
-            disposition,
-            AttemptOutcome::Retry | AttemptOutcome::RecheckBusyCodex
-        ) || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
+        && (disposition == AttemptOutcome::Retry
+            || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
     {
         return Ok(disposition);
     }
     let (outcome, reason) = match outcome {
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
         Err(reason)
-            if matches!(
-                disposition,
-                AttemptOutcome::RetryUnconfirmed
-                    | AttemptOutcome::CodexRetryUnconfirmed
-                    | AttemptOutcome::RecheckBusyCodex
-                    | AttemptOutcome::Uncertain
-                    | AttemptOutcome::RecheckOnReconnect
-            ) =>
+            if awaiting_endpoint
+                || matches!(
+                    disposition,
+                    AttemptOutcome::RetryUnconfirmed
+                        | AttemptOutcome::CodexRetryUnconfirmed
+                        | AttemptOutcome::Uncertain
+                        | AttemptOutcome::RecheckOnReconnect
+                ) =>
         {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
@@ -310,9 +310,7 @@ async fn submit_body(
             use sha2::{Digest, Sha256};
 
             let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
-            let reconciliation = if tracking.codex_idle_seen {
-                CodexReconciliation::ConfirmIdle
-            } else if tracking.retransmission || offer.retransmission {
+            let reconciliation = if tracking.retransmission || offer.retransmission {
                 CodexReconciliation::Check
             } else {
                 CodexReconciliation::None
@@ -326,7 +324,9 @@ async fn submit_body(
                 (
                     Instant::now() + budget,
                     reconciliation,
-                    tracking.codex_unconfirmed,
+                    tracking.codex_unconfirmed
+                        || (reconciliation != CodexReconciliation::None
+                            && message.message_id.starts_with("message:")),
                 ),
                 |session, route| {
                     if *tracking.cancelled.borrow() {
@@ -397,14 +397,9 @@ async fn submit_current(
             Err(DirectFailure::CodexRecheckOnReconnect),
         ),
         #[cfg(unix)]
-        DirectInput::CodexAwaitingIdleConfirmation => (
+        DirectInput::CodexEndpointUnavailable => (
             DirectDeliveryRoute::SessionQueue,
-            Err(DirectFailure::CodexAwaitingIdleConfirmation),
-        ),
-        #[cfg(unix)]
-        DirectInput::CodexBusy => (
-            DirectDeliveryRoute::SessionQueue,
-            Err(DirectFailure::CodexBusy),
+            Err(DirectFailure::CodexEndpointUnavailable),
         ),
         #[cfg(unix)]
         DirectInput::Native(route, outcome) => {
@@ -475,8 +470,6 @@ pub(super) struct DirectTracking {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
     codex_unconfirmed: bool,
-    #[cfg(unix)]
-    codex_idle_seen: bool,
 }
 
 impl DirectWindows {
@@ -525,7 +518,6 @@ struct Attempt {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
     codex_unconfirmed: bool,
-    codex_idle_seen: bool,
 }
 
 enum Event {
@@ -539,10 +531,24 @@ pub(super) struct DirectDeliveries {
     offers: HashMap<String, (Arc<DirectWindow>, Arc<tokio::sync::watch::Sender<bool>>)>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
+    heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
+    waiting_for_codex: HashMap<String, Attempt>,
 }
 
 impl DirectDeliveries {
-    pub(super) fn with_windows(windows: Arc<DirectWindows>) -> Self {
+    pub(super) fn with_heartbeat(
+        windows: Arc<DirectWindows>,
+        heartbeat: tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            windows,
+            heartbeat: Some(heartbeat),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn with_windows(windows: Arc<DirectWindows>) -> Self {
         Self {
             windows,
             ..Default::default()
@@ -565,10 +571,11 @@ impl DirectDeliveries {
         if window.was_uncertain(&offer) {
             return;
         }
-        if self
-            .offers
-            .get(&offer.delivery_id)
-            .is_some_and(|(current, _)| Arc::ptr_eq(current, &window))
+        if self.waiting_for_codex.remove(&offer.delivery_id).is_none()
+            && self
+                .offers
+                .get(&offer.delivery_id)
+                .is_some_and(|(current, _)| Arc::ptr_eq(current, &window))
         {
             return;
         }
@@ -588,7 +595,6 @@ impl DirectDeliveries {
             cancelled,
             retransmission: false,
             codex_unconfirmed: false,
-            codex_idle_seen: false,
         };
         if attempt.offer.retransmission {
             self.events.spawn(async move {
@@ -608,6 +614,7 @@ impl DirectDeliveries {
             && let Some((_, cancelled)) = self.offers.remove(&offer.delivery_id)
         {
             cancelled.send_replace(true);
+            self.waiting_for_codex.remove(&offer.delivery_id);
         }
     }
 
@@ -617,10 +624,54 @@ impl DirectDeliveries {
         &mut self,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) -> Result<(), ClientError> {
-        let Some(event) = self.events.join_next().await else {
-            return pending().await;
+        self.advance_with_endpoint(submit, async || {
+            #[cfg(unix)]
+            return crate::delivery::native_input::codex_endpoint_ready().await;
+            #[cfg(not(unix))]
+            false
+        })
+        .await
+    }
+
+    async fn advance_with_endpoint<
+        F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static,
+    >(
+        &mut self,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
+        endpoint_ready: impl AsyncFnOnce() -> bool,
+    ) -> Result<(), ClientError> {
+        let event = tokio::select! {
+            biased;
+            event = async {
+                match self.events.join_next().await {
+                    Some(event) => event,
+                    None => pending().await,
+                }
+            } => event.map_err(|_| ClientError::Unavailable)?,
+            Ok(ready) = async {
+                match &mut self.heartbeat {
+                    Some(heartbeat) => {
+                        heartbeat.changed().await?;
+                        Ok::<_, tokio::sync::watch::error::RecvError>(endpoint_ready().await)
+                    }
+                    None => pending().await,
+                }
+            }, if !self.waiting_for_codex.is_empty() => {
+                let waiting = &mut self.waiting_for_codex;
+                waiting.retain(|id, attempt| {
+                    if self.windows.is_open(attempt) { return true; }
+                    self.offers.remove(id);
+                    false
+                });
+                if ready {
+                    for attempt in std::mem::take(waiting).into_values() {
+                        self.enqueue(attempt, submit);
+                    }
+                }
+                return Ok(());
+            }
         };
-        match event.map_err(|_| ClientError::Unavailable)? {
+        match event {
             Event::Attempted(mut attempt, result) => {
                 let outcome = result?;
                 let target = attempt.offer.pane_id.clone();
@@ -629,23 +680,14 @@ impl DirectDeliveries {
                     match outcome {
                         AttemptOutcome::Retry
                         | AttemptOutcome::RetryUnconfirmed
-                        | AttemptOutcome::CodexRetryUnconfirmed
-                        | AttemptOutcome::RecheckBusyCodex
-                        | AttemptOutcome::ConfirmCodexIdle => {
-                            attempt.codex_idle_seen = outcome == AttemptOutcome::ConfirmCodexIdle;
-                            attempt.codex_unconfirmed |= attempt.codex_idle_seen
-                                || matches!(
-                                    outcome,
-                                    AttemptOutcome::CodexRetryUnconfirmed
-                                        | AttemptOutcome::RecheckBusyCodex
-                                );
+                        | AttemptOutcome::CodexRetryUnconfirmed => {
+                            attempt.codex_unconfirmed |=
+                                outcome == AttemptOutcome::CodexRetryUnconfirmed;
                             attempt.retransmission |= outcome != AttemptOutcome::Retry;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
                             });
-                            let delay = if attempt.codex_idle_seen {
-                                REPLY_LOST_RETRY
-                            } else if outcome != AttemptOutcome::Retry {
+                            let delay = if outcome != AttemptOutcome::Retry {
                                 delay.max(REPLY_LOST_RETRY)
                             } else {
                                 delay
@@ -666,9 +708,26 @@ impl DirectDeliveries {
                             attempt.window.remember_uncertain(&attempt.offer);
                             self.offers.remove(&attempt.offer.delivery_id);
                         }
-                        // Keep this offer registered until the connection changes.
-                        // A fresh subscription can reconcile it without blocking this pane.
-                        AttemptOutcome::RecheckOnReconnect => {}
+                        AttemptOutcome::RecheckOnReconnect => {
+                            self.offers.remove(&attempt.offer.delivery_id);
+                        }
+                        #[cfg(unix)]
+                        AttemptOutcome::AwaitCodexEndpoint => {
+                            if self.waiting_for_codex.is_empty()
+                                && let Some(heartbeat) = &mut self.heartbeat
+                            {
+                                heartbeat.borrow_and_update();
+                            }
+                            attempt.retransmission = true;
+                            attempt.codex_unconfirmed = true;
+                            // Further attempts only read the original conversation.
+                            if let Some(message) = attempt.offer.message.as_option_mut() {
+                                message.body = String::new();
+                            }
+                            attempt.retry_delay = Some(REPLY_LOST_RETRY);
+                            self.waiting_for_codex
+                                .insert(attempt.offer.delivery_id.clone(), attempt);
+                        }
                     }
                 }
             }
@@ -735,8 +794,6 @@ impl DirectDeliveries {
                 cancelled: attempt.cancelled.clone(),
                 retransmission: attempt.retransmission,
                 codex_unconfirmed: attempt.codex_unconfirmed,
-                #[cfg(unix)]
-                codex_idle_seen: attempt.codex_idle_seen,
             },
         );
         self.events
@@ -1332,7 +1389,6 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), (false, true));
 
         offer.retransmission = true;
-        first.push(offer.clone(), &submit);
         assert!(first.events.is_empty());
         assert!(received.try_recv().is_err());
         let mut replacement = DirectDeliveries::with_windows(first.windows());
@@ -1346,44 +1402,28 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
-    async fn a_busy_codex_thread_requires_two_new_idle_reads_without_holding_later_input() {
+    async fn an_unconfirmed_codex_offer_can_be_rechecked_without_holding_later_input() {
         let mut deliveries = DirectDeliveries::default();
         let (sent, mut received) = mpsc::unbounded_channel();
-        let started = tokio::time::Instant::now();
-        let submit = |offer: Delivery, _, tracking: DirectTracking| {
-            sent.send((
-                offer.delivery_id.clone(),
-                tracking.codex_idle_seen,
-                started.elapsed(),
-            ))
-            .unwrap();
-            let outcome = if offer.delivery_id != "uncertain" {
-                AttemptOutcome::Complete
-            } else if started.elapsed() == REPLY_LOST_RETRY * 2 {
-                AttemptOutcome::RecheckBusyCodex
-            } else if !tracking.codex_idle_seen {
-                AttemptOutcome::ConfirmCodexIdle
+        let submit = |offer: Delivery, _, _: DirectTracking| {
+            sent.send(offer.delivery_id.clone()).unwrap();
+            std::future::ready(Ok(if offer.retransmission {
+                AttemptOutcome::RecheckOnReconnect
             } else {
                 AttemptOutcome::Complete
-            };
-            std::future::ready(Ok(outcome))
+            }))
         };
-        // The uncertain item comes from a fresh subscription, before there
-        // has been a new write to Codex.
-        deliveries.push(
-            Delivery {
-                delivery_id: "uncertain".into(),
-                pane_id: "pane".into(),
-                retransmission: true,
-                ..Default::default()
-            },
-            &submit,
-        );
+        let uncertain = Delivery {
+            delivery_id: "uncertain".into(),
+            pane_id: "pane".into(),
+            retransmission: true,
+            ..Default::default()
+        };
+        deliveries.push(uncertain.clone(), &submit);
         deliveries.advance(&submit).await.unwrap();
-        assert_eq!(
-            received.try_recv().unwrap(),
-            ("uncertain".into(), false, REPLY_LOST_RETRY)
-        );
+        deliveries.advance(&submit).await.unwrap();
+        assert!(deliveries.events.is_empty());
+
         deliveries.push(
             Delivery {
                 delivery_id: "later".into(),
@@ -1392,26 +1432,17 @@ mod tests {
             },
             &submit,
         );
-        for _ in 0..8 {
-            deliveries.advance(&submit).await.unwrap();
-        }
-        assert_eq!(
-            received.try_recv().unwrap(),
-            ("later".into(), false, REPLY_LOST_RETRY)
-        );
-        assert_eq!(
-            received.try_recv().unwrap(),
-            ("uncertain".into(), true, REPLY_LOST_RETRY * 2)
-        );
-        assert_eq!(
-            received.try_recv().unwrap(),
-            ("uncertain".into(), false, REPLY_LOST_RETRY * 4)
-        );
-        assert_eq!(
-            received.try_recv().unwrap(),
-            ("uncertain".into(), true, REPLY_LOST_RETRY * 5)
-        );
+        deliveries.advance(&submit).await.unwrap();
+        // A new offer after a changed observation may recheck on this connection.
+        deliveries.push(uncertain, &submit);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+
+        assert_eq!(received.try_recv().unwrap(), "uncertain");
+        assert_eq!(received.try_recv().unwrap(), "later");
+        assert_eq!(received.try_recv().unwrap(), "uncertain");
         assert!(deliveries.events.is_empty());
+        assert!(received.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1436,6 +1467,66 @@ mod tests {
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_heartbeat_rechecks_the_same_offer_after_the_codex_endpoint_returns() {
+        use futures_util::FutureExt as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks);
+        let available = AtomicBool::new(false);
+        let (sent, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, tracking: DirectTracking| {
+            sent.send((offer, tracking.codex_unconfirmed)).unwrap();
+            std::future::ready(Ok(if available.load(Ordering::Relaxed) {
+                AttemptOutcome::Complete
+            } else {
+                AttemptOutcome::AwaitCodexEndpoint
+            }))
+        };
+        let mut original = Delivery {
+            delivery_id: "uncertain".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            expected_session_id: "original-session".into(),
+            short_reference: "1234abcd".into(),
+            retransmission: true,
+            ..Default::default()
+        };
+        let message = original.message.get_or_insert_default();
+        message.message_id = "message:original".into();
+        message.body = "Original body".into();
+        deliveries.push(original.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), (original.clone(), false));
+        assert!(deliveries.advance(&submit).now_or_never().is_none());
+
+        heartbeat.send_replace(true);
+        deliveries
+            .advance_with_endpoint(&submit, async || false)
+            .await
+            .unwrap();
+        assert!(attempts.try_recv().is_err());
+        assert_eq!(deliveries.waiting_for_codex.len(), 1);
+
+        available.store(true, Ordering::Relaxed);
+        heartbeat.send_replace(true);
+        deliveries
+            .advance_with_endpoint(&submit, async || true)
+            .await
+            .unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        let (offer, reconcile_only) = attempts.try_recv().unwrap();
+        assert!(reconcile_only);
+        let mut expected = original;
+        expected.message.as_option_mut().unwrap().body.clear();
+        assert_eq!(offer, expected);
+        assert!(deliveries.waiting_for_codex.is_empty());
+        assert!(attempts.try_recv().is_err());
     }
 
     #[tokio::test]

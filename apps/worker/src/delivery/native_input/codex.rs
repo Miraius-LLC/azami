@@ -156,8 +156,7 @@ pub(super) enum QueueReply {
     Accepted,
     Refused,
     Uncertain,
-    AwaitingIdleConfirmation,
-    Busy,
+    EndpointUnavailable,
 }
 
 pub(super) enum SubmissionEvidence {

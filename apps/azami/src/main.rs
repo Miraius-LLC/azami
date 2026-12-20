@@ -3012,11 +3012,16 @@ async fn run_worker(
                                     peer,
                                     provider.clone(),
                                     epoch,
-                                    move |evidence| async move {
+                                    move |evidence, _| async move {
                                         if active.borrow().as_ref().is_some_and(|current| {
                                             current.generation() == evidence.generation
                                         }) {
                                             evidence.submit(&worker, provider.as_ref()).await;
+                                        } else {
+                                            azami_worker::continuation::report_discard(
+                                                evidence.prompt_id(),
+                                                "worker_generation_unavailable",
+                                            );
                                         }
                                     },
                                 );
