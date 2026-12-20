@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
-use super::formation_copy::{DeliveryIssue, bounded_line, delivery_action};
+use azami_storage::messages::DeliveryIssue;
+
+use super::formation_copy::{bounded_line, delivery_action, delivery_reason};
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
@@ -240,7 +242,7 @@ fn write_sent(
             let issue = receipt
                 .notice_reason
                 .as_deref()
-                .and_then(DeliveryIssue::from_reason);
+                .and_then(DeliveryIssue::from_legacy_reason);
             if let Some(reason) = receipt.notice_reason.as_deref() {
                 let localized = match reason {
                     "codex_queued" => {
@@ -258,7 +260,7 @@ fn write_sent(
                         render(language, &notice_label(reason, None, true), &[])
                     }
                     _ => issue
-                        .map(|issue| render(language, issue.reason(), &[]))
+                        .map(|issue| render(language, delivery_reason(issue), &[]))
                         .unwrap_or_else(|| {
                             render(language, "formation-delivery-reason-unavailable", &[])
                         }),

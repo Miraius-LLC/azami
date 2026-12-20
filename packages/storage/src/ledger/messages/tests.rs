@@ -1011,6 +1011,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
         .unwrap();
     let notice = item.notice.as_ref().unwrap();
     assert_eq!(notice.reason, LEGACY_EXPIRED_WAITING);
+    assert_eq!(notice.issue, Some(DeliveryIssue::WaitingForWindow));
     assert!(!notice.input_unknown);
     let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
     assert_eq!(sent.messages[0].stage, "waiting");
@@ -1056,7 +1057,9 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     assert!(
         rows.iter()
             .any(|row| row.notice.as_ref().is_some_and(|notice| {
-                notice.reason == LEGACY_EXPIRED_WAITING && notice.input_unknown
+                notice.reason == LEGACY_EXPIRED_WAITING
+                    && notice.issue == Some(DeliveryIssue::WaitingForWindow)
+                    && notice.input_unknown
             }))
     );
 }
