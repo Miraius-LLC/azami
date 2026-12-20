@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | check | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
 | 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-19 | cli | Qualify targetless held Task waits after integration | Adopted | Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget. | [Record](../cli/open-task-wait-qualification.md) |
 | 2026-12-18 | worker | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
