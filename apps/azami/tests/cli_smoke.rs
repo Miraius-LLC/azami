@@ -7074,23 +7074,9 @@ mod worker_connection {
                     let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                     let rendered = native["message"]["content"].as_str().unwrap();
                     assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
-                    let read_command = if offer.short_reference.is_empty() {
-                        format!(
-                            "azami message read '{}' --team='{target}'",
-                            message.message_id
-                        )
-                    } else {
-                        format!("azami message read {}", offer.short_reference)
-                    };
-                    assert_eq!(
-                        rendered
-                            .lines()
-                            .filter(|line| *line == read_command)
-                            .count(),
-                        1
-                    );
+                    assert!(!rendered.contains("azami message read "));
+                    assert_eq!(rendered.matches(ANNOUNCEMENT).count(), 1);
                     assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
-                    assert!(!rendered.contains(ANNOUNCEMENT));
                     assert_eq!(rendered.contains("Operator"), operator_sender);
                     let mail = invoke_seated(
                         "work-a-pane",
