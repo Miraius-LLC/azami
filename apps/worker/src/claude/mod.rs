@@ -1417,7 +1417,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use std::time::Duration;
 
-    use azami_plugin::{SessionId, TargetId};
+    use azami_plugin::TargetId;
 
     use super::*;
 
