@@ -8,7 +8,7 @@ use azami_protocol::azami::v1::{
 };
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
-use std::{future::Future, pin::Pin, sync::atomic::Ordering};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::atomic::Ordering};
 
 use super::registry::DirectWindow;
 
@@ -191,6 +191,7 @@ impl WorkerTransport {
             report_header: self.report_header,
             #[cfg(test)]
             fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
+            state: Arc::clone(&self.direct_dispatch),
         }
     }
 }
@@ -202,6 +203,17 @@ struct DirectDispatcher {
     report_header: Option<crate::ReportHeaderRenderer>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
+    state: Arc<DirectDispatchState>,
+}
+
+#[derive(Default)]
+pub(super) struct DirectDispatchState {
+    pub(super) pending_recipients: Mutex<HashSet<(RunId, MemberId)>>,
+    pub(super) logged_malformed: Mutex<HashSet<String>>,
+    #[cfg(test)]
+    pub(super) fail_seat: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) seat_retry_gate: tokio::sync::Mutex<()>,
 }
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);
@@ -216,35 +228,66 @@ impl DirectDispatcher {
         recipient: &'a MessageEndpoint,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            if !self.push_recipient_once(recipient).await {
-                let dispatcher = self.clone();
-                let recipient = recipient.clone();
-                tokio::spawn(async move {
-                    let mut delay = FIRST_RETRY;
-                    loop {
-                        tokio::time::sleep(delay).await;
-                        if !dispatcher.connections.has_live_direct_subscription()
-                            || dispatcher.push_recipient_once(&recipient).await
-                        {
-                            break;
-                        }
-                        delay = (delay * 2).min(MAX_RETRY);
-                    }
-                });
+            match self.recipient_seat(recipient).await {
+                Ok(Some((node, pane))) => self.push_node(&node, Some(&pane)).await,
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "Could not read the direct delivery seat");
+                    self.retry_recipient(recipient);
+                }
             }
         })
     }
 
-    async fn push_recipient_once(&self, recipient: &MessageEndpoint) -> bool {
-        match self.storage.direct_message_seat(recipient).await {
-            Ok(Some((node, pane))) => self.push_node(&node, Some(&pane)).await,
-            Ok(None) => {}
-            Err(error) => {
-                tracing::debug!(%error, "Could not read the direct delivery seat");
-                return false;
-            }
+    async fn recipient_seat(
+        &self,
+        recipient: &MessageEndpoint,
+    ) -> Result<Option<(String, String)>, azami_storage::messages::MessageError> {
+        #[cfg(test)]
+        if self.state.fail_seat.load(Ordering::Relaxed) {
+            return Err(azami_storage::messages::MessageError::Storage);
         }
-        true
+        self.storage.direct_message_seat(recipient).await
+    }
+
+    fn retry_recipient(&self, recipient: &MessageEndpoint) {
+        let key = (recipient.team.clone(), recipient.member.clone());
+        if !self
+            .state
+            .pending_recipients
+            .lock()
+            .expect("direct recipient retries")
+            .insert(key.clone())
+        {
+            return;
+        }
+
+        let dispatcher = self.clone();
+        let recipient = recipient.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(FIRST_RETRY).await;
+            #[cfg(test)]
+            let _test_gate = dispatcher.state.seat_retry_gate.lock().await;
+            let seat = dispatcher.recipient_seat(&recipient).await;
+            dispatcher
+                .state
+                .pending_recipients
+                .lock()
+                .expect("direct recipient retries")
+                .remove(&key);
+            match seat {
+                Ok(Some((node, pane))) => dispatcher.push_node(&node, Some(&pane)).await,
+                Ok(None) => {}
+                Err(_) => {
+                    // A failed seat read gives us no Node to associate with the
+                    // recipient. Hand recovery to the active subscriptions once.
+                    // Each subscription already retries only while it is live.
+                    for (node, generation) in dispatcher.connections.live_direct_subscriptions() {
+                        dispatcher.retry_node(&node, &generation);
+                    }
+                }
+            }
+        });
     }
 
     async fn push_node(&self, node: &str, pane: Option<&str>) {
@@ -334,7 +377,7 @@ impl DirectDispatcher {
         let observed_window = pane
             .and_then(|pane| windows.get(pane))
             .and_then(|window| window.window_id.as_deref());
-        let messages = match self
+        let waiting = match self
             .storage
             .waiting_direct_messages_for_window(node, pane, observed_window)
             .await
@@ -345,14 +388,27 @@ impl DirectDispatcher {
                 return false;
             }
         };
-        let waiting = messages
+        for row in &waiting.malformed {
+            if self
+                .state
+                .logged_malformed
+                .lock()
+                .expect("malformed direct deliveries")
+                .insert(row.delivery_id.clone())
+            {
+                tracing::warn!(delivery_id = row.delivery_id, error = %row.error, "Skipping malformed direct delivery");
+            }
+        }
+        let waiting_ids = waiting
+            .ready
             .iter()
             .map(|item| item.delivery_id.as_str())
+            .chain(waiting.malformed.iter().map(|row| row.delivery_id.as_str()))
             .collect();
         self.connections
-            .forget_completed_direct(node, generation, pane, &waiting);
+            .forget_completed_direct(node, generation, pane, &waiting_ids);
         let mut notices = Vec::new();
-        for mut message in messages {
+        for mut message in waiting.ready {
             let Some(window) = message.window_id.as_deref() else {
                 continue;
             };

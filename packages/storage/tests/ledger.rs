@@ -3957,4 +3957,45 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         .expect("Report follows the replacement Member");
     assert_eq!(waiting.recipient.member, next);
     assert_eq!(waiting.body, "report for the coordinator");
+
+    let healthy = NewLedgerEvent {
+        occurred_at: timestamp,
+        ..f.event(
+            "handover-healthy",
+            "handover-healthy",
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId("report:handover-healthy".into()),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        )
+    };
+    f.storage
+        .append_bound_member_report(&healthy, &f.worker_binding, "healthy Report")
+        .await
+        .unwrap();
+    const CORRUPT_REPORT: &str = "UPDATE azami_ledger_events SET transition = '{}'
+                                  WHERE event_id = 'handover-report'";
+    connection.execute(CORRUPT_REPORT, CORRUPT_REPORT).await;
+    let waiting = f
+        .storage
+        .waiting_direct_messages_for_window(&next_seat.node_id, None, None)
+        .await
+        .unwrap();
+    assert!(
+        waiting
+            .ready
+            .iter()
+            .any(|row| row.delivery_id == "delivery:report:handover-healthy")
+    );
+    assert_eq!(waiting.malformed.len(), 1);
+    assert_eq!(waiting.malformed[0].delivery_id, report);
+    assert!(matches!(
+        waiting.malformed[0].error,
+        azami_storage::messages::DirectDeliveryDecodeError::ReportEvent
+    ));
 }

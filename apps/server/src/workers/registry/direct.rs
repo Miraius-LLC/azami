@@ -122,17 +122,17 @@ impl WorkerConnections {
         (!direct.sender.is_closed()).then(|| Arc::clone(&direct.retry))
     }
 
-    pub(in crate::workers) fn has_live_direct_subscription(&self) -> bool {
+    pub(in crate::workers) fn live_direct_subscriptions(&self) -> Vec<(String, String)> {
         let now = Instant::now();
-        self.nodes().values().any(|node| {
-            node.connection.as_ref().is_some_and(|connection| {
-                connection.is_live(now)
-                    && connection
-                        .direct
-                        .as_ref()
-                        .is_some_and(|direct| !direct.sender.is_closed())
+        self.nodes()
+            .iter()
+            .filter_map(|(node, entry)| {
+                let connection = entry.connection.as_ref()?;
+                let direct = connection.direct.as_ref()?;
+                (connection.is_live(now) && !direct.sender.is_closed())
+                    .then(|| (node.clone(), connection.generation.clone()))
             })
-        })
+            .collect()
     }
 
     pub(in crate::workers) fn direct_dispatch_gates(&self) -> Vec<Arc<tokio::sync::Mutex<()>>> {

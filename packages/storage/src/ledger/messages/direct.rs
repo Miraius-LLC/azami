@@ -43,6 +43,112 @@ pub struct DirectReport {
     pub language: Option<String>,
 }
 
+/// The readable deliveries and row-local failures from a successful query.
+#[derive(Default)]
+pub struct WaitingDirectMessages {
+    pub ready: Vec<DirectMessage>,
+    pub malformed: Vec<MalformedDirectDelivery>,
+}
+
+/// A waiting delivery that could not be decoded.
+pub struct MalformedDirectDelivery {
+    pub delivery_id: String,
+    pub error: DirectDeliveryDecodeError,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DirectDeliveryDecodeError {
+    #[error("missing or invalid Report Event")]
+    ReportEvent,
+    #[error("missing delivery body")]
+    MissingBody,
+    #[error("delivery body is not UTF-8")]
+    InvalidUtf8,
+}
+
+impl WaitingRow {
+    fn into_message(mut self) -> Result<DirectMessage, MalformedDirectDelivery> {
+        let (body, report) = match self.read_content() {
+            Ok(content) => content,
+            Err(error) => {
+                return Err(MalformedDirectDelivery {
+                    delivery_id: self.delivery_id,
+                    error,
+                });
+            }
+        };
+        let notice = self.kind == "non_delivery";
+        Ok(DirectMessage {
+            message_id: if notice || report.is_some() {
+                self.delivery_id.clone()
+            } else {
+                message_id(&self.command_id)
+            },
+            delivery_id: self.delivery_id,
+            recipient: MessageEndpoint {
+                team: RunId(self.team_id),
+                member: MemberId(self.member_id),
+            },
+            pane_id: self.pane_id,
+            window_id: self.window_id,
+            source_team: if notice {
+                String::new()
+            } else {
+                self.source_team
+            },
+            source_member: if notice {
+                String::new()
+            } else {
+                self.source_member
+            },
+            announcement: !notice && self.announcement != 0,
+            body,
+            report,
+        })
+    }
+
+    fn read_content(
+        &mut self,
+    ) -> Result<(String, Option<DirectReport>), DirectDeliveryDecodeError> {
+        use DirectDeliveryDecodeError::{InvalidUtf8, MissingBody, ReportEvent};
+        match self.kind.as_str() {
+            "report" => {
+                let event = self.report_event.as_deref().ok_or(ReportEvent)?;
+                let (transition, _) =
+                    crate::ledger::report_content::decode(event).map_err(|_| ReportEvent)?;
+                let RunTransition::RecordReport { task, report } = transition else {
+                    return Err(ReportEvent);
+                };
+                let language = self
+                    .team_start
+                    .as_deref()
+                    .and_then(|start| crate::ledger::v1::decode(start).ok())
+                    .and_then(|start| match start {
+                        RunTransition::StartWithSeating {
+                            communication_tag, ..
+                        } => communication_tag,
+                        _ => None,
+                    });
+                let body = self.report_body.take().ok_or(MissingBody)?;
+                Ok((
+                    body,
+                    Some(DirectReport {
+                        task: task.0,
+                        kind: report.kind,
+                        language,
+                    }),
+                ))
+            }
+            "non_delivery" => Ok((self.notice_body.take().ok_or(MissingBody)?, None)),
+            _ => {
+                let body = String::from_utf8(self.body.take().ok_or(MissingBody)?)
+                    .map_err(|_| InvalidUtf8)?;
+                Ok((body, None))
+            }
+        }
+    }
+}
+
 const LEGACY_WAITING: &str = "SELECT m.command_id, d.team_id, d.member_id
      FROM azami_delivery_seats s JOIN azami_direct_deliveries d USING (team_id, member_id)
      JOIN azami_messages m ON m.sequence = d.message_sequence
@@ -584,26 +690,29 @@ impl Storage {
     /// Read waiting items in storage order for one Node and, if given, pane.
     ///
     /// # Errors
-    /// Returns a Storage error if the waiting rows or bodies cannot be read.
+    /// Returns a Storage error if the query fails. Only readable rows are returned.
     pub async fn waiting_direct_messages(
         &self,
         node: &str,
         pane: Option<&str>,
     ) -> Result<Vec<DirectMessage>, MessageError> {
-        self.waiting_direct_messages_for_window(node, pane, None)
-            .await
+        Ok(self
+            .waiting_direct_messages_for_window(node, pane, None)
+            .await?
+            .ready)
     }
 
     /// Read waiting items for a pane or the same window at a new pane address.
     ///
     /// # Errors
-    /// Returns a Storage error if the waiting rows or bodies cannot be read.
+    /// Returns a Storage error if the query fails. Row-local decode errors are returned
+    /// alongside readable deliveries.
     pub async fn waiting_direct_messages_for_window(
         &self,
         node: &str,
         pane: Option<&str>,
         window: Option<&str>,
-    ) -> Result<Vec<DirectMessage>, MessageError> {
+    ) -> Result<WaitingDirectMessages, MessageError> {
         let mut tx = self.begin_ledger_read().await?;
         let now = transaction_time_ms(&mut tx.0).await?;
         let report_cutoff =
@@ -643,69 +752,14 @@ impl Storage {
             .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
-        result
-            .into_iter()
-            .map(|row| {
-                let notice = row.kind == "non_delivery";
-                let report = if row.kind == "report" {
-                    let event = row.report_event.ok_or(MessageError::Storage)?;
-                    let (transition, _) = crate::ledger::report_content::decode(&event)
-                        .map_err(|_| MessageError::Storage)?;
-                    let RunTransition::RecordReport { task, report } = transition else {
-                        return Err(MessageError::Storage);
-                    };
-                    let language = row
-                        .team_start
-                        .as_deref()
-                        .and_then(|start| crate::ledger::v1::decode(start).ok())
-                        .and_then(|start| match start {
-                            RunTransition::StartWithSeating {
-                                communication_tag, ..
-                            } => communication_tag,
-                            _ => None,
-                        });
-                    Some(DirectReport {
-                        task: task.0,
-                        kind: report.kind,
-                        language,
-                    })
-                } else {
-                    None
-                };
-                let body = match row.notice_body.or(row.report_body) {
-                    Some(body) => body,
-                    None => String::from_utf8(row.body.ok_or(MessageError::Storage)?)
-                        .map_err(|_| MessageError::Storage)?,
-                };
-                Ok(DirectMessage {
-                    message_id: if notice || report.is_some() {
-                        row.delivery_id.clone()
-                    } else {
-                        message_id(&row.command_id)
-                    },
-                    delivery_id: row.delivery_id,
-                    recipient: MessageEndpoint {
-                        team: RunId(row.team_id),
-                        member: MemberId(row.member_id),
-                    },
-                    pane_id: row.pane_id,
-                    window_id: row.window_id,
-                    source_team: if notice {
-                        String::new()
-                    } else {
-                        row.source_team
-                    },
-                    source_member: if notice {
-                        String::new()
-                    } else {
-                        row.source_member
-                    },
-                    announcement: !notice && row.announcement != 0,
-                    body,
-                    report,
-                })
-            })
-            .collect()
+        let mut waiting = WaitingDirectMessages::default();
+        for row in result {
+            match row.into_message() {
+                Ok(message) => waiting.ready.push(message),
+                Err(error) => waiting.malformed.push(error),
+            }
+        }
+        Ok(waiting)
     }
 
     /// Record a missing window while leaving its Message waiting for reseating.
