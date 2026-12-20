@@ -45,14 +45,16 @@ const POSTGRES_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team
     source_member, source_operator, recipient_team, recipient_member, accepted_ms, expires_ms
     FROM azami_messages WHERE sequence = candidate.message_sequence OFFSET 0) m";
 
-// The old notice's admission is a permit, not a Receipt. Compact hook
-// references are random, so look only at their indexed Event ID range and
-// match the validated Receipt's Delivery and Team. No Team is replayed.
+// The old notice's admission is a permit, not a Receipt. Only a hook
+// using the full Delivery ID has a Receipt we can look up by Event ID.
+// Older random references remain unconfirmed.
 const LEGACY_NOTICE_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team,
     source_member, source_operator FROM azami_messages WHERE command_id = n.command_id OFFSET 0) m";
-const LEGACY_FACTS: &str = "
-    LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
-        AND (d.offer_route IS NULL OR d.offer_route = 'legacy')";
+const SQLITE_LEGACY_RECEIPT: &str = "azami_ledger_events e";
+const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
+    SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
+    WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
+) e";
 const LEGACY_STATUS: &str = "
     CASE n.state
         WHEN 'pending' THEN 'legacy_pending'
@@ -61,19 +63,7 @@ const LEGACY_STATUS: &str = "
         WHEN 'suppressed' THEN 'suppressed'
         WHEN 'admitted' THEN 'unconfirmed'
     END AS legacy_reason,
-    n.delivery_id AS legacy_delivery_id";
-const LEGACY_RECEIPTS: &str = "legacy_receipts AS MATERIALIZED (
-    SELECT e.causation_id, e.run_id, MIN(e.occurred_at) AS legacy_handoff_ms
-    FROM azami_ledger_events e
-    WHERE EXISTS (SELECT 1 FROM facts WHERE legacy_delivery_id IS NOT NULL)
-      AND e.event_id >= 'delivery-command:hook-turn-started:'
-      AND e.event_id < 'delivery-command:hook-turn-started;'
-      AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
-      AND (e.causation_id, e.run_id) IN (
-          SELECT legacy_delivery_id, recipient_team FROM facts WHERE legacy_delivery_id IS NOT NULL
-      )
-    GROUP BY e.causation_id, e.run_id
-)";
+    n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms";
 
 fn statement(undelivered: bool, postgres: bool) -> String {
     let candidates = if undelivered {
@@ -99,6 +89,11 @@ fn statement(undelivered: bool, postgres: bool) -> String {
     } else {
         "azami_messages m"
     };
+    let legacy_receipt = if postgres {
+        POSTGRES_LEGACY_RECEIPT
+    } else {
+        SQLITE_LEGACY_RECEIPT
+    };
     let selection = if undelivered {
         "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
          WHERE stage IN ('waiting', 'unknown')
@@ -107,7 +102,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
         "SELECT classified.*, CAST(0 AS BIGINT) AS total FROM classified"
     };
     format!(
-        "WITH candidate AS MATERIALIZED ({candidates}), facts AS MATERIALIZED (
+        "WITH candidate AS MATERIALIZED ({candidates}), facts AS (
             SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason, COALESCE(d.input_unknown, 0) <> 0 AS input_unknown,
@@ -116,13 +111,17 @@ fn statement(undelivered: bool, postgres: bool) -> String {
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
-            {LEGACY_FACTS}
+            LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
+                AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
+            LEFT JOIN {legacy_receipt} ON e.event_id = 'delivery-command:hook-turn-started:' || n.delivery_id
+                AND e.causation_id = n.delivery_id AND e.run_id = m.recipient_team
+                AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
             LEFT JOIN azami_delivery_seats s
                 ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
             WHERE m.sequence = candidate.message_sequence
               AND m.source_team = $1 AND m.source_member = $2 AND m.source_operator IS NULL
-         ), {LEGACY_RECEIPTS}, classified AS (
-            SELECT facts.*, legacy_handoff_ms,
+         ), classified AS (
+            SELECT facts.*,
                    CASE
                        WHEN started_ms IS NOT NULL THEN 'started'
                        WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
@@ -132,8 +131,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'
                        ELSE 'waiting'
                    END AS stage
-            FROM facts LEFT JOIN legacy_receipts
-                ON causation_id = legacy_delivery_id AND run_id = recipient_team
+            FROM facts
          ), selected AS MATERIALIZED ({selection})
          SELECT command_id, recipient_team, recipient_member, accepted_ms,
                 substr(b.body, 1, 240) AS preview, total,
@@ -316,16 +314,20 @@ mod tests {
             (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
             (29, 'direct-pending', 'team', 'me', NULL, 'destination', 'member', 29, 1000),
             (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
-            (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000);
+            (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000),
+            (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000);
         INSERT INTO azami_message_notices VALUES
             ('delivered', 'admitted', 'delivery:message:delivered'),
             ('old-pending', 'pending', 'delivery:message:old-pending'),
-            ('only-admitted', 'admitted', 'delivery:message:only-admitted');
+            ('only-admitted', 'admitted', 'delivery:message:only-admitted'),
+            ('compact-receipt', 'admitted', 'delivery:message:compact-receipt');
         INSERT INTO azami_ledger_events VALUES
-            ('delivery-command:hook-turn-started:ab12cd34',
+            ('delivery-command:hook-turn-started:delivery:message:delivered',
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
             ('delivery-command:hook-turn-started:delivery:message:only-admitted',
-              'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53);
+              'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
+            ('delivery-command:hook-turn-started:ab12cd34',
+              'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54);
         INSERT INTO azami_direct_deliveries VALUES
             ('delivery:message:delivered', 'destination', 'member', 31,
                 'message', 'waiting', NULL, NULL, 0, NULL, 'legacy'),
@@ -337,7 +339,7 @@ mod tests {
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
-            FROM azami_messages WHERE sequence<27;";
+            FROM azami_messages WHERE sequence<26;";
 
     #[tokio::test]
     async fn sqlite_classifies_legacy_and_direct_sent_messages() {
@@ -393,7 +395,7 @@ mod tests {
                         matches!(row.command_id.as_str(), "delivered" | "no-delivery")
                     })
                 );
-                assert_eq!(rows[0].total - LIMIT as i64, 2);
+                assert_eq!(rows[0].total - LIMIT as i64, 3);
             } else {
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
@@ -420,6 +422,10 @@ mod tests {
                 assert_eq!(untracked.stage, "unknown");
                 assert_eq!(untracked.reason.as_deref(), Some("unconfirmed"));
             }
+            let compact = visible.next().unwrap();
+            assert_eq!(compact.command_id, "compact-receipt");
+            assert_eq!(compact.stage, "unknown");
+            assert_eq!(compact.reason.as_deref(), Some("unconfirmed"));
         }
     }
 
@@ -526,6 +532,12 @@ mod tests {
                 .await
                 .unwrap();
                 let details: Vec<_> = plan.iter().map(|row| row.3.as_str()).collect();
+                assert!(
+                    details.iter().any(|line| {
+                        line.contains("SEARCH e USING INDEX") && line.contains("(event_id=?)")
+                    }),
+                    "{details:?}"
+                );
                 if undelivered {
                     assert!(
                         details
