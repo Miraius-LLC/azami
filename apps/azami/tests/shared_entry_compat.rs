@@ -7748,7 +7748,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             observations.as_ref().map(|(_, receiver)| receiver.clone()),
         );
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
-        send_fixture_direct_message(&fixture, current, body).await;
+        let sent = send_fixture_direct_message(&fixture, current, body).await;
         await_fixture_native_input(&capture, body).await;
         if lose_reply {
             let root = fixture.directory.path();
@@ -7817,6 +7817,20 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 std::fs::read_to_string(&log).unwrap()
             )
         });
+        let command = sent["result"]["command_id"].as_str().unwrap();
+        let delivery = successful_member(
+            &fixture,
+            current,
+            PANE,
+            &["message", "write", "--team", TEAM, "--command-id", command],
+            None,
+        )
+        .await;
+        assert_eq!(delivery["result"]["notice_state"], "received");
+        assert_eq!(
+            delivery["result"]["delivery_stage"],
+            if lose_reply { "started" } else { "handed_off" }
+        );
         stop(&mut worker).await;
         if lose_reply {
             assert_eq!(
@@ -7843,7 +7857,11 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     }
 }
 
-async fn send_fixture_direct_message(fixture: &Fixture, cli: &Path, body: &str) {
+async fn send_fixture_direct_message(
+    fixture: &Fixture,
+    cli: &Path,
+    body: &str,
+) -> serde_json::Value {
     successful_member(
         fixture,
         cli,
@@ -7853,7 +7871,7 @@ async fn send_fixture_direct_message(fixture: &Fixture, cli: &Path, body: &str) 
         ],
         Some(body),
     )
-    .await;
+    .await
 }
 
 async fn await_fixture_native_input(capture: &Path, body: &str) {

@@ -7604,17 +7604,18 @@ mod worker_connection {
                         let assert_mix = |result: &serde_json::Value, received| {
                             let rows = result["recipients"].as_array().unwrap();
                             assert_eq!(rows.len(), 2);
-                            let state = |team, code, status| {
+                            let state = |team, code, status, stage| {
                                 let row = rows.iter().find(|row| row["team_id"] == team).unwrap();
                                 assert_eq!(row["notice_state"], code);
                                 assert_eq!(row["notice_status"], status);
+                                assert_eq!(row["delivery_stage"], stage);
                                 assert!(row.get("notice_next").is_none());
                             };
-                            state(run, "binding_changed", "held");
+                            state(run, "binding_changed", "held", "waiting");
                             if received {
-                                state(target, "received", "delivered");
+                                state(target, "received", "delivered", "handed_off");
                             } else {
-                                state(target, "pending", "pending");
+                                state(target, "pending", "pending", "waiting");
                             }
                             assert!(result["notice_next"].is_string());
                         };
@@ -7624,8 +7625,16 @@ mod worker_connection {
                         let verify = ["message", "write", "--operator", "--command-id", id];
                         for (flags, held, delivered) in [
                             (&["--json"][..], "", ""),
-                            (&["--lang", "en"][..], "Held: seat changed", "Handed off"),
-                            (&["--lang", "ja"][..], "保留（席と不一致）", "引き渡し済み"),
+                            (
+                                &["--lang", "en"][..],
+                                "Waiting (Held: seat changed)",
+                                "Handed off to the window",
+                            ),
+                            (
+                                &["--lang", "ja"][..],
+                                "待っている (保留（席と不一致）)",
+                                "窓に渡した",
+                            ),
                         ] {
                             let checked = invoke_with_format("lead-pane", flags, &verify, None)
                                 .await
