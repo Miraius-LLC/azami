@@ -184,7 +184,7 @@ fixture checks the descriptor family and the socket at the configured
 endpoint. The measured hooks connect to that endpoint and require
 their matching stored records.
 
-The product retry adds 35 lines and removes 12 before tests, including
+The product retry adds 31 lines and removes 11 before tests, including
 explicit release of the listener lock after socket cleanup. The
 activation alternative only exists in the fixture. Its receiver and
 manager integration occupy about 90 lines within the 198-line combined
