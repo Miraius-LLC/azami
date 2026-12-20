@@ -338,7 +338,7 @@ mod tests {
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
-            FROM azami_messages WHERE sequence<25;";
+            FROM azami_messages WHERE command_id LIKE 'older-%';";
 
     #[tokio::test]
     async fn sqlite_classifies_legacy_and_direct_sent_messages() {
