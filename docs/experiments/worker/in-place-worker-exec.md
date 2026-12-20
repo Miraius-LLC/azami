@@ -137,7 +137,7 @@ readiness, while retaining the same session and peer checks. Prove
 late intake and generation reconciliation before adopting this path.
 [Listener and cleanup](../../../apps/worker/src/delivery.rs#L7800),
 [spool lock](../../../apps/worker/src/delivery.rs#L7522),
-[managed transition order](../../../apps/azami/src/managed_worker.rs#L1139).
+legacy transition order at `apps/azami/src/managed_worker.rs:1139` in the baseline revision.
 
 ## What a missing Receipt changes
 

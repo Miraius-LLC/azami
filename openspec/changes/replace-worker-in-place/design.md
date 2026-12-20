@@ -17,7 +17,7 @@ lost all six Receipts in the standalone replacement gap.
 One Worker process owns the managed service and Receipt intake on
 macOS and Linux. Preserve immediate delivery, automatic reconnection
 after network or window interruption, and durable Receipt acceptance
-through a cooperative live update. Use the existing service registration,
+through a cooperative live update. Deliver single-process startup in stage 1 and in-place replacement in stage 2. Deploy both stages together. Use the existing service registration,
 Worker enrollment, spool and direct delivery rules. Windows keeps its
 foreground Worker. No additional crash-time receiver, supervisor,
 daemon, public command, Ledger field, or RPC is proposed.
@@ -30,11 +30,11 @@ daemon, public command, Ledger field, or RPC is proposed.
 | --- | --- | --- |
 | 1. Preflight | Keep the old Worker running. Pin and verify candidate and return image in the owned state directory. Extend the existing image probe to parse the saved configuration, load and check the exact origin, trust and enrollment, and start a read-only provider observation with an initial snapshot. Use authenticated negotiation and existing Worker enrollment inspection without a Worker field. Confirm the same Node and required capabilities. An empty valid snapshot suffices when no window is open. | If either image, configuration, enrollment, capabilities, or observation cannot be verified within the existing 12-second startup budget, return the reason and leave the running Worker alone. Route a concurrent refresh to the already-owned activation or report busy. |
 | 2. Close new delivery input | Freeze delivery admissions for the old generation while leaving the listener and spool intake active. Use the existing retirement/admission fence and close the local direct dispatcher at its input boundary. The current Server fence for reservation audit does not establish that a direct write has settled. Queued work that has never entered an input operation remains eligible for the Server to re-offer. | If the fence is refused or expires before commit, release only this update's fence and resume the old Worker. A remote outcome which cannot be determined keeps input closed until resolved. |
-| 3. Finish what started | Use the existing 26-second delivery drain budget for operations that crossed input admission. Obtain durable handoff or a durable outcome the existing reconciliation supports. Keep accepting hooks during this wait. Advance to exec at a receipt-listener quiescent point: no accepted connection, incomplete read, pending durable write, or outstanding ACK write crosses the boundary. The ordinary per-hook limits still apply. | If a delivery outcome cannot be handed over safely or the listener cannot reach that quiescent point within the drain budget, abort or resolve the fence before retrying. Do not force close an accepted connection or overwrite a pending outcome to make an update proceed. |
-| 4. Replace the image | Save the selected candidate, return image and phase in the existing private activation record. After successful retirement, exec the prechecked image with the same listening socket and open receipt lock. Do not drop the old listener, unlink its socket or provider metadata, or unlock the receipt lock on this path. Stop old accepts only at the final quiescent handoff. | If exec returns an error, the old image still owns the descriptors. Restore its logging and Receipt intake immediately. Once the Server has confirmed retirement, reopen a fresh generation as the old image with normal reconnection and observation. Never revive the retired generation. |
+| 3. Finish what started | Use the existing 26-second delivery drain budget for operations that crossed input admission. Transfer an uncertain input only if the original conversation and reference can be reconciled. If not, leave it pending on the old Worker and defer replacement. Never give it a new first offer in a different conversation. Keep accepting hooks during this wait. Advance to exec at a receipt-listener quiescent point: no accepted connection, incomplete read, pending durable write, or outstanding ACK write crosses the boundary. The ordinary per-hook limits still apply. | If a delivery outcome cannot be handed over safely or the listener cannot reach that quiescent point within the drain budget, abort or resolve the fence before retrying. Do not force close an accepted connection or overwrite a pending outcome to make an update proceed. |
+| 4. Replace the image | Save the selected candidate, return image and phase in the existing private activation record. After successful retirement, exec the prechecked image with the same listening socket and open receipt lock. Do not drop the old listener, unlink its socket or provider metadata, or unlock the receipt lock on this path. Stop old accepts only at the final quiescent handoff. | If exec returns an error, the old image still owns the descriptors. Restore its logging and Receipt intake immediately. After either a confirmed Seal or a lost Seal response, never release or reopen the old generation. Restore the old image on a fresh generation, with ordinary reconnection and fresh observations. Release only a confirmed pre-Seal pause. |
 | 5. Restore local intake | Capture the inherited descriptors before redirecting streams or ordinary setup. Verify the endpoint and lock refer to the expected owned registration, restore logging, reopen the existing spool, and resume validated intake with current local observation. Start accepting without waiting for a Server connection or unrelated startup work. A locally unresolved session can follow the existing late-evidence path only when that path already applies. | If the new image can handle an early failure, it execs the pinned old image once through the same listener and lock. A failed return attempt stops with a retained activation record. Publish the return-attempt marker before executing it so another failed start cannot loop between images. A crash before fallback closes the only receiver. No claim of durable acceptance covers that crash. |
-| 6. Reconnect and reconcile | Use the ordinary authenticated Worker handshake for a fresh generation. Acquire and publish a fresh snapshot before enabling input. Process durable Receipts and unresolved direct offers by their original identities through the established settlement path. Unresolved offers stay unconfirmed, without holding up unrelated windows. | An ordinary retryable Server or provider interruption uses existing reconnect behavior. A terminal candidate startup failure before readiness can use the one-shot return path. A retryable outage by itself does not select a different image. |
-| 7. Confirm activation | Confirm usable local Receipt intake, the expected active image, a fresh Server generation, an accepted initial observation and delivery readiness. Settle or explicitly hand off every unresolved outcome to the existing reconciliation path before closing the activation record. Report a still-unresolved item as such. Release the superseded executable copy only after actual readiness and recovery state are recorded. | A deadline before confirmation leaves the update pending or outcome unknown with status available. Reissuing the request inspects the same activation and cannot start another attempt. A recovered old image is reported as restored rather than as a successful update. |
+| 6. Reconnect and reconcile | Use the ordinary authenticated Worker handshake for a fresh generation. Acquire and publish a fresh snapshot before enabling input. Settle saved Receipt evidence before allowing input for the same Delivery ID. Resume existing reconciliation for transferable unknown outcomes by the original Delivery ID, conversation and reference. Unresolved offers stay unconfirmed, without holding up unrelated windows. | An ordinary retryable Server or provider interruption uses existing reconnect behavior. A terminal candidate startup failure before readiness can use the one-shot return path. A retryable outage by itself does not select a different image. |
+| 7. Confirm activation | Confirm that local Receipt intake resumed within the existing 900 ms hook budget, as well as the expected active image, a fresh Server generation, an accepted initial observation and delivery readiness. Settle or explicitly hand off every unresolved outcome to the existing reconciliation path before closing the activation record. Report a still-unresolved item as such. Release the superseded executable copy only after actual readiness and recovery state are recorded. | If intake resumes after 900 ms, record a degraded replacement and do not count it as successful, even if it eventually reaches readiness. Other confirmation deadlines leave the update pending or outcome unknown with status available. Reissuing the request inspects the same activation and cannot start another attempt. A recovered old image is reported as restored rather than as a successful update. |
 
 The current [handshake](../../../apps/server/src/workers.rs#L706) opens
 and replaces a generation when the request carries Worker data. A probe
@@ -72,8 +72,11 @@ In the two Codex cases where the provider reply disappears during an
 update, a written prompt can already exist despite the missing reply.
 The updater must not return the item as definitely unsent or create a
 replacement Delivery. If direct reconciliation can take ownership,
-the next generation checks the same thread and references through the
-existing queue/history rules or matches the saved hook. If evidence is
+the next generation checks the same thread and original reference through the
+existing queue/history rules or matches the saved hook. If the Codex
+endpoint is temporarily absent, the existing settlement path must resume
+the check when it becomes available, even on the same Worker connection
+and with no window change. Never bypass outstanding saved Receipt evidence. If evidence is
 still inconclusive, the sender continues to see unknown. If ownership
 cannot be proved at the update boundary, leave the old Worker running
 and retry the update after reconciliation. This change defines the
@@ -102,31 +105,30 @@ non-cooperative crash gap after a verified preflight.
 
 ## Migration plan
 
-1. Ship a bridge build through the normal package and `worker install`
-   path. On a running legacy host the candidate still supports the
-   existing child probe/control protocol. The legacy host replaces its
-   child through the current retirement sequence, keeps its socket
-   throughout and reports that the new build is running as a child and
-   the single-process conversion is pending service start. Do not
-   claim that a legacy host can pass file descriptors through its
-   current child protocol.
-2. At the next ordinary service start, such as the next user-session
-   start after logout or a restart already required by normal operation,
-   the existing owned registration starts the bridge binary directly in
-   single-process mode. Reuse its path, HOME, Node, hook path, provider
-   configuration, log and spool. A registration already stopped stays
-   stopped when installed. Nothing in the install procedure requires an
-   extra restart, reseating or re-enrollment. This first mode conversion
-   can be deferred for a continuously running legacy service. The
-   ordinary stop/start lifecycle has its existing offline boundary and
-   is not presented as a live update.
-3. After single-process start, subsequent normal installs use in-place
-   exec. Keep the child bridge until the supported incoming upgrade
-   paths no longer have a legacy host. Any requirement to convert an
-   already-running legacy host immediately with continuous intake needs
-   a separate decision. Starting a second writer or automatically
-   stop/starting an unmodified legacy host would break the acceptance
-   condition.
+1. Stage 1 starts the new Worker as a single process using the existing
+   login-service definition and foreground connection, local Receipt
+   intake and durable spool paths. Apply a saved managed PATH override
+   at service startup before provider work so the effective environment
+   stays the same. Existing stopped registrations remain stopped on
+   install. Stage 2 adds candidate preflight and in-place replacement.
+   Deploy both stages together to ordinary managed environments.
+2. Convert an existing two-process service once, during a quiet interval.
+   If install finds a running legacy host, display the planned restart
+   instructions without contacting its mutating installer, stopping it
+   or starting a replacement. Let input already started settle and let
+   accepted Receipts reach durable storage before the operator invokes
+   the existing managed restart. Use the same owned registration, Node,
+   spool, provider and credentials. Verify the old service has stopped,
+   start the selected image with one process, and verify reconnection.
+   This planned stop/start has a gap for new hooks. It is a separate
+   procedure from migration from v0.0.2 and is not a successful in-place
+   update. No compatibility child is built.
+3. When the Server and Worker both change, replace the Server first.
+   Confirm the old Worker has reconnected and verified the observed
+   window and outstanding handoff state on that Server. Then proceed
+   with the Worker conversion or replacement. If old/new negotiation or
+   handoff state cannot be verified, stop the coordinated sequence
+   before replacing the Worker.
 
 ### Code and cost estimate
 
@@ -134,7 +136,7 @@ The baseline has 1,874 lines in the managed Worker module and 425 in
 the Receipt host module. The estimate includes production lines only
 and retains any reused service, socket and logging behavior.
 
-| Steady layout after bridge removal | Change |
+| Final steady layout | Change |
 | --- | ---: |
 | Parent-child frames, IPC, independent child lifecycle, startup/retirement orchestration superseded by single-process control | −1,250 to −1,550 |
 | Parent-owned Receipt claims and forwarding, reuse ordinary durable Receipt intake | −240 to −330 |
@@ -142,9 +144,7 @@ and retains any reused service, socket and logging behavior.
 | Pinned return image, activation recovery and status changes | +80 to +150 |
 | Estimated net change | −990 to −1,600 |
 
-Keeping the legacy child entry through the upgrade window defers some
-removal. Record actual addition and deletion counts for bridge and final
-stages. Stop before landing if the supported final form does not remove
+Record actual addition and deletion counts for each stage. Stop before landing if the supported final form does not remove
 more production code than it adds. Crash-time receivers and supervision
 are excluded from the estimate and from the chosen deployment path.
 
@@ -163,7 +163,7 @@ are excluded from the estimate and from the chosen deployment path.
   cycles per platform across idle and loaded windows. Inject hooks
   before the final handoff, while accepts are paused and immediately
   after resume, with accepted-but-unfinished connections explicitly
-  covered. Require zero missing or duplicate Receipts, no input replay
+  covered. An intake reopening after 900 ms is a failed acceptance even if all evidence eventually arrives. Require zero missing or duplicate Receipts, no input replay
   due to replacement, and every in-contract hook inside 900 ms. Target
   the update hook p95 below 450 ms to leave half the hook budget for
   contention. Report both actual maximum pause and tail timings rather

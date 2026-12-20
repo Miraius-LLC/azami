@@ -21,7 +21,6 @@ use crate::{
     },
     diagnostics::{Priority, emit},
     host::ObservationReports,
-    managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -291,34 +290,13 @@ pub async fn run_foreground_worker(
         stop,
         (|_| {}, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
-        (false, &HookReceiptQueue::default(), None, true),
+        (false, &HookReceiptQueue::default(), true),
     )
     .await;
     if result.is_err() {
         observe(WorkerLifecycle::Failed);
     }
     result
-}
-
-/// Run the managed delivery child. Its host owns durable receipt intake.
-pub async fn run_managed_connection(
-    client: &Client,
-    timing: WorkerTiming,
-    host: Box<dyn WorkerHost>,
-    (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
-    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
-    control: ManagedConnection,
-) -> Result<(), ClientError> {
-    run_connections(
-        client,
-        timing,
-        Some(host),
-        shutdown,
-        (|_| {}, observe),
-        deliver,
-        (true, &HookReceiptQueue::default(), Some(control), false),
-    )
-    .await
 }
 
 async fn run_connection_inner(
@@ -353,7 +331,7 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, false),
         ) => result,
         result = intake => result,
     };
@@ -420,12 +398,7 @@ async fn run_connections(
         &DeliveryInputGate,
         Delivery,
     ) -> Result<(), ClientError>,
-    (input_gate_enabled, receipts, mut control, generation_only): (
-        bool,
-        &HookReceiptQueue,
-        Option<ManagedConnection>,
-        bool,
-    ),
+    (input_gate_enabled, receipts, generation_only): (bool, &HookReceiptQueue, bool),
 ) -> Result<(), ClientError> {
     #[cfg(not(windows))]
     let _ = generation_only;
@@ -499,7 +472,7 @@ async fn run_connections(
                 }
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
-                let mut observation_reports = if worker.supports_observations() {
+                let observation_reports = if worker.supports_observations() {
                     if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
@@ -516,43 +489,6 @@ async fn run_connections(
                 } else {
                     None
                 };
-                if let Some(control) = &control {
-                    let initialize = async {
-                        control.report(AdmissionProgress::PreparingObservations);
-                        let Some(reports) = observation_reports.as_deref_mut() else {
-                            control.report(AdmissionProgress::ServerIncompatible);
-                            return Err(ClientError::ProtocolIncompatible);
-                        };
-                        let result = tokio::time::timeout(
-                            Duration::from_secs(5),
-                            reports.initialize(&worker),
-                        )
-                        .await
-                        .unwrap_or(Err(ClientError::DeadlineExceeded));
-                        if result.is_err() {
-                            control.report(AdmissionProgress::ObservationSetupFailed);
-                        }
-                        result?;
-                        observe(WorkerLifecycle::SnapshotAccepted);
-                        control.allow_input(&worker).await
-                    };
-                    let ready = tokio::select! {
-                        biased;
-                        () = &mut shutdown => return Ok(()),
-                        result = initialize => result,
-                    };
-                    if let Err(error) = ready {
-                        if !should_reconnect(error) {
-                            return Err(error);
-                        }
-                        drop(subscription);
-                        tokio::select! {
-                            biased;
-                            () = &mut shutdown => return Ok(()),
-                            () = sleep(delay) => continue,
-                        }
-                    }
-                }
                 if let Some(outage) = outage.take() {
                     log_connection_event(ConnectionEvent::Recovered {
                         disconnected_ms: outage.started_at.elapsed().as_millis(),
@@ -572,7 +508,7 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts, control.as_mut()),
+                    (&mut deliver, receipts),
                     (observation_reports, &observe, direct_windows.clone()),
                 )
                 .await;
@@ -582,9 +518,6 @@ async fn run_connections(
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
                     ConnectionEnd::Disconnected(failure) => {
-                        if let Some(control) = &control {
-                            control.report(AdmissionProgress::ServerUnavailable);
-                        }
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -597,16 +530,7 @@ async fn run_connections(
                     }
                 }
             }
-            Err(failure) => {
-                if let Some(control) = &control {
-                    control.report(if matches!(failure, ClientError::ProtocolIncompatible) {
-                        AdmissionProgress::ServerIncompatible
-                    } else {
-                        AdmissionProgress::ServerUnavailable
-                    });
-                }
-                failure
-            }
+            Err(failure) => failure,
         };
         if !should_reconnect(failure) {
             return Err(failure);
@@ -646,10 +570,9 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot, mut control): (
+    (deliver, receipt_slot): (
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
-        Option<&mut ManagedConnection>,
     ),
     (reports, observe, direct_windows): (
         Option<&mut ObservationReports>,
@@ -674,7 +597,6 @@ async fn serve_connection(
             });
         }
     };
-    let managed = control.is_some();
     let direct_input = reports.as_deref().map(ObservationReports::direct_input);
     let submit_direct = |offer: Delivery, retrying, tracking| {
         let input = direct_input.clone();
@@ -701,11 +623,7 @@ async fn serve_connection(
                         worker,
                         timing,
                         |report| direct_windows.observe(report),
-                        || {
-                            if !managed {
-                                observe(WorkerLifecycle::SnapshotAccepted);
-                            }
-                        },
+                        || observe(WorkerLifecycle::SnapshotAccepted),
                     )
                     .await
             }
@@ -740,24 +658,6 @@ async fn serve_connection(
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
-            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some() || has_capacity_report) => {
-                let committed = Arc::clone(&request.committed);
-                let retired = tokio::select! {
-                    biased;
-                    () = &mut shutdown => break Ok(()),
-                    error = &mut renew => Err(error),
-                    error = &mut report => Err(error),
-                    result = managed_connection::retire(worker, request) => result,
-                };
-                match retired {
-                    Ok(true) => return ConnectionEnd::Stopped(Ok(())),
-                    Ok(false) => continue,
-                    Err(error) if committed.load(std::sync::atomic::Ordering::Acquire) => {
-                        return ConnectionEnd::Stopped(Err(error));
-                    }
-                    Err(error) => break Err(error),
-                }
-            }
             result = settle_capacity_report(&mut capacity_report), if has_capacity_report => {
                 if let Err(error) = result {
                     break Err(error);

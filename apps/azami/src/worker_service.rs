@@ -22,8 +22,6 @@ use azami_config::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::managed_worker::InstallOutcome;
-
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
 mod systemd;
@@ -555,31 +553,24 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
     Ok((manifest, job))
 }
 
-pub(crate) fn managed_plan() -> Result<Option<crate::managed_worker::HostPlan>, Error> {
-    let Some(state) = std::env::var_os("AZAMI_WORKER_SERVICE_STATE") else {
-        return Ok(None);
-    };
-    let home = std::env::var_os("HOME").ok_or(Error::ConfigurationInvalid)?;
-    let paths = Paths::new(
-        home.into(),
-        nix::unistd::Uid::effective().as_raw(),
-        LABEL.into(),
-    );
-    if paths.state != state {
-        return Err(Error::ConfigurationInvalid);
-    }
-    load_host_plan(&paths).map(Some)
-}
+fn apply_saved_launch_path(manifest: &Manifest) -> Result<(), Error> {
+    use std::os::unix::process::CommandExt as _;
 
-fn load_host_plan(paths: &Paths) -> Result<crate::managed_worker::HostPlan, Error> {
-    let plan = systemd::validate_managed_start(paths)?.worker_plan();
-    Ok(crate::managed_worker::HostPlan {
-        executable: plan.executable,
-        config: plan.config,
-        state: paths.state.clone(),
-        working_directory: plan.working_directory,
-        environment: plan.environment,
-    })
+    let Some(path) = manifest.worker_path.as_deref() else {
+        return Ok(());
+    };
+    if std::env::var_os("PATH").as_deref() == Some(OsStr::new(path)) {
+        return Ok(());
+    }
+
+    // The registered definition keeps its original environment. Apply the
+    // saved PATH before starting the Worker or opening its receipt listener.
+    let image = std::env::current_exe().map_err(|_| Error::OperationFailed)?;
+    let _ = Command::new(image)
+        .args(std::env::args_os().skip(1))
+        .env("PATH", path)
+        .exec();
+    Err(Error::OperationFailed)
 }
 
 fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
@@ -1097,6 +1088,24 @@ async fn plan(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum InstallOutcome {
+    RestartRequired,
+    LeftStopped,
+    Unconfirmed,
+}
+
+impl InstallOutcome {
+    fn message(self) -> &'static str {
+        match self {
+            Self::RestartRequired => "install-restart-required",
+            Self::LeftStopped => "install-left-stopped",
+            Self::Unconfirmed => "install-unconfirmed",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Status {
     component: &'static str,
@@ -1112,7 +1121,7 @@ pub(super) struct Status {
     selected_build: Option<String>,
     running_build: Option<Build>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    managed: Option<crate::managed_worker::Status>,
+    managed: Option<crate::legacy_worker_status::Status>,
     startup_mode: &'static str,
     boot_start: Option<bool>,
     login_required: Option<bool>,
@@ -1173,7 +1182,7 @@ async fn describe_registration(
     let managed = match (manifest.as_ref(), job.as_ref().and_then(|job| job.pid)) {
         (Some(manifest), Some(pid)) => {
             let socket = saved_receipt_socket(&manifest.plan)?;
-            crate::managed_worker::status(&socket, pid).await
+            crate::legacy_worker_status::status(&socket, pid).await
         }
         _ => None,
     };
@@ -1597,54 +1606,28 @@ async fn apply_action(
                     }
                 }
             }
+            let path_updated = path_update.is_some();
             if let Some((manifest, path)) = saved.as_mut().zip(path_update) {
                 save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
-                if has_definition {
-                    let mut result = describe_registration(paths, manager, false)
-                        .await
-                        .map_err(Failure::Service)?;
-                    result.path_updated = true;
-                    return Ok(result);
-                }
             }
             if saved.is_none() || !has_definition {
                 let definition_plan = saved.as_ref().map_or(&plan, |manifest| &manifest.plan);
                 prepare_files(paths, definition_plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
-                let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
-                    let socket =
-                        checked_service_receipt_socket(&plan, true).map_err(Failure::Service)?;
-                    crate::managed_worker::install(&socket, pid, &plan.executable)
-                        .await
-                        .map_err(|error| {
-                            Failure::Service(match error {
-                                crate::managed_worker::Error::Busy => Error::ActivationBusy,
-                                crate::managed_worker::Error::TargetChanged => {
-                                    Error::ActivationTargetChanged
-                                }
-                                crate::managed_worker::Error::RetirementRefused {
-                                    reason,
-                                    released,
-                                } => Error::ActivationRetirementRefused { reason, released },
-                                crate::managed_worker::Error::ReplacementWaiting => {
-                                    Error::ActivationReplacementWaiting
-                                }
-                                crate::managed_worker::Error::ReplacementUnsupported => {
-                                    Error::ActivationReplacementUnsupported
-                                }
-                                _ => Error::ActivationUncertain,
-                            })
-                        })?
-                } else if job.as_ref().is_none_or(|job| job.state == "stopped") {
-                    InstallOutcome::LeftStopped
-                } else {
-                    InstallOutcome::Unconfirmed
+                let outcome = match job.as_ref() {
+                    Some(job) if job.state == "running" && job.pid.is_some() => {
+                        InstallOutcome::RestartRequired
+                    }
+                    None => InstallOutcome::LeftStopped,
+                    Some(job) if job.state == "stopped" => InstallOutcome::LeftStopped,
+                    Some(_) => InstallOutcome::Unconfirmed,
                 };
                 let mut result = describe_registration(paths, manager, false)
                     .await
                     .map_err(Failure::Service)?;
                 result.install_outcome = Some(outcome);
+                result.path_updated = path_updated;
                 return Ok(result);
             }
         }

@@ -42,8 +42,20 @@ reconciled without replaying provider input as part of the update.
 #### Scenario: Codex may have taken the input
 
 - **WHEN** a Codex submission loses its reply while the Worker is replacing
-- **THEN** the next generation reconciles the existing Delivery and window identity through the direct delivery contract
+- **THEN** the next generation reconciles the same Delivery ID, original conversation and original reference only when that direct delivery can be reconciled across generations
 - **AND** the update itself neither marks the input unsent nor resubmits its body
+
+#### Scenario: Saved evidence and a temporary Codex outage
+
+- **WHEN** saved Receipt evidence exists for a Delivery and its native reply was lost
+- **THEN** settlement of the saved evidence precedes opening input for that Delivery ID
+- **AND** a temporarily unavailable Codex endpoint resumes its reconciliation automatically on the same or a later Worker connection
+
+#### Scenario: The original conversation cannot be reconciled
+
+- **WHEN** the original conversation and reference cannot be reconciled across generations
+- **THEN** the existing Worker keeps that Delivery pending and the update defers
+- **AND** the Delivery is not submitted as a first attempt to another conversation
 
 ### Requirement: Report the outcome of a managed Worker replacement
 
@@ -70,22 +82,33 @@ cooperative failure SHALL return to the previous image at most once.
 - **THEN** status reports the activation as pending or unknown
 - **AND** a repeat request inspects the pending activation without starting a second Worker
 
-### Requirement: Convert an owned legacy Worker registration at ordinary start
+#### Scenario: Receipt acceptance restarts after its deadline
 
-An owned macOS or Linux Worker using the legacy parent-child layout SHALL
-remain available during a compatible install. The next ordinary service
-start SHALL select the single-process Worker using the existing
-registration and enrollment. Windows SHALL retain its foreground Worker
-behavior.
+- **WHEN** an in-place replacement resumes Receipt acceptance after the 900 ms hook deadline
+- **THEN** the update is reported as degraded and is not counted as a successful live update
 
-#### Scenario: The legacy host is still running after install
+#### Scenario: The retirement Seal reply is lost
 
-- **WHEN** a compatible bridge build is installed into a running legacy host
-- **THEN** Receipt intake stays available via the legacy host and status shows that single-process conversion is pending ordinary service start
-- **AND** installation does not stop or restart the service to force conversion
+- **WHEN** the Worker cannot determine whether its Seal was committed
+- **THEN** the previous image resumes only under a fresh generation
+- **AND** the previous connection generation is not reopened
 
-#### Scenario: The service next starts from its owned registration
+### Requirement: Convert an owned legacy Worker registration during a planned restart
 
-- **WHEN** the registered compatible image starts normally after the old host has stopped
-- **THEN** it starts one Worker process with the same configuration, Node, provider endpoint and Receipt spool
-- **AND** no extra installation command, enrollment or seating action is required
+Installing over a running legacy parent-child service SHALL leave that
+service active and report the planned restart procedure. At that
+restart, the same owned registration and enrollment SHALL start one
+Worker process. The conversion SHALL use no compatibility child.
+Windows SHALL retain its foreground Worker behavior.
+
+#### Scenario: Install finds an active legacy host
+
+- **WHEN** a new build is selected while a legacy host is running
+- **THEN** install describes the planned stop/start after active input and accepted Receipts settle
+- **AND** install does not stop the old host or launch a replacement
+
+#### Scenario: Both Server and Worker are replaced
+
+- **WHEN** the deployment replaces both components
+- **THEN** the Server is replaced first
+- **AND** the previous Worker reconnects to it and verifies its handoff state before the Worker is replaced

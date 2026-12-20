@@ -52,9 +52,9 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod managed_claude;
+mod legacy_worker_status;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod managed_worker;
+mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
@@ -62,10 +62,6 @@ fn main() -> ExitCode {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = managed_claude::internal_invocation() {
         return code;
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if managed_worker::probe_invocation() {
-        return ExitCode::SUCCESS;
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
@@ -2860,41 +2856,6 @@ async fn run_worker(
                 let _ = gate;
                 azami_worker::defer_unroutable_offer(connected, delivery).await
             };
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
-                let provider = host
-                    .clone()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                let notices = worker_notices::WorkerNotices::new(json, language);
-                return worker_output
-                    .run(&notices, async {
-                        managed_worker::run_child(
-                            token,
-                            &with_display_name(client),
-                            timing,
-                            provider,
-                            (shutdown, |event| notices.observe(event)),
-                            deliver,
-                        )
-                        .await
-                        .map_err(|error| {
-                            if matches!(
-                                error,
-                                managed_worker::Error::Transport(
-                                    ClientError::RemoteAuthenticationRejected
-                                )
-                            ) {
-                                return Failure::WorkerSavedCredentialRejected;
-                            }
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Cause,
-                                format_args!("Managed delivery child failed: {error}"),
-                            );
-                            Failure::Service(azami_cli::ServiceFailure::OperationFailed)
-                        })
-                    })
-                    .await;
-            }
             #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
@@ -2935,32 +2896,6 @@ async fn run_worker(
                     worker_failure(ClientError::InvalidConfiguration)
                 })?
             };
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(plan) = worker_service::managed_plan().map_err(Failure::Service)? {
-                build_identity::log("worker");
-                let notices = worker_notices::WorkerNotices::new(json, language);
-                return worker_output
-                    .run(&notices, async {
-                        managed_worker::run_host(
-                            plan,
-                            &receipt_socket,
-                            hook_listener,
-                            receipt_store,
-                            origin.value.as_str(),
-                            host.clone(),
-                            shutdown,
-                        )
-                        .await
-                        .map_err(|error| {
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Cause,
-                                format_args!("Managed Worker host failed: {error}"),
-                            );
-                            Failure::Service(azami_cli::ServiceFailure::OperationFailed)
-                        })
-                    })
-                    .await;
-            }
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);

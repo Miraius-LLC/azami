@@ -99,10 +99,11 @@ requirement on Linux.
 | Retire old delivery generation, reap its child, supervise shutdown, keep the service main process and identity stable | A one-process service can stop itself cleanly and have a manager track its own PID. The current service update uses a stable host to preserve intake and avoid a failed candidate replacing the running child. |
 | Report startup, admission, recovery and intake faults | Existing execution and manager status can describe the single process. Managed status and logging references that still serve other modes must be kept or deliberately migrated. |
 
-Source boundaries are [managed host](../../../apps/azami/src/managed_worker.rs#L1363),
-[Receipt spool and claiming](../../../apps/worker/src/receipt_host.rs#L115),
-[child retirement and replacement](../../../apps/azami/src/managed_worker.rs#L1103),
-[service status](../../../apps/azami/src/worker_service.rs#L1115) and
+Legacy source boundaries in the baseline revision are
+`apps/azami/src/managed_worker.rs:1363` (host),
+`apps/worker/src/receipt_host.rs:115` (spool and claiming), and
+`apps/azami/src/managed_worker.rs:1103` (child retirement and replacement).
+See also [service status](../../../apps/azami/src/worker_service.rs#L1115) and
 [standalone Worker](../../../apps/azami/src/main.rs#L2939).
 The [hook connect path](../../../apps/worker/src/delivery.rs#L7232)
 retries an existing socket that refuses a connection, every 25 ms, under

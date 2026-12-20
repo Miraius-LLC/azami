@@ -31,10 +31,11 @@ boundary. Keep the stopped service's activation evidence and the last
 verified return image. Do not add a receiver or supervisor for crash
 recovery.
 
-A running legacy host uses its existing managed replacement path for a
-bridge build, then moves to one process on the next ordinary service
-start under the same registration. Windows continues to use its
-foreground Worker.
+A running legacy host remains active when install explains the planned
+one-time stop/start. The existing registration then starts the
+single-process image. Deliver single-process startup and in-place
+replacement as separate implementation stages and deploy them together.
+Windows continues to use its foreground Worker.
 
 ## Alternatives
 

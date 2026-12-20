@@ -8656,11 +8656,9 @@ pub mod hook_receipts {
 
         #[test]
         fn rejected_late_evidence_does_not_settle_a_different_ordinary_receipt() {
-            use crate::receipt_host::{ReceiptChild, ReceiptHost, ReceiptSettlement};
-
-            for (ordinary_session, ordinary_digest, settlement) in [
-                ("retired-session", vec![8; 32], ReceiptSettlement::Accepted),
-                ("another-session", vec![7; 32], ReceiptSettlement::Rejected),
+            for (ordinary_session, ordinary_digest, accepted) in [
+                ("retired-session", vec![8; 32], true),
+                ("another-session", vec![7; 32], false),
             ] {
                 let root = tempfile::tempdir().unwrap();
                 let origin = "http://127.0.0.1:7420";
@@ -8685,18 +8683,8 @@ pub mod hook_receipts {
                 let saved_ordinary = fs::read(&ordinary_path).unwrap();
                 let saved_late = fs::read(key.with_extension(LATE_RECEIPT_EXTENSION)).unwrap();
 
-                let host = ReceiptHost::new(store).unwrap();
-                let child = ReceiptChild {
-                    origin: origin.into(),
-                    node: "fixture-node".into(),
-                    instance: "child".into(),
-                    generation: "current".into(),
-                };
-                host.attach(child.clone()).unwrap();
-                let claim = host.claim(&child).unwrap().unwrap();
-                assert_eq!(claim.request(), &late);
-                host.confirm_classified(&claim, ReceiptSettlement::Rejected)
-                    .unwrap();
+                assert_eq!(store.load().unwrap(), [late.clone(), ordinary.clone()]);
+                store.settle(&late, false).unwrap();
                 assert_eq!(fs::read(&ordinary_path).unwrap(), saved_ordinary);
                 assert_eq!(
                     fs::read(key.with_extension("late-rejected")).unwrap(),
@@ -8704,15 +8692,13 @@ pub mod hook_receipts {
                 );
                 assert!(!key.with_extension("rejected").exists());
 
-                let claim = host.claim(&child).unwrap().unwrap();
-                assert_eq!(claim.request(), &ordinary);
-                assert_eq!(claim.request().command_id, late.command_id);
-                let rejected = settlement == ReceiptSettlement::Rejected;
-                host.confirm_classified(&claim, settlement).unwrap();
-                assert!(host.claim(&child).unwrap().is_none());
+                assert_eq!(store.load().unwrap(), [ordinary.clone()]);
+                assert_eq!(ordinary.command_id, late.command_id);
+                store.settle(&ordinary, accepted).unwrap();
+                assert!(store.load().unwrap().is_empty());
                 assert!(!ordinary_path.exists());
                 let ordinary_rejection = key.with_extension("rejected");
-                if rejected {
+                if !accepted {
                     assert_eq!(fs::read(ordinary_rejection).unwrap(), saved_ordinary);
                 } else {
                     assert!(!ordinary_rejection.exists());

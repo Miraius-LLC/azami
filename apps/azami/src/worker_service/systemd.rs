@@ -390,7 +390,7 @@ pub(crate) fn managed_start() -> Result<Option<()>, Error> {
     if paths.state != state {
         return Err(Error::ConfigurationInvalid);
     }
-    validate_managed_start(&paths)?;
+    super::apply_saved_launch_path(&validate_managed_start(&paths)?)?;
     MANAGED.set(paths).map_err(|_| Error::OperationFailed)?;
     Ok(Some(()))
 }

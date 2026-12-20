@@ -231,7 +231,7 @@ Picker tabs refresh on navigation or a key action.
   [terminal input](../../apps/azami/src/worker_pairing.rs#L432).
 - **Worker start** has long-lived managed reconnect, readiness and lock waits.
   It is a service loop. **0 proposed lines, no projected request saving**.
-  [Managed waits](../../apps/azami/src/managed_worker.rs#L1320).
+  The trial examined `apps/azami/src/managed_worker.rs:1320` in the earlier parent-child Worker.
   A delayed CLI notice and retry backoff are timers rather than periodic
   status requests. [Notice](../../apps/azami/src/main.rs#L448).
 
