@@ -112,7 +112,7 @@ or Coordinator permissions.
 
 #### Scenario: Local prompt evidence cannot be submitted
 
-- **WHEN** the Worker cannot accept or submit prompt evidence within its original deadline and authenticated generation
+- **WHEN** prompt intake is full, the authenticated Worker generation is unavailable or changes during verification, or an observation deadline expires
 - **THEN** the Worker records the prompt ID and reason without the prompt body
 - **AND** ordinary durable Receipt intake remains independent of prompt evidence submission
 
