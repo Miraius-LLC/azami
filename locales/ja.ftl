@@ -981,7 +981,7 @@ herdr-picker-seat-team = チーム
 herdr-picker-untitled-tab = 名前のないタブ
 herdr-picker-activity-idle = 待機中
 herdr-picker-activity-working = 作業中
-herdr-picker-activity-blocked = 確認待ち
+herdr-picker-activity-blocked = 人の確認待ち
 herdr-picker-activity-unknown = 不明
 herdr-picker-source-unavailable = この窓からはチームを作成できません。R で席の情報を更新できます。
 herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
@@ -1045,7 +1045,7 @@ cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
 
-herdr-picker-review-create-help = C チームを作成  ·  Esc 戻る
+herdr-picker-review-create-help = C チームを作成  ·  ↑↓ メッセージ  ·  Esc 戻る
 herdr-picker-source-pane = この窓
 herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
 herdr-picker-create-connect = この窓の Worker に接続できません。azami worker status を確認し、R を押してください。
@@ -1287,3 +1287,19 @@ herdr-picker-session-changed = 会話が変わりました（R で更新）
 herdr-picker-session-changed-help = 窓と Server で確認できる会話が一致しません。R で更新してください。
 herdr-picker-repo-unverified = リポジトリを確認できません
 herdr-picker-repo-unverified-help = リポジトリを確認できない窓があります。L で表示、R で更新できます。
+
+herdr-picker-add-help = Esc 閉じる  L 場所  ↑↓ 窓  Space 選択  ←→ 役割  N 新しい役割  Enter 確認  R 更新  T チーム  Tab タブ
+herdr-picker-seated-teams-help = Esc 閉じる  L 場所  ↑↓ 窓  R 更新  T チーム  Tab タブ
+herdr-picker-add-planned = 追加予定
+herdr-picker-add-review = 追加する席を確認
+herdr-picker-add-review-help = C 追加を確定  ↑↓ メッセージ  Esc 戻る
+herdr-picker-add-retry-help = C 同じコマンドを照合  Esc 閉じる
+herdr-picker-add-committed = 席を追加しました。
+herdr-picker-add-unknown = 追加の結果を確認できません。C で同じコマンドを照合します。
+herdr-picker-notice-preview = 司令塔にこの形式のメッセージが届きます
+herdr-picker-notice-received = 司令塔に編成のメッセージが届きました。
+herdr-picker-notice-pending = 編成のメッセージが届いたか確認できていません。
+herdr-picker-notice-unavailable = 司令塔に編成のメッセージが届きませんでした。
+herdr-picker-notice-result-help = R 配送を確認  Tab タブ  Esc 閉じる
+herdr-picker-add-role = 新しい役割
+herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。

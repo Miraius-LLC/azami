@@ -563,7 +563,7 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
     assert!(!nearby.contains("Remote planning") && !nearby.contains("Other repo"));
     assert!(popup.panes[popup.draft.focus].binding.is_none());
     popup.key(KeyCode::Char('L')).await;
-    assert!(frame(&popup).contains("blocked  ·  Other repo"));
+    assert!(frame(&popup).contains("waiting for human confirmation  ·  Other repo"));
     assert!(!frame(&popup).contains("Local planning"));
     popup.key(KeyCode::Char('L')).await;
     assert!(frame(&popup).contains("Remote planning"));

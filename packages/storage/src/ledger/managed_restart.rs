@@ -383,6 +383,7 @@ impl Storage {
                 &entries[0],
                 command,
                 CommandWrite::Seating(SeatingPreconditions {
+                    notice: None,
                     actor: &actor,
                     expected_revision: Some(&revision),
                     intent_digest: None,

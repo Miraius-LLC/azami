@@ -231,6 +231,11 @@ async fn start_run(
             })
             .collect(),
     )?;
+    let notice =
+        requested_formation_notice(workers, request.formation_notice_language.as_deref(), false)?;
+    let notified = notice.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let run = RunId(start_run_id(&request.command_id));
     if let Some((source, _, _, identity)) = &worker_create
         && !plan.changes.iter().any(|change| {
@@ -333,7 +338,15 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
-    Ok(Response::new(start_response(&outcome.projection)?))
+    let mut response = start_response(&outcome.projection)?;
+    if notified {
+        response.formation_notice_status = Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        );
+    }
+    Ok(Response::new(response))
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -479,8 +492,19 @@ async fn read_picker_view(
                 .read_enrolled_create(&run, &command, &identity, (origin, &digest))
                 .await
                 .map_err(ledger_error)?;
+            let committed = if let Some(run) = result.as_ref() {
+                let mut response = start_response(run)?;
+                response.formation_notice_status = Some(
+                    lifecycle
+                        .coordinator_formation_notice_status(&command, run)
+                        .await,
+                );
+                Some(response)
+            } else {
+                None
+            };
             return Ok(Response::new(ReadPickerViewResponse {
-                committed_worker_create: result.as_ref().map(start_response).transpose()?.into(),
+                committed_worker_create: committed.into(),
                 ..Default::default()
             }));
         }
@@ -1080,6 +1104,19 @@ async fn apply_seating_plan(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
+    let notice = if !plan.changes.is_empty()
+        && plan
+            .changes
+            .iter()
+            .all(|change| matches!(change, SeatingChange::Add { .. }))
+    {
+        requested_formation_notice(workers, request.formation_notice_language.as_deref(), true)?
+    } else {
+        None
+    };
+    let notified = notice.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
@@ -1120,11 +1157,100 @@ async fn apply_seating_plan(
     } else {
         Vec::new()
     };
+    let formation_notice_status = if notified {
+        Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        )
+    } else {
+        None
+    };
     Ok(Response::new(ApplySeatingPlanResponse {
         run_id: run.0,
         added_seats,
+        formation_notice_status,
         ..Default::default()
     }))
+}
+
+fn requested_formation_notice(
+    workers: &WorkerConnections,
+    language: Option<&str>,
+    addition: bool,
+) -> Result<Option<Arc<azami_storage::FormationNotice>>, ConnectError> {
+    use azami_message::formation::{Activity, Language, Seat, render};
+
+    let Some(language) = language else {
+        return Ok(None);
+    };
+    let language = Language::parse(language)
+        .ok_or_else(|| ConnectError::invalid_argument("Invalid formation notice language"))?;
+    let observed = workers.picker_observations();
+    Ok(Some(Arc::new(move |run, entries| {
+        let mut notices = std::collections::HashMap::new();
+        let coordinator = &run.start_facts().definition.coordinator;
+        let Some(team) = run.name() else {
+            return notices;
+        };
+        let rows = run
+            .effective_roles()
+            .filter_map(|role| {
+                let member = run.occupant(&role.id)?;
+                if addition
+                    && !entries.iter().any(|entry| {
+                        matches!(
+                            &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                SeatingChange::Add { member: added, role: added_role, .. }
+                            ) if added == member && added_role == &role.id
+                        )
+                    })
+                {
+                    return None;
+                }
+                let binding = run.seat_binding(member);
+                let pane = binding.and_then(|binding| {
+                    observed.iter().find_map(|entry| {
+                        let pane = entry.pane.as_option()?;
+                        (entry.node_id == binding.node_id
+                            && pane.pane_id == binding.pane_id
+                            && entry.freshness == ObservationFreshness::Current)
+                            .then_some(pane)
+                    })
+                });
+                let session = pane.and_then(|pane| pane.session.as_option());
+                let activity = match (binding, pane, session) {
+                    (None, _, _) | (Some(_), Some(_), None) => Activity::WaitingForConversation,
+                    (Some(binding), _, Some(session))
+                        if session.session_id == binding.session_id =>
+                    {
+                        match session.activity.as_deref() {
+                            Some("idle") => Activity::Idle,
+                            Some("working") => Activity::Working,
+                            Some("blocked") => Activity::Blocked,
+                            _ => Activity::Unknown,
+                        }
+                    }
+                    _ => Activity::Unknown,
+                };
+                Some(Seat {
+                    member: &member.0,
+                    role: &role.id.0,
+                    window: pane.and_then(|pane| pane.label.as_deref()),
+                    activity,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty()
+            && let Some(coordinator_member) = run.occupant(coordinator)
+        {
+            notices.insert(
+                coordinator_member.clone(),
+                render(language, team.as_str(), &coordinator.0, &rows, addition),
+            );
+        }
+        notices
+    })))
 }
 
 fn confirm_role_add_actor(

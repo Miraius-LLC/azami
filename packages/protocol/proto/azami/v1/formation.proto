@@ -907,6 +907,7 @@ message StartRunRequest {
   optional string source_run_id = 4;
   string team_name = 5;
   WorkerCreateSource worker_create = 6;
+  optional string formation_notice_language = 7;
 }
 
 message WorkerCreateSource {
@@ -931,6 +932,7 @@ message StartRunResponse {
   // Policy version recorded when the Run started.
   string policy_version = 4;
   string team_name = 5;
+  optional string formation_notice_status = 6;
 }
 
 message RenameTeamRequest {
@@ -1072,6 +1074,7 @@ message ApplySeatingPlanRequest {
   // Versioned encoding of the caller's original, unresolved seating intent.
   // Absent for clients that retry with the same resolved changes.
   optional bytes seating_intent = 5;
+  optional string formation_notice_language = 6;
 }
 
 message ApplySeatingPlanResponse {
@@ -1079,6 +1082,7 @@ message ApplySeatingPlanResponse {
   string run_id = 1;
   // Confirmed Stage B allocations, including when the command was replayed.
   repeated PickerSeat added_seats = 2;
+  optional string formation_notice_status = 3;
 }
 
 // An explicit change within a confirmed plan.

@@ -13857,6 +13857,10 @@ pub struct StartRunRequest {
         WorkerCreateSource,
         ::buffa::Inline<WorkerCreateSource>,
     >,
+    /// Field 7: `formation_notice_language`
+    pub formation_notice_language: ::core::option::Option<
+        ::buffa::alloc::string::String,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -13869,6 +13873,7 @@ impl ::core::fmt::Debug for StartRunRequest {
             .field("source_run_id", &self.source_run_id)
             .field("team_name", &self.team_name)
             .field("worker_create", &self.worker_create)
+            .field("formation_notice_language", &self.formation_notice_language)
             .finish()
     }
 }
@@ -13888,6 +13893,16 @@ impl StartRunRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.source_run_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::formation_notice_language`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_formation_notice_language(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.formation_notice_language = Some(value.into());
         self
     }
 }
@@ -13941,6 +13956,9 @@ impl ::buffa::Message for StartRunRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.formation_notice_language {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -13978,6 +13996,9 @@ impl ::buffa::Message for StartRunRequest {
                 buf,
             );
             self.worker_create.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.formation_notice_language {
+            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14048,6 +14069,18 @@ impl ::buffa::Message for StartRunRequest {
                     ctx,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .formation_notice_language
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14062,6 +14095,7 @@ impl ::buffa::Message for StartRunRequest {
         self.source_run_id = ::core::option::Option::None;
         self.team_name.clear();
         self.worker_create = ::buffa::MessageField::none();
+        self.formation_notice_language = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -14246,6 +14280,8 @@ pub struct StartRunResponse {
     pub policy_version: ::buffa::alloc::string::String,
     /// Field 5: `team_name`
     pub team_name: ::buffa::alloc::string::String,
+    /// Field 6: `formation_notice_status`
+    pub formation_notice_status: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -14257,6 +14293,7 @@ impl ::core::fmt::Debug for StartRunResponse {
             .field("azami_version", &self.azami_version)
             .field("policy_version", &self.policy_version)
             .field("team_name", &self.team_name)
+            .field("formation_notice_status", &self.formation_notice_status)
             .finish()
     }
 }
@@ -14266,6 +14303,18 @@ impl StartRunResponse {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartRunResponse";
+}
+impl StartRunResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::formation_notice_status`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_formation_notice_status(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.formation_notice_status = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(StartRunResponse);
 impl ::buffa::MessageName for StartRunResponse {
@@ -14309,6 +14358,9 @@ impl ::buffa::Message for StartRunResponse {
         if !self.team_name.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.team_name) as u64;
         }
+        if let Some(ref v) = self.formation_notice_status {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14337,6 +14389,9 @@ impl ::buffa::Message for StartRunResponse {
         }
         if !self.team_name.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.team_name, buf);
+        }
+        if let Some(ref v) = self.formation_notice_status {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14389,6 +14444,18 @@ impl ::buffa::Message for StartRunResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.team_name, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .formation_notice_status
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14402,6 +14469,7 @@ impl ::buffa::Message for StartRunResponse {
         self.azami_version.clear();
         self.policy_version.clear();
         self.team_name.clear();
+        self.formation_notice_status = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -16101,6 +16169,10 @@ pub struct ApplySeatingPlanRequest {
     ///
     /// Field 5: `seating_intent`
     pub seating_intent: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
+    /// Field 6: `formation_notice_language`
+    pub formation_notice_language: ::core::option::Option<
+        ::buffa::alloc::string::String,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -16112,6 +16184,7 @@ impl ::core::fmt::Debug for ApplySeatingPlanRequest {
             .field("seating_plan_revision", &self.seating_plan_revision)
             .field("changes", &self.changes)
             .field("seating_intent", &self.seating_intent)
+            .field("formation_notice_language", &self.formation_notice_language)
             .finish()
     }
 }
@@ -16131,6 +16204,16 @@ impl ApplySeatingPlanRequest {
         value: impl Into<::buffa::alloc::vec::Vec<u8>>,
     ) -> Self {
         self.seating_intent = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::formation_notice_language`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_formation_notice_language(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.formation_notice_language = Some(value.into());
         self
     }
 }
@@ -16177,6 +16260,9 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         if let Some(ref v) = self.seating_intent {
             size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.formation_notice_language {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16206,6 +16292,9 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         }
         if let Some(ref v) = self.seating_intent {
             ::buffa::types::put_shared_bytes_field(5u32, v, buf);
+        }
+        if let Some(ref v) = self.formation_notice_language {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16265,6 +16354,18 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
                     buf,
                 )?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .formation_notice_language
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -16278,6 +16379,7 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         self.seating_plan_revision.clear();
         self.changes.clear();
         self.seating_intent = ::core::option::Option::None;
+        self.formation_notice_language = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -16300,6 +16402,8 @@ pub struct ApplySeatingPlanResponse {
     ///
     /// Field 2: `added_seats`
     pub added_seats: ::buffa::alloc::vec::Vec<PickerSeat>,
+    /// Field 3: `formation_notice_status`
+    pub formation_notice_status: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -16308,6 +16412,7 @@ impl ::core::fmt::Debug for ApplySeatingPlanResponse {
         f.debug_struct("ApplySeatingPlanResponse")
             .field("run_id", &self.run_id)
             .field("added_seats", &self.added_seats)
+            .field("formation_notice_status", &self.formation_notice_status)
             .finish()
     }
 }
@@ -16317,6 +16422,18 @@ impl ApplySeatingPlanResponse {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ApplySeatingPlanResponse";
+}
+impl ApplySeatingPlanResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::formation_notice_status`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_formation_notice_status(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.formation_notice_status = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ApplySeatingPlanResponse);
 impl ::buffa::MessageName for ApplySeatingPlanResponse {
@@ -16349,6 +16466,9 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.formation_notice_status {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16369,6 +16489,9 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.formation_notice_status {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16402,6 +16525,18 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.added_seats.push(elem);
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .formation_notice_status
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -16412,6 +16547,7 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
     fn clear(&mut self) {
         self.run_id.clear();
         self.added_seats.clear();
+        self.formation_notice_status = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -55888,6 +56024,8 @@ pub mod __buffa {
             pub worker_create: ::buffa::MessageFieldView<
                 super::super::__buffa::view::WorkerCreateSourceView<'a>,
             >,
+            /// Field 7: `formation_notice_language`
+            pub formation_notice_language: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for StartRunRequestView<'a> {
@@ -55979,6 +56117,15 @@ pub mod __buffa {
                             }
                         }
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.formation_notice_language = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     3u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -56046,6 +56193,9 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    formation_notice_language: self
+                        .formation_notice_language
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56096,6 +56246,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.formation_notice_language {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56134,6 +56287,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.worker_create.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.formation_notice_language {
+                    ::buffa::types::put_string_field(7u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56276,6 +56432,11 @@ pub mod __buffa {
                 super::super::__buffa::view::WorkerCreateSourceView<'_>,
             > {
                 &self.0.reborrow().worker_create
+            }
+            /// Field 7: `formation_notice_language`
+            #[must_use]
+            pub fn formation_notice_language(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().formation_notice_language
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<StartRunRequestView<'static>>>
@@ -56633,6 +56794,8 @@ pub mod __buffa {
             pub policy_version: &'a str,
             /// Field 5: `team_name`
             pub team_name: &'a str,
+            /// Field 6: `formation_notice_status`
+            pub formation_notice_status: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for StartRunResponseView<'a> {
@@ -56708,6 +56871,15 @@ pub mod __buffa {
                         )?;
                         view.team_name = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.formation_notice_status = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -56744,6 +56916,9 @@ pub mod __buffa {
                     azami_version: self.azami_version.to_string(),
                     policy_version: self.policy_version.to_string(),
                     team_name: self.team_name.to_string(),
+                    formation_notice_status: self
+                        .formation_notice_status
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56787,6 +56962,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.team_name) as u64;
                 }
+                if let Some(ref v) = self.formation_notice_status {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56816,6 +56994,9 @@ pub mod __buffa {
                 }
                 if !self.team_name.is_empty() {
                     ::buffa::types::put_string_field(5u32, &self.team_name, buf);
+                }
+                if let Some(ref v) = self.formation_notice_status {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56944,6 +57125,11 @@ pub mod __buffa {
             #[must_use]
             pub fn team_name(&self) -> &'_ str {
                 self.0.reborrow().team_name
+            }
+            /// Field 6: `formation_notice_status`
+            #[must_use]
+            pub fn formation_notice_status(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().formation_notice_status
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<StartRunResponseView<'static>>>
@@ -60540,6 +60726,8 @@ pub mod __buffa {
             ///
             /// Field 5: `seating_intent`
             pub seating_intent: ::core::option::Option<&'a [u8]>,
+            /// Field 6: `formation_notice_language`
+            pub formation_notice_language: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ApplySeatingPlanRequestView<'a> {
@@ -60610,6 +60798,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_bytes(&mut cur)?,
                         );
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.formation_notice_language = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     4u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -60668,6 +60865,9 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     seating_intent: self.seating_intent.map(|b| (b).to_vec()),
+                    formation_notice_language: self
+                        .formation_notice_language
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -60711,6 +60911,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.seating_intent {
                     size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.formation_notice_language {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -60745,6 +60948,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.seating_intent {
                     ::buffa::types::put_shared_bytes_field(5u32, v, buf);
+                }
+                if let Some(ref v) = self.formation_notice_language {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -60880,6 +61086,11 @@ pub mod __buffa {
             pub fn seating_intent(&self) -> ::core::option::Option<&'_ [u8]> {
                 self.0.reborrow().seating_intent
             }
+            /// Field 6: `formation_notice_language`
+            #[must_use]
+            pub fn formation_notice_language(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().formation_notice_language
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ApplySeatingPlanRequestView<'static>>,
@@ -60922,6 +61133,8 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::PickerSeatView<'a>,
             >,
+            /// Field 3: `formation_notice_status`
+            pub formation_notice_status: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ApplySeatingPlanResponseView<'a> {
@@ -60966,6 +61179,15 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::LengthDelimited,
                         )?;
                         view.run_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.formation_notice_status = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
                     }
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -61022,6 +61244,9 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    formation_notice_status: self
+                        .formation_notice_status
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -61049,6 +61274,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.formation_notice_status {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -61070,6 +61298,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.formation_notice_status {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -61186,6 +61417,11 @@ pub mod __buffa {
                 super::super::__buffa::view::PickerSeatView<'_>,
             > {
                 &self.0.reborrow().added_seats
+            }
+            /// Field 3: `formation_notice_status`
+            #[must_use]
+            pub fn formation_notice_status(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().formation_notice_status
             }
         }
         impl ::core::convert::From<

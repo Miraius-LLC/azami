@@ -77,8 +77,8 @@ Worker validates it before rendering. The popup can still show the Team name.
 
 Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process
-restarts, an editable Settings view, a Team purpose field, changes to
-existing Teams, and a coordinator on a different window are separate work.
+restarts, an editable Settings view, a Team purpose field, and a coordinator
+on a different window are separate work.
 
 
 ## Location and activity
@@ -93,3 +93,22 @@ The CLI matches local display rows to the existing authenticated Worker
 picker response by Node and pane. It keeps the Server's binding revision for
 confirmation and uses existing seat discovery to identify the invoking
 window's own Teams and Roles. It does not infer a seat from a window label.
+
+## Add from a seated window
+
+Discover the opening session's seats and use a Member credential bound to
+the selected Team for the roster and add-only write. Saved Operator
+credentials stay confined to the existing inspection views. The draft
+pins the Server's seating and binding revisions. The confirmation owns
+one Command ID and the same resolved changes for retry and lookup.
+
+Formation notifications are derived from the recorded seating outcome.
+The renderer returns each recipient and that seat's individual text. The
+writer reuses the recorded bindings and registers the messages before
+committing seating. The current renderer supplies only the coordinator's
+text. Window names and activity are display metadata from current
+Server observations. Each recipient has a savepoint for notification
+failure. Replay does not enqueue a second notice for any recipient.
+Confirmed input and Receipts use the existing Message path. Picker shows
+unconfirmed delivery separately. A request without a notice language
+retains the older behavior.

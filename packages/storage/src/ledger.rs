@@ -346,6 +346,10 @@ pub struct LedgerEvent {
     seating_intent_digest: Option<[u8; 32]>,
 }
 
+/// Renders at most one Message per Member from the confirmed seating result.
+pub type FormationNotice =
+    dyn Fn(&Run, &[NewLedgerEvent]) -> HashMap<MemberId, String> + Send + Sync;
+
 /// Event sequences and Run state at the end of a committed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerCommandResult {
@@ -1047,6 +1051,30 @@ impl Storage {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_seating_with_notice(
+            entries,
+            actor,
+            expected_revision,
+            intent_digest,
+            binding_is_current,
+            None,
+        )
+        .await
+    }
+
+    /// Commit seating and register any Messages rendered for its occupied seats.
+    ///
+    /// # Errors
+    /// Rejects an invalid or stale seating command.
+    pub async fn append_seating_with_notice(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        notice: Option<&FormationNotice>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if entries
             .first()
             .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
@@ -1059,7 +1087,7 @@ impl Storage {
             expected_revision,
             intent_digest,
             binding_is_current,
-            || Ok(()),
+            (|| Ok(()), notice),
         )
         .await
     }
@@ -1076,6 +1104,31 @@ impl Storage {
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_role_add_with_notice(
+            entries,
+            actor,
+            revision,
+            binding_is_current,
+            (confirm_actor, None),
+        )
+        .await
+    }
+
+    /// Commit Role additions and register any Messages rendered for their seats.
+    ///
+    /// # Errors
+    /// Rejects an invalid or stale addition or a failed authority check.
+    pub async fn append_role_add_with_notice(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        revision: &[usize],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirmation: (
+            impl FnOnce() -> Result<(), LedgerError> + Send,
+            Option<&FormationNotice>,
+        ),
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !entries
             .first()
             .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
@@ -1088,7 +1141,7 @@ impl Storage {
             Some(revision),
             None,
             binding_is_current,
-            confirm_actor,
+            confirmation,
         )
         .await
     }
@@ -1100,7 +1153,10 @@ impl Storage {
         expected_revision: Option<&[usize]>,
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+        (confirm_actor, notice): (
+            impl FnOnce() -> Result<(), LedgerError> + Send,
+            Option<&FormationNotice>,
+        ),
     ) -> Result<LedgerCommandResult, LedgerError> {
         if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
             return Err(LedgerError::RunActorRequired);
@@ -1120,6 +1176,7 @@ impl Storage {
             intent_digest,
             expected_revision,
             binding_is_current: Box::new(binding_is_current),
+            notice,
         };
         append_command(
             self,
@@ -1141,6 +1198,7 @@ impl Storage {
         origin: &str,
         digest: &[u8; 32],
         confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
+        notice: Option<&FormationNotice>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
             return Err(LedgerError::RunActorRequired);
@@ -1204,6 +1262,7 @@ impl Storage {
                     expected_revision: None,
                     intent_digest: None,
                     binding_is_current: Box::new(|_| true),
+                    notice: None,
                 }),
                 None,
             )
@@ -1215,8 +1274,16 @@ impl Storage {
                 (Some(guard), coordinator_guide)
             };
             match appended {
-                CommandAppend::Recorded(result, _) => {
-                    if coordinator_guide {
+                CommandAppend::Recorded(result, replayed) => {
+                    if !replayed && let Some(render) = notice {
+                        messages::try_formation_notices(
+                            &mut transaction,
+                            command,
+                            &result.projection,
+                            render(&result.projection, entries),
+                        )
+                        .await?;
+                    } else if coordinator_guide {
                         message_notices::try_register_coordinator_guide(
                             &mut transaction,
                             command,
@@ -3264,6 +3331,10 @@ async fn append_command_with_admission(
                 admit_member_write_in_transaction(&mut transaction, admission).await?;
             }
         }
+        let notice = match &write {
+            CommandWrite::Seating(preconditions) => preconditions.notice,
+            _ => None,
+        };
         let result = append_in_transaction(
             &mut transaction,
             entries,
@@ -3284,6 +3355,15 @@ async fn append_command_with_admission(
         }
         if let Some(admission) = &admission {
             (admission.confirm_live)()?;
+        }
+        if let (Some(render), CommandAppend::Recorded(recorded, false)) = (notice, &result) {
+            messages::try_formation_notices(
+                &mut transaction,
+                command,
+                &recorded.projection,
+                render(&recorded.projection, entries),
+            )
+            .await?;
         }
         Ok(result)
     }

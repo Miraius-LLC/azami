@@ -494,6 +494,86 @@ async fn short_message_references(storage: &Storage) {
     );
 }
 
+async fn formation_messages_use_each_committed_seat(storage: &Storage) {
+    let node = "formation-notice-node";
+    worker(storage, node, 27).await;
+    let [lead, invalid, reviewer] = seed_team_with_roles(
+        storage,
+        "run:formation-messages",
+        "owner",
+        Some(TeamName::parse("formation-messages").unwrap()),
+        [
+            ("lead", node, 27),
+            ("invalid", node, 27),
+            ("reviewer", node, 27),
+        ],
+    )
+    .await;
+    let run = Run::replay(
+        &storage
+            .read_run_events(&lead.team())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let command = "confirmed-formation";
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    try_formation_notices(
+        &mut tx,
+        command,
+        &run,
+        [
+            (
+                lead.placement.seat.member.clone(),
+                "Coordinate this Team.".into(),
+            ),
+            (
+                reviewer.placement.seat.member.clone(),
+                "You are the reviewer.".into(),
+            ),
+            (invalid.placement.seat.member.clone(), String::new()),
+            (
+                MemberId("unseated".into()),
+                "No seat for this recipient.".into(),
+            ),
+        ]
+        .into(),
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    for (recipient, expected) in [
+        (&lead, "Coordinate this Team."),
+        (&reviewer, "You are the reviewer."),
+    ] {
+        let member = &recipient.placement.seat.member;
+        let id = message_id(&formation_notice_command(command, member));
+        let recorded = storage.read_message(recipient.scope(), &id).await.unwrap();
+        assert_eq!(recorded.body.as_deref(), Some(expected));
+        assert_eq!(
+            storage.formation_notice_status(command, member).await,
+            "pending"
+        );
+    }
+    for member in [&invalid.placement.seat.member, &MemberId("unseated".into())] {
+        assert_eq!(
+            storage.formation_notice_status(command, member).await,
+            "not_registered"
+        );
+    }
+    let reviewer_id = message_id(&formation_notice_command(
+        command,
+        &reviewer.placement.seat.member,
+    ));
+    assert!(matches!(
+        storage.read_message(lead.scope(), &reviewer_id).await,
+        Err(MessageError::NotFound)
+    ));
+}
+
 async fn contract(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -1118,6 +1198,7 @@ async fn contract(storage: Storage) {
     // The announcement fixture leaves an unreadable Team on another pane.
     // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
+    Box::pin(formation_messages_use_each_committed_seat(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
     Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
 }

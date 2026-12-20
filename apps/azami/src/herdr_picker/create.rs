@@ -28,7 +28,10 @@ pub(super) struct Unconfirmed {
 }
 
 pub(super) enum Outcome {
-    Created { result: StartRunResponse },
+    Created {
+        result: StartRunResponse,
+        lookup: Unconfirmed,
+    },
     Unknown(Unconfirmed),
 }
 
@@ -70,6 +73,38 @@ impl Enrolled {
         &self.node
     }
 
+    pub(super) fn member_binding(
+        &self,
+        settings: &ResolvedSettings<'_>,
+    ) -> Option<crate::MemberConnectionBinding> {
+        Some(crate::MemberConnectionBinding {
+            origin: settings.server_url.as_ref()?.value.to_string(),
+            pane: TargetId(self.pane.clone()),
+            session: azami_plugin::SessionId(self.session.clone()),
+        })
+    }
+
+    pub(super) async fn member_client(
+        &self,
+        settings: &ResolvedSettings<'_>,
+        actor: &azami_cli::MemberArgs,
+        binding: &crate::MemberConnectionBinding,
+    ) -> Result<Client, Failure> {
+        let observed = self
+            .member_binding(settings)
+            .ok_or(Failure::MissingFormationServerOrigin)?;
+        crate::verify_selected_binding(Some(binding), &observed)?;
+        crate::formation_member_client(
+            settings,
+            &self.host,
+            &actor.run,
+            &actor.as_member,
+            &binding.pane,
+            &binding.session,
+        )
+        .await
+    }
+
     pub(super) async fn seats(
         &self,
     ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, azami_worker::MemberCredentialExchangeError>
@@ -92,13 +127,13 @@ impl Enrolled {
         &self,
         intent: Intent,
         formation_toml: String,
+        language: azami_cli::Language,
     ) -> Result<Outcome, ClientError> {
-        let mut source = enrolled_create_source(
+        let source = enrolled_create_source(
             (&self.pane, &self.session),
             &(&intent.name, &formation_toml, &intent.seats, true),
         )
         .map_err(|_| ClientError::InvalidConfiguration)?;
-        source.coordinator_guide = true;
         let command = enrolled_create_id();
         let seats = intent
             .seats
@@ -124,10 +159,14 @@ impl Enrolled {
             &intent.name,
             formation_toml,
             seats,
+            language,
         )
         .await
         {
-            Ok(result) => Ok(Outcome::Created { result }),
+            Ok(result) => Ok(Outcome::Created {
+                result,
+                lookup: Unconfirmed { command, source },
+            }),
             Err(
                 ClientError::OutcomeUnknown
                 | ClientError::DeadlineExceeded

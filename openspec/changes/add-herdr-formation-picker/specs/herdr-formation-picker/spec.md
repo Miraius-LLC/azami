@@ -178,3 +178,53 @@ prevented creation and what the user can do next in English and Japanese.
 - **WHEN** a guide is pending and the same Node reconnects without guide support
 - **THEN** the Server leaves the ordinary Message notice capacity available and skips the guide on that stream
 - **AND** the guide remains subject to its separate limit and original deadline
+
+### Requirement: Inspect and extend a seated Team
+
+Picker SHALL show the invoking Team's authorized seat roster and join it
+to local windows by Node and pane identity. A seated coordinator SHALL
+select vacant windows with Space, choose Roles, and explicitly confirm
+the complete addition. Picker SHALL submit the existing add-only
+seating command using the selected binding revisions and its original
+Command ID until the outcome is known.
+
+#### Scenario: Open from a regular Member
+
+- **WHEN** the invoking window belongs to a Member without seating authority
+- **THEN** Picker shows only the Team information available to that Member
+- **AND** it never submits an addition using separately saved Operator credentials
+
+#### Scenario: The response is lost after confirmation
+
+- **WHEN** transport fails after the addition may have committed
+- **THEN** Picker reconciles the original Command ID and does not create another addition
+
+### Requirement: Deliver formation context to the recorded seats
+
+The seating writer SHALL accept one Message per occupied seat in the
+seating transaction. The current renderer SHALL supply only the
+coordinator's Message. Picker SHALL preview its format. Delivery failure
+SHALL leave seating committed.
+
+#### Scenario: Confirm initial seating
+
+- **WHEN** initial seating is confirmed
+- **THEN** one coordinator Message contains the recorded roster, Roles, window names and activity when available, and the first coordinator commands
+
+#### Scenario: Review and confirm an addition
+
+- **WHEN** the coordinator confirms a seating review with two additions
+- **THEN** the coordinator receives one Message describing both committed seats
+- **AND** replay of that command does not enqueue another Message
+
+#### Scenario: The coordinator cannot receive the Message
+
+- **WHEN** a seating command succeeds but its Message cannot be delivered
+- **THEN** Picker reports the failed or unconfirmed notification separately from the successful seating
+
+
+#### Scenario: Add seats through the CLI
+
+- **WHEN** an Operator adds seats through `azami member add --operator`
+- **THEN** the coordinator receives one Message with the committed additions
+- **AND** when the seated coordinator issues `azami member add` directly, the CLI reports the additions and the Server queues no duplicate Message

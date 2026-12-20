@@ -2457,7 +2457,9 @@ impl FromStr for MemberAddition {
 }
 
 impl MemberAddition {
-    pub(crate) fn new_role(mut self) -> Self {
+    /// Select a Role to create as part of the add-only command.
+    #[must_use]
+    pub fn new_role(mut self) -> Self {
         self.creates_role = true;
         self
     }
@@ -2479,7 +2481,8 @@ struct AddedMember {
     pane_id: String,
 }
 
-fn added_member_id(command: &str, index: usize, role: &str) -> String {
+/// Derive the allocation ID used by the add-only seating protocol.
+pub fn added_member_id(command: &str, index: usize, role: &str) -> String {
     use sha2::{Digest, Sha256};
     let input = serde_json::json!(["member-add-v2", command, index, role]).to_string();
     format!(
@@ -2489,6 +2492,27 @@ fn added_member_id(command: &str, index: usize, role: &str) -> String {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     )
+}
+
+/// Encode an add-only intent for existing Roles.
+pub fn member_add_intent(
+    actor: &MemberArgs,
+    operator: bool,
+    additions: &[MemberAddition],
+) -> Vec<u8> {
+    let intent = if additions.first().is_some_and(|item| item.creates_role) {
+        serde_json::json!([3, "member-add", actor.run, additions])
+    } else {
+        serde_json::json!([
+            2,
+            "member-add",
+            actor.run,
+            if operator { "operator" } else { "member" },
+            if operator { "" } else { &actor.as_member },
+            additions
+        ])
+    };
+    intent.to_string().into_bytes()
 }
 
 impl MemberAddArgs {
@@ -2510,24 +2534,7 @@ impl MemberAddArgs {
         }
         // Stage 1 deliberately uses a new intent version. Actor identity is
         // verified before this envelope is constructed, never selected by argv.
-        let intent = if self.additions[0].creates_role {
-            serde_json::json!([3, "member-add", self.actor.run, self.additions])
-        } else {
-            serde_json::json!([
-                2,
-                "member-add",
-                self.actor.run,
-                if self.operator { "operator" } else { "member" },
-                if self.operator {
-                    ""
-                } else {
-                    &self.actor.as_member
-                },
-                self.additions
-            ])
-        }
-        .to_string()
-        .into_bytes();
+        let intent = member_add_intent(&self.actor, self.operator, &self.additions);
         if intent.len() > 64 * 1024 {
             return Err(invalid());
         }
@@ -2676,6 +2683,7 @@ impl MemberAddArgs {
                     command_id: id.clone(),
                     run_id: self.actor.run.clone(),
                     changes,
+                    formation_notice_language: self.operator.then(|| language.tag().into()),
                     seating_plan_revision: seating.seating_plan_revision.clone(),
                     seating_intent: Some(intent),
                     ..Default::default()
@@ -3352,9 +3360,17 @@ impl RunSubcommand {
                 .await
                 .map_err(failure)?;
             let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
-            submit_enrolled_create(client, source, &id, name, formation_toml, initial_seats)
-                .await
-                .map_err(failure)?
+            submit_enrolled_create(
+                client,
+                source,
+                &id,
+                name,
+                formation_toml,
+                initial_seats,
+                language,
+            )
+            .await
+            .map_err(failure)?
         };
         let recorded = RecordedWrite {
             summary_key: "cli-run-started",
@@ -3469,7 +3485,7 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "start",
                 })?;
-                let result = start_run(client, &id, toml, seats, run, name).await?;
+                let result = start_run(client, &id, toml, seats, run, name, language).await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
                     inspect: format!(
@@ -3785,6 +3801,7 @@ pub async fn submit_enrolled_create(
     name: &str,
     formation_toml: String,
     initial_seats: Vec<SeatAdd>,
+    language: Language,
 ) -> Result<azami_client::StartRunResponse, ClientError> {
     let result = client
         .start_run(StartRunRequest {
@@ -3792,6 +3809,7 @@ pub async fn submit_enrolled_create(
             team_name: name.to_owned(),
             formation_toml,
             initial_seats,
+            formation_notice_language: Some(language.tag().into()),
             worker_create: Some(source).into(),
             ..Default::default()
         })
@@ -3809,6 +3827,7 @@ async fn start_run(
     seats: Vec<SeatSelection>,
     source_run_id: Option<String>,
     team_name: String,
+    language: Language,
 ) -> Result<azami_client::StartRunResponse, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
@@ -3823,6 +3842,7 @@ async fn start_run(
             formation_toml,
             source_run_id: source_run_id.clone(),
             initial_seats,
+            formation_notice_language: Some(language.tag().into()),
             ..Default::default()
         })
         .await

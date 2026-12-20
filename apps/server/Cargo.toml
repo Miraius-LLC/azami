@@ -11,6 +11,7 @@ azami-application.workspace = true
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-formation.workspace = true
+azami-message = { path = "../../packages/message" }
 azami-protocol = { path = "../../packages/protocol" }
 azami-storage.workspace = true
 tokio.workspace = true

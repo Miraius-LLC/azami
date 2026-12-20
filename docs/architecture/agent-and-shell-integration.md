@@ -335,11 +335,18 @@ the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-After creation commits, the Worker delivers a short guide to the original
-coordinator session. From that window, use
-`azami member show` to verify the seat and `azami skills show coordinator`
-to read the guide. If the guide is absent, ask the agent in that window to
-run those commands.
+The committed initial seats are sent to the coordinator as one Message.
+If an existing coordinator opens Picker, use Space to select vacant windows,
+the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
+batch with Enter and confirm it with C. The notice for an addition lists
+only the added seats. The preview uses the same format as the Message.
+An Operator running `azami member add --operator` also sends one notice.
+A seated coordinator running `azami member add` sees the result directly
+in the terminal.
+
+Press R on the result screen to check Message delivery. A failed delivery
+leaves the Team and its seats in place. The coordinator can read
+`azami skills show coordinator` directly.
 
 ### Auto Title coexistence
 

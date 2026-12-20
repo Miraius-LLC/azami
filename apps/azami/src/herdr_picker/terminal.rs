@@ -5,6 +5,7 @@ use std::{
 
 use azami_cli::Language;
 use azami_i18n::Catalog;
+use azami_message::formation as notice;
 use azami_plugin_herdr::picker::Activity;
 use crossterm::{
     cursor::MoveTo,
@@ -64,7 +65,7 @@ pub(super) async fn run(
                 continue;
             }
             if popup.tab == Tab::Picker
-                && popup.review.is_some()
+                && (popup.review.is_some() || popup.addition.is_some())
                 && matches!(key.code, event::KeyCode::Char('c' | 'C'))
                 && ({
                     let (current_width, current_height) = terminal::size()?;
@@ -88,12 +89,14 @@ fn body_height(height: u16, extra_header_rows: u16) -> usize {
 fn review_fits(popup: &Popup, width: u16, height: u16, extra_header_rows: u16) -> bool {
     const MIN_REVIEW_WIDTH: u16 = 40;
     popup.tab != Tab::Picker
-        || popup.review.as_ref().is_none_or(|intent| {
-            // The title and Team name precede one row per Role and one identity row per assignment.
+        || (popup.addition.as_ref().is_none_or(|addition| {
+            width >= MIN_REVIEW_WIDTH
+                && addition.rows.len() + 2 <= body_height(height, extra_header_rows)
+        }) && popup.review.as_ref().is_none_or(|intent| {
             width >= MIN_REVIEW_WIDTH
                 && intent.formation.roles.len() + intent.seats.len()
                     <= body_height(height, extra_header_rows).saturating_sub(2)
-        })
+        }))
 }
 
 pub(super) fn draw(
@@ -191,14 +194,9 @@ pub(super) fn draw(
     let draft_controls = (popup.tab == Tab::Picker
         && popup.edit.is_none()
         && popup.review.is_none()
-        && popup.outcome.is_none())
-    .then(|| {
-        t(if popup.seats.is_empty() {
-            "herdr-picker-draft-help"
-        } else {
-            "herdr-picker-seated-help"
-        })
-    });
+        && popup.outcome.is_none()
+        && popup.addition_result.is_none())
+    .then(|| t(picker_controls(popup)));
     let control_rows = draft_controls.as_deref().map_or(2, |help| {
         wrap(help, available)
             .len()
@@ -213,7 +211,7 @@ pub(super) fn draw(
     };
     let mut colors = Vec::new();
     let (content, controls) = match popup.tab {
-        Tab::Picker => picker(popup, &t, body_height, &mut colors),
+        Tab::Picker => picker(popup, &t, body_height, available, &mut colors),
         Tab::Teams => teams(popup, &t, body_height),
         Tab::Settings => (
             settings_lines.unwrap_or_default(),
@@ -231,7 +229,7 @@ pub(super) fn draw(
     }
     let pane_message = if popup.tab == Tab::Picker {
         match &popup.outcome {
-            Some(Outcome::Created { .. }) => Some("herdr-picker-prompt-unconfirmed"),
+            Some(Outcome::Created { .. }) => None,
             Some(Outcome::Unknown(_)) => None,
             None => popup.pane_message,
         }
@@ -287,6 +285,7 @@ fn picker(
     popup: &Popup,
     t: &impl Fn(&str) -> String,
     height: usize,
+    width: u16,
     colors: &mut Vec<(usize, Color)>,
 ) -> (Vec<String>, String) {
     if let Some(outcome) = &popup.outcome {
@@ -297,8 +296,9 @@ fn picker(
                     format!("{}  {}", t("herdr-picker-name"), result.team_name),
                     t("herdr-picker-team-id"),
                     result.run_id.clone(),
+                    t(notice_status(result.formation_notice_status.as_deref())),
                 ],
-                t("herdr-picker-tabs-help"),
+                t("herdr-picker-notice-result-help"),
             ),
             Outcome::Unknown(pending) => (
                 vec![
@@ -315,10 +315,57 @@ fn picker(
         let field = match edit.field {
             Edit::File => "herdr-picker-file",
             Edit::Name => "herdr-picker-name",
+            Edit::NewRole => "herdr-picker-add-role",
         };
         return (
             vec![t(field), format!("› {}▏", edit.value)],
             t("herdr-picker-edit-help"),
+        );
+    }
+    if let Some((_, status)) = &popup.addition_result {
+        return (
+            vec![
+                t("herdr-picker-add-committed"),
+                t(notice_status(status.as_deref())),
+            ],
+            t("herdr-picker-notice-result-help"),
+        );
+    }
+    if let Some(addition) = &popup.addition {
+        let mut lines = vec![t("herdr-picker-add-review")];
+        lines.extend(
+            addition
+                .rows
+                .iter()
+                .map(|(_, role, pane, _)| format!("{role}  →  {pane}")),
+        );
+        if let Some(seat) = popup.seats.get(popup.team_index) {
+            let rows = addition
+                .rows
+                .iter()
+                .map(|(member, role, window, activity_value)| notice::Seat {
+                    member,
+                    role,
+                    window: Some(window),
+                    activity: activity(*activity_value),
+                })
+                .collect::<Vec<_>>();
+            let rendered = notice::render(
+                notice_language(popup.language),
+                seat.team_name.as_deref().unwrap_or("—"),
+                &seat.role,
+                &rows,
+                true,
+            );
+            append_preview(&mut lines, rendered, t, width);
+        }
+        return (
+            review_window(lines, popup.review_scroll, height),
+            t(if addition.attempted {
+                "herdr-picker-add-retry-help"
+            } else {
+                "herdr-picker-add-review-help"
+            }),
         );
     }
     if let Some(intent) = &popup.review {
@@ -352,8 +399,33 @@ fn picker(
                 &seat.binding.pane,
             ));
         }
+        let rows = intent
+            .seats
+            .iter()
+            .map(|seat| {
+                let target = popup
+                    .panes
+                    .iter()
+                    .find(|pane| pane.binding.as_ref() == Some(&seat.binding));
+                notice::Seat {
+                    member: &seat.member,
+                    role: &seat.role,
+                    window: target.map(|pane| pane.label.as_str()),
+                    activity: target
+                        .map_or(notice::Activity::Unknown, |pane| activity(pane.activity)),
+                }
+            })
+            .collect::<Vec<_>>();
+        let rendered = notice::render(
+            notice_language(popup.language),
+            &intent.name,
+            &intent.formation.coordinator.0,
+            &rows,
+            false,
+        );
+        append_preview(&mut lines, rendered, t, width);
         return (
-            lines,
+            review_window(lines, popup.review_scroll, height),
             t(if popup.enrolled.is_some() {
                 "herdr-picker-review-create-help"
             } else {
@@ -412,7 +484,7 @@ fn picker(
             ));
         }
     } else {
-        lines.extend(popup.seats.iter().map(|seat| {
+        lines.extend(popup.seats.get(popup.team_index).into_iter().map(|seat| {
             format!(
                 "{} {}  ·  {}",
                 t("herdr-picker-seat-team"),
@@ -482,7 +554,28 @@ fn picker(
                 .as_ref()
                 .and_then(|binding| popup.draft.choice(binding))
                 .and_then(|role| popup.draft.formation.as_ref()?.roles.get(role));
-            let seat = if let Some(role) = role {
+            let picked = popup.team.as_ref().and_then(|team| {
+                pane.binding
+                    .as_ref()
+                    .and_then(|binding| team.selected(binding))
+            });
+            let member = popup.team.as_ref().and_then(|team| {
+                team.status
+                    .member_overview
+                    .as_option()?
+                    .members
+                    .iter()
+                    .find(|member| {
+                        member.seat.as_option().is_some_and(|seat| {
+                            seat.node_id == pane.node && seat.pane_id == pane.id
+                        })
+                    })
+            });
+            let seat = if let Some(role) = picked {
+                format!("{} {role}", t("herdr-picker-add-planned"))
+            } else if let Some(member) = member {
+                member.role_id.clone()
+            } else if let Some(role) = role {
                 role.id.0.clone()
             } else if pane.source && !popup.seats.is_empty() {
                 popup
@@ -533,14 +626,59 @@ fn picker(
             _ => {}
         }
     }
-    (
-        lines,
-        t(if popup.seats.is_empty() {
-            "herdr-picker-draft-help"
-        } else {
-            "herdr-picker-seated-help"
-        }),
-    )
+    (lines, t(picker_controls(popup)))
+}
+
+fn notice_status(status: Option<&str>) -> &'static str {
+    match status {
+        Some("received" | "turn_started") => "herdr-picker-notice-received",
+        Some("pending" | "unknown" | "input_unknown") | None => "herdr-picker-notice-pending",
+        _ => "herdr-picker-notice-unavailable",
+    }
+}
+
+fn notice_language(language: Language) -> notice::Language {
+    match language {
+        Language::English => notice::Language::English,
+        Language::Japanese => notice::Language::Japanese,
+    }
+}
+
+fn activity(value: Activity) -> notice::Activity {
+    match value {
+        Activity::Idle => notice::Activity::Idle,
+        Activity::Working => notice::Activity::Working,
+        Activity::Blocked => notice::Activity::Blocked,
+        Activity::Unknown => notice::Activity::Unknown,
+    }
+}
+
+fn append_preview(
+    lines: &mut Vec<String>,
+    rendered: String,
+    t: &impl Fn(&str) -> String,
+    width: u16,
+) {
+    lines.push(String::new());
+    lines.push(t("herdr-picker-notice-preview"));
+    lines.extend(rendered.lines().flat_map(|line| wrap(line, width)));
+}
+
+fn review_window(lines: Vec<String>, scroll: usize, height: usize) -> Vec<String> {
+    let offset = scroll.min(lines.len().saturating_sub(height));
+    lines.into_iter().skip(offset).collect()
+}
+
+fn picker_controls(popup: &Popup) -> &'static str {
+    if popup.seats.is_empty() {
+        "herdr-picker-draft-help"
+    } else if popup.team.as_ref().is_some_and(super::seats::Team::can_add) {
+        "herdr-picker-add-help"
+    } else if popup.seats.len() > 1 {
+        "herdr-picker-seated-teams-help"
+    } else {
+        "herdr-picker-seated-help"
+    }
 }
 
 fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {

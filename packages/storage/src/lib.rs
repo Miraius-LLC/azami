@@ -24,7 +24,6 @@ pub use ledger::member_entry::{
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
     RecordedMemberCommand, placement_event_id,
 };
-pub use ledger::messages;
 pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
@@ -33,6 +32,7 @@ pub use ledger::{
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
 };
+pub use ledger::{FormationNotice, messages};
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

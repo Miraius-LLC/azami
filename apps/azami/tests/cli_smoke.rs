@@ -4848,6 +4848,7 @@ mod worker_connection {
         } else {
             None
         };
+        let picker_case = popup.is_some();
         let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
@@ -4857,6 +4858,14 @@ mod worker_connection {
                 ]
                 .into_iter()
                 .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
+                .chain(picker_case.then_some(("docs-pane", "docs desk", Some("docs-session"))))
+                .chain(picker_case.then_some(("test-pane", "test desk", Some("test-session"))))
+                .chain(picker_case.then_some((
+                    "operator-pane",
+                    "operator desk",
+                    Some("operator-session"),
+                )))
+                .chain(picker_case.then_some(("self-pane", "self desk", Some("self-session"))))
                 .chain(bool::then_some(
                     duplicate,
                     ("other-pane", "observer desk", None),
@@ -4954,7 +4963,9 @@ mod worker_connection {
                                 {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
-                                }}
+                                }},
+                                {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"test-session"}}
                             ]
                         }}})
                     };
@@ -5399,7 +5410,7 @@ mod worker_connection {
         let active = String::from_utf8(active.stdout).unwrap();
         assert!(active.contains(r#""ended":false"#), "{active}");
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
-        assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
+        assert!(active.contains(r#""ledger_sequence":5"#), "{active}");
 
         #[cfg(unix)]
         {
@@ -6533,7 +6544,8 @@ mod worker_connection {
         let notices: Vec<_> = before
             .iter()
             .filter_map(|row| match &row.entry.event.transition {
-                RunTransition::RegisterCancellationNotice { delivery, .. } => Some(delivery),
+                RunTransition::RegisterCancellationNotice { delivery, .. }
+                | RunTransition::RegisterMessageNotice { delivery, .. } => Some(delivery),
                 _ => None,
             })
             .collect();
@@ -6810,27 +6822,56 @@ mod worker_connection {
                 assert!(output.status.success(), "{args:?}: {output:?}");
                 serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
             };
-        let start = invoke(
-            "lead-pane",
-            &[
-                "team",
-                "create",
-                "member-cli",
-                "--operator",
-                "--formation",
-                "formation.toml",
-                "--command-id",
-                "member-cli",
-                "--seat",
-                "lead=leader@lead",
-                "--seat",
-                "review=reviewer@review",
-            ],
-            None,
+        // Seed the Teams for the unrelated Task and Message tests through the
+        // existing RPC. The Picker and CLI create tests cover the new notice.
+        let seed = async |command: &str, seats: [(&str, &str, &str); 2]| {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                .await
+                .unwrap();
+            let initial_seats = seats
+                .into_iter()
+                .map(|(role, member, label)| {
+                    let (entry, pane) = view
+                        .panes
+                        .iter()
+                        .filter_map(|entry| {
+                            let pane = entry.pane.as_option()?;
+                            (pane.label.as_deref() == Some(label)).then_some((entry, pane))
+                        })
+                        .next()
+                        .unwrap();
+                    azami_client::SeatAdd {
+                        role_id: role.into(),
+                        member_id: member.into(),
+                        target: azami_client::SeatTarget {
+                            node_id: entry.node_id.clone(),
+                            pane_id: pane.pane_id.clone(),
+                            session_id: pane.session.as_option().unwrap().session_id.clone(),
+                            binding_revision: entry.binding_revision.clone().unwrap(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            operator
+                .start_run(azami_client::StartRunRequest {
+                    command_id: command.into(),
+                    team_name: command.into(),
+                    formation_toml: definition.clone(),
+                    initial_seats,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+        };
+        seed(
+            "member-cli",
+            [("lead", "leader", "lead"), ("review", "reviewer", "review")],
         )
-        .await
-        .unwrap();
-        assert!(start.status.success(), "{start:?}");
+        .await;
         let run = "run:member-cli";
         if addition == Addition::Messages {
             let args = ["member", "list", "--team", run];
@@ -6946,27 +6987,14 @@ mod worker_connection {
                 .await
                 .unwrap();
             let target = "run:message-target";
-            let started = invoke(
-                "work-a-pane",
-                &[
-                    "team",
-                    "create",
-                    "message-target",
-                    "--operator",
-                    "--formation",
-                    "formation.toml",
-                    "--command-id",
-                    "message-target",
-                    "--seat",
-                    "lead=target-lead@work-a",
-                    "--seat",
-                    "review=target-reviewer@work-b",
+            seed(
+                "message-target",
+                [
+                    ("lead", "target-lead", "work-a"),
+                    ("review", "target-reviewer", "work-b"),
                 ],
-                None,
             )
-            .await
-            .unwrap();
-            assert!(started.status.success(), "{started:?}");
+            .await;
             for (format, guidance, same_team) in [
                 (
                     &["--json"][..],

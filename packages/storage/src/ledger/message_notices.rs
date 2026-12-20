@@ -154,7 +154,7 @@ pub(super) async fn register(
         .bind(&endpoint.team.0)
         .bind(&endpoint.member.0)
         .bind(now)
-        .bind(matches!(kind, NoticeKind::CoordinatorGuide { .. }))
+        .bind(!matches!(kind, NoticeKind::Message(_)))
         .fetch_one(c),
         LedgerError::Read
     )?;
@@ -215,6 +215,7 @@ impl NoticeSlots {
 pub(super) enum NoticeKind<'a> {
     Message(&'a str),
     CoordinatorGuide { id: &'a str, team_name: &'a str },
+    Formation { id: &'a str, team_name: &'a str },
 }
 
 async fn register_coordinator_guide(
@@ -299,7 +300,8 @@ pub(super) async fn register_with_capacity(
 ) -> Result<MessageNotice, LedgerError> {
     let (notice, guide_team_name) = match kind {
         NoticeKind::Message(message) => (message, None),
-        NoticeKind::CoordinatorGuide { id, team_name } => (id, Some(team_name)),
+        NoticeKind::CoordinatorGuide { id, team_name }
+        | NoticeKind::Formation { id, team_name } => (id, Some(team_name)),
     };
     let delivery = DeliveryId(format!("delivery:{notice}"));
     let disposition = if has_capacity {
@@ -895,12 +897,12 @@ impl Storage {
                         COALESCE(m.source_member, '') AS source_member,
                         m.source_operator IS NOT NULL AS operator_sender,
                         COALESCE(m.announcement, 0) AS announcement, source.name AS source_name,
-                        n.guide_team_name IS NOT NULL AS coordinator_guide,
+                        (n.guide_team_name IS NOT NULL AND m.sequence IS NULL) AS coordinator_guide,
                         NULL AS affected_member, NULL AS moved, n.deadline_ms
                      FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
                      LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
                      WHERE n.node_id = $1 AND n.state = 'pending'
-                       AND ($2 OR n.guide_team_name IS NULL)
+                       AND ($2 OR n.guide_team_name IS NULL OR m.sequence IS NOT NULL)
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
                             affected_member, moved, deadline_ms FROM azami_continuation_notices

@@ -981,7 +981,7 @@ herdr-picker-seat-team = Team
 herdr-picker-untitled-tab = Untitled tab
 herdr-picker-activity-idle = idle
 herdr-picker-activity-working = working
-herdr-picker-activity-blocked = blocked
+herdr-picker-activity-blocked = waiting for human confirmation
 herdr-picker-activity-unknown = unknown
 herdr-picker-source-unavailable = This window is unavailable for Team creation. Refresh with R to check its seat.
 herdr-picker-edit-help = Enter apply  ·  Esc cancel
@@ -1045,7 +1045,7 @@ cli-service-install-left-stopped = The Worker is still stopped.
 
 formation-recovery-waiting = Waiting for the Azami server to respond.
 
-herdr-picker-review-create-help = C create Team  ·  Esc back
+herdr-picker-review-create-help = C create Team  ·  ↑↓ Message  ·  Esc back
 herdr-picker-source-pane = This window
 herdr-picker-name-invalid = The Team name is invalid. Press N and use 1–63 lowercase letters or digits with single hyphens between them.
 herdr-picker-create-connect = Could not connect to this window's Worker. Check azami worker status, then press R.
@@ -1287,3 +1287,19 @@ herdr-picker-session-changed = Session changed (R refresh)
 herdr-picker-session-changed-help = The window and the Server disagree about its session. Press R to refresh.
 herdr-picker-repo-unverified = Repository unverified
 herdr-picker-repo-unverified-help = Could not verify some repositories. Press L to see those windows or R to refresh.
+
+herdr-picker-add-help = Esc close  L place  ↑↓ window  Space select  ←→ role  N new role  Enter review  R refresh  T team  Tab tabs
+herdr-picker-seated-teams-help = Esc close  L place  ↑↓ window  R refresh  T team  Tab tabs
+herdr-picker-add-planned = Add
+herdr-picker-add-review = Review seats to add
+herdr-picker-add-review-help = C confirm additions  ↑↓ Message  Esc back
+herdr-picker-add-retry-help = C check the same command  Esc close
+herdr-picker-add-committed = Seats added.
+herdr-picker-add-unknown = Seating result is unconfirmed. Press C to check the same command.
+herdr-picker-notice-preview = The coordinator will receive a Message in this format
+herdr-picker-notice-received = The coordinator received the formation Message.
+herdr-picker-notice-pending = The formation Message delivery is unconfirmed.
+herdr-picker-notice-unavailable = The formation Message did not reach the coordinator.
+herdr-picker-notice-result-help = R check Message delivery  Tab tabs  Esc close
+herdr-picker-add-role = New Role
+herdr-picker-add-role-invalid = Use a new, unique Role name.
