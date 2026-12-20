@@ -4322,6 +4322,7 @@ async fn sqlite_prepared_write_replays_history_once() {
     let url = std::env::var("AZAMI_REPLAY_FIXTURE_SQLITE_URL").unwrap();
     Box::pin(prepared_write_replays_history_once(
         Storage::connect(&url).await.unwrap(),
+        std::env::var_os("AZAMI_REPLAY_FIXTURE_SEED").is_some(),
     ))
     .await;
 }
@@ -4332,11 +4333,12 @@ async fn postgres_prepared_write_replays_history_once() {
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
     Box::pin(prepared_write_replays_history_once(
         Storage::connect(&url).await.unwrap(),
+        true,
     ))
     .await;
 }
 
-async fn prepared_write_replays_history_once(storage: Storage) {
+async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixture: bool) {
     use crate::{MemberEntryQuery, MemberWriteAdmission, MemberWriteOutcome};
     use azami_formation::{Report, ReportId, ReportKind, Task, TaskId};
     use std::sync::Mutex;
@@ -4382,7 +4384,7 @@ async fn prepared_write_replays_history_once(storage: Storage) {
         },
     };
 
-    if std::env::var_os("AZAMI_REPLAY_FIXTURE_SEED").is_some() {
+    if seed_empty_fixture && storage.read_run_events(&team).await.unwrap().is_empty() {
         worker(&storage, "replay-node", 1).await;
         let [lead, member] = seed_team_with_name(
             &storage,
