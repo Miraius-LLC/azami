@@ -30,13 +30,22 @@ const DEADLINE_MS: i64 = 300_000;
 pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
 
 // Older builds could reserve the legacy offer without setting offer_route.
-pub(super) const DIRECT_WAITING_AFTER_LEGACY_EXPIRY: &str =
-    "d.state = 'waiting' AND d.offer_route IS NULL AND d.started_ms IS NULL
-     AND d.input_unknown = 0
-     AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
-         WHERE event_id >= 'message-notice-offer:' || d.delivery_id || ':'
-           AND event_id < 'message-notice-offer:' || d.delivery_id || ';'
-           AND causation_id = d.delivery_id)";
+pub(super) fn direct_waiting_after_legacy_expiry(postgres: bool) -> String {
+    // The Event ID range is defined by bytes, regardless of the database locale.
+    let event_id = if postgres {
+        r#"event_id COLLATE "C""#
+    } else {
+        "event_id"
+    };
+    format!(
+        "d.state = 'waiting' AND d.offer_route IS NULL AND d.started_ms IS NULL
+         AND d.input_unknown = 0
+         AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
+             WHERE run_id = d.team_id AND causation_id = d.delivery_id
+               AND {event_id} >= 'message-notice-offer:' || d.delivery_id || ':'
+               AND {event_id} < 'message-notice-offer:' || d.delivery_id || ';')"
+    )
+}
 
 macro_rules! db {
     ($tx:expr, |$connection:ident| $query:expr, $error:expr) => {
@@ -687,6 +696,10 @@ pub(super) async fn expire(
     now: i64,
     limit: i64,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
+    let direct_waiting = direct_waiting_after_legacy_expiry(matches!(
+        tx.connection(),
+        LedgerConnection::Postgres(_)
+    ));
     let sql = format!(
         "UPDATE azami_message_notices SET state = 'expired'
          WHERE delivery_id IN (SELECT delivery_id FROM azami_message_notices
@@ -694,7 +707,7 @@ pub(super) async fn expire(
              ORDER BY deadline_ms, delivery_id LIMIT $2)
          RETURNING delivery_id, EXISTS (SELECT 1 FROM azami_direct_deliveries d
              WHERE d.delivery_id = azami_message_notices.delivery_id
-               AND ({DIRECT_WAITING_AFTER_LEGACY_EXPIRY}))"
+               AND ({direct_waiting}))"
     );
     let expired = db!(
         tx,
