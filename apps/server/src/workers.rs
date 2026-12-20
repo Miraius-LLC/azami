@@ -1707,6 +1707,16 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        drop(_admission);
+        match self
+            .storage
+            .record_legacy_delivery_failure(&id, reason)
+            .await
+        {
+            Ok(Some(sender)) => self.push_direct_to(&sender).await,
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "Could not queue the legacy delivery failure"),
+        }
         Response::ok(ReportDeliveryDeferralResponse {
             event_id,
             ..Default::default()

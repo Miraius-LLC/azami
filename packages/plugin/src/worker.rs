@@ -239,11 +239,37 @@ pub trait WorkerHost: Send + Sync {
     /// uncertainty when input may have been sent and the outcome cannot be
     /// confirmed. Reconciliation belongs to the caller.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+
+    /// Submit on a terminal route pinned to the expected opaque window identity.
+    ///
+    /// Both the session and window preconditions must cover text input and the
+    /// submit action. The window ID must be nonempty and at most 256 bytes.
+    /// A separate lookup followed by an unguarded pane write cannot enforce
+    /// this contract. Providers without a guarded route return `Unavailable`.
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        _expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        let outcome = if Instant::now() >= submission.deadline {
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+        } else {
+            SubmissionOutcome::Unavailable
+        };
+        Box::pin(std::future::ready(outcome))
+    }
 }
 
 impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         (**self).observe()
+    }
+
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        (**self).window_id_at(target)
     }
 
     fn member_binding_at<'a>(
@@ -341,6 +367,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         (**self).submit(submission)
+    }
+
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_to_window(submission, expected_window_id)
     }
 }
 

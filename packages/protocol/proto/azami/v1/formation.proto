@@ -95,7 +95,7 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
-// Outcomes for Workers that advertise worker.direct-delivery.
+// Outcomes for Workers that advertise worker.direct-delivery-window.
 service DirectDeliveryService {
   rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
 }
@@ -652,6 +652,9 @@ enum DeliveryAction {
 
 // A server-managed handoff of an Assignment Message to an existing pane.
 message Delivery {
+  // The develop branch uses field 14 for owned_binding_revision.
+  reserved 14;
+
   // Stable identifier for this Delivery, retained across reconnects.
   string delivery_id = 1;
 

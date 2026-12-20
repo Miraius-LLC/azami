@@ -201,6 +201,66 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
         .receipt
 }
 
+#[tokio::test]
+async fn expired_legacy_fallback_queues_one_sender_notice() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "legacy-fallback-node";
+    worker(&storage, node, 3).await;
+    let [sender, _] = seed_team(&storage, "run:legacy-sender", "owner", node, 3).await;
+    let [recipient, _] = seed_team(&storage, "run:legacy-recipient", "owner", node, 3).await;
+    let body = "Waiting for the recipient's window";
+    let prepared = existing_prepare(
+        &storage,
+        &sender,
+        MessageRoute::TeamCoordinator(recipient.team()),
+        body,
+    )
+    .await;
+    let recorded = storage
+        .submit_direct_message(
+            sender.scope(),
+            &prepared.command_id,
+            body.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap();
+    let delivery = format!("delivery:{}", recorded.receipt.id);
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")
+            .bind(&delivery)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
+    assert_eq!(
+        notified,
+        vec![MessageEndpoint {
+            team: sender.team(),
+            member: sender.placement.seat.member.clone(),
+        }]
+    );
+    let (_, second) = storage.sweep_messages_with_notices().await.unwrap();
+    assert!(second.is_empty());
+    let rows = storage.waiting_direct_messages(node, None).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|item| item.delivery_id == delivery && item.body == body)
+    );
+    assert!(rows.iter().any(|item| {
+        item.delivery_id == format!("non-delivery:{delivery}")
+            && item.body.contains("timed out before confirming input")
+    }));
+}
+
 #[test]
 fn sqlite_message_storage_contract() {
     // The debug build polls several nested ledger futures on this test thread.

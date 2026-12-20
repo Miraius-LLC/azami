@@ -100698,7 +100698,7 @@ pub const DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC: ::connect
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Outcomes for Workers that advertise worker.direct-delivery.
+/// Outcomes for Workers that advertise worker.direct-delivery-window.
 ///
 /// # Implementing handlers
 ///

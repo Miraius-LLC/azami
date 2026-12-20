@@ -1,11 +1,13 @@
 use super::*;
 use azami_formation::RunTransition;
 use azami_protocol::{
-    FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
+    FORMATION_PREPARATION_HEADER, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DIRECT_DELIVERY_CAPABILITY,
     azami::v1::{
-        DeliveryAction, DirectDeliveryOutcome, ExecuteFormationEntryRequest,
-        ExecuteFormationEntryResponse, PrepareFormationEntryRequest, PrepareFormationEntryResponse,
-        PrepareTeamMessage, ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
+        DeliveryAction, DeliveryDeferralReason, DirectDeliveryOutcome,
+        ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, PrepareFormationEntryRequest,
+        PrepareFormationEntryResponse, PrepareTeamMessage, ReportDeliveryDeferralRequest,
+        ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
         execute_formation_entry_request::Command, prepare_team_message::Destination,
     },
     formation_entry::Intent,
@@ -37,6 +39,7 @@ async fn direct_delivery(url: &str) {
             WorkerResources::default(),
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
                 WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             ],
         );
@@ -56,7 +59,15 @@ async fn direct_delivery(url: &str) {
             ("a", "a", "sender-window"),
             (receiver_pane, session, window),
             ("run:c", "run:c", "independent-window"),
-            ("run:legacy", "run:legacy", ""),
+            (
+                "run:legacy",
+                if sequence >= 3 {
+                    "run:legacy"
+                } else {
+                    "different-session"
+                },
+                "legacy-window",
+            ),
         ]
         .into_iter()
         .map(|(pane, session, window)| ObservedPane {
@@ -155,7 +166,14 @@ async fn direct_delivery(url: &str) {
         else {
             panic!("expected a recorded Message");
         };
-        assert_eq!(receipt.notice_state, "pending");
+        assert_eq!(
+            receipt.notice_state,
+            if team == "run:legacy" {
+                "binding_changed"
+            } else {
+                "pending"
+            }
+        );
         receipt.message_id
     };
     let report = async |generation: &str,
@@ -431,11 +449,64 @@ async fn direct_delivery(url: &str) {
         )
         .await
         .unwrap();
+    let legacy_offer = candidates
+        .iter()
+        .find(|candidate| candidate.message_id == legacy_message)
+        .unwrap();
     assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.message_id == legacy_message)
+        fixture
+            .transport
+            .storage
+            .reserve_message_notice(
+                legacy_offer,
+                "unrelated",
+                (&fixture.origin, &digest),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
     );
+    for _ in 0..2 {
+        fixture
+            .rpc("WorkerService/ReportDeliveryDeferral", "directory-worker")
+            .body(
+                encode_proto(&ReportDeliveryDeferralRequest {
+                    delivery_id: legacy_offer.delivery.0.clone(),
+                    connection_generation: "unrelated".into(),
+                    command_id: "fixture-legacy-deferral".into(),
+                    reason: DeliveryDeferralReason::BindingChanged.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let reason = next(&mut unrelated).await;
+    assert_eq!(reason.pane_id, "a");
+    assert!(reason.message.body.contains("different conversation"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
+    );
+    fixture.transport.storage.sweep_messages().await.unwrap();
+
+    observe(
+        "unrelated",
+        3,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    let adopted = next(&mut unrelated).await;
+    assert_eq!(adopted.pane_id, "run:legacy");
+    assert_eq!(adopted.window_id.as_deref(), Some("legacy-window"));
+    assert_eq!(adopted.message.message_id, legacy_message);
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {

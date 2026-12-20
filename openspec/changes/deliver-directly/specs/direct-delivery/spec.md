@@ -48,6 +48,12 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 - **AND** the Message stays waiting and the sender receives one reason
 - **AND** a later confirmed placement can redirect the Message to the new window
 
+#### Scenario: An existing seat has no window identity
+
+- **WHEN** a window reports the conversation recorded on the seat
+- **THEN** the Server records the window identity and delivers directly without reseating
+- **AND** until then the previous route remains available and reports its failure to the sender once
+
 ### Requirement: Tell the sender about non-delivery
 
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
