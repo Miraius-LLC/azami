@@ -1223,7 +1223,13 @@ async fn sqlite_discovery_rows_trial() {
 #[tokio::test]
 #[ignore = "performance trial requires a fresh disposable PostgreSQL database"]
 async fn postgres_discovery_rows_trial() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let fixture = "AZAMI_TEST_POSTGRES_DISCOVERY_ROWS_URL";
+    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
+        fixture
+    } else {
+        "AZAMI_TEST_POSTGRES_URL"
+    })
+    .unwrap();
     discovery_rows_trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 

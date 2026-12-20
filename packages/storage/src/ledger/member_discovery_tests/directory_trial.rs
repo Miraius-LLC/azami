@@ -72,7 +72,13 @@ async fn sqlite_directory_trial() {
 #[tokio::test]
 #[ignore = "row-count comparison requires an empty disposable PostgreSQL database"]
 async fn postgres_directory_trial() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let fixture = "AZAMI_TEST_POSTGRES_DIRECTORY_TRIAL_URL";
+    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
+        fixture
+    } else {
+        "AZAMI_TEST_POSTGRES_URL"
+    })
+    .unwrap();
     trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 
