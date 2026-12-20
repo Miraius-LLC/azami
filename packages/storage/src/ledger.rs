@@ -4795,11 +4795,28 @@ async fn read_discovery_seats(
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
     let mut seats = Vec::new();
-    visit_discovery_histories(connection, None, None, false, |history| {
+    enrolled_seats::visit_binding_histories(connection, binding, false, |history| {
         collect_discovery_seats(history, binding, &mut seats)
     })
     .await?;
     Ok(seats)
+}
+
+async fn visit_member_histories(
+    connection: LedgerConnection<'_>,
+    binding: &SeatBinding,
+    team: Option<&RunId>,
+    team_name: Option<&azami_formation::TeamName>,
+    active_only: bool,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    if team.is_some() || team_name.is_some() {
+        // Explicit scopes still validate the selected Team even if the pane
+        // never held a seat there.
+        visit_discovery_histories(connection, team, team_name, active_only, visit).await
+    } else {
+        enrolled_seats::visit_binding_histories(connection, binding, active_only, visit).await
+    }
 }
 
 async fn visit_discovery_histories(

@@ -391,7 +391,7 @@ async fn plan(
         .transpose()
         .map_err(|_| LedgerError::InvalidEvent)?;
     let mut placements = Vec::new();
-    visit_discovery_histories(tx.connection(), None, None, true, |rows| {
+    enrolled_seats::visit_binding_histories(tx.connection(), &source, true, |rows| {
         let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
         let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
         for role in run.effective_roles() {

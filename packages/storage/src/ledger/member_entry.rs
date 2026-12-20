@@ -260,8 +260,9 @@ pub(super) async fn read_member_placements_inspecting(
     .await?;
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
-    visit_discovery_histories(
+    visit_member_histories(
         transaction.connection(),
+        query.binding,
         query.team,
         query.team_name,
         active_only,
