@@ -62,7 +62,7 @@ impl HerdrWorkerProvider {
             socket,
             launches: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            owned: Arc::default(),
+            owned: std::sync::OnceLock::new(),
         })
     }
 }
@@ -1544,7 +1544,7 @@ fn macos_process_identity(
     if info.pbi_uid != uid {
         return Err(NativeRouteRejection::ProcessUidMismatch);
     }
-    macos_process_generation(&info).ok_or(unavailable)
+    macos_process_generation(info.pbi_start_tvsec, info.pbi_start_tvusec).ok_or(unavailable)
 }
 
 #[cfg(target_os = "macos")]

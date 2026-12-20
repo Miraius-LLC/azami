@@ -29,7 +29,10 @@ pub fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> 
     if info.pbi_pid.0 != pid || info.pbi_uid != uid {
         return None;
     }
-    Some((macos_process_generation(&info)?, info.pbi_ppid.0))
+    Some((
+        macos_process_generation(info.pbi_start_tvsec, info.pbi_start_tvusec)?,
+        info.pbi_ppid.0,
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -50,12 +53,12 @@ pub fn worker_effective_uid() -> Option<u32> {
 
 #[cfg(target_os = "macos")]
 /// Convert a BSD process start time into a generation stamp.
-pub fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std::num::NonZeroU64> {
-    if info.pbi_start_tvusec >= 1_000_000 {
+pub fn macos_process_generation(seconds: u64, microseconds: u64) -> Option<std::num::NonZeroU64> {
+    if microseconds >= 1_000_000 {
         return None;
     }
-    info.pbi_start_tvsec
+    seconds
         .checked_mul(1_000_000)
-        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+        .and_then(|seconds| seconds.checked_add(microseconds))
         .and_then(std::num::NonZeroU64::new)
 }
