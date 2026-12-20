@@ -27,8 +27,9 @@ use azami_protocol::azami::v1::{
     StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
     TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
+use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
-use azami_storage::LedgerError;
+use azami_storage::{LedgerError, SeatingAdmission};
 use connectrpc::{
     ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
 };
@@ -193,7 +194,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     async move {
-                        apply_seating_plan(&lifecycle, &workers, hashes, renderer, context, request).await
+                        apply_seating_plan(&lifecycle, &workers, renderer, hashes, context, request).await
                     }
                 }),
             )
@@ -303,6 +304,7 @@ async fn start_run(
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         }),
     };
+    check_owned_coordinator(&definition.coordinator, &plan.changes)?;
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -343,7 +345,7 @@ async fn start_run(
                 (origin, &digest),
                 async {
                     new_seating = true;
-                    let guard = workers.create_observations.read().await;
+                    let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
                         .check_seating_bindings(&plan.targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
@@ -352,6 +354,7 @@ async fn start_run(
                         && workers.supports_coordinator_guide(&identity.node_id);
                     Ok((guard, guide))
                 },
+                workers.owned_seating_commit(&plan.targets),
             )
             .await
             .map_err(ledger_error)?
@@ -362,7 +365,7 @@ async fn start_run(
             .map_err(authorization_error)?;
         let mut confirmed = None;
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &run,
                     command_id: &request.command_id,
@@ -378,11 +381,14 @@ async fn start_run(
                 },
                 name,
                 principal.placement_event(),
-                |_| {
-                    new_seating = true;
-                    confirmed
-                        .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                        .is_ok()
+                SeatingAdmission {
+                    binding_is_current: Box::new(|_| {
+                        new_seating = true;
+                        confirmed
+                            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                            .is_ok()
+                    }),
+                    confirm_commit: workers.owned_seating_commit(&plan.targets),
                 },
             )
             .await
@@ -908,7 +914,7 @@ pub(super) async fn create_task_with_authority(
     };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
         let reserved = workers.reserve_task_offer(destination, previous_generation)?;
-        let capability = (reserved.generation.clone(), reserved.fenced);
+        let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
     };
@@ -1022,7 +1028,7 @@ pub(super) fn task_offer(
             ..Default::default()
         }
         .into(),
-        action: DeliveryAction::HandOff.into(),
+        action: DeliveryAction::FencedHandOff.into(),
         ..Default::default()
     }
 }
@@ -1246,8 +1252,8 @@ pub(super) async fn submit_report_with_authority(
 async fn apply_seating_plan(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     renderer: Option<FormationNoticeRenderer>,
+    hashes: TokenHashes,
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
@@ -1260,6 +1266,18 @@ async fn apply_seating_plan(
         .transpose()?
         .flatten();
     let plan = seating_changes(request.changes)?;
+    if plan
+        .targets
+        .iter()
+        .any(|(binding, _)| !ExternalSession::classify(&binding.session_id).is_native())
+    {
+        let current = lifecycle
+            .load_run(&run)
+            .await
+            .map_err(load_error)?
+            .ok_or_else(|| ConnectError::not_found("Team is unavailable"))?;
+        check_owned_coordinator(&current.start_facts().definition.coordinator, &plan.changes)?;
+    }
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let command = RunCommand {
         run: &run,
@@ -1291,21 +1309,24 @@ async fn apply_seating_plan(
     let mut confirmed = None;
     let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
-    let check = |_: &SeatBinding| {
-        new_seating = true;
-        confirmed
-            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-            .is_ok()
+    let admission = SeatingAdmission {
+        binding_is_current: Box::new(|_| {
+            new_seating = true;
+            confirmed
+                .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                .is_ok()
+        }),
+        confirm_commit: workers.owned_seating_commit(&plan.targets),
     };
     let outcome = if let Some(intent) = &role_add {
         if intent.pairs.len() != plan.changes.len()
             || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
-        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, check, confirm_actor).await
+        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, admission, confirm_actor).await
     } else {
         let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
-        lifecycle.seat(&command, &principal, &revision, &plan.changes, digest, check).await
+        lifecycle.seat_with_admission(&command, &principal, &revision, &plan.changes, digest, admission).await
     }.map_err(|error| match error {
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
@@ -1577,11 +1598,32 @@ fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
         || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
         || std::str::from_utf8(intent).is_err()
     {
-        return Err(ConnectError::invalid_argument(
-            "Invalid seating intent encoding",
-        ));
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     Ok(Sha256::digest(intent).into())
+}
+
+fn check_owned_coordinator(
+    coordinator: &RoleId,
+    changes: &[SeatingChange],
+) -> Result<(), ConnectError> {
+    for (role, binding) in changes.iter().filter_map(|change| match change {
+        SeatingChange::Add { role, binding, .. }
+        | SeatingChange::Transfer { role, binding, .. } => Some((role, binding)),
+        SeatingChange::Reseat {
+            destination,
+            binding,
+            ..
+        } => Some((destination, binding)),
+        SeatingChange::Vacate { .. } => None,
+    }) {
+        if role == coordinator && !ExternalSession::classify(&binding.session_id).is_native() {
+            return Err(ConnectError::failed_precondition(
+                "target_session_ineligible",
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct ConfirmedSeatingChanges {
@@ -1681,7 +1723,7 @@ pub(crate) async fn end_run_with_authority(
                 principal,
                 request.confirmed_seating_revision,
                 |team| render_end_notice(renderer, team, language, false),
-                admission,
+                admission.clone(),
             )
             .await
             .map_err(command_error)?;
@@ -1828,7 +1870,7 @@ fn run_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
 fn authorization_error(error: RunAuthorizationError) -> ConnectError {
     match error {
         RunAuthorizationError::Denied => {
-            ConnectError::permission_denied("The caller cannot perform this Run operation")
+            ConnectError::permission_denied("The caller cannot perform this Team operation")
         }
         RunAuthorizationError::RunEnded => ledger_error(LedgerError::RunEnded),
         RunAuthorizationError::SourceFormationMismatch => {
@@ -1838,7 +1880,7 @@ fn authorization_error(error: RunAuthorizationError) -> ConnectError {
 }
 
 fn run_not_found() -> ConnectError {
-    ConnectError::not_found("The Run does not exist")
+    ConnectError::not_found("The Team does not exist")
 }
 
 fn load_error(error: LoadRunError) -> ConnectError {
@@ -1848,7 +1890,7 @@ fn load_error(error: LoadRunError) -> ConnectError {
     match error {
         LoadRunError::Authorization(error) => authorization_error(error),
         LoadRunError::Ledger(error) => ledger_error(error),
-        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Run could not be loaded"),
+        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Team could not be loaded"),
     }
 }
 
@@ -1952,7 +1994,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::EventKindUnavailable
         | LedgerError::SeatBindingChanged
         | LedgerError::TargetSessionIneligible => ConnectError::failed_precondition(error.code()),
-        _ => ConnectError::internal("The Run operation could not be recorded"),
+        _ => ConnectError::internal("The Team operation could not be recorded"),
     }
 }
 
@@ -2590,16 +2632,17 @@ id = 'lead'
             start.sequences.len()
         );
 
-        let seat_request = |request: ApplySeatingPlanRequest| {
+        let seat_request_as = |request: ApplySeatingPlanRequest, bearer| {
             http.post(format!(
                 "{origin}{}",
                 FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure
             ))
-            .bearer_auth("fixture-operator")
+            .bearer_auth(bearer)
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
+        let seat_request = |request| seat_request_as(request, "fixture-operator");
         let target = SeatBinding {
             window_id: None,
             node_id: "missing-node".into(),
@@ -2687,6 +2730,32 @@ id = 'lead'
             }],
             ..Default::default()
         };
+        // Keep the no-envelope path above and verify the supplied current intent
+        // through both the mutating RPC and the picker command lookup.
+        let current_intent = br#"[2,[],["reviewer"],[]]"#.to_vec();
+        let request_to_vacate = ApplySeatingPlanRequest {
+            seating_intent: Some(current_intent.clone()),
+            ..request_to_vacate
+        };
+        let legacy_intent = br#"[1,[],["reviewer"],[]]"#.to_vec();
+        let legacy_request = ApplySeatingPlanRequest {
+            seating_intent: Some(legacy_intent.clone()),
+            ..request_to_vacate.clone()
+        };
+        let before = storage.read_run_events(&run).await.unwrap();
+        let first = seat_request(legacy_request.clone()).send().await.unwrap();
+        assert!(first.status().is_success(), "{first:?}");
+        let after = storage.read_run_events(&run).await.unwrap();
+        assert!(after.starts_with(&before));
+        assert_eq!(after.len(), before.len() + 2);
+        let conflict = seat_request(request_to_vacate.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), after);
+        let request_to_vacate = legacy_request;
+
         // The matching replay reaches the ledger before freshness checks.
         for _ in 0..2 {
             let response = seat_request(request_to_vacate.clone())
@@ -2778,10 +2847,10 @@ id = 'lead'
 
 #[cfg(test)]
 #[test]
-fn stage_one_seating_intent_is_distinct_from_legacy_replay() {
+fn seating_intent_digest_keeps_the_legacy_encoding_distinct() {
     let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();
+    assert_ne!(legacy, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     let current = seating_intent_digest(br#"[2,[],[],[]]"#).unwrap();
-    assert_ne!(legacy, current);
     assert_eq!(current, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     assert!(seating_intent_digest(br#"[3,[],[],[]]"#).is_err());
 }

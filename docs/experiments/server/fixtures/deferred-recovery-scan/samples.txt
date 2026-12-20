@@ -1,0 +1,32 @@
+revision 3758357f8b0d83c4b59e1d15ed8b40e667ac49cd
+fixture 593fb8f88eae6b1ed3c2343cdce44089db6b7fbb3fb39c632f98222a7db32444
+kernel Linux 7.3.6-3-cachyos
+arch x86_64
+CPU AMD Ryzen 9 9955HX 16-Core Processor
+logical CPUs 32
+CPU mask  0-31
+rustc 1.100.1 (20ddd0171 2026-11-25)
+load at sample start 21.61 18.04 16.33
+test executable 64eb656bdd3752a198d8639bb671d4dab7ecdfe665d4cd1c0ce2e4b3462e9b7a
+sample history=30 repeat=1 reconnect_s=0 generations=1 found_ms=30 elapsed_ms=32
+sample history=30 repeat=1 reconnect_s=2 generations=1 found_ms=21 elapsed_ms=23
+sample history=30 repeat=1 reconnect_s=15 generations=1 found_ms=21 elapsed_ms=22
+sample history=30 repeat=2 reconnect_s=15 generations=1 found_ms=21 elapsed_ms=22
+sample history=30 repeat=2 reconnect_s=2 generations=1 found_ms=21 elapsed_ms=22
+sample history=30 repeat=2 reconnect_s=0 generations=1 found_ms=21 elapsed_ms=22
+fixture history=300 setup_ms=3973
+sample history=300 repeat=1 reconnect_s=0 generations=1 found_ms=9111 elapsed_ms=9113
+sample history=300 repeat=1 reconnect_s=2 generations=3 found_ms=null elapsed_ms=6008
+sample history=300 repeat=1 reconnect_s=15 generations=1 found_ms=9131 elapsed_ms=9133
+sample history=300 repeat=2 reconnect_s=15 generations=1 found_ms=9141 elapsed_ms=9142
+sample history=300 repeat=2 reconnect_s=2 generations=3 found_ms=null elapsed_ms=6007
+sample history=300 repeat=2 reconnect_s=0 generations=1 found_ms=9120 elapsed_ms=9122
+fixture history=3000 setup_ms=51077
+sample history=3000 repeat=1 reconnect_s=0 generations=1 found_ms=94441 elapsed_ms=94442
+sample history=3000 repeat=1 reconnect_s=2 generations=3 found_ms=null elapsed_ms=6005
+sample history=3000 repeat=1 reconnect_s=15 generations=2 found_ms=null elapsed_ms=30003
+sample history=3000 repeat=2 reconnect_s=15 generations=2 found_ms=null elapsed_ms=30004
+sample history=3000 repeat=2 reconnect_s=2 generations=3 found_ms=null elapsed_ms=6006
+sample history=3000 repeat=2 reconnect_s=0 generations=1 found_ms=94241 elapsed_ms=94242
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 101 filtered out; finished in 365.00s
+load at sample end 7.95 12.51 14.48

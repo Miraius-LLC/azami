@@ -1,3 +1,7 @@
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
 mod support;
 
 use std::process::Command;
@@ -2715,7 +2719,7 @@ fn empty_worker_input_is_actionable_without_connecting() {
 
 #[cfg(unix)]
 #[test]
-fn noninteractive_operator_leaves_the_saved_store_unopened() {
+fn noninteractive_operator_reports_an_unsafe_saved_store() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = ServerConfigFixture::new("operator-no-tty");
@@ -2732,9 +2736,15 @@ fn noninteractive_operator_leaves_the_saved_store_unopened() {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(result.status.code(), Some(12), "{result:?}");
+    assert_eq!(result.status.code(), Some(78), "{result:?}");
     let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
-    assert_eq!(error["diagnostic"]["reason"], "missing_local_credential");
+    assert_eq!(error["code"], "invalid_configuration");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("credential store is unsafe")
+    );
     let explain = || {
         let mut command = fixture.azami();
         command
@@ -2925,12 +2935,36 @@ async fn member_status_sends_the_resolved_unary_budget_on_the_rpc() {
     let credential = Credential::Member(SecretString::from("fixture-member"));
     let client = azami_cli::member_client(&settings, Ok(Some(credential))).unwrap();
 
-    // HandshakeResponse: the peer offers v1 only and negotiates v1.
-    let handshake = b"\x0a\x04\x08\x01\x10\x01\x10\x01";
+    use azami_protocol::azami::v1::{
+        HandshakeResponse, PeerCompatibility, RunMemberOverview, handshake_response,
+    };
+    use connectrpc::codec::encode_proto;
+
+    let handshake = encode_proto(&HandshakeResponse {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
+        ..Default::default()
+    })
+    .unwrap();
+    let status = encode_proto(&azami_client::ReadRunStatusResponse {
+        member_overview: RunMemberOverview {
+            scope: "run".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    })
+    .unwrap();
     let peer = async {
         for (method, response) in [
-            ("HandshakeService/Handshake", handshake.as_slice()),
-            ("FormationService/ReadRunStatus", &[][..]),
+            ("HandshakeService/Handshake", handshake.as_ref()),
+            ("FormationService/ReadRunStatus", status.as_ref()),
         ] {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream);
@@ -3355,6 +3389,8 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    mod owned_observations;
+    #[cfg(unix)]
     mod picker;
     #[cfg(unix)]
     mod private_ca;
@@ -3448,6 +3484,11 @@ mod worker_connection {
                 database_directory,
                 sqlite_fixture,
             }
+        }
+
+        async fn enroll_worker(&self) -> super::enrolled_worker::EnrolledWorker {
+            super::enrolled_worker::register(&self.database_url, &self.origin, "fixture-bootstrap")
+                .await
         }
 
         #[cfg(unix)]
@@ -3648,8 +3689,16 @@ mod worker_connection {
             }
         };
         let diagnostic = |output: &std::process::Output| {
-            serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
+            serde_json::from_slice::<serde_json::Value>(&output.stderr)
+                .unwrap_or_else(|error| panic!("{error}: {output:?}"))
         };
+
+        let operator = ["team", "list", "--operator"];
+        let output = invoke(&operator).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["diagnostic"]["reason"],
+            "missing_local_credential"
+        );
 
         let output = save(OPERATOR).await;
         assert!(output.status.success(), "{output:?}");
@@ -3673,12 +3722,8 @@ mod worker_connection {
         assert!(error["message"].as_str().unwrap().contains("1Password"));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(reference));
 
-        let operator = ["team", "list", "--operator"];
         let output = invoke(&operator).output().await.unwrap();
-        assert_eq!(
-            diagnostic(&output)["diagnostic"]["reason"],
-            "missing_local_credential"
-        );
+        assert!(output.status.success(), "{output:?}");
         let terminal = Terminal::new();
         let output = invoke(&operator)
             .stdin(terminal.slave.try_clone().unwrap())
@@ -6595,6 +6640,13 @@ mod worker_connection {
 
     #[cfg(unix)]
     impl azami_plugin::ObservationUpdates for MessageFixtureUpdates {
+        fn qualified_foreground_process(
+            &self,
+            _: &azami_plugin::TargetId,
+        ) -> Option<(u32, std::num::NonZeroU64)> {
+            Some((std::process::id(), std::num::NonZeroU64::MIN))
+        }
+
         fn next(
             &mut self,
         ) -> azami_plugin::HostFuture<

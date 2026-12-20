@@ -108,6 +108,16 @@ impl Terminal {
         expected: &str,
         timeout: Duration,
     ) -> String {
+        self.wait_output_for_with_status(child, expected, timeout, Child::try_wait)
+    }
+
+    pub(super) fn wait_output_for_with_status(
+        &mut self,
+        child: &mut Child,
+        expected: &str,
+        timeout: Duration,
+        mut check_status: impl FnMut(&mut Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    ) -> String {
         let until = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
@@ -116,7 +126,16 @@ impl Terminal {
             if output.contains(expected) {
                 return output.replace("\r\n", "\n");
             }
-            if child.try_wait().unwrap().is_some() || Instant::now() >= until {
+            if let Some(status) = check_status(child).unwrap() {
+                // The child can print its diagnostic after the read and before exiting.
+                bytes.extend(self.read_output());
+                let output = String::from_utf8_lossy(&bytes);
+                if output.contains(expected) {
+                    return output.replace("\r\n", "\n");
+                }
+                panic!("join did not print {expected:?} before exiting ({status}): {output}");
+            }
+            if Instant::now() >= until {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("join did not print {expected:?}: {output}");

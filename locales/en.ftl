@@ -774,7 +774,12 @@ cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
-cli-details-task = Targets and authority: --team selects your verified seat's Team. List shows your assigned work. Write and read can omit --task only for one currently held open Task. Create requires a recipient; wait, close and cancel require explicit Tasks.
+cli-details-task =
+    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit --task only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
+
+    To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
+      azami task list --team TEAM
+      azami task read TASK --team TEAM
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
 cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
@@ -1438,3 +1443,115 @@ herdr-picker-reading-teams = Reading active Teams…
 herdr-picker-settings-context = Effective settings and launch keys
 herdr-picker-shortcut-set = Configured
 herdr-picker-explain-settings = Inspect settings
+
+cli-service-adapter-no-endpoint = none
+cli-service-adapter-absent = The Worker will start without a terminal adapter.
+cli-setup-plugin = Plugin
+cli-setup-integration-skill = Integration and agent skill
+cli-setup-plugin-registration = Registration
+cli-setup-registration-still-enabled = The existing registration remains enabled.
+cli-setup-registration-still-disabled = The existing registration remains disabled.
+cli-setup-plugin-skill-installation = Skill installation
+cli-setup-removed = removed
+cli-setup-skill-preserved = local skill preserved
+cli-setup-getting-started = Getting started
+cli-error-setup-plugin-failed = The plugin setup operation failed.
+cli-error-setup-plugin-config = Could not save the plugin configuration.
+cli-error-setup-plugin-skill-cleanup = Some plugin skills could not be removed.
+cli-error-setup-plugin-timeout = The integration did not respond within { $detail } seconds.
+cli-error-setup-plugin-exit = The integration returned { $detail }.
+cli-error-setup-plugin-connection = The integration could not connect to its service ({ $detail }).
+cli-error-setup-plugin-status = The integration returned invalid plugin status JSON at { $detail }.
+cli-error-setup-plugin-io = The integration could not access the target: { $detail }.
+cli-error-unknown-plugin = Azami has no bundled plugin with this ID.
+cli-error-plugin-unavailable = The plugin executable or bundled files are unavailable.
+cli-error-plugin-worker-config-mismatch = The managed Worker configuration and this command's configuration differ. Use the Worker's configuration (shown first).
+cli-service-adapter = Terminal adapter
+cli-service-adapter-pending = Worker adapter settings are pending. Apply them with azami worker restart, then check azami worker status.
+cli-service-adapter-applied = The running Worker confirmed its adapter settings.
+cli-service-adapter-start-pending = The Worker started without a terminal adapter. To apply the pending settings, run azami worker restart, then azami worker status.
+cli-error-service-adapter-restart-required = The Worker service adapter settings require an update. Apply them with azami worker restart, then check azami worker status.
+cli-error-service-adapter-start-failed = The Worker did not start with the updated adapter settings. The previous definition is retained for recovery. Retry with azami worker restart.
+cli-error-service-adapter-approval-unsafe = The adapter approval configuration at { $path } must belong to you and be writable only by you. Check the configuration file and its parent directory before retrying.
+cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID was received.
+
+cli-member-observation-stage =
+    { $stage ->
+        [local_herdr] The local Herdr observation could not be read. Check the Herdr session.
+        [server_prepare] The Server could not verify the observation while preparing the command.
+       *[server_execute] The Server could not verify the observation when executing the prepared command.
+    }
+
+cli-error-command-outcome-unknown = Command ID "{ $command }". Check the outcome before resending.
+
+cli-error-result-seat-binding-changed =
+    The Server refused this Result because it could no longer verify the Member seat for the request.
+    Check all pages of the Task's Report history for report:{ $command }.
+    If you confirm it is absent, run { $retry } with the original Result body on standard input.
+    If you cannot confirm the outcome from history, ask the coordinator to check Command ID { $command } before resubmitting.
+
+cli-error-codex-owned-launch-required = Start Codex with azami agent run codex in a dedicated pane and select that pane in the picker.
+
+cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run azami login to enroll.
+
+herdr-picker-workspace = Workspace
+
+herdr-picker-unassigned = Unassigned
+
+herdr-picker-source-hint = Assign the coordinator to the window marked This window.
+
+herdr-picker-source-occupied = The launching window already has a seat. Open Picker from a vacant, ready agent window.
+
+cli-option-agent-run-team = Choose the Team by ID for this Codex conversation.
+
+cli-option-agent-run-member = Choose the Member by ID within the selected Team.
+
+cli-owned-console-waiting = Waiting | Enter to type | Ctrl+D to exit
+
+cli-owned-console-typing = Typing | Enter to send | Ctrl+C to cancel
+
+cli-owned-console-prompt-waiting = Prompt waiting | Enter to type a command | Ctrl+C to cancel prompt
+
+cli-owned-console-typing-command = Typing command | Enter to run | Ctrl+C to cancel draft
+
+cli-owned-console-task-waiting = Task waiting
+
+cli-owned-console-invalid-draft = Input is too long or contains a control key.
+
+cli-owned-console-draft-kept = Draft kept.
+
+cli-owned-console-draft-waiting = Another prompt is waiting. This draft is still open.
+
+cli-setup-review-continue = ↑/↓ Scroll   Enter Continue   Backspace Edit   Esc Cancel
+
+cli-error-client-self-revocation-unknown = The server may have revoked this Client credential. Ask the server administrator to inspect the credential through the local administration command.
+
+cli-client-self-revoked = Revoked Client credential
+
+cli-service-member-reconnect-recorded = Member seat restored.
+
+cli-service-member-reconnect-list-tasks = List open Tasks with
+
+cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
+
+cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to rebind a Member, or the owning Operator to recover the coordinator.
+
+cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
+
+cli-error-reconnect-destination-pending = The Server does not yet have a current observation of the replacement binding. Retry once the Worker has verified it.
+
+cli-error-reconnect-source-alive = A Claude process for the old binding is still alive. Exit that process before trying again.
+
+cli-error-reconnect-source-unknown = The Worker could not confirm that every old launch exited. Ask the current coordinator to recover a Member, or the owning Operator to recover the coordinator.
+
+cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to restore a Member, or the owning Operator to recover the coordinator.
+
+cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+
+cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID or ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+
+cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intended Team from the commands below.
+
+cli-error-reconnect-cannot-confirm = The result could not be confirmed. Inspect the original Command ID without repeating the write.
+
+cli-error-reconnect-no-response = The Worker closed the connection without a reply. An older Worker or managed service may be running. Update the Worker and restart its managed service, then inspect the original Command ID without repeating the write.

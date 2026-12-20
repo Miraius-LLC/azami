@@ -8,11 +8,8 @@ use std::{
 
 const MANIFEST: &str = ".azami-owned.json";
 const STOCK_REVISIONS: &str = include_str!("../../assets/skill-revisions.txt");
-type CodexDisabled = [Option<usize>; BUNDLES.len()];
-
-#[derive(Default)]
 struct CodexPreferences {
-    disabled: CodexDisabled,
+    disabled: Vec<Option<usize>>,
     ignored: bool,
 }
 
@@ -33,24 +30,26 @@ struct CodexSkills {
     config: Vec<CodexSkillRule>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Notice {
+/// A destination or outcome reported while applying a skill bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
     Target,
     Retained,
     IgnoredCodexConfig,
     SkippedCodexSkill { skill: &'static str, line: usize },
 }
 
-fn targets(
-    agents: &[Agent],
-    skipped: CodexDisabled,
-) -> impl Iterator<Item = (Agent, &'static Bundle)> + '_ {
+fn targets<'a>(
+    agents: &'a [Agent],
+    bundles: &'a [Bundle],
+    skipped: &'a [Option<usize>],
+) -> impl Iterator<Item = (Agent, &'a Bundle)> + 'a {
     agents.iter().copied().flat_map(move |agent| {
-        BUNDLES
+        bundles
             .iter()
-            .enumerate()
-            .filter_map(move |(index, bundle)| {
-                (agent != Agent::Codex || skipped[index].is_none()).then_some((agent, bundle))
+            .zip(skipped)
+            .filter_map(move |(bundle, line)| {
+                (agent != Agent::Codex || line.is_none()).then_some((agent, bundle))
             })
     })
 }
@@ -79,13 +78,16 @@ struct Manifest {
     schema: u32,
     agent: Agent,
     skill: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
     destination: PathBuf,
     version: String,
     revision: String,
     files: BTreeMap<String, String>,
 }
+/// The resulting state of a skill at one agent's installation path.
 #[derive(Serialize)]
-pub(super) struct Entry {
+pub struct Entry {
     pub agent: Agent,
     pub skill: String,
     pub path: PathBuf,
@@ -173,10 +175,13 @@ impl Context {
         }
         Ok(())
     }
-    fn codex_preferences(&self) -> Result<CodexPreferences, SkillsError> {
+    fn codex_preferences(&self, bundles: &[Bundle]) -> Result<CodexPreferences, SkillsError> {
         let config_path = self.codex_home.join("config.toml");
         let layout = || SkillsError::Layout(config_path.clone());
-        let mut preferences = CodexPreferences::default();
+        let mut preferences = CodexPreferences {
+            disabled: vec![None; bundles.len()],
+            ignored: false,
+        };
         // This file is read-only to Azami, including when a dotfiles link
         // supplies it. Keep the stricter checks on managed files and roots.
         match fs::metadata(&config_path) {
@@ -209,8 +214,10 @@ impl Context {
             preferences.ignored = true;
             return Ok(preferences);
         };
-        let documents = BUNDLES
-            .map(|bundle| normalized_path(&self.path(Agent::Codex, &bundle).join("SKILL.md")));
+        let documents: Vec<_> = bundles
+            .iter()
+            .map(|bundle| normalized_path(&self.path(Agent::Codex, bundle).join("SKILL.md")))
+            .collect();
         for rule in config.skills.config {
             let index = match (rule.path, rule.name.as_deref().map(str::trim)) {
                 (Some(path), None) => {
@@ -222,7 +229,7 @@ impl Context {
                     documents.iter().position(|document| *document == path)
                 }
                 (None, Some(name)) if !name.is_empty() => {
-                    BUNDLES.iter().position(|bundle| bundle.name == name)
+                    bundles.iter().position(|bundle| bundle.name == name)
                 }
                 _ => {
                     preferences.ignored = true;
@@ -234,18 +241,22 @@ impl Context {
                     (!rule.enabled.get_ref()).then(|| rule.enabled.span().start);
             }
         }
-        preferences.disabled = preferences.disabled.map(|offset| {
-            offset.map(|offset| {
+        for offset in &mut preferences.disabled {
+            *offset = offset.map(|offset| {
                 source.as_bytes()[..offset]
                     .iter()
                     .filter(|&&b| b == b'\n')
                     .count()
                     + 1
-            })
-        });
+            });
+        }
         Ok(preferences)
     }
-    fn preflight(&self, selected: &[Agent]) -> Result<CodexPreferences, SkillsError> {
+    fn preflight(
+        &self,
+        selected: &[Agent],
+        bundles: &[Bundle],
+    ) -> Result<CodexPreferences, SkillsError> {
         for &agent in selected {
             self.validate_path(&self.root(agent))?;
         }
@@ -266,18 +277,22 @@ impl Context {
             if self.codex_home == self.home.join(".codex") {
                 self.validate_path(&self.codex_home)?;
             }
-            self.codex_preferences()
+            self.codex_preferences(bundles)
         } else {
-            Ok(CodexPreferences::default())
+            Ok(CodexPreferences {
+                disabled: vec![None; bundles.len()],
+                ignored: false,
+            })
         }
     }
     fn check_discovery(
         &self,
         selected: &[Agent],
-        skipped: CodexDisabled,
+        bundles: &[Bundle],
+        skipped: &[Option<usize>],
     ) -> Result<(), SkillsError> {
         let legacy_root = self.codex_home.join("skills");
-        for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
+        for (bundle, disabled) in bundles.iter().zip(skipped) {
             // The same root can be reached through CODEX_HOME and a workspace link.
             let skipped_root = disabled.map(|_| normalized_path(&legacy_root));
             let check_root = |root: &Path, is_codex_legacy: bool| {
@@ -322,41 +337,84 @@ impl Context {
     fn check_targets(
         &self,
         selected: &[Agent],
+        bundles: &[Bundle],
         uninstall: bool,
         automatic: bool,
-        disabled: CodexDisabled,
-    ) -> Result<CodexDisabled, SkillsError> {
+        disabled: &[Option<usize>],
+    ) -> Result<Vec<Option<usize>>, SkillsError> {
         let installing_codex = !uninstall && selected.contains(&Agent::Codex);
         let skipped = if installing_codex && automatic {
-            disabled
+            disabled.to_vec()
         } else {
-            [None; BUNDLES.len()]
+            vec![None; bundles.len()]
         };
-        self.check_discovery(selected, skipped)?;
+        self.check_discovery(selected, bundles, &skipped)?;
         if installing_codex
             && !automatic
             && let Some(index) = disabled.iter().position(Option::is_some)
         {
             return Err(SkillsError::DisabledByCodex {
-                skill: BUNDLES[index].name,
+                skill: bundles[index].name,
                 config: self.codex_home.join("config.toml"),
             });
         }
-        for (agent, bundle) in targets(selected, skipped) {
+        for (agent, bundle) in targets(selected, bundles, &skipped) {
             self.check_destination(agent, bundle)?;
         }
         Ok(skipped)
     }
     pub(super) fn inspect(&self, agent: Agent) -> Result<(), SkillsError> {
         let selected = [agent];
-        let preferences = self.preflight(&selected)?;
-        self.check_targets(&selected, false, false, preferences.disabled)
+        let preferences = self.preflight(&selected, &BUNDLES)?;
+        self.check_targets(&selected, &BUNDLES, false, false, &preferences.disabled)
             .map(|_| ())
+    }
+
+    pub(super) fn inspect_contribution(&self, bundle: &Bundle) -> Result<(), SkillsError> {
+        let bundles = std::slice::from_ref(bundle);
+        let preferences = self.preflight(&self.detected, bundles)?;
+        self.check_targets(&self.detected, bundles, false, true, &preferences.disabled)
+            .map(|_| ())
+    }
+
+    pub(super) fn uninstall_contribution(
+        &self,
+        bundle: &Bundle,
+        mut notice: impl FnMut(Agent, &Path, Notice),
+    ) -> Vec<SkillRemoval> {
+        [Agent::Codex, Agent::Claude]
+            .into_iter()
+            .filter_map(|agent| {
+                let destination = self.path(agent, bundle);
+                let result = match exists(&destination) {
+                    Ok(false) => return None,
+                    Ok(true) if self.recorded(agent, bundle) => self
+                        .run_bundles(
+                            SkillsCommand::Uninstall { agent: Some(agent) },
+                            std::slice::from_ref(bundle),
+                            &mut notice,
+                        )
+                        .map(|_| ()),
+                    Ok(true) => Err(SkillsError::Conflict(destination)),
+                    Err(error) => Err(error),
+                };
+                Some((agent, result))
+            })
+            .collect()
     }
 
     pub fn run(
         &self,
         command: SkillsCommand,
+        preview: impl FnMut(Agent, &Path, Notice),
+    ) -> Result<Vec<Entry>, SkillsError> {
+        self.run_bundles(command, &BUNDLES, preview)
+    }
+
+    pub(super) fn run_bundles(
+        &self,
+        command: SkillsCommand,
+        bundles: &[Bundle],
         mut preview: impl FnMut(Agent, &Path, Notice),
     ) -> Result<Vec<Entry>, SkillsError> {
         let status = matches!(command, SkillsCommand::Status);
@@ -373,11 +431,11 @@ impl Context {
             }
             SkillsCommand::Uninstall { agent: None } => [Agent::Codex, Agent::Claude]
                 .into_iter()
-                .filter(|agent| BUNDLES.iter().any(|b| self.recorded(*agent, b)))
+                .filter(|agent| bundles.iter().any(|b| self.recorded(*agent, b)))
                 .collect(),
             _ => vec![Agent::Codex, Agent::Claude],
         };
-        let preferences = self.preflight(&selected)?;
+        let preferences = self.preflight(&selected, bundles)?;
         if preferences.ignored {
             preview(
                 Agent::Codex,
@@ -386,13 +444,20 @@ impl Context {
             );
         }
         if status {
-            self.check_discovery(&selected, [None; BUNDLES.len()])?;
-            return self.entries(&selected, preferences.disabled, [None; BUNDLES.len()]);
+            let skipped = vec![None; bundles.len()];
+            self.check_discovery(&selected, bundles, &skipped)?;
+            return self.entries(&selected, bundles, &preferences.disabled, &skipped);
         }
         // Validate *all* targets before creating roots or acquiring locks.
-        let skipped = self.check_targets(&selected, uninstall, automatic, preferences.disabled)?;
+        let skipped = self.check_targets(
+            &selected,
+            bundles,
+            uninstall,
+            automatic,
+            &preferences.disabled,
+        )?;
         if !uninstall {
-            for (agent, bundle) in targets(&selected, skipped) {
+            for (agent, bundle) in targets(&selected, bundles, &skipped) {
                 preview(agent, &self.path(agent, bundle), Notice::Target);
             }
         }
@@ -422,7 +487,7 @@ impl Context {
             file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
             locks.push(InstallationLock(file));
         }
-        let rechecked = self.preflight(&selected)?;
+        let rechecked = self.preflight(&selected, bundles)?;
         if rechecked.ignored && !preferences.ignored {
             preview(
                 Agent::Codex,
@@ -430,24 +495,29 @@ impl Context {
                 Notice::IgnoredCodexConfig,
             );
         }
-        let disabled = std::array::from_fn(|index| rechecked.disabled[index].or(skipped[index]));
-        let skipped = self.check_targets(&selected, uninstall, automatic, disabled)?;
-        for (bundle, line) in BUNDLES.iter().zip(skipped) {
+        let disabled: Vec<_> = rechecked
+            .disabled
+            .iter()
+            .zip(skipped)
+            .map(|(current, previous)| current.or(previous))
+            .collect();
+        let skipped = self.check_targets(&selected, bundles, uninstall, automatic, &disabled)?;
+        for (bundle, line) in bundles.iter().zip(&skipped) {
             if let Some(line) = line {
                 preview(
                     Agent::Codex,
                     &self.codex_home.join("config.toml"),
                     Notice::SkippedCodexSkill {
                         skill: bundle.name,
-                        line,
+                        line: *line,
                     },
                 );
             }
         }
-        for (agent, bundle) in targets(&selected, skipped) {
+        for (agent, bundle) in targets(&selected, bundles, &skipped) {
             self.change(agent, bundle, !uninstall, &mut preview)?;
         }
-        let entries = self.entries(&selected, rechecked.disabled, skipped)?;
+        let entries = self.entries(&selected, bundles, &rechecked.disabled, &skipped)?;
         drop(locks);
         Ok(entries)
     }
@@ -457,7 +527,12 @@ impl Context {
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
-            .is_some_and(|m| m.agent == agent && m.skill == b.name && m.destination == dest)
+            .is_some_and(|m| {
+                m.agent == agent
+                    && m.skill == b.name
+                    && m.plugin.as_deref() == b.plugin
+                    && m.destination == dest
+            })
     }
     fn check_destination(&self, agent: Agent, b: &Bundle) -> Result<(), SkillsError> {
         let dest = self.path(agent, b);
@@ -478,12 +553,13 @@ impl Context {
     fn entries(
         &self,
         agents: &[Agent],
-        disabled: CodexDisabled,
-        skipped: CodexDisabled,
+        bundles: &[Bundle],
+        disabled: &[Option<usize>],
+        skipped: &[Option<usize>],
     ) -> Result<Vec<Entry>, SkillsError> {
         let mut out = Vec::new();
         for agent in agents {
-            for (index, b) in BUNDLES.iter().enumerate() {
+            for (index, b) in bundles.iter().enumerate() {
                 if *agent == Agent::Codex && skipped[index].is_some() {
                     continue;
                 }
@@ -536,7 +612,7 @@ impl Context {
         if !exists(&root)? {
             return Ok(Vec::new());
         }
-        let prefix = format!("{}-{}-", agent.name(), b.name);
+        let prefix = b.backup_prefix(agent);
         let mut paths = Vec::new();
         for entry in fs::read_dir(&root).map_err(|e| io_error(&root, e))? {
             let entry = entry.map_err(|e| io_error(&root, e))?;
@@ -566,7 +642,10 @@ impl Context {
         bundle: &Bundle,
         work: &Path,
     ) -> Result<bool, SkillsError> {
-        let prefix = format!("{}-{}-unix-ms-", agent.name(), bundle.name);
+        if bundle.plugin.is_some() {
+            return Ok(false);
+        }
+        let prefix = format!("{}unix-ms-", bundle.backup_prefix(agent));
         let ordinary_name = work
             .file_name()
             .and_then(|name| name.to_str())
@@ -693,7 +772,7 @@ impl Context {
             .as_millis();
         // Keep immediately so abrupt interruption preserves staged files.
         let work = tempfile::Builder::new()
-            .prefix(&format!("{}-{}-unix-ms-{stamp}-", agent.name(), b.name))
+            .prefix(&format!("{}unix-ms-{stamp}-", b.backup_prefix(agent)))
             .tempdir_in(&root)
             .map_err(|e| io_error(&root, e))?
             .keep();
@@ -716,6 +795,7 @@ impl Context {
                     schema: 1,
                     agent,
                     skill: b.name.into(),
+                    plugin: b.plugin.map(str::to_owned),
                     destination: dest.clone(),
                     version: env!("CARGO_PKG_VERSION").into(),
                     revision: b.revision(),
@@ -816,6 +896,7 @@ fn owned(path: &Path, dest: &Path, agent: Agent, b: &Bundle) -> Result<Manifest,
     if m.schema != 1
         || m.agent != agent
         || m.skill != b.name
+        || m.plugin.as_deref() != b.plugin
         || m.destination != dest
         || m.files.len() != 2
         || !m.files.contains_key("SKILL.md")

@@ -23,6 +23,11 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription,
     ProviderSettings, Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::{
+    PaneObservation, TargetId,
+    worker::{PaneQualifier, StampedForeground, TerminalHost, TerminalInventory},
+};
 use serde_json::json;
 
 /// The bundled Worker provider for a configured local Herdr socket.
@@ -76,6 +81,8 @@ impl HerdrWorkerProvider {
             socket: Mutex::new(socket),
             default_socket,
             launches: Arc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            owned: std::sync::OnceLock::new(),
         })
     }
 }
@@ -187,6 +194,8 @@ pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
     default_socket: Option<PathBuf>,
     launches: Arc<crate::observation::ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
 }
 
 impl HerdrWorkerHost {
@@ -234,12 +243,46 @@ fn handed_off() -> SubmissionOutcome {
     })
 }
 
+impl HerdrWorkerHost {
+    /// Attach the native launch observations to the existing pane subscription.
+    ///
+    /// # Errors
+    /// Returns an error if a launch subscription is already attached.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn enable_owned_observations(
+        &self,
+        observations: tokio::sync::watch::Receiver<crate::observation::PaneLaunches>,
+    ) -> Result<(), HostUnavailable> {
+        self.owned.set(observations).map_err(|_| HostUnavailable)
+    }
+
+    /// Read foreground process IDs from the current terminal instance.
+    ///
+    /// # Errors
+    /// Returns an error when the instance or pane cannot be verified.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub async fn terminal_foreground(
+        &self,
+        target: &azami_plugin::TargetId,
+    ) -> Result<azami_plugin::worker::TerminalForeground, HostUnavailable> {
+        crate::observation::terminal_foreground(&self.socket_path(), target).await
+    }
+}
+
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.observe_qualified(None);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Box::pin(crate::observation::observe_with_launches(
             self.observation_socket(),
             Arc::clone(&self.launches),
         ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn supports_owned_observations(&self) -> bool {
+        self.owned.get().is_some()
     }
 
     fn window_id_at<'a>(
@@ -433,7 +476,7 @@ impl WorkerHost for HerdrWorkerHost {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn native_socket<'a>(
         &'a self,
         target: &'a azami_plugin::TargetId,
@@ -1251,6 +1294,60 @@ fn private_macos_socket_path(
         return Err(NativeRouteRejection::SocketPermissions);
     }
     Ok(path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl TerminalHost for HerdrWorkerHost {
+    fn supports_owned_observations(&self) -> bool {
+        WorkerHost::supports_owned_observations(self)
+    }
+
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        WorkerHost::is_foreground_process(self, target, pid)
+    }
+
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        WorkerHost::submit(self, submission)
+    }
+
+    fn observe_qualified(
+        &self,
+        qualifier: Option<Box<dyn PaneQualifier>>,
+    ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        Box::pin(crate::observation::observe_qualified(
+            self.observation_socket(),
+            Arc::clone(&self.launches),
+            (qualifier, self.owned.get().cloned()),
+        ))
+    }
+
+    fn pane_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>> {
+        Box::pin(async move { crate::observation::raw_pane_at(&self.socket_path(), target).await })
+    }
+
+    fn inventory<'a>(
+        &'a self,
+        target: Option<&'a TargetId>,
+    ) -> HostFuture<'a, Result<TerminalInventory, HostUnavailable>> {
+        Box::pin(async move { crate::observation::inventory(&self.socket_path(), target).await })
+    }
+
+    fn stamped_foreground<'a>(
+        &'a self,
+        target: &'a TargetId,
+        uid: u32,
+    ) -> HostFuture<'a, Result<StampedForeground, NativeRouteRejection>> {
+        Box::pin(async move {
+            crate::observation::stamped_foreground(&self.socket_path(), target, uid).await
+        })
+    }
 }
 
 #[cfg(test)]

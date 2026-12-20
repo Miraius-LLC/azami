@@ -2,6 +2,7 @@
 
 mod mixed;
 mod plain;
+mod qualified;
 mod terminal;
 
 use std::{sync::Arc, time::Instant};
@@ -15,11 +16,16 @@ use azami_plugin::{
     },
 };
 
+pub(crate) use qualified::{
+    ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
+};
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
+    qualified: Option<Arc<qualified::QualifiedHost>>,
 }
 
 impl ClaudeHost {
@@ -29,6 +35,40 @@ impl ClaudeHost {
             plain: plain::PlainClaude::new(),
             terminal,
             windows: mixed::Windows::default(),
+            qualified: None,
+        }
+    }
+
+    /// Use the Worker qualification for local pane evidence when a terminal is present.
+    pub fn with_terminal<T>(terminal: Arc<T>) -> Self
+    where
+        T: WorkerHost + azami_plugin::worker::TerminalHost + 'static,
+    {
+        let qualified = Arc::new(qualified::QualifiedHost::new(terminal));
+        Self {
+            qualified: Some(Arc::clone(&qualified)),
+            ..Self::new(Some(qualified))
+        }
+    }
+
+    pub(crate) fn claude_reconnect(
+        &self,
+        peer_pid: u32,
+        lookup: bool,
+    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
+        match &self.qualified {
+            Some(host) => host.claude_reconnect(peer_pid, lookup),
+            None => Box::pin(std::future::ready(Err(ReconnectRejection::Unsupported))),
+        }
+    }
+
+    pub(crate) fn confirm_claude_reconnect<'a>(
+        &'a self,
+        destination: &'a ReconnectDestination,
+    ) -> HostFuture<'a, bool> {
+        match &self.qualified {
+            Some(host) => host.confirm_claude_reconnect(destination),
+            None => Box::pin(std::future::ready(false)),
         }
     }
 
@@ -110,6 +150,12 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
+    fn supports_owned_observations(&self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.supports_owned_observations())
+    }
+
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         match &self.terminal {
             Some(terminal) => Box::pin(self.windows.observe(&self.plain, terminal.clone())),

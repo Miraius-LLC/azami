@@ -354,3 +354,41 @@ fn versionless_server_timing_keys_keep_the_missing_version_diagnostic() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
+    use azami_config::{load_user_config, save_worker_adapter};
+    use std::{fs, path::Path};
+
+    let xdg = tempfile::tempdir().unwrap();
+    let path = xdg.path().join("azami/config.toml");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "version = 1\nlang = 'ja' # keep this preference\n\n[plugins.herdr.worker]\nenabled  =  true  # approval\nsocket  =  '/example/old.sock'  # endpoint\n",
+    )
+    .unwrap();
+    let endpoint = Path::new("/example/herdr.sock");
+    save_worker_adapter(&path, "herdr", true, Some(endpoint)).unwrap();
+    save_worker_adapter(&path, "herdr", false, None).unwrap();
+    let disabled = fs::read_to_string(&path).unwrap();
+    assert!(disabled.contains("lang = 'ja' # keep this preference"));
+    assert!(
+        disabled.contains("enabled  =  false  # approval"),
+        "{disabled}"
+    );
+    assert!(
+        disabled.contains("socket  =  \"/example/herdr.sock\"  # endpoint"),
+        "{disabled}"
+    );
+    let settings = load_user_config(Some(xdg.path()), None)
+        .unwrap()
+        .unwrap()
+        .settings;
+    let worker = settings.plugins["herdr"].worker.as_ref().unwrap();
+    assert!(!worker.enabled);
+    assert_eq!(worker.socket.as_deref(), Some(endpoint));
+    assert!(save_worker_adapter(&path, "herdr", true, Some(Path::new("relative.sock"))).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+}

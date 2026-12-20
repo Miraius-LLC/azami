@@ -15,6 +15,9 @@ this contract to register a server startup action. The Herdr UI manifest,
 activation and installation lifecycle, and external plugin wire protocol
 remain planned.
 
+[ADR 0018](0018-keep-azami-independent-of-host-plugins.md) decides which
+capabilities belong to a host plugin and which to Azami.
+
 ### Hooks and manifest
 
 The design has two kinds of named hooks, following the WordPress model.
@@ -47,10 +50,19 @@ language. Azami launches them as external processes and exchanges
 versioned JSON messages with them.
 
 The planned plugin registry tracks installations. Installation and
-permission to run are separate steps. A plugin runs only after explicit enablement,
-because a server-side filter can stop a delivery. Use `azami config plugin list`
-to inspect installed plugins, `azami config plugin enable <id>` to enable one,
-and `azami config plugin disable <id>` to disable one.
+permission to run are separate steps. A plugin runs only after the
+user confirms enablement, because a server-side filter can stop a
+delivery. `azami setup` is the combined first-run workflow; a confirmed
+setup selection uses the same lifecycle implementation as the focused
+commands.
+
+The ongoing management command family is `azami config plugin`
+(decided 2026-12-20). `enable <id>` activates or repairs the integration.
+`disable <id>` deactivates it while keeping its registration and
+settings. `remove <id>` removes its managed registration. All three
+reconcile the declared skill through the shared installer. Disable
+and remove preserve locally edited files. The planned `list` command
+inspects installed plugins.
 
 ### Localization in standalone Rust plugins
 
@@ -87,25 +99,19 @@ starting a new binary does not automatically modify skills. This specific flow
 supersedes the generic planned update/reconciliation policy below for Azami-owned
 skills. Third-party plugin lifecycle remains planned.
 
-`azami install <target>` installs a target, `azami uninstall <target>`
-removes it, and `azami update <target>` updates one target. A target can
-be a plugin name such as `herdr`, a local plugin directory such as
-`./path`, a GitHub source such as `github:owner/repo[@version]`, Azami's
-`skills`, or its `mcp` registration. Without a target, `azami update`
-updates Azami through its installation channel and updates the external
-plugins.
+Future external package acquisition and updates may use
+`azami install <target>` and `azami update <target>`, for example with a
+local plugin directory or a GitHub source. The bundled integration
+uses the [plugin management commands](#loading-and-activation) for
+activation, disablement and removal. Its files ship with Azami.
 
-The Herdr install flow explicitly enables the bundled plugin and
-registers its UI manifest with Herdr. Installation prompts are available
-in interactive use. Flags support non-interactive installation and
-enablement. Azami also offers installation of its own skills and MCP
-registration through `azami setup`. Each node is set up separately.
-
-Plugin manifests can declare skills. Azami installs them in the location
-used by the agent provider, records what it installed, and updates or
-removes those files with the plugin. The bundled Herdr plugin, Azami
-skills, and MCP registration follow the Azami binary's version and are
-reconciled the first time a new version runs.
+When the bundled Herdr integration is enabled, the host registers
+its UI manifest and installs its declared skill in the selected
+agent destinations. The host records ownership, reconciles unchanged
+files on an explicit update, and removes unchanged owned files on
+disable or removal. These operations run during confirmed setup or
+explicit plugin management. Starting an Azami binary does not
+modify installed skills.
 
 External plugin updates skip any version whose `min_azami_version` is
 higher than the installed Azami version. When an update expands the

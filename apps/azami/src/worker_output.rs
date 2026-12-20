@@ -145,7 +145,7 @@ impl WorkerOutput {
         process_tests::hold_stderr_if_requested();
         self.start_with(|stream, bytes| {
             #[cfg(all(test, unix))]
-            process_tests::mark("before-write");
+            process_tests::mark_writer_started();
             #[cfg(all(test, target_os = "macos"))]
             process_tests::delay_managed_writer_if_requested();
             let result = match stream {
@@ -209,12 +209,24 @@ impl WorkerOutput {
                 queue.final_record = record;
             }
             writer.shared.ready.notify_one();
-            !matches!(
-                writer
-                    .done
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            #[cfg(all(test, unix))]
+            process_tests::wait_for_writer_if_requested();
+            let wait_started = Instant::now();
+            let remaining = deadline.saturating_duration_since(wait_started);
+            #[cfg(all(test, unix))]
+            {
+                process_tests::mark_at("writer-wait-started", wait_started);
+                process_tests::mark_at("writer-wait-until", wait_started + remaining);
+            }
+            let finished = !matches!(
+                writer.done.recv_timeout(remaining),
                 Err(mpsc::RecvTimeoutError::Timeout)
-            )
+            );
+            #[cfg(all(test, unix))]
+            if !finished {
+                process_tests::mark("writer-wait-expired");
+            }
+            finished
         });
         code
     }

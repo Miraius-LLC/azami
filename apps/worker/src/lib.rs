@@ -3,6 +3,7 @@
 mod catalog;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod claude;
+mod claude_binding;
 mod connection;
 #[cfg(unix)]
 pub mod continuation;
@@ -14,22 +15,26 @@ mod member_credentials;
 mod observations;
 #[cfg(unix)]
 pub mod receipt_host;
+#[cfg(unix)]
+pub mod reconnect;
 
 pub use catalog::product_catalog;
 #[cfg(windows)]
 pub use connection::run_foreground_worker;
 pub use connection::{
     WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
-    run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,
-    run_connection_with_worker_and_receipts_observed, run_managed_connection,
+    run_connection_with_input_gate_and_receipts, run_connection_with_observation_sources,
+    run_connection_with_worker_and_receipts, run_connection_with_worker_and_receipts_observed,
+    run_managed_connection,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
-    defer_unroutable_offer, route_delivery, select_native_route,
+    OwnedTaskSubmission, defer_unroutable_offer, handle_owned_task_offer, route_delivery,
+    select_native_route,
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
-pub use host::{ActiveHost, start_host};
+pub use host::{ActiveHost, IndependentLaunchChange, ObservationSources, start_host};
 pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,
@@ -59,6 +64,9 @@ pub fn activate_provider(
         })
         .transpose()
 }
+
+#[cfg(unix)]
+pub use claude_binding::matches_claude_session;
 
 #[cfg(test)]
 mod tests {

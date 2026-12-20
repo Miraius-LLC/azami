@@ -40,7 +40,9 @@ The command fills vacant Roles and returns the generated Member IDs. It does
 not create Roles, replace occupants, start agents or install hooks. Duplicate,
 occupied, stale or ambiguous selections reject the entire batch. Repeated
 `--add ROLE@LABEL` is equivalent; conflicting positional/flag lists fail.
-Use the returned Member IDs for Task recipients, never derive them yourself.
+For Tasks and same-Team Messages, address a recipient by exact Role or
+Member ID. Use the returned IDs when a command requires an explicit
+Member ID.
 From each new pane, verify with `azami member show` and `azami task list`.
 
 ## Create Roles and seat their first Members
@@ -74,6 +76,54 @@ file, or hand over Tasks.
 Separate delete and add calls are not atomic. Do not present them as one
 transaction or a way to recover a conversation while preserving unfinished work.
 
+## Switching Claude Code conversations
+
+Before using `/clear` or `/resume` in a seated Claude Code pane, let
+in-flight Member commands finish. Pending Task input can miss the selected
+conversation. If you return to the original conversation, the pending input
+can arrive and start work unexpectedly.
+
+- **From the intended Member pane**, run `azami member show` to see the seat
+  Azami observes and `azami --json task list --team TEAM --all` to inspect
+  your Tasks. After a switch, the seat shown can still reflect
+  the previous conversation. `member show` cannot independently verify which
+  conversation Claude Code has selected.
+- **For Team-wide Delivery and Receipts**, run `azami team show --team TEAM`
+  from the coordinator's seat. The owning Operator can use
+  `azami team show --team TEAM --operator`. Input may have arrived even if
+  there is no Receipt. Check the original Task's state with the coordinator.
+  While acceptance is uncertain, avoid resending input or repeating work.
+
+If a Result write overlapped the switch and its outcome is unclear, return
+to the intended seat and run `azami task read TASK --team TEAM --history` to
+check the recorded Reports. Keep the original Command ID and input for
+reconciliation. If the seat needs recovery, the coordinator can
+[restore the Member seat](#restore-a-members-seat) with `azami member rebind`.
+The owning Operator can
+[restore the coordinator's seat](#restore-the-coordinators-seat).
+
+## Reconnect after Claude exits in the same pane
+
+From the new foreground Claude Code conversation on macOS or Linux, run:
+
+```sh
+azami member reconnect
+```
+
+This can restore a coordinator or Member when the enrolled Worker observed
+the old Claude in the same live Herdr pane and can verify its exit. If
+multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
+pane for unrelated work. A later Claude in the same pane can inherit the
+seat, including its retained Messages and coordinator authority.
+
+If the command gives an uncertain result, use
+`azami member reconnect --command-id COMMAND-ID` to inspect the original
+write. If the local listener closes without a reply, update the Worker
+and restart its managed service before inspecting the original Command
+ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
+read the Team's open Tasks. For lost Worker history, unsupported providers,
+or a changed Herdr instance, follow the authorized recovery steps below.
+
 ## Restore a Member's seat
 
 After a session changes or a machine restarts, start the replacement agent on
@@ -91,8 +141,8 @@ placement changes, run the preview again.
 
 From the restored Member's seat, run the returned `azami task list` command
 to continue any Tasks whose input was kept without resending. A registered
-replacement Delivery has unconfirmed input at registration. Use the returned
-`azami team show` command for its current state.
+replacement Delivery has unconfirmed input at registration. The coordinator
+can run the returned `azami team show` command to check its current state.
 
 If the rebind response is lost, append `--reconcile` and the original
 `--command-id` to the command with its original TARGET and immutable Team ID.

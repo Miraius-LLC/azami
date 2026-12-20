@@ -89,7 +89,7 @@ fn missing_role_addition_guides_the_caller_to_update_the_server() {
 #[test]
 fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     let failure = Failure::Worker {
-        error: ClientError::WorkerPairingExpired,
+        error: ClientError::RemoteAuthenticationRejected,
         retry_command: None,
     };
     let english = failure.report();
@@ -98,14 +98,10 @@ fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
-    assert_eq!(english.code, "client_worker_pairing_expired");
+    assert_eq!(english.code, "client_authentication_failed");
     assert_eq!(english.next_commands, ["azami worker join --help"]);
-    assert!(
-        japanese
-            .message
-            .contains("ペアリング入力の期限が切れました")
-    );
-    assert!(english.message.contains("pairing input expired"));
+    assert!(japanese.message.contains("資格情報"));
+    assert!(english.message.contains("credential"));
 
     let mut output = Vec::new();
     crate::write_json(&mut output, &english).unwrap();
@@ -378,7 +374,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "socket を比べてください",
         ),
         (
-            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable)),
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
+                None,
+            ))),
             "member_observation_unavailable",
             "client_unavailable",
             8,
@@ -473,7 +471,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         assert_eq!(localized.exit_code, exit);
         let retry_safe = matches!(
             failure,
-            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable))
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
+                None
+            )))
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
@@ -679,8 +679,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::RunEnd {
             unconfirmed_correction_roles: Vec::new(),
+            command_id: "cmd-1".into(),
             inspect_command: "azami team show --team=fixture".into(),
-            error: ClientError::OutcomeUnknown,
+            error: Box::new(ClientError::OutcomeUnknown),
             retry_command: "azami team close".into(),
         },
         Failure::CheckFailed {
@@ -698,10 +699,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         ClientError::EndpointRejected,
         ClientError::TlsFailed,
         ClientError::AuthenticationFailed,
-        ClientError::WorkerPairingInvalid,
-        ClientError::WorkerPairingExpired,
-        ClientError::WorkerPairingRevoked,
-        ClientError::WorkerPairingScopeMismatch,
         ClientError::MemberCredentialRejected,
         ClientError::ProtocolIncompatible,
         ClientError::ServerErrorUnknown,
@@ -910,7 +907,8 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
     };
     let failure = Failure::RunEnd {
         unconfirmed_correction_roles: Vec::new(),
-        error: ClientError::Unavailable,
+        command_id: "original".into(),
+        error: Box::new(ClientError::Unavailable),
         inspect_command: "azami team show --team='run:a'".into(),
         retry_command: "azami team close --team='run:a' --command-id='original'".into(),
     }
@@ -945,7 +943,8 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
     ] {
         let failure = Failure::RunEnd {
             unconfirmed_correction_roles: Vec::new(),
-            error,
+            command_id: "close:fixture".into(),
+            error: Box::new(error),
             inspect_command: "azami team show --team=run:fixture".into(),
             retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),
         }
@@ -1085,7 +1084,7 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
 
 #[test]
 fn unverified_install_pane_explains_how_to_select_the_socket() {
-    let failure = Failure::Service(ServiceFailure::ProviderPaneUnverified);
+    let failure = Failure::Service(ServiceFailure::ProviderTargetUnverified);
     let en = failure.report();
     let ja = failure.terminal_report(Language::Japanese);
     for report in [&en, &ja] {
@@ -1214,7 +1213,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
 fn task_report_read_observation_timeout_keeps_the_retry_diagnostic() {
     let failure = crate::formation::TaskReportsArgs::read_failure(
         &Default::default(),
-        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None)),
     );
     let mut output = Vec::new();
     crate::write_json(&mut output, &failure.report()).unwrap();
@@ -1480,5 +1479,92 @@ fn unknown_write_exact_retry_preserves_the_exit_and_json_contract() {
         }
         assert_eq!(json["retry_same_command"], command);
         assert_eq!(json["next_commands"], original["next_commands"]);
+    }
+}
+
+#[test]
+fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_languages() {
+    use azami_client::MemberObservationStage;
+
+    for (stage, english, japanese) in [
+        (
+            MemberObservationStage::LocalHerdr,
+            "local Herdr",
+            "ローカルの Herdr",
+        ),
+        (
+            MemberObservationStage::ServerPrepare,
+            "while preparing",
+            "準備する段階",
+        ),
+        (
+            MemberObservationStage::ServerExecute,
+            "when executing",
+            "実行する段階",
+        ),
+    ] {
+        let failure = Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable(Some(stage)),
+        ));
+        for (language, phrase) in [(Language::English, english), (Language::Japanese, japanese)] {
+            let report = failure.terminal_report(language);
+            assert!(report.to_string().contains(phrase), "{report}");
+            let json = serde_json::to_value(report).unwrap();
+            assert_eq!(json["code"], "client_unavailable");
+            assert_eq!(json["exit_code"], 8);
+            assert_eq!(json["retry_safe"], true);
+            assert_eq!(
+                json["next_commands"],
+                serde_json::json!(["azami worker status"])
+            );
+            assert_eq!(
+                json["diagnostic"]["reason"],
+                "member_observation_unavailable"
+            );
+            assert_eq!(json["diagnostic"]["observation_stage"], stage.as_str());
+            assert!(json["message"].as_str().unwrap().contains(phrase));
+        }
+    }
+}
+
+#[test]
+fn outcome_unknown_first_line_keeps_formation_command_ids() {
+    let run = "run:fixture";
+    let command_id = "original-command";
+    let member = crate::MemberArgs {
+        run: run.into(),
+        as_member: "coordinator".into(),
+    };
+    for failure in [
+        Failure::RunWrite {
+            error: ClientError::OutcomeUnknown,
+            subcommand: "report",
+            command_id: Some(command_id.into()),
+            inspect_command: Some("azami task list --team run:fixture".into()),
+        }
+        .for_member(&member),
+        crate::formation::team_close_failure(ClientError::OutcomeUnknown, run, command_id)
+            .for_operator(),
+    ] {
+        let json = serde_json::to_value(failure.report()).unwrap();
+        assert_eq!(json["code"], "client_outcome_unknown");
+        assert_eq!(json["exit_code"], 9);
+        assert_eq!(json["retry_safe"], false);
+        assert!(json.get("command_id").is_none());
+
+        for language in [Language::English, Language::Japanese] {
+            let report = failure.terminal_report(language);
+            let terminal = report.to_string();
+            let first = terminal.lines().next().unwrap();
+            assert!(
+                first.starts_with("client_outcome_unknown: Command ID \"original-command\""),
+                "{terminal}"
+            );
+            assert!(
+                terminal
+                    .lines()
+                    .any(|line| line == format!("next: {}", report.next_commands[0]))
+            );
+        }
     }
 }

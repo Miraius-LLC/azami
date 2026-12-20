@@ -37,7 +37,7 @@ negotiation, or trust errors SHALL NOT switch to legacy enrollment.
 - **THEN** the original Worker obtains a credential limited to Worker scope
 - **AND** reconnecting with that credential resumes the same Node identity
 
-#### Scenario: Preserve the Node through re-pairing
+#### Scenario: Preserve the Node through credential replacement
 
 - **WHEN** an enrolled Worker successfully re-pairs to the same origin with verified authority for the existing Node
 - **THEN** the server binds the replacement credential to the same Node

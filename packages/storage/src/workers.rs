@@ -313,21 +313,76 @@ impl Storage {
         node_id: &str,
         authority: Option<&[u8; 32]>,
     ) -> Result<bool, WorkerRegistryError> {
-        let mut transaction = crate::ledger::ledger_write!(self)
+        self.revoke_worker(node_id, None, authority, None)
             .await
-            .map_err(|_| WorkerRegistryError)?;
+            .map_err(|_| WorkerRegistryError)
+    }
+
+    /// Revoke an origin-bound Worker using the exact enrolled Client.
+    pub async fn revoke_worker_as_client(
+        &self,
+        node_id: &str,
+        origin: &str,
+        credential: &[u8; 32],
+    ) -> Result<bool, LedgerError> {
+        self.revoke_worker(node_id, Some(origin), None, Some(credential))
+            .await
+    }
+
+    /// Revoke a Worker at the deployment origin under local bootstrap authority.
+    pub async fn revoke_worker_as_bootstrap(
+        &self,
+        node_id: &str,
+        origin: &str,
+        authority: &[u8; 32],
+    ) -> Result<bool, LedgerError> {
+        self.revoke_worker(node_id, Some(origin), Some(authority), None)
+            .await
+    }
+
+    async fn revoke_worker(
+        &self,
+        node_id: &str,
+        origin: Option<&str>,
+        bootstrap: Option<&[u8; 32]>,
+        client: Option<&[u8; 32]>,
+    ) -> Result<bool, LedgerError> {
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            if let Some(authority) = authority {
+            if let Some(authority) = bootstrap {
                 check_legacy_worker_authority(&mut transaction, authority).await?;
+            }
+            if let Some(credential) = client {
+                let origin = origin.ok_or(LedgerError::RunActorRequired)?;
+                use crate::code_enrollment::db;
+                if db::control(&mut transaction).await?.recovery != 0
+                    || db::active_client_id(&mut transaction, origin, credential).await?.is_none()
+                {
+                    return Err(LedgerError::RunActorRequired);
+                }
+            }
+            if let Some(origin) = origin {
+                let recorded = query_worker_connection!(transaction.connection(), |connection| {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT origin FROM azami_worker_registrations WHERE node_id = $1"
+                    )
+                    .bind(node_id)
+                    .fetch_optional(connection)
+                })
+                .map_err(|_| LedgerError::Write)?;
+                if recorded.as_deref().is_some_and(|recorded| recorded != origin) {
+                    return Err(LedgerError::RunActorRequired);
+                }
             }
             let changed = query_worker_connection!(transaction.connection(), |connection| {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_worker_registrations
-                 SET revoked = TRUE, worker_digest = NULL
-                 WHERE node_id = $1 AND NOT revoked
-                 RETURNING node_id",
+                     SET revoked = TRUE, worker_digest = NULL
+                     WHERE node_id = $1 AND NOT revoked AND (CAST($2 AS TEXT) IS NULL OR origin = $2)
+                     RETURNING node_id",
                 )
                 .bind(node_id)
+                .bind(origin)
                 .fetch_optional(connection)
             })
             .map(|node| node.is_some())
@@ -339,10 +394,7 @@ impl Storage {
             Ok(changed)
         }
         .await;
-        transaction
-            .finish(result)
-            .await
-            .map_err(|_| WorkerRegistryError)
+        transaction.finish(result).await
     }
 }
 
@@ -355,4 +407,27 @@ async fn check_legacy_worker_authority(
         return Err(LedgerError::RunActorRequired);
     }
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) async fn insert_enrolled_worker(
+    transaction: &mut LedgerWriteTx,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    query_worker_connection!(transaction.connection(), |connection| async {
+        sqlx::query(
+            "INSERT INTO azami_worker_registrations
+                 (node_id, origin, worker_digest, pairing_expires_at_ms)
+             VALUES ($1, $2, $3, 0)",
+        )
+        .bind(node)
+        .bind(origin)
+        .bind(digest.as_slice())
+        .execute(connection)
+        .await
+        .map(|_| ())
+    })
+    .map_err(|_| LedgerError::Write)
 }

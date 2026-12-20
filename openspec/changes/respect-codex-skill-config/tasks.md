@@ -22,3 +22,5 @@
 
 - [x] 5.1 Read linked Codex config files and exclude disabled legacy roles from automatic install duplicate checks.
 - [x] 5.2 Verify linked config and legacy role behavior through the CLI.
+
+- [ ] Verify with a real Codex launch that skill discovery respects configured enablement for installed skills.

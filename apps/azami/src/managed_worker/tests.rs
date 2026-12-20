@@ -49,6 +49,7 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         send(
             &mut peer,
             &FromChild::Ready {
+                adapter: None,
                 origin: ORIGIN.into(),
                 node: "test-node".into(),
                 generation: "next-generation".into(),
@@ -97,6 +98,7 @@ async fn admission_reports_origin_rejection_without_sending_open() {
     let (mut child, mut peer) = fixture.child();
     child.detach(&fixture.receipts);
     let ready = FromChild::Ready {
+        adapter: None,
         origin: "https://elsewhere.example".into(),
         node: "test-node".into(),
         generation: "new".into(),
@@ -203,16 +205,20 @@ impl Fixture {
             generation: "old-generation".into(),
         };
         self.receipts.attach(identity.clone()).unwrap();
+        let reconnects = Arc::default();
+        let admission = AdmissionStatus::new();
         (
             DeliveryChild {
+                adapter: None,
+                reconnects: Arc::clone(&reconnects),
                 process,
                 protocol_version: CHILD_VERSION,
                 _image: tempfile::tempdir_in(&self.plan.state).unwrap(),
-                link: Link::new(local),
+                link: host_child_link(local, admission.clone(), reconnects),
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
-                admission: AdmissionStatus::new(),
+                admission,
                 fingerprint: "previous-build".into(),
                 committing: None,
             },
@@ -311,6 +317,7 @@ async fn managed_host_admission_compares_canonical_origins() {
         child.detach(&fixture.receipts);
         let generation = "test-generation";
         let message = FromChild::Ready {
+            adapter: None,
             origin: peer_origin.into(),
             node: "test-node".into(),
             generation: generation.into(),
@@ -421,7 +428,19 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         child_version(Some("2".as_ref())).unwrap(),
         LATE_RECEIPT_CHILD_VERSION
     );
-    assert_eq!(child_version(Some("3".as_ref())).unwrap(), CHILD_VERSION);
+    assert_eq!(
+        child_version(Some("3".as_ref())).unwrap(),
+        CONTINUATION_CHILD_VERSION
+    );
+    assert_eq!(child_version(Some("5".as_ref())).unwrap(), CHILD_VERSION);
+    assert_eq!(
+        child_version(Some("6".as_ref())).unwrap(),
+        OWNED_RECEIPT_CHILD_VERSION
+    );
+    assert_eq!(
+        child_version(Some("7".as_ref())).unwrap(),
+        ADAPTER_STATUS_CHILD_VERSION
+    );
     assert!(matches!(
         child_version(Some("4".as_ref())),
         Err(Error::ChildProtocolMismatch)
@@ -643,6 +662,7 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     send(
         &mut peer,
         &FromChild::Ready {
+            adapter: None,
             origin: ORIGIN.into(),
             node: identity.node.clone(),
             generation: "reconnected-generation".into(),
@@ -773,6 +793,7 @@ async fn replacement_admission_opens_after_a_short_wait_and_verified_check() {
         send(
             &mut peer,
             &FromChild::Ready {
+                adapter: None,
                 origin: fixture.origin.clone(),
                 node: "test-node".into(),
                 generation: "new-generation".into(),
@@ -802,6 +823,7 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
     send(
         &mut peer,
         &FromChild::Ready {
+            adapter: None,
             origin: fixture.origin.clone(),
             node: "test-node".into(),
             generation: "new-generation".into(),
@@ -825,4 +847,78 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
             .await
             .is_err()
     );
+}
+#[tokio::test]
+async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
+    let fixture = Fixture::new();
+    let (initial, mut peer) = fixture.child();
+    let mut child = Some(initial);
+    let (keep_installs_open, mut installs) = mpsc::channel(1);
+    let (calls, mut incoming) = mpsc::channel(1);
+    let activation = fixture.activation();
+    let supervise = serve_host(&mut installs, &mut incoming, &mut child, &activation);
+    let caller = async {
+        let _keep_installs_open = keep_installs_open;
+        let proof = |lookup| {
+            serde_json::from_value(serde_json::json!({
+                "command": "same-command", "generation": "old-generation",
+                "team": null, "lookup": lookup, "pane": "test-pane",
+                "binding": "test-binding", "native_session": "test-session",
+                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+            }))
+            .unwrap()
+        };
+        let (tx, write_wait) = oneshot::channel();
+        assert!(
+            calls
+                .send(LocalSeatRequest::Reconnect(proof(false), tx))
+                .await
+                .is_ok()
+        );
+        let write: serde_json::Value = recv(&mut peer).await.unwrap();
+        // The first CLI stopped waiting after its budget expired.
+        drop(write_wait);
+        let (tx, lookup_wait) = oneshot::channel();
+        assert!(
+            calls
+                .send(LocalSeatRequest::Reconnect(proof(true), tx))
+                .await
+                .is_ok()
+        );
+        let lookup: serde_json::Value = recv(&mut peer).await.unwrap();
+
+        let response = |request: &serde_json::Value, result: ReconnectReply| {
+            let evidence = request.get("evidence").unwrap_or(request);
+            let mut frame = serde_json::json!({
+                "kind": "reconnected", "generation": evidence["generation"], "reply": result,
+            });
+            assert_eq!(request["kind"], "reconnect");
+            assert_eq!(evidence["command"], "same-command");
+            if let Some(attempt) = request.get("attempt") {
+                frame["attempt"] = attempt.clone();
+            } else {
+                frame["command"] = evidence["command"].clone();
+            }
+            frame
+        };
+        let late = ReconnectReply::Moved {
+            team: "run:original".into(),
+            member: "original".into(),
+        };
+        send(&mut peer, &response(&write, late)).await.unwrap();
+        send(&mut peer, &response(&lookup, ReconnectReply::NoPlacement))
+            .await
+            .unwrap();
+        assert!(
+            matches!(lookup_wait.await.unwrap(), ReconnectReply::NoPlacement),
+            "the lookup must receive its own reply"
+        );
+        fixture.stop.send_replace(true);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(supervise, caller)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
 }

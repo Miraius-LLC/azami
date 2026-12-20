@@ -1,0 +1,5 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+direct: 3 statements, 2 verified TLS connections, backend reuse and reopen observed
+delayed: 3 statements, 2 verified TLS connections, backend reuse and reopen observed
+delayed: both directions used the 20 ms relay timers
+cleanup: disposable PostgreSQL stopped and Bun relay closed

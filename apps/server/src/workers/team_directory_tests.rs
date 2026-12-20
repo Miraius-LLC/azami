@@ -10,6 +10,7 @@ use azami_protocol::azami::v1::{
 };
 use connectrpc::codec::{decode_proto, encode_proto};
 
+mod delivery_recovery;
 mod direct_delivery;
 mod window_seating;
 
@@ -77,9 +78,12 @@ impl Fixture {
         );
         let router = Arc::clone(&transport)
             .router(false)
-            .merge(crate::authenticated_api(
-                crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
-                hashes,
+            .merge(super::with_request_origin(
+                crate::authenticated_api(
+                    crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
+                    hashes,
+                ),
+                false,
             ))
             .merge(crate::run_commands::router(
                 Arc::clone(&transport.lifecycle),
@@ -317,7 +321,7 @@ async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement(
         let after_snapshot = proof(prepare().await);
 
         let connections = &fixture.transport.connections;
-        connections.disconnect("node", "generation");
+        connections.request_disconnect("node", "generation");
         connections.connect(
             "node",
             "replacement",
@@ -1127,6 +1131,7 @@ async fn notice_observation_gap(replace_generation: bool) {
                 WORKER_OBSERVATIONS_CAPABILITY,
                 WORKER_DELIVERY_OFFERS_CAPABILITY,
                 WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 WORKER_DELIVERY_REOFFER_CAPABILITY,
             ]
             .into_iter()
@@ -1232,11 +1237,14 @@ async fn notice_observation_gap(replace_generation: bool) {
                     command_id: &command,
                     occurred_at: 2,
                 },
-                DeliveryHookEvidence {
-                    session_id: offer.expected_session_id.clone(),
-                    token_digest: [8; 32],
-                },
-                (Some("native".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: offer.expected_session_id.clone(),
+                        token_digest: [8; 32],
+                    },
+                    Some("native".into()),
+                ),
+                false,
                 Some(generation),
                 || Ok(()),
             )

@@ -140,6 +140,8 @@ fn team_selector(value: &str) -> bool {
 /// A failure and its operation-specific recovery target.
 #[derive(Debug)]
 pub struct MessageFailure {
+    pub command_id: Option<String>,
+    pub prepare_timed_out: bool,
     pub error: MessageCallError,
     pub next: String,
     pub lookup: bool,
@@ -148,13 +150,15 @@ pub struct MessageFailure {
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
-    Failure::Message(MessageFailure {
+    Failure::Message(Box::new(MessageFailure {
+        command_id: None,
+        prepare_timed_out: false,
         error,
         next: next.into(),
         lookup: false,
         team_address: false,
         candidates: Vec::new(),
-    })
+    }))
 }
 
 impl MessageFailure {

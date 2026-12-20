@@ -19,6 +19,9 @@ use tokio::{
 const CONTROL: &str = "AZAMI_TEST_DIAGNOSTIC_CONTROL";
 const CHILD: &str = "worker_output::process_tests::invocation_child";
 const LIMIT: Duration = Duration::from_secs(8);
+const WAIT_FOR_WRITER: &str = "AZAMI_TEST_DIAGNOSTIC_WAIT_FOR_WRITER";
+static WRITER_STARTED: OnceLock<()> = OnceLock::new();
+#[cfg(target_os = "macos")]
 const EXIT_TOLERANCE: Duration = Duration::from_millis(150);
 #[cfg(target_os = "macos")]
 const MANAGED_WRITER_DELAY: Duration = Duration::from_millis(250);
@@ -36,6 +39,17 @@ pub(crate) fn mark_at(label: &str, now: Instant) {
         socket
             .send_to(format!("{label} {}", elapsed.as_nanos()).as_bytes(), path)
             .unwrap();
+    }
+}
+
+pub(crate) fn mark_writer_started() {
+    mark("before-write");
+    let _ = WRITER_STARTED.set(());
+}
+
+pub(crate) fn wait_for_writer_if_requested() {
+    if std::env::var_os(WAIT_FOR_WRITER).is_some() {
+        WRITER_STARTED.wait();
     }
 }
 
@@ -169,22 +183,18 @@ async fn check_exit(
     child: &mut Child,
     control: &tokio::net::UnixDatagram,
     cleaned: Duration,
-    started: Instant,
     code: i32,
 ) {
-    let returned = marker(control, "invocation-returned").await;
+    let wait_started = marker(control, "writer-wait-started").await;
+    let wait_until = marker(control, "writer-wait-until").await;
+    // Check the budget supplied to the writer wait. Scheduling can delay
+    // either starting the wait or resuming the child after it expires.
+    assert_eq!(wait_until, wait_started.max(cleaned + EXIT_BUDGET));
+    marker(control, "writer-wait-expired").await;
+    marker(control, "invocation-returned").await;
     assert_eq!(
         timeout(LIMIT, child.wait()).await.unwrap().unwrap().code(),
         Some(code)
-    );
-    let after_cleanup = returned.checked_sub(cleaned).unwrap();
-    assert!(
-        after_cleanup <= EXIT_BUDGET + EXIT_TOLERANCE,
-        "cleanup-to-return: {after_cleanup:?}"
-    );
-    eprintln!(
-        "cleanup-to-return: {after_cleanup:?}, trigger-to-exit: {:?}",
-        started.elapsed()
     );
 }
 
@@ -266,7 +276,7 @@ async fn serve_request(
         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/connect+proto\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").await?;
         events.send(Event::Subscribe(send)).unwrap();
         while let Some(Some(id)) = commands.recv().await {
-            let mut offer = vec![56, 1]; // HandOff
+            let mut offer = vec![56, 4]; // FencedHandOff
             field(&mut offer, 10, id.as_bytes());
             field(&mut offer, 18, b"run:fixture");
             field(&mut offer, 26, b"task:fixture");
@@ -412,14 +422,13 @@ async fn full_shared_pipe_preserves_worker_progress_and_success_exit() {
     let second = subscribe(&mut events).await;
     delivery(&mut events, &second, "third\n").await;
     heartbeat(&mut events, b"generation-2").await;
-    let signaled = Instant::now();
     kill_process(
         Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap(),
         Signal::TERM,
     )
     .unwrap();
     let cleaned = marker(&control, "transport-cleaned").await;
-    check_exit(&mut child, &control, cleaned, signaled, 0).await;
+    check_exit(&mut child, &control, cleaned, 0).await;
 }
 
 #[tokio::test]
@@ -431,7 +440,12 @@ async fn full_shared_pipe_or_stderr_lock_preserves_operational_failure_exit() {
         let (origin, mut events, _peer) = peer(true).await;
         let (_reader, writer) = output_pipe();
         let mut child = command(root.path(), &origin, &control_path);
-        child.env("AZAMI_TEST_DIAGNOSTIC_MANAGED", "1");
+        child
+            .env("AZAMI_TEST_DIAGNOSTIC_MANAGED", "1")
+            // The failing handshake need not produce output until finish
+            // queues the error. Let the writer reach its blocked write
+            // before observing the final wait, even on a busy host.
+            .env(WAIT_FOR_WRITER, "1");
         if hold_lock {
             child.env("AZAMI_TEST_DIAGNOSTIC_LOCK", "1");
         }
@@ -450,12 +464,11 @@ async fn full_shared_pipe_or_stderr_lock_preserves_operational_failure_exit() {
             fill_pipe(&writer);
         }
         drop(writer);
-        let started = Instant::now();
         respond.send(()).unwrap();
         let cleaned = marker(&control, "transport-cleaned").await;
         marker(&control, "before-write").await;
         let expected = Failure::WorkerSavedCredentialRejected.report().exit_code;
-        check_exit(&mut child, &control, cleaned, started, i32::from(expected)).await;
+        check_exit(&mut child, &control, cleaned, i32::from(expected)).await;
     }
 }
 

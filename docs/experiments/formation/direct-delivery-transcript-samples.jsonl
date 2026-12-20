@@ -1,0 +1,7 @@
+{"sample":"r3-claude-short","matching_input_lines":1,"from_commit_clock_ms":29,"draft_joined":false}
+{"sample":"r3-claude-long","matching_input_lines":1,"from_commit_clock_ms":227,"draft_joined":false}
+{"sample":"r3-codex-short","matching_input_lines":1,"from_commit_clock_ms":601,"draft_joined":false}
+{"sample":"r3-codex-long","matching_input_lines":1,"from_commit_clock_ms":857,"draft_joined":false}
+{"sample":"r3-reconnect","matching_input_lines":1,"from_commit_clock_ms":594,"draft_joined":false}
+{"sample":"r3-draft","matching_input_lines":1,"from_commit_clock_ms":600,"draft_joined":true}
+{"sample":"r3-closed","matching_input_lines":3,"from_commit_clock_ms":20,"draft_joined":false}

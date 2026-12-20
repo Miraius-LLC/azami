@@ -32,6 +32,10 @@ PostgreSQL 19. The direct connection remains the intended approach.
 
 ### Migrations and version compatibility
 
+The [v0.0.3 cutover baseline](0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover)
+sets the startup and migration policy for that cutover. The compatibility
+procedure below describes releases that reuse an existing Ledger.
+
 Keep versioned database migrations per adapter and verify that supported
 upgrades preserve existing ledger data on both backends. Database schema
 versions, ledger event schema versions, and wire protocol versions have
@@ -141,7 +145,7 @@ such as `jdx/usage` during CLI implementation.
 | `toml` | Parse TOML configuration. |
 | `serde_spanned` | Keep source spans for configuration validation errors. |
 | `thiserror` | Define typed errors that map to stable error codes. |
-| `keyring` 4 | Use the `v1` adapter for macOS Keychain and Linux Secret Service. |
+| `keyring` 4.2.0 | Use the `v1` adapter with `apple-native-keyring-store` 1.0.3 on macOS and `zbus-secret-service-keyring-store` 1.0.1 on Linux. Both resolve `keyring-core` 1.1.0. The Linux graph excludes the optional kernel keyutils store. |
 | `cargo-deny` | Check dependency licenses and security advisories. |
 | `cargo-dist` | Build release archives and checksums. See the [release guide](../release.md). |
 

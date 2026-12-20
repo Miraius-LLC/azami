@@ -52,6 +52,23 @@ pub struct UserConfig {
     pub shipping: ShippingDefaults,
     #[serde(default)]
     pub policy: LocalPolicy,
+    #[serde(default)]
+    pub plugins: BTreeMap<String, PluginConfig>,
+}
+
+/// Local settings approved for one plugin.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginConfig {
+    pub worker: Option<WorkerAdapterConfig>,
+}
+
+/// Approved Worker settings for a local adapter.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerAdapterConfig {
+    pub enabled: bool,
+    pub socket: Option<PathBuf>,
 }
 
 /// Workflow settings from the selected repository's policy file.
@@ -276,6 +293,14 @@ pub(crate) fn is_public_origin(origin: &Url) -> bool {
     azami_origin::parse(origin.as_str()).is_ok()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentAdminConfig {
+    pub runtime_directory: PathBuf,
+    pub https_origin: String,
+    pub bootstrap_sha256: String,
+}
+
 /// Unversioned settings shared by legacy server files and explicit deployments.
 /// Only an explicit deployment can supply credential lifetimes and the Worker lease.
 #[derive(Default, Deserialize)]
@@ -289,6 +314,7 @@ pub struct ServerFileConfig {
     pub tls_ca: Option<PathBuf>,
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
+    pub enrollment_admin: Option<Box<EnrollmentAdminConfig>>,
     pub enrollment_code_key: Option<String>,
     pub enrollment_recovery_required: Option<bool>,
     pub member_credential_ttl_ms: Option<u64>,
@@ -309,7 +335,8 @@ impl std::fmt::Debug for ServerFileConfig {
 
 impl ServerFileConfig {
     pub(crate) fn has_deployment_settings(&self) -> bool {
-        self.enrollment_code_key.is_some()
+        self.enrollment_admin.is_some()
+            || self.enrollment_code_key.is_some()
             || self.enrollment_recovery_required.is_some()
             || self.member_credential_ttl_ms.is_some()
             || self.formation_entry_capacity.is_some()

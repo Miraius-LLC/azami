@@ -325,7 +325,7 @@ struct Updates {
 }
 
 impl ObservationUpdates for Updates {
-    fn foreground_claude_launch(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+    fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
         let route = self.routes.get(target)?;
         Some((route.pid, route.start))
     }

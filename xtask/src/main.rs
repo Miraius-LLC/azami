@@ -269,6 +269,19 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // These process matrices require pinned binaries outside the CI checkout.
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_interoperates_with_preceding_binaries",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_postgres_process_matrix_and_rollback",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_sqlite_process_matrix_and_rollback",
+    ),
     (
         "azami::shared_entry_compat",
         "stock_claude_receives_reports_once_with_a_waiting_coordinator",
@@ -320,15 +333,19 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_interoperates_with_preceding_binaries",
+        "cutover_restores_each_sqlite_backup_with_its_matching_build",
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_sqlite_process_matrix_and_rollback",
+        "cutover_restores_each_postgres_backup_with_its_matching_build",
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_postgres_process_matrix_and_rollback",
+        "first_deployment_server_reopens_on_candidate_sqlite",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "first_deployment_server_reopens_on_candidate_pg",
     ),
     (
         "azami::shared_entry_compat",

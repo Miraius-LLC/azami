@@ -65,10 +65,12 @@ any backoff, retry, or Report credential refresh for that call.
 default for replayable calls. The Server uses a separate budget for
 [startup migrations](operations/server.md#startup-migrations).
 
-### Migrate an unversioned server-only user file
+### Migrate unversioned global TOML
 
-The server still accepts the unversioned user file format from v0.0.1. A local
-server may have these settings at the root:
+Earlier builds can read server-only settings without a version in the
+system or user file. Migrate these files with an account authorized to
+read and update them. When changing a shared system file, include every
+affected invocation.
 
 ```toml
 listen = "127.0.0.1:7420"

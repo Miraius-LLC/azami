@@ -10,7 +10,12 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::NativeRouteRejection;
+use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::worker::{
+    NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory, TerminalPane,
+    TerminalPeer, TerminalProcess,
+};
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
@@ -211,11 +216,36 @@ async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUn
     observe_with_launches(socket, Arc::default()).await
 }
 
+#[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) async fn observe_with_launches(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket, launches)
+    subscribe(
+        socket,
+        launches,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        (None, None),
+    )
+    .await
+    .map(Updates::into_subscription)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type PaneLaunches = BTreeMap<String, azami_plugin::worker::OwnedLaunch>;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type ObservationSources = (
+    Option<Box<dyn PaneQualifier>>,
+    Option<tokio::sync::watch::Receiver<PaneLaunches>>,
+);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn observe_qualified(
+    socket: Arc<PathBuf>,
+    launches: Arc<ClaudeLaunches>,
+    sources: ObservationSources,
+) -> Result<ObservationSubscription, HostUnavailable> {
+    subscribe(socket, launches, sources)
         .await
         .map(Updates::into_subscription)
 }
@@ -223,6 +253,8 @@ pub(crate) async fn observe_with_launches(
 async fn subscribe(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    (mut qualifier, mut owned): ObservationSources,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -239,9 +271,27 @@ async fn subscribe(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (claude, continuity_only) = {
         let mut claude = ClaudeReconciliation::default();
-        claude
-            .refresh(&socket, &mut current, &Panes::new(), deadline)
-            .await;
+        if let Some(qualifier) = &mut qualifier {
+            let evidence = qualifier
+                .reconcile(&mut current, &Panes::new(), deadline.into_std())
+                .await;
+            claude.evidence = evidence
+                .into_iter()
+                .map(|(id, evidence)| {
+                    (
+                        id,
+                        ClaudeEvidence {
+                            process: evidence.process,
+                            continuity_only: evidence.continuity_only,
+                        },
+                    )
+                })
+                .collect();
+        } else {
+            claude
+                .refresh(&socket, &mut current, &Panes::new(), deadline)
+                .await;
+        }
         launches.record(&current, &claude.evidence);
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
@@ -249,6 +299,15 @@ async fn subscribe(
     Ok(Updates {
         socket,
         launches,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        qualifier,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_owned: owned
+            .as_mut()
+            .map(|watch| watch.borrow_and_update().clone())
+            .unwrap_or_default(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        owned,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_continuity: continuity_only.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -272,6 +331,8 @@ async fn subscribe(
 struct Updates {
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    qualifier: Option<Box<dyn PaneQualifier>>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -281,6 +342,10 @@ struct Updates {
     reported_continuity: BTreeSet<String>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_claude: BTreeMap<String, ClaudeEvidence>,
+    owned: Option<tokio::sync::watch::Receiver<PaneLaunches>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_owned: PaneLaunches,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pending: VecDeque<ObservationChange>,
     window_layout_changed: bool,
     needs_refresh: bool,
@@ -320,9 +385,26 @@ impl Updates {
         self.pending = differences(&self.current, &refreshed);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            self.claude
-                .refresh(&self.socket, &mut refreshed, &self.current, deadline)
-                .await;
+            if let Some(qualifier) = &mut self.qualifier {
+                self.claude.evidence = qualifier
+                    .reconcile(&mut refreshed, &self.current, deadline.into_std())
+                    .await
+                    .into_iter()
+                    .map(|(id, evidence)| {
+                        (
+                            id,
+                            ClaudeEvidence {
+                                process: evidence.process,
+                                continuity_only: evidence.continuity_only,
+                            },
+                        )
+                    })
+                    .collect();
+            } else {
+                self.claude
+                    .refresh(&self.socket, &mut refreshed, &self.current, deadline)
+                    .await;
+            }
             self.launches.record(&refreshed, &self.claude.evidence);
             let continuity_only = self.claude.continuity_only();
             self.pending = differences(&self.current, &refreshed);
@@ -354,9 +436,32 @@ impl Updates {
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
         Ok(())
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn owned_updates(&mut self) {
+        let Some(watch) = &mut self.owned else {
+            return;
+        };
+        let current = watch.borrow_and_update();
+        if *current == self.reported_owned {
+            return;
+        }
+        for (id, pane) in &self.current {
+            if current.get(id) != self.reported_owned.get(id) {
+                self.pending
+                    .push_back(ObservationChange::PaneUpdated(pane.clone()));
+            }
+        }
+        self.reported_owned.clone_from(&current);
+    }
 }
 
 impl ObservationUpdates for Updates {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        self.reported_owned.get(&target.0).cloned()
+    }
+
     fn window_layout_changed(&self) -> bool {
         self.window_layout_changed && self.pending.is_empty()
     }
@@ -366,7 +471,10 @@ impl ObservationUpdates for Updates {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn foreground_claude_launch(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
+    fn qualified_foreground_process(
+        &self,
+        target: &TargetId,
+    ) -> Option<(u32, std::num::NonZeroU64)> {
         let evidence = self.reported_claude.get(&target.0)?;
         (!evidence.continuity_only).then_some(evidence.process)
     }
@@ -377,6 +485,8 @@ impl ObservationUpdates for Updates {
                 return Err(lost);
             }
             loop {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                self.owned_updates();
                 if let Some(change) = self.pending.pop_front() {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
@@ -410,15 +520,35 @@ impl ObservationUpdates for Updates {
                     }
                     return Ok(change);
                 }
-                if !self.needs_refresh
-                    && let Err(lost) = tokio::select! {
+                if !self.needs_refresh {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let owned_changed = async {
+                        if let Some(watch) = &mut self.owned
+                            && watch.changed().await.is_ok()
+                        {
+                            return;
+                        }
+                        std::future::pending::<()>().await;
+                    };
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let owned_changed = std::future::pending::<()>();
+                    let native_changed = async {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(qualifier) = &self.qualifier {
+                            return qualifier.changed().await;
+                        }
+                        self.launches.changed.notified().await;
+                    };
+                    let result = tokio::select! {
                         event = self.stream.event() => event,
-                        () = self.launches.changed.notified() => Ok(()),
-                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
+                        () = native_changed => Ok(()),
+                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(()),
+                        () = owned_changed => continue,
+                    };
+                    if let Err(lost) = result {
+                        self.ended = Some(lost);
+                        return Err(lost);
                     }
-                {
-                    self.ended = Some(lost);
-                    return Err(lost);
                 }
                 self.refresh().await?;
             }
@@ -620,6 +750,20 @@ async fn resolve_claude_pane(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn raw_pane_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<PaneObservation>, HostUnavailable> {
+    let mut events = subscribe_lifecycle(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    Ok(read_stable_snapshot(socket, &mut events)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn session_at(
     socket: &Path,
     target: &TargetId,
@@ -679,7 +823,6 @@ pub(crate) async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, Continuit
         .await?;
     Ok(wire)
 }
-
 // Herdr has no shared snapshot/event sequence. Only publish a snapshot
 // whose request completed without an observed invalidation on the same
 // subscription. Discard that subscription on a gap.
@@ -909,6 +1052,32 @@ pub(crate) async fn native_sessions_at(
         .collect())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn inventory(
+    socket: &Path,
+    target: Option<&TargetId>,
+) -> Result<TerminalInventory, HostUnavailable> {
+    let mut snapshot: SessionSnapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    if let Some(target) = target {
+        snapshot.panes.retain(|pane| pane.pane_id == target.0);
+    }
+    let candidates = snapshot
+        .panes
+        .iter()
+        .map(|pane| TerminalPane {
+            target: TargetId(pane.pane_id.clone()),
+            agent_label: pane
+                .agent_session
+                .as_ref()
+                .map(|session| session.agent.clone()),
+        })
+        .collect();
+    Ok(TerminalInventory {
+        candidates,
+        sessions: native_identities(snapshot)?,
+    })
+}
+
 fn native_identities(
     snapshot: SessionSnapshot,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
@@ -944,6 +1113,66 @@ pub(crate) async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
+    let mut wire = Wire::connect(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    query_foreground(&mut wire, target).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn stamped_foreground(
+    socket: &Path,
+    target: &TargetId,
+    uid: u32,
+) -> Result<(Vec<TerminalProcess>, Option<TerminalPeer>), NativeRouteRejection> {
+    let mut wire = Wire::connect(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    let peer = wire.socket.get_ref().peer_cred().ok().and_then(|peer| {
+        if peer.uid() != uid {
+            return None;
+        }
+        let pid = u32::try_from(peer.pid()?).ok()?;
+        let (start, _) = process_stamp(pid, uid)?;
+        Some(TerminalPeer { uid, pid, start })
+    });
+    let processes = query_foreground(&mut wire, target).await?;
+    let peer = peer.filter(|peer| {
+        process_stamp(peer.pid, peer.uid).is_some_and(|(current, _)| current == peer.start)
+    });
+    Ok((
+        processes
+            .into_iter()
+            .map(|process| TerminalProcess {
+                pid: process.pid,
+                name: process.name,
+            })
+            .collect(),
+        peer,
+    ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn terminal_foreground(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<TerminalForeground, HostUnavailable> {
+    let uid = worker_effective_uid().ok_or(HostUnavailable)?;
+    let (processes, peer) = stamped_foreground(socket, target, uid)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let peer = peer.ok_or(HostUnavailable)?;
+    Ok(TerminalForeground {
+        instance: (peer.pid, peer.start),
+        pids: processes.into_iter().map(|process| process.pid).collect(),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn query_foreground(
+    wire: &mut Wire,
+    target: &TargetId,
+) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
     #[derive(Deserialize)]
     struct Response {
         process_info: ProcessInfo,
@@ -953,9 +1182,6 @@ pub(crate) async fn foreground_processes(
         pane_id: String,
         foreground_processes: Vec<ForegroundProcess>,
     }
-    let mut wire = Wire::connect(socket)
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
         .await
         .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
@@ -1014,12 +1240,12 @@ impl AgentSession {
     }
 }
 
-fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
-    SessionId(json!([source, agent, session]).to_string())
-}
-
 pub(crate) fn matches_claude_session(binding: &SessionId, session: &str) -> bool {
     !session.is_empty() && *binding == session_binding("herdr:claude", "claude", session)
+}
+
+fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
+    SessionId(json!([source, agent, session]).to_string())
 }
 
 impl Pane {
@@ -1692,11 +1918,17 @@ mod tests {
             };
             let target = TargetId("pane".into());
             let (observed, ()) = timeout(Duration::from_secs(1), async {
-                tokio::join!(foreground_processes(&path, &target), response)
+                tokio::join!(
+                    stamped_foreground(&path, &target, worker_effective_uid().unwrap()),
+                    response
+                )
             })
             .await
             .unwrap();
-            let observed = observed.unwrap();
+            let (observed, peer) = observed.unwrap();
+            let peer = peer.unwrap();
+            assert_eq!(peer.pid, std::process::id());
+            assert_eq!(process_stamp(peer.pid, peer.uid).unwrap().0, peer.start);
             assert_eq!(
                 observed
                     .iter()

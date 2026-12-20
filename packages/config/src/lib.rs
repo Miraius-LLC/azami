@@ -43,7 +43,7 @@ pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, DeliveryInputTiming,
     FormationSelection, Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig,
     RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes, ServerFileConfig,
-    ShippingDefaults, SystemConfig, UserConfig,
+    ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
@@ -304,6 +304,7 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.enrollment_admin = newer.enrollment_admin.or(self.enrollment_admin.take());
         self.enrollment_code_key = newer
             .enrollment_code_key
             .or(self.enrollment_code_key.take());
@@ -358,15 +359,26 @@ pub fn load_user_config(
     let Some(source) = read_optional(&path)? else {
         return Ok(None);
     };
-    let version = decode::<VersionHeader>(&path, &source)?.version;
+    parse_user_config(&path, &source)
+}
+
+/// Decode user settings from the contents of an already-open file.
+pub fn parse_user_config(
+    path: &Path,
+    source: &str,
+) -> Result<Option<ConfigFile<UserConfig>>, ConfigError> {
+    let version = decode::<VersionHeader>(path, source)?.version;
     if version.is_none()
-        && parse_legacy_global(&source).is_some_and(|legacy| legacy.has_legacy_settings())
+        && parse_legacy_global(source).is_some_and(|legacy| legacy.has_legacy_settings())
     {
         return Ok(None);
     }
-    check_version(&path, &source, version)?;
-    let settings = decode(&path, &source)?;
-    Ok(Some(ConfigFile { path, settings }))
+    check_version(path, source, version)?;
+    let settings = decode(path, source)?;
+    Ok(Some(ConfigFile {
+        path: path.to_owned(),
+        settings,
+    }))
 }
 
 /// Save the display language in the existing user file, preserving unrelated TOML.
@@ -386,22 +398,7 @@ pub fn save_user_language(
             "User configuration path is unavailable",
         )
     })?;
-    // Follow the same file as the resolver when the user links their configuration.
-    let (path, mut source, permissions) = match fs::canonicalize(&path) {
-        Ok(target) => {
-            let source = fs::read_to_string(&target)?;
-            let permissions = fs::metadata(&target)?.permissions();
-            (target, source, Some(permissions))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // A dangling link is an existing configuration entry, not a new file.
-            if fs::symlink_metadata(&path).is_ok() {
-                return Err(error);
-            }
-            (path, format!("version = {SCHEMA_VERSION}\n"), None)
-        }
-        Err(error) => return Err(error),
-    };
+    let (path, mut source, permissions) = editable_user_config(path)?;
     let original = permissions.as_ref().map(|_| source.clone());
     let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
     let version = decode::<VersionHeader>(&path, &source)
@@ -429,6 +426,122 @@ pub fn save_user_language(
         permissions,
         Some(original.as_deref()),
     )
+}
+
+/// Save an approved Worker adapter setting.
+pub fn save_worker_adapter(
+    path: &Path,
+    plugin: &str,
+    enabled: bool,
+    socket: Option<&Path>,
+) -> io::Result<()> {
+    prepare_worker_adapter(path, plugin, enabled, socket)?()
+}
+
+/// Prepare a comment-preserving approval edit before applying external registration.
+/// Publishing checks that the original configuration is still current.
+pub fn prepare_worker_adapter(
+    path: &Path,
+    plugin: &str,
+    enabled: bool,
+    socket: Option<&Path>,
+) -> io::Result<impl FnOnce() -> io::Result<()> + use<>> {
+    use toml_edit::{DocumentMut, Item, Table, Value};
+
+    let (path, source, permissions) = editable_user_config(path.to_owned())?;
+    let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+    let settings = parse_user_config(&path, &source)
+        .map_err(invalid)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Move legacy server settings to the Server configuration before saving a versioned user config here",
+            )
+        })?;
+    let current = settings
+        .settings
+        .plugins
+        .get(plugin)
+        .and_then(|plugin| plugin.worker.as_ref());
+    let unchanged = current.is_some_and(|worker| {
+        worker.enabled == enabled
+            && socket.is_none_or(|path| worker.socket.as_deref() == Some(path))
+    });
+    let mut document = source
+        .parse::<DocumentMut>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for key in ["plugins", plugin, "worker"] {
+        let item = table.entry(key).or_insert_with(|| {
+            let mut section = Table::new();
+            section.set_implicit(true);
+            Item::Table(section)
+        });
+        table = item.as_table_like_mut().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a plugin configuration table",
+            )
+        })?;
+    }
+    let mut set_value = |key, mut next: Value| {
+        if let Some(Item::Value(current)) = table.get_mut(key) {
+            *next.decor_mut() = current.decor().clone();
+            *current = next;
+        } else {
+            table.insert(key, Item::Value(next));
+        }
+    };
+    set_value("enabled", Value::from(enabled));
+    if let Some(socket) = socket {
+        let socket = socket
+            .to_str()
+            .filter(|_| socket.is_absolute())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Expected an absolute UTF-8 socket path",
+                )
+            })?;
+        set_value("socket", Value::from(socket));
+    }
+    let original = permissions.as_ref().map(|_| source);
+    #[cfg(unix)]
+    let permissions = permissions.or_else(|| {
+        use std::os::unix::fs::PermissionsExt as _;
+        Some(fs::Permissions::from_mode(0o600))
+    });
+    let contents = document.to_string();
+    Ok(move || {
+        if unchanged {
+            return Ok(());
+        }
+        write_config_atomically(
+            &path,
+            contents.as_bytes(),
+            permissions,
+            Some(original.as_deref()),
+        )
+    })
+}
+
+fn editable_user_config(path: PathBuf) -> io::Result<(PathBuf, String, Option<fs::Permissions>)> {
+    // Follow the same file as the resolver when the user links their configuration.
+    match fs::canonicalize(&path) {
+        Ok(target) => {
+            let source = fs::read_to_string(&target)?;
+            let permissions = fs::metadata(&target)?.permissions();
+            Ok((target, source, Some(permissions)))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A dangling link is an existing configuration entry, not a new file.
+            if fs::symlink_metadata(&path).is_ok() {
+                return Err(error);
+            }
+            Ok((path, format!("version = {SCHEMA_VERSION}\n"), None))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn write_config_atomically(
@@ -467,29 +580,58 @@ fn write_config_atomically(
     write
 }
 
-/// Publish a staged user configuration only if its source is still current.
-/// Serialize cooperating writers on the directory so replacement of the file
-/// cannot release the lock or leave a second state file.
+/// Publish staged user configuration only if its source is still current.
+/// Unix locks the config directory. Windows uses a stable lock file in the
+/// protected LocalAppData store so replacing the config cannot release it.
 pub fn publish_user_config_if_current(
     path: &Path,
     original: Option<&str>,
     publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, original, publish);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Publishing staged configuration requires directory locking.",
+            "Publishing staged configuration requires locking.",
         ))
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path")
+        #[cfg(unix)]
+        let _guard = {
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path")
+            })?;
+            let directory = fs::File::open(parent)?;
+            directory.lock()?;
+            directory
+        };
+        #[cfg(windows)]
+        let state = {
+            let path = windows_worker_state_directory().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Missing protected LocalAppData directory",
+                )
+            })?;
+            protected_file::open_directory(&path, true)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Missing protected LocalAppData directory",
+                    )
+                })?
+        };
+        #[cfg(windows)]
+        let _guard = protected_file::lock_file(&state, "user-config.lock").map_err(|error| {
+            if matches!(error, CredentialError::EnrollmentBusy) {
+                io::Error::new(io::ErrorKind::WouldBlock, error)
+            } else {
+                io::Error::other(error)
+            }
         })?;
-        let directory = fs::File::open(parent)?;
-        directory.lock()?;
         let current = match fs::read_to_string(path) {
             Ok(contents) => Some(contents),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,

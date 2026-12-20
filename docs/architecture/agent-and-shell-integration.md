@@ -55,19 +55,97 @@ for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks
 for installation and removal.
 
 [First-run setup](#first-run-setup) installs agent skills and hooks.
+Owned Codex conversations have the task tools described below. General-purpose
 MCP tools and registration are deferred. See the
 [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
 and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
+### Manual Tasks in an owned Codex conversation
+
+On Linux, macOS, and Windows, run `azami agent run codex` in a dedicated
+Herdr pane with a connected, enrolled Worker. On Windows 11 x64, run
+`azami worker start` as a standard user in a separate pane in the same Herdr
+session. When the pane reports that the conversation is ready, use the
+Formation picker from a separate coordinator seat on Linux or macOS to
+seat it as a Member.
+
+The conversation can list its assigned Tasks and submit a Result through
+its two tools. The coordinator reads the Result and closes the Task from
+their seat. Ask for the tools from within the conversation. This pane uses
+manual Task handling. Automatic Delivery and turn-start Receipts remain
+outside this workflow.
+
+If the pane has more than one Member placement, launch it with
+`azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that
+launch. The first successful selection fixes the placement until you exit.
+A restarted conversation needs a fresh seating selection.
+
+#### Try the installed Windows Worker
+
+Use the Windows x64 Azami candidate with the matching Server and coordinator
+builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
+standard user's PATH. The Codex CLI needs its own login for normal conversation
+use.
+
+1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
+   the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
+   Use the HTTPS origin covered by the certificate. A Server with a publicly
+   trusted certificate needs no trust import.
+2. Replace `https://server.example.com:7420` in both commands with your
+   Server's verified HTTPS origin. If `AZAMI_TOKEN` is set, unset it in both
+   the requesting and approval terminals. Run
+   `azami worker join https://server.example.com:7420 --code`. Ask the
+   Operator to run `azami approve https://server.example.com:7420` and compare
+   the origin and verification phrase with your live terminal. Keep the
+   code and phrase out of shell history.
+3. Run `azami worker start` in that pane and leave it running. To restart it,
+   run the same command with the saved enrollment.
+4. In a dedicated pane in the same Windows Herdr session, run
+   `azami agent run codex`. On Linux or macOS, prepare a vacant agent window
+   for the coordinator on an enrolled Worker with the Herdr picker enabled.
+   Once the Windows conversation is ready, follow
+   [Create a Team from Picker](#create-a-team-from-picker) from that
+   coordinator window. Assign the Windows pane to a Member Role and keep
+   the Team ID shown by Picker.
+5. From the coordinator seat, run `azami team show --team TEAM_ID` and find
+   the Member ID for the Windows pane's Role. Create a Task for that Member
+   and keep the returned `result.task_id`.
+
+   ```sh
+   azami --json task create --team TEAM_ID --member MEMBER_ID \
+     --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
+     --command-id windows-first-task
+   ```
+
+6. The Windows pane receives no automatic Task notification. In the owned
+   conversation, ask Codex to use its Task list tool to find the assigned
+   Task, then use its Result tool to submit the answer for that Task ID.
+   Back in the coordinator seat, run
+   `azami task read TASK_ID --team TEAM_ID --history` and
+   `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
+   Windows conversation.
+
+This workflow uses manual Task tools and issues no native input permits or
+Delivery Receipts. See the
+[Windows acceptance checks](../../openspec/changes/support-native-windows-worker/tasks.md)
+and the
+[common owned-conversation checks](../../openspec/changes/own-member-sessions/tasks.md).
+
 ## Codex Messages during a turn
 
-Azami can steer a working Codex thread when the window and Worker use the
-same local App Server. An ordinary Codex launch can discover the daemon
+The Worker sends Codex input through App Server requests, using `turn/steer`
+for Messages during an active turn on the shared server and `thread/queue/add`
+for queued input. For the process-argument exposure in the v0.0.2 route,
+see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
+
+An ordinary Codex launch can discover the daemon
 for the same Codex home. A window launched with --no-daemon runs its own
 embedded server and receives Messages through the queue after its current
-turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports the last verified
-handoff to the queue. The prompt submission hook confirms “Started
-reading.”
+turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports
+queue acceptance for an active conversation. When the App Server has not
+confirmed an active conversation, pickup stays unconfirmed until a matching
+Receipt or conversation history confirms it. The prompt submission hook
+confirms “Started reading.”
 
 ## Delivery receipt hooks
 
@@ -307,7 +385,7 @@ describe non-interactive setup and provider selection.
 
 ## Herdr Formation picker
 
-The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
+The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
 uses a centered Herdr popup. Picker prepares initial seating from the server's
 Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
@@ -320,8 +398,10 @@ With the manifest linked in a development Herdr session, use
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
-The picker is for human operation. Teams can read using the saved
-Operator credential. Opening the picker only reads, and any Operator
+The picker is for human operation. To read Teams as an Operator, first run
+`azami login SERVER` in a terminal under the account that runs Herdr. Use
+the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
+picker after enrollment. Opening the picker only reads, and any Operator
 write offered in the picker requires a person to confirm with a key
 inside the screen. An agent can invoke the Herdr action, and Herdr can
 instead open the picker as a regular pane that its pane API can inspect
@@ -456,18 +536,18 @@ directories. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
-The bundled workflow uses the planned noun/Task commands. This candidate must ship
-only after that CLI cutover and Member identity support. Automated filesystem/CLI
-checks do not establish real-provider discovery, explicit activation, or seated
-workflow acceptance; those require separate disposable-provider trials before release.
+The bundled skills use the current Team and Task commands and expect a verified
+Member seat for seated operations. Filesystem and CLI checks cover installation
+and command discovery. Use separate disposable-provider trials for provider
+discovery, explicit activation, and seated workflow acceptance.
 
 ## Automatic recovery of deferred Task handoffs
 
 For a compatible server and Worker, transient pre-input deferrals (capacity,
 Worker availability, observation and a temporarily missing native endpoint)
 are checked automatically. The original Task stays open. Each actual retry
-has a new Delivery ID linked to the original Message; no retry command is
-required. The Worker uses the existing native Codex queue or Claude Code socket.
+has a new Delivery ID linked to the original Task Delivery. The Worker retries
+automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
 Use `azami team show --team <team> --json` or the corresponding

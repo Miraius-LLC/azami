@@ -75,7 +75,6 @@ deployment-only. Deployment-only keys need no separate lock entry.
 | `worker.reconnect_max_delay_ms` | Positive integer, milliseconds | 2,000 | Worker deployment settings only | No | Worker transport |
 | `server.repository_read_max_bytes` | Positive integer, bytes | 1,048,576 per response | Server deployment settings only | No | Repository read service |
 | `server.member_credential_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,800,000 | Server deployment settings only | No | Member credential issuance |
-| `server.worker_pairing_link_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,200,000 | Server deployment settings only | No | Worker enrollment |
 
 The typed invocation takes precedence over the environment and the
 deployment file. A relative socket in the deployment file is resolved
@@ -101,16 +100,14 @@ use the corresponding unprefixed names.
 | `health_port` | Nonzero 16-bit port | 7421 | System, user, explicit deployment file, `AZAMI_HEALTH_PORT` | No | Server health listener |
 | `tls_cert`, `tls_key` | Paths, supplied together | Unset | System, user, explicit deployment file, `AZAMI_TLS_CERT` and `AZAMI_TLS_KEY` | No | Server TLS |
 | `database_url` | Protected database connection URL | Local SQLite | Legacy server-only system/user TOML, explicit deployment file, `AZAMI_DATABASE_URL` | No | Server storage |
-| `client_token_sha256`, `worker_token_sha256` | Scoped SHA-256 digest | Unset | Legacy server-only system/user TOML, explicit deployment file, corresponding `AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256` | No | Server authentication |
 | `AZAMI_REQUIRE_POSTGRES` | Boolean sentinel, `0` or `1` | False | Environment only | No | Server storage |
 | `PORT` | Nonzero 16-bit port | Unset | Deployment environment only | No | Server API port |
 | `--bind-address` | IP address | Unset | Server invocation only | No | Server API host |
 | `--config` / `AZAMI_CONFIG` | Explicit deployment file path | Unset | Server invocation or deployment environment | No | Server configuration loader |
 
-The client credential is a protected input, not a TOML key. It has no
-default and is resolved from requested standard input, `AZAMI_TOKEN`,
-or protected storage permitted by its Client or Worker profile. Its
-owner is enrollment and authentication. Explain may report the selected
+Client and Worker credentials are selected from protected enrollment storage
+for their effective origin and scope. The Server keeps the initial bootstrap
+authority in its explicit deployment settings. Explain may report the selected
 credential source kind. It omits the credential value, storage location,
 and credential identifier. Existing Formation fields such as `roles` and
 `assignment_defaults` belong to the Formation definition schema.

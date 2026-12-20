@@ -76,3 +76,22 @@ and does not establish an end-to-end delivery speedup.
 
 Repeat the same 30-PTY fixture if foreground discovery changes, or if
 the polling cost reported for a comparable machine exceeds 2% of a core.
+
+## Separate run from the other development line
+
+A second run used candidate `f187032f` (baseline `83651453`) and test
+binary SHA-256 `5f2f149ae6b000174c63de6d27a51d1b72cde2165f9b350a722e2d66972bf0c3`.
+It used the same macOS version, hardware model, workload and sample counts
+described above. Load averages at the start and end were 20.67, 17.77 and
+17.63. The 30 disposable terminal processes were cleaned up.
+
+| Operation | Completed passes | CPU per pass | Wall time per pass |
+| --- | ---: | ---: | ---: |
+| Full observation, A1 | 100 | 0.998 ms | 0.997 ms |
+| Full observation, A2 | 100 | 0.969 ms | 0.968 ms |
+| Known destination | 100 | 0.053 ms | 0.051 ms |
+
+The A/A CPU spread was 0.029 ms per pass. At two scans per second, the
+observed polling cost was about 0.20% of one CPU core on that fixture.
+The [separate portable output](ordinary-claude-terminal-discovery-cpu-repeat.txt)
+has SHA-256 `126d59c968b4aab29478f0be25eba587ec20f93fe8a8ed27e5643eeaef234412`.

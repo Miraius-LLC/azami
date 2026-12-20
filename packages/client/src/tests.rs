@@ -60,6 +60,50 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{Client, ClientError, Credential, UNARY_RETRY_DELAY};
 
+#[test]
+fn owned_observations_cannot_be_downgraded_to_legacy_seats() {
+    use super::{
+        ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+        OwnedLaunchProvider, WorkerObservationReport, filter_worker_observations,
+    };
+
+    let owned = ObservedPane {
+        pane_id: "owned-pane".into(),
+        session: ObservedSession {
+            session_id: format!("owned:codex:{}", "1a".repeat(16)),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: "1a".repeat(16),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let mut snapshot = WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+        panes: vec![owned.clone()],
+        ..Default::default()
+    }));
+    filter_worker_observations(&mut snapshot, true, true);
+    assert!(
+        matches!(&snapshot, WorkerObservationReport::Snapshot(snapshot)
+        if snapshot.panes == [owned.clone()])
+    );
+    filter_worker_observations(&mut snapshot, true, false);
+    assert!(
+        matches!(&snapshot, WorkerObservationReport::Snapshot(snapshot)
+        if snapshot.panes[0].pane_id == "owned-pane"
+            && snapshot.panes[0].session.as_option().is_none())
+    );
+    let mut update = WorkerObservationReport::PaneUpdated(Box::new(owned));
+    filter_worker_observations(&mut update, false, false);
+    assert!(matches!(&update, WorkerObservationReport::PaneUpdated(pane)
+        if pane.session.as_option().is_none()));
+}
+
 pub(super) struct TestServer {
     pub(super) origin: String,
     task: JoinHandle<()>,
@@ -401,19 +445,21 @@ async fn authenticates_and_negotiates_each_logical_connection() {
 }
 
 #[tokio::test]
-async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credentials() {
-    use azami_protocol::{ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY};
+async fn distinguishes_incompatible_member_exchange_peers_from_rejected_worker_credentials() {
+    use azami_protocol::{CODE_ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY};
 
-    for (supports_exchange, expected) in [
-        (false, ClientError::ProtocolIncompatible),
-        (true, ClientError::RemoteAuthenticationRejected),
+    for (discovery, supports_exchange, expected) in [
+        (None, false, ClientError::ProtocolIncompatible),
+        (Some(false), true, ClientError::ProtocolIncompatible),
+        (Some(true), false, ClientError::ProtocolIncompatible),
+        (Some(true), true, ClientError::RemoteAuthenticationRejected),
     ] {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&handshakes);
         let router = Router::new()
             .route(
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(move |body: Bytes| {
+                post(move |headers: HeaderMap, body: Bytes| {
                     let calls = Arc::clone(&calls);
                     async move {
                         let request = HandshakeRequest::decode(&mut body.as_ref()).unwrap();
@@ -421,10 +467,18 @@ async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credent
                         let capabilities = &request.peer.as_option().unwrap().capabilities;
                         if calls.fetch_add(1, Ordering::Relaxed) == 0 {
                             assert_eq!(capabilities, &[MEMBER_CREDENTIAL_CAPABILITY]);
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-worker");
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
-                        assert_eq!(capabilities, &[ENROLLMENT_CAPABILITY]);
-                        let mut supported = vec![ENROLLMENT_CAPABILITY.to_owned()];
+                        assert_eq!(capabilities, &[CODE_ENROLLMENT_CAPABILITY]);
+                        assert!(!headers.contains_key(header::AUTHORIZATION));
+                        let Some(discovery) = discovery else {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        };
+                        let mut supported = Vec::new();
+                        if discovery {
+                            supported.push(CODE_ENROLLMENT_CAPABILITY.to_owned());
+                        }
                         if supports_exchange {
                             supported.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
                         }
@@ -1847,7 +1901,19 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
 
     let mut router = Router::new().route(
         HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-        post(|| async { handshake_response(1, 1, 1) }),
+        post(|| async {
+            protobuf(&HandshakeResponse {
+                peer: PeerCompatibility {
+                    minimum_supported_version: 1,
+                    version: 1,
+                    capabilities: vec![azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.into()],
+                    ..Default::default()
+                }
+                .into(),
+                outcome: Some(Outcome::NegotiatedVersion(1)),
+                ..Default::default()
+            })
+        }),
     );
     for path in [
         FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure,
@@ -2202,7 +2268,7 @@ fn member_verification_accepts_only_known_status_and_reason_pairs() {
         ),
         (
             ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE),
-            ClientError::MemberBinding(Stage::ObservationUnavailable),
+            ClientError::MemberBinding(Stage::ObservationUnavailable(None)),
         ),
     ] {
         let error = member_verification_rpc_error(error);

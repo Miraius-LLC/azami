@@ -7,7 +7,7 @@ use azami_protocol::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
     },
-    formation_entry::Route,
+    formation_entry::{OWNED_PLACEMENT_READ_VERSION, Route},
 };
 
 use super::*;
@@ -136,6 +136,30 @@ impl Client {
             })?;
         let reply = match reply {
             Ok(reply) => reply,
+            Err(error)
+                if error.code == ErrorCode::Unimplemented
+                    && matches!(
+                        route,
+                        Some(
+                            Route::TaskRead
+                                | Route::TaskList
+                                | Route::TeamShow
+                                | Route::TeamList
+                                | Route::MemberShow
+                                | Route::MemberList
+                                | Route::TaskCreate
+                                | Route::TaskWrite
+                                | Route::TaskClose
+                                | Route::TaskCancel
+                                | Route::TeamRename
+                                | Route::TeamClose
+                                | Route::TaskWait
+                                | Route::TaskWaitOpen
+                        )
+                    ) =>
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
             Err(error) if error.code == ErrorCode::Unimplemented => {
                 let legacy = HandshakeServiceClient::new(transport, config);
                 let (_, peer) = retry_unavailable(deadline, async |deadline| {
@@ -160,6 +184,8 @@ impl Client {
                 }
                 return Err(ClientError::ProtocolIncompatible);
             }
+            // An earlier shared peer used this refusal for the unknown wait route.
+            // Keep the typed failure without changing the requested wait mode.
             Err(error)
                 if matches!(route, Some(Route::TaskWaitOpen | Route::MessageSent))
                     && error.code == ErrorCode::InvalidArgument
@@ -205,10 +231,95 @@ impl Client {
                         candidates(found);
                     }
                 }
-                return Err(self.classify_formation_read_error(error));
+                return Err(self.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerPrepare),
+                ));
             }
         };
         let (headers, scope, _) = reply.into_owned_parts();
+        self.finish_formation_preparation(
+            (transport, config, bearer),
+            headers,
+            scope,
+            deadline,
+            request.reconcile_only,
+        )
+        .map(Some)
+    }
+
+    /// Prepare an owned launch request over its enrolled Worker connection.
+    /// # Errors
+    /// Returns a transport or authorization failure. An owned request has
+    /// no legacy credential or operation fallback.
+    pub async fn prepare_owned_formation_entry(
+        self,
+        request: PrepareFormationEntryRequest,
+    ) -> Result<PreparedFormationEntry, ClientError> {
+        let deadline = self.formation_entry_deadline()?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = WorkerServiceClient::new(transport.clone(), config.clone());
+        let options = outer_deadline_call_options(&bearer, deadline)?;
+        let reply = timeout_at(
+            deadline,
+            client.prepare_formation_entry_with_options(request, options),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| {
+            self.classify_formation_read_error(error, Some(MemberObservationStage::ServerPrepare))
+        })?;
+        let (headers, scope, _) = reply.into_owned_parts();
+        self.finish_formation_preparation(
+            (transport, config, bearer),
+            headers,
+            scope,
+            deadline,
+            false,
+        )
+    }
+
+    /// Read the scope of this owned launch without reserving an execution proof.
+    ///
+    /// # Errors
+    /// Returns an error for an unavailable or ambiguous placement or a Server
+    /// that does not understand this read.
+    pub async fn read_owned_placement(
+        &self,
+        mut request: PrepareFormationEntryRequest,
+    ) -> Result<FormationEntryActor, ClientError> {
+        request.version = OWNED_PLACEMENT_READ_VERSION;
+        let deadline = self.formation_entry_deadline()?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = WorkerServiceClient::new(transport, config);
+        let options = outer_deadline_call_options(&bearer, deadline)?;
+        let reply = timeout_at(
+            deadline,
+            client.prepare_formation_entry_with_options(request, options),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| {
+            self.classify_formation_read_error(error, Some(MemberObservationStage::ServerPrepare))
+        })?;
+        let (headers, mut scope, _) = reply.into_owned_parts();
+        if scope.version != OWNED_PLACEMENT_READ_VERSION
+            || headers.contains_key(FORMATION_PREPARATION_HEADER)
+            || scope.actors.len() != 1
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(scope.actors.remove(0))
+    }
+
+    fn finish_formation_preparation(
+        self,
+        (transport, config, bearer): (OriginTransport, ClientConfig, HeaderValue),
+        headers: http::HeaderMap,
+        scope: PrepareFormationEntryResponse,
+        deadline: Instant,
+        reconcile_only: bool,
+    ) -> Result<PreparedFormationEntry, ClientError> {
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;
         let issuer = formation_issuer(&headers).cloned();
         if scope.version != 1
@@ -227,17 +338,17 @@ impl Client {
         let transport =
             transport.observe_body(BodyObservation::Error(Arc::clone(&response_failed)));
         let client = WorkerServiceClient::new(transport, config);
-        Ok(Some(PreparedFormationEntry {
+        Ok(PreparedFormationEntry {
             owner: self,
             client,
             bearer,
             proof,
             issuer,
-            reconcile_only: request.reconcile_only,
+            reconcile_only,
             response_failed,
             scope,
             deadline,
-        }))
+        })
     }
 
     async fn retry_preparation<T>(
@@ -246,33 +357,51 @@ impl Client {
         deadline: Instant,
         mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
     ) -> Result<Result<T, ConnectError>, ClientError> {
-        retry_unavailable(deadline, async |deadline| {
+        let mut rpc_deadline = None;
+        let result = retry_unavailable(deadline, async |deadline| {
             let options = outer_deadline_call_options(bearer, deadline)?;
             let reply = timeout_at(deadline, call(options))
                 .await
                 .map_err(|_| ClientError::DeadlineExceeded)?;
             match reply {
-                Err(error) => match self.classify_formation_read_error(error.clone()) {
-                    // Preparation cannot dispatch the caller's command. Its
-                    // temporary infrastructure failures are safe to revisit.
+                Err(error) => match self.classify_formation_read_error(
+                    error.clone(),
+                    Some(MemberObservationStage::ServerPrepare),
+                ) {
+                    ClientError::DeadlineExceeded => {
+                        rpc_deadline = Some(error);
+                        Err(ClientError::DeadlineExceeded)
+                    }
+                    // Preparation cannot dispatch the caller's command.
                     failure @ (ClientError::Unavailable
                     | ClientError::LedgerReaderUnavailable
                     | ClientError::MemberBinding(
-                        MemberBindingFailure::ObservationUnavailable,
+                        MemberBindingFailure::ObservationUnavailable(_),
                     )) => Err(failure),
                     _ => Ok(Err(error)),
                 },
                 reply => Ok(reply),
             }
         })
-        .await
+        .await;
+        match (result, rpc_deadline) {
+            // A more specific refusal from the retry loop still takes precedence.
+            (Err(ClientError::DeadlineExceeded), Some(error)) => Ok(Err(error)),
+            (result, _) => result,
+        }
     }
 
-    pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
+    pub(super) fn classify_formation_read_error(
+        &self,
+        error: ConnectError,
+        observation_stage: Option<MemberObservationStage>,
+    ) -> ClientError {
         if error.code == ErrorCode::Unavailable
             && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         {
-            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                observation_stage,
+            ))
         } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
         } else if let Some(cursor) = super::RunRejection::exact(
@@ -312,6 +441,44 @@ impl PreparedFormationEntry {
                 error,
                 unconfirmed_correction_roles: roles,
             })
+    }
+
+    /// Dispatch one owned operation with no transport replay.
+    /// # Errors
+    /// A missing reply after a possible Result dispatch is an unknown outcome.
+    pub async fn execute_owned(self, command: Command) -> Result<WireResult, ClientError> {
+        let write = match command {
+            Command::WriteTask(_) => true,
+            Command::ListTasks(_) => false,
+            _ => return Err(ClientError::ProtocolIncompatible),
+        };
+        let options = call_options(&self.bearer, self.deadline)?
+            .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
+        let response = timeout_at(
+            self.deadline,
+            self.client.execute_formation_entry_with_options(
+                ExecuteFormationEntryRequest {
+                    command: Some(command),
+                    ..Default::default()
+                },
+                options,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            if write {
+                ClientError::OutcomeUnknown
+            } else {
+                ClientError::DeadlineExceeded
+            }
+        })?
+        .map_err(|error| self.classify_execute_failure(error, write, write, false, None))?;
+        let (_, body, _) = response.into_owned_parts();
+        body.result.ok_or(if write {
+            ClientError::OutcomeUnknown
+        } else {
+            ClientError::ProtocolIncompatible
+        })
     }
 
     /// Execute a prepared closure or cancellation and retain unresolved input details.
@@ -471,7 +638,9 @@ impl PreparedFormationEntry {
                 && error.code == ErrorCode::Unavailable
                 && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
             {
-                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    Some(MemberObservationStage::ServerExecute),
+                ));
             }
             if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
                 return failure;
@@ -499,7 +668,10 @@ impl PreparedFormationEntry {
             } else if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {
-                self.owner.classify_formation_read_error(error)
+                self.owner.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerExecute),
+                )
             };
             // A typed Run rejection is a definite refusal, even if the
             // caller can repeat the command after the lease expires.
@@ -520,6 +692,62 @@ impl PreparedFormationEntry {
             ClientError::ProtocolIncompatible
         })?;
         Ok((headers, result))
+    }
+    fn classify_execute_failure(
+        &self,
+        error: ConnectError,
+        write: bool,
+        report: bool,
+        message_submit: bool,
+        unresolved: Option<&mut Option<String>>,
+    ) -> ClientError {
+        // An explicit observation refusal from Execute proves admission
+        // stopped. A missing response still needs reconciliation.
+        if write
+            && error.code == ErrorCode::Unavailable
+            && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        {
+            return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(Some(
+                MemberObservationStage::ServerExecute,
+            )));
+        }
+        if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
+            return failure;
+        }
+        if error.message.as_deref() == Some("formation_outcome_unknown") {
+            return ClientError::OutcomeUnknown;
+        }
+        if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+            return if write {
+                ClientError::OutcomeUnknown
+            } else {
+                ClientError::Unavailable
+            };
+        }
+        let unsent = connect_failed_before_dispatch(&error);
+        if let Some(unresolved) = unresolved {
+            *unresolved = super::unresolved_delivery(&error);
+        }
+        let failure = if message_submit {
+            super::team_messages::shared_rejection(&error)
+                .unwrap_or_else(|| self.owner.classify_rpc_error(error))
+        } else if write {
+            self.owner.classify_ledger_write_rpc_error(error, report)
+        } else {
+            self.owner
+                .classify_formation_read_error(error, Some(MemberObservationStage::ServerExecute))
+        };
+        // A typed Run rejection is a definite refusal, even if the
+        // caller can repeat the command after the lease expires.
+        if write
+            && !unsent
+            && !matches!(failure, ClientError::RunRejected(_))
+            && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
+        {
+            ClientError::OutcomeUnknown
+        } else {
+            failure
+        }
     }
 }
 
@@ -611,14 +839,21 @@ impl PreparedReportReader {
         .await
         .map_err(|_| timeout_error)?
         .map_err(|error| {
+            if error.code == ErrorCode::Unimplemented {
+                return ClientError::ProtocolIncompatible;
+            }
             if error.code == ErrorCode::DeadlineExceeded && Instant::now() >= deadline {
                 return timeout_error;
             }
             if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
                 return ClientError::Unavailable;
             }
-            rejected_proof(&error, self.issuer.as_ref())
-                .unwrap_or_else(|| self.owner.classify_formation_read_error(error))
+            rejected_proof(&error, self.issuer.as_ref()).unwrap_or_else(|| {
+                self.owner.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerExecute),
+                )
+            })
         })?
         .into_owned()
         .result
@@ -883,7 +1118,9 @@ mod tests {
         assert!(matches!(
             result,
             Err(ClientError::MemberBinding(
-                MemberBindingFailure::ObservationUnavailable
+                MemberBindingFailure::ObservationUnavailable(Some(
+                    MemberObservationStage::ServerPrepare
+                ))
             ))
         ));
         assert_eq!(calls, 2);

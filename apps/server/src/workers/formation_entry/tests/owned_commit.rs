@@ -1,0 +1,1880 @@
+use super::*;
+use azami_protocol::azami::v1::{
+    ExecuteFormationEntryRequestOwnedView, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedLaunchObservation, OwnedLaunchProvider, ReadInboxRequest, ReportKind,
+    ReportObservationsRequest, ReportObservationsRequestOwnedView, SubmitReportRequest,
+    WorkerResources, WorkerService as _,
+};
+use futures_util::{StreamExt as _, poll};
+
+#[derive(Clone, Copy)]
+enum Loss {
+    Withdrawal,
+    Replacement,
+}
+
+#[tokio::test]
+async fn sqlite_owned_formation_entry_loss_boundaries() {
+    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    contract(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("owned-result.sqlite").display()
+    ))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_owned_formation_entry_loss_boundaries() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL").unwrap();
+    contract(&url).await;
+}
+
+async fn contract(url: &str) {
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let old_reader = storage
+        .register_pre_owned_delivery_reader_fixture()
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_owned_delivery_receipt(
+        &storage,
+        OwnedDeliveryBoundary::WaitForRegistry(&old_reader),
+    )
+    .await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Receipt).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Replacement).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForOwner).await;
+    verify_saved_stock_placement(&storage).await;
+    verify_stock_execute_loses_its_prepared_scope(&storage).await;
+    for (scenario, loss) in [
+        ("withdraw", Loss::Withdrawal),
+        ("replace", Loss::Replacement),
+    ] {
+        verify_task_list_release(&storage, &format!("codex-task-list-{scenario}"), loss).await;
+        for (order, write_first, lose_ack) in [
+            ("loss-first", false, false),
+            ("write-first", true, false),
+            ("lose-commit-response", true, true),
+        ] {
+            let scenario = format!("codex-{scenario}-{order}");
+            verify_order(&storage, &scenario, loss, write_first, lose_ack).await;
+        }
+    }
+}
+
+async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
+    let token = "stock-prepare-fixture-worker";
+    let credential = super::super::super::digest(token);
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        storage,
+        true,
+        "legacy-native-id",
+        "stock-prepare",
+        credential,
+    )
+    .await;
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    transport.connections.test_stock_cutover(true);
+    connect(&transport, &binding.node_id, GENERATION);
+    let _subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    let ctx = fixture_context(token);
+    let observation = |sequence, runtime: Option<&str>| {
+        snapshot(
+            GENERATION,
+            sequence,
+            vec![ObservedPane {
+                pane_id: binding.pane_id.clone(),
+                session: ObservedSession {
+                    session_id: binding.session_id.clone(),
+                    agent_runtime_id: runtime.map(str::to_owned),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+        )
+    };
+    observe(&transport, &ctx, observation(1, None)).await;
+    let team = RunId("run:stock-prepare-review".into());
+    let assigned = TaskId("task:stock-prepare-assigned".into());
+    lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "stock-prepare-assigned",
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: team.clone(),
+                member: MemberId("another".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            },
+            Task {
+                id: assigned.clone(),
+                member: MemberId("actor".into()),
+                summary: "Only the current Member may read this Task".into(),
+                touching: vec![],
+                acceptance: vec!["Verify the prepared scope".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let request = || {
+        WireCommand::ListTasks(Box::new(ReadInboxRequest {
+            run_id: team.0.clone(),
+            open_only: true,
+            ..Default::default()
+        }))
+    };
+    let prepare = async || {
+        let scope = Intent::TaskList {
+            open_only: true,
+            cursor: None,
+        };
+        let ready = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(scope.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    payload_digest: scope.payload_digest().to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let proof = ready.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let entry = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(&proof, Instant::now())
+            .unwrap();
+        (entry, proof)
+    };
+    let (entry, proof) = prepare().await;
+    let response = transport
+        .execute_prepared_read(request(), entry, &proof)
+        .await
+        .unwrap();
+    let Some(WireResult::TaskList(inboxes)) = response.body.result else {
+        panic!("the original scope must list the assigned Task");
+    };
+    assert_eq!(inboxes.contexts[0].entries[0].assignment_id, assigned.0);
+    let (entry, proof) = prepare().await;
+    observe(&transport, &ctx, observation(2, Some("codex"))).await;
+    let refused = transport
+        .execute_prepared_read(request(), entry, &proof)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
+    assert!(!String::from_utf8_lossy(&refused.to_json()).contains(&assigned.0));
+}
+
+async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
+    const STOCK: &str = r#"["herdr:codex","codex","existing-thread"]"#;
+    const TOKEN: &str = "stored-stock-codex-worker";
+    let credential = super::super::super::digest(TOKEN);
+    let (lifecycle, binding, _) =
+        named_team_fixture_with_session(storage, true, STOCK, "stored-stock-codex", credential)
+            .await;
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    let ctx = fixture_context(TOKEN);
+    connect(&transport, &binding.node_id, GENERATION);
+    let _subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    let stock = ObservedPane {
+        pane_id: binding.pane_id.clone(),
+        session: ObservedSession {
+            session_id: STOCK.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    observe(
+        &transport,
+        &ctx,
+        snapshot(GENERATION, 1, vec![stock, observed_coordinator()]),
+    )
+    .await;
+    let list = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let team = RunId("run:stored-stock-codex-review".into());
+    let before = storage.read_run_events(&team).await.unwrap();
+    let prepare_stock = || {
+        transport.prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(list.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: list.payload_digest().to_vec(),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(
+        prepare_stock().await.is_ok(),
+        "stock is still usable before cutover"
+    );
+    transport.connections.test_stock_cutover(true);
+    let refusal = prepare_stock().await.unwrap_err();
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
+    );
+
+    let credential_request =
+        azami_protocol::azami::v1::MemberCredentialBindingOwnedView::from_owned(
+            &azami_protocol::azami::v1::MemberCredentialBinding {
+                run_id: team.0.clone(),
+                member_id: "actor".into(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let issued = transport
+        .prepare_member_credential(
+            ctx.clone(),
+            ServiceRequest::from_parts(credential_request.view(), credential_request.bytes()),
+        )
+        .await;
+    let Err(refusal) = issued else {
+        panic!("prepared a legacy credential for stock Codex")
+    };
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
+    );
+    assert!(matches!(
+        transport.connections.reserve_task_offer(&binding, None),
+        Err(azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute),
+    ));
+    assert!(
+        transport
+            .connections
+            .check_seating_bindings(&[(binding.clone(), "old picker revision".into())])
+            .is_err()
+    );
+
+    let ordinary = SeatBinding {
+        pane_id: "third".into(),
+        session_id: "third".into(),
+        ..binding.clone()
+    };
+    assert!(
+        transport
+            .formation_observation(&ordinary)
+            .unwrap()
+            .is_some()
+    );
+    observe(&transport, &ctx, replacement_snapshot(&binding.pane_id)).await;
+    let replacement = SeatBinding {
+        session_id: format!("owned:codex:{NEW_LAUNCH}"),
+        ..binding.clone()
+    };
+    let (_, revision) = transport.connections.owned_revision(&replacement).unwrap();
+    assert!(
+        transport
+            .connections
+            .check_rebind(&binding, &replacement, &revision)
+            .is_ok()
+    );
+    assert!(
+        transport
+            .connections
+            .check_rebind(&replacement, &binding, &revision)
+            .is_err()
+    );
+    assert!(matches!(
+        transport.connections.reserve_task_offer(&replacement, None),
+        Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable),
+    ));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    assert!(
+        transport
+            .connections
+            .confirm_input_binding(&binding, GENERATION)
+            .is_err()
+    );
+    assert!(
+        transport
+            .connections
+            .confirm_input_binding(&replacement, GENERATION)
+            .is_err()
+    );
+    let replacement = SeatBinding {
+        pane_id: "owned-recovery".into(),
+        ..replacement
+    };
+    observe(
+        &transport,
+        &ctx,
+        snapshot(
+            GENERATION,
+            3,
+            vec![
+                ObservedPane {
+                    pane_id: binding.pane_id.clone(),
+                    ..Default::default()
+                },
+                {
+                    let mut owner = observed_owner(&replacement.pane_id, NEW_LAUNCH);
+                    owner
+                        .session
+                        .get_or_insert_default()
+                        .owned_launch
+                        .get_or_insert_default()
+                        .task_delivery_supported = true;
+                    owner
+                },
+                observed_coordinator(),
+            ],
+        ),
+    )
+    .await;
+
+    seed_retired_deliveries(storage, &lifecycle, &team, &binding, &transport, &ctx).await;
+    // Before rebind retires the original Delivery, the stock policy alone
+    // must reject this old-form Receipt without input admission.
+    verify_retired_receipts(storage, &transport, &team, &ctx, false).await;
+    let coordinator = SeatBinding {
+        pane_id: "third".into(),
+        session_id: "third".into(),
+        ..binding.clone()
+    };
+    let member = MemberId("actor".into());
+    let scope = azami_storage::messages::MessageScope {
+        team: &team,
+        member: &MemberId("another".into()),
+        binding: &coordinator,
+        credential: (NAMED_ORIGIN, &credential),
+        confirm_live: &|_| Ok(()),
+    };
+    let message_body = "Keep the original Message after manual recovery";
+    let message = storage
+        .prepare_message(
+            scope,
+            azami_formation::message::MessageRoute::OwnMember(member.clone()),
+            Sha256::digest(message_body).into(),
+        )
+        .await
+        .unwrap();
+    let message = storage
+        .submit_entry_message(scope, &message.command_id, message_body, || Ok(()))
+        .await
+        .unwrap();
+
+    let prepare = async |intent: Intent<'_>, command: &str| {
+        let prepared = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    target_ids: vec!["actor".into()],
+                    payload_digest: intent.payload_digest().to_vec(),
+                    command_id: command.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let entry = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(&proof, Instant::now())
+            .unwrap();
+        (entry, proof)
+    };
+    let (entry, proof) = prepare(Intent::MemberRebindPreview { member: "actor" }, "").await;
+    let preview = transport
+        .execute_prepared_read(
+            WireCommand::PreviewMemberRebind(Box::new(
+                azami_protocol::azami::v1::PreviewMemberRebind {
+                    team_id: team.0.clone(),
+                    member_id: "actor".into(),
+                    ..Default::default()
+                },
+            )),
+            entry,
+            &proof,
+        )
+        .await
+        .unwrap();
+    let Some(WireResult::MemberRebindPreview(preview)) = preview.body.result else {
+        panic!("expected a recovery preview");
+    };
+    let [candidate] = preview.candidates.as_slice() else {
+        panic!("expected only the verified replacement for recovery");
+    };
+    assert_eq!(candidate.target_id, replacement.pane_id);
+    let read_owned_placement = || {
+        transport.prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                route: i32::from(list.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: replacement.pane_id.clone(),
+                session_id: replacement.session_id.clone(),
+                payload_digest: list.payload_digest().to_vec(),
+                owned_actor: FormationEntryActor {
+                    team_id: team.0.clone(),
+                    member_id: "actor".into(),
+                    ..Default::default()
+                }
+                .into(),
+                owned_generation: GENERATION.into(),
+                ..Default::default()
+            },
+        )
+    };
+    let before_placement_read = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(
+        read_owned_placement().await.unwrap_err().code,
+        connectrpc::ErrorCode::PermissionDenied,
+        "the observed owner is not seated yet"
+    );
+    assert_eq!(
+        storage.read_run_events(&team).await.unwrap(),
+        before_placement_read
+    );
+    let command_id = "recover-stored-stock-seat";
+    let (entry, proof) = prepare(
+        Intent::MemberRebind {
+            member: "actor",
+            target: &candidate.target,
+        },
+        command_id,
+    )
+    .await;
+    let before_recovery = storage.read_run_events(&team).await.unwrap();
+    let reply = transport
+        .execute_prepared_write(
+            WireCommand::RebindMember(Box::new(azami_protocol::azami::v1::RebindMember {
+                team_id: team.0.clone(),
+                member_id: "actor".into(),
+                target: candidate.target.clone(),
+                command_id: command_id.into(),
+                ..Default::default()
+            })),
+            &entry,
+            &proof,
+            NAMED_ORIGIN,
+            &credential,
+            None,
+        )
+        .await
+        .unwrap();
+    let WireResult::MemberRebound(result) = reply else {
+        panic!("expected a recovery result");
+    };
+    let [continued] = result.registered_deliveries.as_slice() else {
+        panic!("only the proven unsubmitted Task can continue");
+    };
+    assert_eq!(continued.task_id, "task:retired-non-submission");
+    assert_eq!(
+        result.unsent_task_ids,
+        ["task:retired-admitted", "task:retired-unadmitted"]
+    );
+    let after_recovery = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(&after_recovery[..before_recovery.len()], &before_recovery);
+    let [rebound, successor] = &after_recovery[before_recovery.len()..] else {
+        panic!("recovery must add the seat change and the proven unsubmitted successor");
+    };
+    assert!(matches!(&successor.entry.event.transition,
+        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination }
+            if delivery.0 == continued.delivery_id
+                && predecessor.0 == "delivery:retired-non-submission"
+                && destination == &replacement));
+    assert!(matches!(
+        rebound.entry.event.transition,
+        azami_formation::RunTransition::MemberRebound { .. }
+    ));
+    let placement = read_owned_placement().await.unwrap();
+    let [actor] = placement.body.actors.as_slice() else {
+        panic!("the owned launch must now have its recovered Member");
+    };
+    assert_eq!(actor.member_id, "actor");
+    assert_eq!(actor.placement_event_id, rebound.entry.event_id);
+    let restored = lifecycle.load_run(&team).await.unwrap().unwrap();
+    assert_eq!(
+        restored.seat_binding(&MemberId("actor".into())),
+        Some(&replacement)
+    );
+    let received = storage
+        .read_message(
+            azami_storage::messages::MessageScope {
+                member: &member,
+                binding: &replacement,
+                ..scope
+            },
+            &message.receipt.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(received.receipt, message.receipt);
+    assert_eq!(received.body.as_deref(), Some(message_body));
+    verify_retired_receipts(storage, &transport, &team, &ctx, true).await;
+}
+
+const RETIRED_DELIVERIES: [(&str, &str, bool); 3] = [
+    ("retired-unadmitted", "d476d1a1", false),
+    ("retired-admitted", "d476d1a2", true),
+    ("retired-non-submission", "d476d1a3", true),
+];
+
+// These reservations and admissions model records left by the earlier matched
+// deployment. The migration does not create a session or an admission for them.
+async fn seed_retired_deliveries(
+    storage: &Storage,
+    lifecycle: &RunLifecycle,
+    team: &RunId,
+    binding: &SeatBinding,
+    transport: &WorkerTransport,
+    ctx: &RequestContext,
+) {
+    use azami_application::DeliveryCommand;
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
+    };
+
+    let coordinator = RunPrincipal::Member {
+        placement_event: None,
+        run: team.clone(),
+        member: MemberId("another".into()),
+        role: RoleId("lead".into()),
+        binding: SeatBinding {
+            pane_id: "third".into(),
+            session_id: "third".into(),
+            ..binding.clone()
+        },
+    };
+    for (command_id, reference, admit) in RETIRED_DELIVERIES {
+        lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: team,
+                    command_id,
+                    occurred_at: 2,
+                },
+                &coordinator,
+                Task {
+                    id: TaskId(format!("task:{command_id}")),
+                    member: MemberId("actor".into()),
+                    summary: "Preserve evidence from the original deployment".into(),
+                    touching: vec![],
+                    acceptance: vec!["Check one receipt".into()],
+                },
+                |_, _| Ok(("original-generation".into(), true)),
+            )
+            .await
+            .unwrap();
+        let delivery = DeliveryId(format!("delivery:{command_id}"));
+        let wire_bind = azami_protocol::azami::v1::BindDeliverySessionRequestOwnedView::from_owned(
+            &azami_protocol::azami::v1::BindDeliverySessionRequest {
+                connection_generation: GENERATION.into(),
+                delivery_id: delivery.0.clone(),
+                command_id: format!("{command_id}-new-bind"),
+                session_id: binding.session_id.clone(),
+                native_session_id: Some("existing-thread".into()),
+                token_digest: vec![17; 32],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let result = transport
+            .bind_delivery_session(
+                ctx.clone(),
+                ServiceRequest::from_parts(wire_bind.view(), wire_bind.bytes()),
+            )
+            .await;
+        let Err(refusal) = result else {
+            panic!("bound retired stock Codex input")
+        };
+        assert_eq!(
+            refusal.message.as_deref(),
+            Some("delivery_receipt_evidence_invalid")
+        );
+        let evidence = DeliveryHookEvidence {
+            session_id: binding.session_id.clone(),
+            token_digest: Sha256::digest(reference).into(),
+        };
+        let bind = lifecycle
+            .bind_delivery_session_with_credential(
+                (&binding.node_id, None),
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("{command_id}-bind"),
+                    occurred_at: 3,
+                },
+                azami_formation::DeliveryBindEvidence::native(
+                    evidence,
+                    Some("existing-thread".into()),
+                ),
+                admit,
+                Some("original-generation"),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        if admit {
+            let admission = storage
+                .append_delivery_input_admission(
+                    &delivery,
+                    &binding.node_id,
+                    DeliveryInputBinding {
+                        generation: "original-generation",
+                        expected_session_id: &binding.session_id,
+                        bind_event_id: &bind,
+                    },
+                    (500, 500),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            if command_id == "retired-non-submission" {
+                lifecycle
+                    .defer_delivery(
+                        &binding.node_id,
+                        &DeliveryCommand {
+                            delivery: &delivery,
+                            command_id,
+                            occurred_at: 4,
+                        },
+                        "original-generation",
+                        DeliveryDeferralReason::NoEligibleNativeRoute,
+                        Some(DeliveryNonSubmissionReport {
+                            admission_event_id: Some(&admission),
+                            details: DeliveryNonSubmission {
+                                route: DeliveryNativeRoute::SessionQueue,
+                                reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                            },
+                        }),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+async fn verify_retired_receipts(
+    storage: &Storage,
+    transport: &WorkerTransport,
+    team: &RunId,
+    ctx: &RequestContext,
+    verify_admitted: bool,
+) {
+    use azami_formation::RunTransition;
+    use azami_protocol::azami::v1::{
+        DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptRequestOwnedView,
+    };
+
+    for (delivery, reference, admitted) in RETIRED_DELIVERIES {
+        if delivery == "retired-non-submission" || (admitted && !verify_admitted) {
+            continue;
+        }
+        let before = storage.read_run_events(team).await.unwrap();
+        let command_id = format!("{delivery}-receipt");
+        let wire =
+            RecordDeliveryReceiptRequestOwnedView::from_owned(&RecordDeliveryReceiptRequest {
+                command_id: command_id.clone(),
+                connection_generation: Some(GENERATION.into()),
+                require_input_admission: admitted,
+                receipt: DeliveryReceipt {
+                    delivery_id: if admitted {
+                        reference.into()
+                    } else {
+                        format!("delivery:{delivery}")
+                    },
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }
+                .into(),
+                hook_evidence: DeliveryHookEvidence {
+                    session_id: "existing-thread".into(),
+                    token_digest: Sha256::digest(reference).to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let receipt = || {
+            transport.record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(wire.view(), wire.bytes()),
+            )
+        };
+        let result = receipt().await;
+        if admitted {
+            assert!(result.is_ok());
+            let rows = storage.read_run_events(team).await.unwrap();
+            assert_eq!(&rows[..before.len()], &before);
+            let [event] = &rows[before.len()..] else {
+                panic!("expected exactly one late Receipt");
+            };
+            assert_eq!(event.entry.command_id.as_deref(), Some(command_id.as_str()));
+            assert!(matches!(
+                &event.entry.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery: id, .. }
+                    if id.0 == format!("delivery:{delivery}")
+            ));
+            assert!(receipt().await.is_ok());
+            assert_eq!(storage.read_run_events(team).await.unwrap(), rows);
+        } else {
+            let Err(error) = result else {
+                panic!("accepted a Receipt without the original input admission");
+            };
+            assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
+            assert_eq!(
+                error.message.as_deref(),
+                Some("delivery_receipt_evidence_invalid")
+            );
+            assert_eq!(storage.read_run_events(team).await.unwrap(), before);
+        }
+    }
+}
+
+fn fixture_context(token: &str) -> RequestContext {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let mut extensions = axum::http::Extensions::new();
+    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
+    RequestContext::new(headers).with_extensions(extensions)
+}
+
+const OLD_LAUNCH: &str = "0123456789abcdef0123456789abcdef";
+const NEW_LAUNCH: &str = "fedcba9876543210fedcba9876543210";
+const GENERATION: &str = "owned-result-generation";
+
+fn observed_owner(pane: &str, launch: &str) -> ObservedPane {
+    ObservedPane {
+        pane_id: pane.into(),
+        session: ObservedSession {
+            session_id: format!("owned:codex:{launch}"),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: launch.into(),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn observed_coordinator() -> ObservedPane {
+    ObservedPane {
+        pane_id: "third".into(),
+        session: ObservedSession {
+            session_id: "third".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn snapshot(
+    generation: &str,
+    sequence: u64,
+    panes: Vec<ObservedPane>,
+) -> ReportObservationsRequest {
+    ReportObservationsRequest {
+        connection_generation: generation.into(),
+        sequence,
+        report: Some(
+            ObservationSnapshot {
+                panes,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        ..Default::default()
+    }
+}
+
+async fn observe(
+    transport: &WorkerTransport,
+    ctx: &RequestContext,
+    update: ReportObservationsRequest,
+) {
+    let request = ReportObservationsRequestOwnedView::from_owned(&update).unwrap();
+    transport
+        .report_observations(
+            ctx.clone(),
+            ServiceRequest::from_parts(request.view(), request.bytes()),
+        )
+        .await
+        .unwrap();
+}
+
+fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
+    transport.connections.connect(
+        node,
+        generation,
+        WorkerResources::default(),
+        azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            ])
+            .map(str::to_owned)
+            .collect(),
+    );
+}
+
+const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
+
+#[derive(Clone, Copy)]
+enum OwnedDeliveryBoundary<'a> {
+    Receipt,
+    Replacement,
+    WaitForOwner,
+    WaitForRegistry(&'a azami_storage::LedgerReaderLease),
+}
+
+async fn verify_owned_delivery_receipt(
+    storage: &Arc<Storage>,
+    boundary: OwnedDeliveryBoundary<'_>,
+) {
+    use azami_protocol::azami::v1 as wire;
+
+    let scenario = match boundary {
+        OwnedDeliveryBoundary::Receipt => "owned-delivery-receipt",
+        OwnedDeliveryBoundary::Replacement => "owned-delivery-before-begin",
+        OwnedDeliveryBoundary::WaitForOwner => "owned-delivery-wait-for-owner",
+        OwnedDeliveryBoundary::WaitForRegistry(_) => "owned-delivery-wait-for-registry",
+    };
+    let waits_for_recovery = matches!(
+        boundary,
+        OwnedDeliveryBoundary::WaitForOwner | OwnedDeliveryBoundary::WaitForRegistry(_)
+    );
+    let token = format!("fixture-{scenario}");
+    let credential = super::super::super::digest(&token);
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        storage,
+        true,
+        &format!("owned:codex:{OLD_LAUNCH}"),
+        scenario,
+        credential,
+    )
+    .await;
+    let team = RunId(format!("run:{scenario}-review"));
+    let created = scenario;
+    let delivery_id = format!("delivery:{created}");
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    )
+    .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let mut extensions = axum::http::Extensions::new();
+    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
+    let ctx = RequestContext::new(headers).with_extensions(extensions);
+    connect(&transport, &binding.node_id, GENERATION);
+    let mut subscription = transport
+        .subscribe_node_deliveries(
+            &binding.node_id,
+            GENERATION,
+            (NAMED_ORIGIN, credential),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let mut owner = observed_owner(&binding.pane_id, OLD_LAUNCH);
+    owner
+        .session
+        .get_or_insert_default()
+        .owned_launch
+        .get_or_insert_default()
+        .task_delivery_supported = !matches!(boundary, OwnedDeliveryBoundary::WaitForOwner);
+    observe(
+        &transport,
+        &ctx,
+        snapshot(GENERATION, 1, vec![owner.clone()]),
+    )
+    .await;
+    if !waits_for_recovery {
+        assert!(
+            transport
+                .connections
+                .refresh_owned_delivery_events(storage)
+                .await
+                .unwrap()
+        );
+    }
+    if matches!(boundary, OwnedDeliveryBoundary::WaitForRegistry(_)) {
+        assert!(
+            !transport
+                .connections
+                .refresh_owned_delivery_events(storage)
+                .await
+                .unwrap()
+        );
+    }
+    let created_task = lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &team,
+                command_id: created,
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: team.clone(),
+                member: MemberId("another".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            },
+            Task {
+                id: TaskId(format!("task:{created}")),
+                member: MemberId("actor".into()),
+                summary: TASK_SUMMARY.into(),
+                touching: vec![],
+                acceptance: vec!["Record the correlated turn start".into()],
+            },
+            |destination, previous| {
+                let reservation = transport
+                    .connections
+                    .reserve_task_offer(destination, previous)?;
+                Ok((reservation.generation, true))
+            },
+        )
+        .await
+        .unwrap();
+    if waits_for_recovery {
+        let delivery = azami_formation::DeliveryId(delivery_id.clone());
+        assert_eq!(
+            created_task.projection.delivery_deferral_reason(&delivery),
+            Some(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
+        );
+        let clock = tokio::time::Instant::now();
+        *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+        tokio::select! {
+            result = subscription.next() => panic!("offer for unqualified owner: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        if matches!(boundary, OwnedDeliveryBoundary::WaitForOwner) {
+            owner
+                .session
+                .get_or_insert_default()
+                .owned_launch
+                .get_or_insert_default()
+                .task_delivery_supported = true;
+            observe(&transport, &ctx, snapshot(GENERATION, 2, vec![owner])).await;
+        }
+        if let OwnedDeliveryBoundary::WaitForRegistry(reader) = boundary {
+            *transport.connections.recovery_clock.lock().unwrap() =
+                Some(clock + Duration::from_secs(2));
+            tokio::select! {
+                result = subscription.next() => panic!("offer before old reader retirement: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(80)) => {}
+            }
+            assert!(!storage.owned_delivery_events_active().await.unwrap());
+            reader.retire().await.unwrap();
+        }
+        *transport.connections.recovery_clock.lock().unwrap() =
+            Some(clock + Duration::from_secs(5));
+        let check = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            check.action.as_known(),
+            Some(wire::DeliveryAction::CheckRecovery)
+        );
+        assert_eq!(check.delivery_id, delivery_id);
+        let ready = wire::ReportDeliveryRecoveryRequestOwnedView::from_owned(
+            &wire::ReportDeliveryRecoveryRequest {
+                connection_generation: GENERATION.into(),
+                check_id: check.recovery_check_id,
+                delivery_id,
+                outcome: wire::DeliveryRecoveryOutcome::Ready.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        transport
+            .report_delivery_recovery(ctx, ServiceRequest::from_parts(ready.view(), ready.bytes()))
+            .await
+            .unwrap();
+        let offer = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            offer.action.as_known(),
+            Some(wire::DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(offer.assignment_id, format!("task:{created}"));
+        assert_eq!(offer.expected_session_id, binding.session_id);
+        assert!(offer.owned_binding_revision.is_some());
+        return;
+    }
+    let before_bind = storage.read_run_events(&team).await.unwrap();
+    let old_receipt = wire::RecordDeliveryReceiptRequestOwnedView::from_owned(
+        &wire::RecordDeliveryReceiptRequest {
+            command_id: format!("{scenario}-native-received"),
+            connection_generation: Some(GENERATION.into()),
+            receipt: wire::DeliveryReceipt {
+                delivery_id: delivery_id.clone(),
+                stage: wire::ReceiptStage::Received.into(),
+                source: wire::ReceiptSource::Worker.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        transport
+            .record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(old_receipt.view(), old_receipt.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    let old_non_submission = wire::ReportDeliveryDeferralRequestOwnedView::from_owned(
+        &wire::ReportDeliveryDeferralRequest {
+            command_id: format!("{scenario}-native-deadline"),
+            connection_generation: GENERATION.into(),
+            delivery_id: delivery_id.clone(),
+            reason: wire::DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            non_submission: wire::DeliveryNonSubmission {
+                route: wire::DeliveryNativeRoute::SessionSocket.into(),
+                reason: wire::DeliveryNonSubmissionReason::DeadlineExpired.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        transport
+            .report_delivery_deferral(
+                ctx.clone(),
+                ServiceRequest::from_parts(old_non_submission.view(), old_non_submission.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_bind);
+    let revision = transport
+        .connections
+        .owned_task_offer_revision(&binding, GENERATION)
+        .unwrap();
+    let bind =
+        wire::BindDeliverySessionRequestOwnedView::from_owned(&wire::BindDeliverySessionRequest {
+            command_id: format!("{scenario}-bind"),
+            delivery_id: delivery_id.clone(),
+            session_id: binding.session_id.clone(),
+            connection_generation: GENERATION.into(),
+            owned_binding_revision: Some(revision),
+            ..Default::default()
+        })
+        .unwrap();
+    transport
+        .bind_delivery_session(
+            ctx.clone(),
+            ServiceRequest::from_parts(bind.view(), bind.bytes()),
+        )
+        .await
+        .unwrap();
+    let bound = storage
+        .read_run_events(&team)
+        .await
+        .unwrap()
+        .last()
+        .unwrap()
+        .entry
+        .event_id
+        .clone();
+    let begin =
+        wire::BeginDeliveryInputRequestOwnedView::from_owned(&wire::BeginDeliveryInputRequest {
+            delivery_id: delivery_id.clone(),
+            expected_session_id: binding.session_id.clone(),
+            connection_generation: GENERATION.into(),
+            bind_event_id: bound.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    let list = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let placement_request = |version, actor: FormationEntryActor| PrepareFormationEntryRequest {
+        version,
+        route: i32::from(list.route() as u8).into(),
+        team_id: team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        payload_digest: list.payload_digest().to_vec(),
+        owned_actor: actor.into(),
+        owned_generation: GENERATION.into(),
+        ..Default::default()
+    };
+    let read_placement = async |actor| {
+        let read = transport
+            .prepare_formation_scope(
+                &ctx,
+                placement_request(
+                    azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                    actor,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(!read.headers.contains_key(FORMATION_PREPARATION_HEADER));
+        assert!(
+            transport
+                .formation_preparations
+                .lock()
+                .unwrap()
+                .proofs
+                .is_empty()
+        );
+        let [actor] = read.body.actors.as_slice() else {
+            panic!("expected one owned placement")
+        };
+        actor.clone()
+    };
+    if matches!(boundary, OwnedDeliveryBoundary::Replacement) {
+        let before = storage.read_run_events(&team).await.unwrap();
+        let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
+        replacement
+            .session
+            .get_or_insert_default()
+            .owned_launch
+            .get_or_insert_default()
+            .task_delivery_supported = true;
+        observe(&transport, &ctx, snapshot(GENERATION, 2, vec![replacement])).await;
+        let rejected = transport
+            .begin_delivery_input(
+                ctx.clone(),
+                ServiceRequest::from_parts(begin.view(), begin.bytes()),
+            )
+            .await
+            .err()
+            .expect("the original launch cannot receive an admission after replacement");
+        assert_eq!(
+            rejected.message.as_deref(),
+            Some("delivery_destination_changed")
+        );
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+        return;
+    }
+    let pinned = azami_storage::test_fixtures::with_fixture_writer_lock(storage, async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            read_placement(FormationEntryActor {
+                team_id: team.0.clone(),
+                member_id: "actor".into(),
+                ..Default::default()
+            }),
+        )
+        .await
+    })
+    .await
+    .unwrap()
+    .expect("placement lookup must finish while the Ledger writer is held");
+    transport
+        .begin_delivery_input(
+            ctx.clone(),
+            ServiceRequest::from_parts(begin.view(), begin.bytes()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_placement(pinned.clone()).await, pinned);
+    let prepared = transport
+        .prepare_formation_scope(&ctx, placement_request(1, pinned))
+        .await
+        .unwrap();
+    let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let pending = {
+        let preparations = transport.formation_preparations.lock().unwrap();
+        assert_eq!(preparations.proofs.len(), 1);
+        preparations.inspect(proof, Instant::now()).unwrap()
+    };
+    let listed = transport
+        .execute_prepared_read(
+            WireCommand::ListTasks(Box::new(ReadInboxRequest {
+                run_id: team.0.clone(),
+                open_only: true,
+                ..Default::default()
+            })),
+            pending,
+            proof,
+        )
+        .await
+        .unwrap();
+    let Some(WireResult::TaskList(inboxes)) = listed.body.result else {
+        panic!("expected Task list")
+    };
+    let [inbox] = inboxes.contexts.as_slice() else {
+        panic!("expected the scoped Team")
+    };
+    assert!(
+        inbox
+            .entries
+            .iter()
+            .any(|entry| entry.assignment_id == format!("task:{created}"))
+    );
+    let before = storage.read_run_events(&team).await.unwrap();
+    let admitted = before.last().unwrap();
+    assert!(matches!(
+        &admitted.entry.event.transition,
+        azami_formation::RunTransition::AdmitDeliveryInput { .. }
+    ));
+    assert!(
+        transport
+            .begin_delivery_input(
+                ctx.clone(),
+                ServiceRequest::from_parts(begin.view(), begin.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    drop(subscription);
+    let uploading = "new-receipt-generation";
+    connect(&transport, &binding.node_id, uploading);
+    let submit = async |request: &wire::RecordDeliveryReceiptRequest| {
+        let request = wire::RecordDeliveryReceiptRequestOwnedView::from_owned(request).unwrap();
+        transport
+            .record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(request.view(), request.bytes()),
+            )
+            .await
+            .map(|_| ())
+    };
+    let request = |source| wire::RecordDeliveryReceiptRequest {
+        command_id: format!("owned-turn-started:{delivery_id}"),
+        connection_generation: Some(uploading.into()),
+        receipt: wire::DeliveryReceipt {
+            delivery_id: delivery_id.clone(),
+            stage: wire::ReceiptStage::TurnStarted.into(),
+            source,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let hook = wire::RecordDeliveryReceiptRequest {
+        hook_evidence: wire::DeliveryHookEvidence {
+            session_id: "reused-thread".into(),
+            token_digest: vec![42; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..request(wire::ReceiptSource::AgentHook.into())
+    };
+    assert!(submit(&hook).await.is_err());
+    let mut owned = wire::RecordDeliveryReceiptRequest {
+        require_input_admission: true,
+        owned_evidence: wire::OwnedDeliveryEvidence {
+            session_id: binding.session_id.clone(),
+            bind_event_id: bound,
+            admission_event_id: admitted.entry.event_id.clone(),
+            admission_generation: uploading.into(),
+            turn_id: "owned-turn".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..request(wire::ReceiptSource::OwnedProvider.into())
+    };
+    assert!(submit(&owned).await.is_err());
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    owned
+        .owned_evidence
+        .get_or_insert_default()
+        .admission_generation = GENERATION.into();
+    submit(&owned).await.unwrap();
+    let recorded = storage.read_run_events(&team).await.unwrap();
+    let [receipt] = &recorded[before.len()..] else {
+        panic!("expected one Receipt");
+    };
+    assert!(matches!(
+        &receipt.entry.event.transition,
+        azami_formation::RunTransition::RecordDeliveryReceipt { delivery, owned_evidence: Some(evidence), .. }
+            if delivery.0 == delivery_id && evidence.admission_event_id == admitted.entry.event_id
+    ));
+    submit(&owned).await.unwrap();
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), recorded);
+}
+
+struct OwnedTaskFixture {
+    transport: WorkerTransport,
+    ctx: RequestContext,
+    binding: SeatBinding,
+    subscription: connectrpc::ServiceStream<azami_protocol::azami::v1::Delivery>,
+    credential: [u8; 32],
+    team: RunId,
+    task: TaskId,
+    actor: FormationEntryActor,
+}
+
+async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTaskFixture {
+    let token = format!("fixture-{scenario}");
+    let credential = super::super::super::digest(&token);
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        storage,
+        true,
+        &format!("owned:codex:{OLD_LAUNCH}"),
+        scenario,
+        credential,
+    )
+    .await;
+    let team = RunId(format!("run:{scenario}-review"));
+    let task = TaskId(format!("task:{scenario}-assigned"));
+    lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: &format!("{scenario}-assigned"),
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: team.clone(),
+                member: MemberId("another".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            },
+            Task {
+                id: task.clone(),
+                member: MemberId("actor".into()),
+                summary: TASK_SUMMARY.into(),
+                touching: vec![],
+                acceptance: vec!["Confirm the original Command ID".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    let ctx = fixture_context(&token);
+
+    connect(&transport, &binding.node_id, GENERATION);
+    let subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    observe(
+        &transport,
+        &ctx,
+        snapshot(
+            GENERATION,
+            1,
+            vec![
+                observed_owner(&binding.pane_id, OLD_LAUNCH),
+                observed_coordinator(),
+            ],
+        ),
+    )
+    .await;
+
+    let events = storage.read_run_events(&team).await.unwrap();
+    let placement = azami_storage::placement_event_id(&events, &MemberId("actor".into())).unwrap();
+    let actor = FormationEntryActor {
+        team_id: team.0.clone(),
+        member_id: "actor".into(),
+        placement_event_id: placement.into(),
+        ..Default::default()
+    };
+    OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        credential,
+        team,
+        task,
+        actor,
+    }
+}
+
+async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: Loss) {
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        team,
+        task,
+        actor,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    let mut subscription = Some(subscription);
+    let intent = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let prepared = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: intent.payload_digest().to_vec(),
+                owned_actor: actor.into(),
+                owned_generation: GENERATION.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut execute_ctx = ctx.clone();
+    execute_ctx.headers_mut().insert(
+        FORMATION_PREPARATION_HEADER,
+        prepared.headers[FORMATION_PREPARATION_HEADER].clone(),
+    );
+    let request =
+        ExecuteFormationEntryRequestOwnedView::from_owned(&ExecuteFormationEntryRequest {
+            command: Some(WireCommand::ListTasks(Box::new(ReadInboxRequest {
+                run_id: team.0,
+                open_only: true,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        })
+        .unwrap();
+    let (buffered, staged) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    *transport.before_owned_task_list_release.lock().unwrap() = Some((buffered, resume));
+
+    let execute = transport.execute_formation_entry(
+        execute_ctx,
+        ServiceRequest::from_parts(request.view(), request.bytes()),
+    );
+    let invalidate = async {
+        let inboxes = staged.await.unwrap();
+        let [inbox] = inboxes.contexts.as_slice() else {
+            panic!("expected the prepared Team's inbox");
+        };
+        let [entry] = inbox.entries.as_slice() else {
+            panic!("expected the assigned Task in the buffered response");
+        };
+        assert_eq!(entry.assignment_id, task.0);
+        assert_eq!(entry.summary, TASK_SUMMARY);
+
+        let gate = transport.connections.authorization_gate(&binding.node_id);
+        assert!(gate.try_lock().is_ok());
+        match loss {
+            Loss::Withdrawal => {
+                drop(subscription.take());
+                assert!(
+                    transport
+                        .connections
+                        .renew(&binding.node_id, GENERATION)
+                        .is_err()
+                );
+            }
+            Loss::Replacement => {
+                observe(&transport, &ctx, replacement_snapshot(&binding.pane_id)).await;
+                let replacement = SeatBinding {
+                    session_id: format!("owned:codex:{NEW_LAUNCH}"),
+                    ..binding.clone()
+                };
+                assert!(transport.connections.owned_revision(&replacement).is_some());
+            }
+        }
+        assert!(transport.connections.owned_revision(&binding).is_none());
+        release.send(()).unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(execute, invalidate)
+    })
+    .await
+    .unwrap();
+    let Err(error) = outcome else {
+        panic!("the Server released the buffered Task after launch loss");
+    };
+    assert_eq!(error.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        error.message.as_deref(),
+        Some("formation_preparation_rejected")
+    );
+    let body = error.to_json();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(!body.contains(TASK_SUMMARY));
+    assert!(!body.contains(&task.0));
+}
+
+fn replacement_snapshot(pane: &str) -> ReportObservationsRequest {
+    snapshot(
+        GENERATION,
+        2,
+        vec![observed_owner(pane, NEW_LAUNCH), observed_coordinator()],
+    )
+}
+
+async fn verify_order(
+    storage: &Arc<Storage>,
+    scenario: &str,
+    loss: Loss,
+    write_first: bool,
+    lose_ack: bool,
+) {
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        credential,
+        team,
+        task,
+        actor,
+    } = owned_task_fixture(storage, scenario).await;
+    let mut subscription = Some(subscription);
+    let events = storage.read_run_events(&team).await.unwrap();
+    let body = format!("Result recorded for {scenario}");
+    let command_id = format!("{scenario}-result");
+    let intent = Intent::TaskWrite {
+        task: Some(&task.0),
+        kind: ReportKind::Result,
+        body: body.as_bytes(),
+    };
+    let prepare = |id: &str| PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        command_id: id.into(),
+        target_ids: vec![task.0.clone()],
+        payload_digest: intent.payload_digest().to_vec(),
+        owned_actor: actor.clone().into(),
+        owned_generation: GENERATION.into(),
+        ..Default::default()
+    };
+    let command = |id: &str| {
+        WireCommand::from(SubmitReportRequest {
+            command_id: id.into(),
+            assignment_id: task.0.clone(),
+            kind: ReportKind::Result.into(),
+            body: body.clone(),
+            ..Default::default()
+        })
+    };
+    let extract = |prepared: Response<PrepareFormationEntryResponse>| {
+        let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let pending = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(&proof, Instant::now())
+            .unwrap();
+        (pending, proof)
+    };
+    let (pending, proof) = extract(
+        transport
+            .prepare_formation_scope(&ctx, prepare(&command_id))
+            .await
+            .unwrap(),
+    );
+    let later = format!("{scenario}-later");
+    let (held, held_proof) = extract(
+        transport
+            .prepare_formation_scope(&ctx, prepare(&later))
+            .await
+            .unwrap(),
+    );
+    let gate = transport.connections.authorization_gate(&binding.node_id);
+    if lose_ack {
+        storage.lose_next_prepared_commit_acknowledgement();
+    }
+    let (paused, resume) = if write_first {
+        storage.pause_owned_commit_completion()
+    } else {
+        storage.pause_owned_result_before_gate()
+    };
+    let write = transport.execute_prepared_write(
+        command(&command_id),
+        &pending,
+        &proof,
+        NAMED_ORIGIN,
+        &credential,
+        None,
+    );
+    let invalidate = async {
+        paused.await.unwrap();
+        assert_eq!(gate.try_lock().is_err(), write_first);
+        match loss {
+            Loss::Withdrawal => {
+                drop(subscription.take());
+                assert!(
+                    transport
+                        .connections
+                        .renew(&binding.node_id, GENERATION)
+                        .is_err()
+                );
+                resume.send(()).unwrap();
+            }
+            Loss::Replacement => {
+                let mut replacement = Box::pin(observe(
+                    &transport,
+                    &ctx,
+                    replacement_snapshot(&binding.pane_id),
+                ));
+                if write_first {
+                    assert!(poll!(replacement.as_mut()).is_pending());
+                    resume.send(()).unwrap();
+                    replacement.await;
+                } else {
+                    replacement.await;
+                    resume.send(()).unwrap();
+                }
+            }
+        }
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(write, invalidate)
+    })
+    .await
+    .unwrap();
+
+    let report_id = format!("report:{command_id}");
+    let committed = storage.read_run_events(&team).await.unwrap();
+    if write_first {
+        if lose_ack {
+            assert_eq!(
+                outcome.unwrap_err().message.as_deref(),
+                Some(LedgerError::CommitUnknown.code())
+            );
+        } else {
+            let WireResult::WrittenTask(report) = outcome.unwrap() else {
+                panic!("expected Result acknowledgement");
+            };
+            assert_eq!(report.report_id, report_id);
+        }
+        let [event] = &committed[events.len()..] else {
+            panic!("exactly one committed Result")
+        };
+        assert_eq!(event.entry.command_id.as_deref(), Some(command_id.as_str()));
+        let azami_formation::RunTransition::RecordReport {
+            task: target,
+            report,
+        } = &event.entry.event.transition
+        else {
+            panic!("expected a Report Event");
+        };
+        assert_eq!(target, &task);
+        assert_eq!(report.kind, azami_formation::ReportKind::Result);
+        assert_eq!(report.id.0, report_id);
+        assert_eq!(
+            storage
+                .fixture_report_body_at(&team, event.sequence)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(body.as_str()),
+        );
+        assert_eq!(
+            storage
+                .fixture_result_body_and_range(&body, &command_id)
+                .await
+                .unwrap(),
+            (1, Some((event.sequence, event.sequence))),
+        );
+    } else {
+        let error = outcome.unwrap_err();
+        assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(
+            error.message.as_deref(),
+            Some(LedgerError::SeatBindingChanged.code())
+        );
+        assert_eq!(committed, events);
+        assert_eq!(
+            storage
+                .fixture_result_body_and_range(&body, &command_id)
+                .await
+                .unwrap(),
+            (0, None)
+        );
+    }
+    assert!(
+        transport
+            .prepare_formation_scope(&ctx, prepare(&command_id))
+            .await
+            .is_err()
+    );
+    assert!(
+        transport
+            .execute_prepared_write(
+                command(&later),
+                &held,
+                &held_proof,
+                NAMED_ORIGIN,
+                &credential,
+                None,
+            )
+            .await
+            .is_err()
+    );
+
+    if matches!(loss, Loss::Withdrawal) {
+        connect(&transport, &binding.node_id, "coordinator-generation");
+        observe(
+            &transport,
+            &ctx,
+            snapshot("coordinator-generation", 1, vec![observed_coordinator()]),
+        )
+        .await;
+    }
+    let intent = Intent::TaskRead {
+        task: Some(&task.0),
+        after: 0,
+        page_size: 0,
+        latest: false,
+    };
+    let (coordinator, proof) = extract(
+        transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    target_ids: vec![task.0.clone()],
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+    );
+    let history = transport
+        .execute_prepared_read(
+            WireCommand::ReadTask(Box::new(ListAssignmentReportsRequest {
+                run_id: team.0.clone(),
+                assignment_id: task.0,
+                ..Default::default()
+            })),
+            coordinator,
+            &proof,
+        )
+        .await
+        .unwrap();
+    let Some(WireResult::TaskReports(page)) = history.body.result else {
+        panic!("expected Task history")
+    };
+    if write_first {
+        assert_eq!(page.reports.len(), 1);
+        let report = page
+            .reports
+            .iter()
+            .find(|report| report.report_id == report_id)
+            .expect("Result identified by the original Command ID");
+        assert_eq!(report.body.as_deref(), Some(body.as_str()));
+    } else {
+        assert!(page.reports.is_empty());
+    }
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), committed);
+    assert_eq!(
+        storage
+            .fixture_result_body_and_range(&body, &later)
+            .await
+            .unwrap(),
+        (i64::from(write_first), None)
+    );
+}

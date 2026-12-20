@@ -215,13 +215,21 @@ process arguments SHALL omit the body.
 - **WHEN** a submission exceeds the size bound or contains a recognized credential
 - **THEN** it records neither a Message nor a notice and the diagnostic omits the supplied text
 
+### Requirement: Carry the Message body in native notices
+
+On every verified native route, the notice SHALL carry the admitted private
+body. An unavailable body SHALL leave one scoped `message read` command in its
+place. Native input can persist in transcripts.
+
+#### Scenario: Receive a Message
+
+- **WHEN** a notice is admitted while its Message body is available
+- **THEN** the recipient's conversation receives the whole body without reading the Server
+
 ### Requirement: Send an optional private native notice with verified admission
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt handling
-for Message notices. The notice SHALL identify the recorded sender and include
-one scoped `message read` command. On every
-verified native route, the notice SHALL carry the admitted private body in
-place of the command. An unavailable body SHALL leave the command in the notice.
+for Message notices. The notice SHALL identify the recorded sender.
 Admission SHALL recheck the pinned recipient, placement, authority and Node
 generation before disclosing a body.
 
@@ -230,7 +238,12 @@ generation before disclosing a body.
 - **WHEN** the Worker renders a pointer notice
 - **THEN** it puts the read command on its own line
 - **AND** the Agent skills explain when to continue the Task, reply by Message, or report a Task Result
-- **AND** the guidance explains that native input can persist in transcripts
+
+#### Scenario: Lose the native route or change the destination
+
+- **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
+- **THEN** no notice is submitted to another endpoint and the Message remains recorded
+- **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
 
 #### Scenario: Show a held notice to its sender
 

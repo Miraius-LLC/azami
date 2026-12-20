@@ -19,6 +19,8 @@ pub enum MemberCommand {
     Move(crate::member_commands::Move),
     /// Restore a Member's seat after its agent session changes.
     Rebind(RebindArgs),
+    /// Recover your seat after Claude restarts in the same live pane.
+    Reconnect(ReconnectArgs),
     /// Open a new Claude Code conversation after the person exits the old one.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Restart(RestartArgs),
@@ -57,6 +59,62 @@ impl RebindArgs {
                 .as_ref()
                 .map(|_| crate::formation::new_command_id("rebind"))
         })
+    }
+}
+
+#[derive(Args)]
+pub struct ReconnectArgs {
+    /// Select an eligible Team by immutable ID.
+    #[arg(long, value_name = "TEAM-ID")]
+    pub team: Option<String>,
+    /// Look up the outcome of an earlier request without writing.
+    #[arg(long, value_name = "COMMAND-ID", conflicts_with = "team")]
+    pub command_id: Option<String>,
+}
+
+impl ReconnectArgs {
+    pub fn request_id(&self) -> String {
+        self.command_id
+            .clone()
+            .unwrap_or_else(|| crate::formation::new_command_id("reconnect"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{}", self.code())]
+pub enum ReconnectFailure {
+    WorkerUnavailable,
+    Unsupported,
+    CallerUnverified,
+    DestinationPending,
+    SourceAlive,
+    SourceUnknown,
+    MissingHistory,
+    DifferentHerdr,
+    NoPlacement,
+    Ambiguous,
+    CannotConfirm,
+}
+
+impl ReconnectFailure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::WorkerUnavailable => "reconnect_worker_unavailable",
+            Self::Unsupported => "reconnect_unsupported",
+            Self::CallerUnverified => "reconnect_caller_unverified",
+            Self::DestinationPending => "reconnect_destination_pending",
+            Self::SourceAlive => "reconnect_source_alive",
+            Self::SourceUnknown => "reconnect_source_unknown",
+            Self::MissingHistory => "reconnect_missing_history",
+            Self::DifferentHerdr => "reconnect_different_herdr",
+            Self::NoPlacement => "reconnect_no_placement",
+            Self::Ambiguous => "reconnect_ambiguous",
+            Self::CannotConfirm => "reconnect_cannot_confirm",
+        }
+    }
+
+    pub fn retry_safe(self) -> bool {
+        matches!(self, Self::DestinationPending)
     }
 }
 

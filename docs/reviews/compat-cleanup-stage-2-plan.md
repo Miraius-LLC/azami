@@ -1,7 +1,7 @@
 # Compatibility cleanup Stage 2 implementation plan
 
 Baseline `db96359f` from freshly fetched `origin/develop`. This plan follows
-the Stage 2 item in [TODO](../../TODO.md#later-releases), the two need
+the Stage 2 item in [release scope](../roadmap/v0-0-3.md#remaining-release-work), the two need
 reviews (commits `241f6f91` and `78c75d13`), and the fresh-Ledger decision
 in the Stage 1 candidate (`f4e8f9e8`). The public target is a fresh v0.0.3
 Ledger with matching components. Development-Ledger reuse remains a separate
@@ -154,6 +154,25 @@ Keep the coverage mapping with the removal change. The public cutover
 still starts with a fresh Ledger.
 
 ### Checks for each slice
+
+### Evidence from the separate cleanup branch
+
+The v0.0.2 capture and its two tests ran alongside the replacements on
+SQLite before removal. The focused comparison passed all ten tests.
+The complete storage suite passed 147 tests with SQLite and PostgreSQL 19
+after the removal and 148 after extending the PostgreSQL coverage. The
+current Ledger uses SQLite baseline 0020 or PostgreSQL baseline 0016.
+
+| Retired coverage | Baseline coverage |
+| --- | --- |
+| Populated optional fields, source timestamps, attribution, and delivery metadata | `sqlite_baseline_event_encodings_preserve_populated_fields` and `postgres_baseline_event_encodings_preserve_populated_fields` check committed versions and values for communication and source Team, native session and its evidence, previous and current generation, admission ID, no-input details, late Receipt, and deferral. It reads the stored rows back and compares the decoded Events and actor. `native_bind_v2_waits_for_all_readers_to_support_the_new_version` and `seating_intent_replays_only_the_recorded_actor_run_and_selection` keep the reader gate and actor/intent boundaries. `reads_and_writes_frozen_v1_payloads` keeps the current v1 byte fixtures. |
+| Populated Ledger reopen, exact Command IDs, and Report contents | `sqlite_admission_resumes_active_team_from_baseline` and `postgres_admission_resumes_active_team_from_baseline` replay a current Team and preserve its Task reference and scope. They match the original seating and Task projections and command ranges across connections, reject a changed actor or changed intent, read the entire 64 KiB Report body, and check the Event history before and after retries. `report_content_keeps_legacy_reports_readable_and_retries_the_original_body` and its PostgreSQL counterpart keep cross-Team scope, retention, and content rollback coverage. |
+| Old Ledger admission | `baseline_matches_the_previous_schema_and_rejects_it_unchanged` and `postgres_guard_refuses_unknown_and_old_ledgers_without_writes` retain the refusal and no-write checks. The PostgreSQL case compares the full migration history, Event, Command range, and Report body after each refusal. The public cutover starts with a fresh Ledger. |
+
+### Checks for each slice
+
+Retire the pinned previous CLI release check for v0.0.3. The release starts on a fresh Ledger with matching Server, Worker, and CLI builds.
+The [historical Stage B record](stage-b-seated-team-acceptance.md#reproduce-the-focused-checks) keeps its original reproduction steps.
 
 After every slice, check the diff and references, and run the focused
 current protocol, CLI/client/server or storage assertions for the touched

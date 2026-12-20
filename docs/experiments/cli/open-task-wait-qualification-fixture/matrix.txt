@@ -1,0 +1,9 @@
+Linux 7.3.6-3-cachyos x86_64
+rustc 1.100.1 (20ddd0171 2026-11-25)
+47f1e6e6133b49968e6e5ac9e621d0a74f881e467f57b5311264432768121a15
+36e527b29e81f9b688bb38b3fa07e282d26de7c64dc8ff2165b0ad91dec6bd4e
+8
+AMD Ryzen 9 9955HX 16-Core Processor
+WATCH_CASE idle idle_warm_a a
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.44s
+WATCH_EXIT idle idle_warm_a 101

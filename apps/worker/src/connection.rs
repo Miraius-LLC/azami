@@ -20,7 +20,7 @@ use crate::{
         validate_received_offer,
     },
     diagnostics::{Priority, emit},
-    host::ObservationReports,
+    host::{ObservationReports, ObservationSources},
     managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
@@ -84,12 +84,35 @@ pub async fn run_connection_with_host(
     host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     on_connected: impl FnMut(&ConnectedWorker),
+    deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_with_observation_sources(
+        client,
+        timing,
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
+        shutdown,
+        on_connected,
+        deliver,
+    )
+    .await
+}
+
+/// Run one observation publisher over the optional terminal and native sources.
+pub async fn run_connection_with_observation_sources(
+    client: &Client,
+    timing: WorkerTiming,
+    sources: ObservationSources,
+    shutdown: impl Future<Output = ()>,
+    on_connected: impl FnMut(&ConnectedWorker),
     mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
 ) -> Result<(), ClientError> {
     run_connection_inner(
         client,
         timing,
-        host,
+        sources,
         shutdown,
         (on_connected, |_| {}),
         async |_, _, offer| deliver(offer).await,
@@ -137,7 +160,10 @@ pub async fn run_connection_with_input_gate_and_receipts(
     run_connection_inner(
         client,
         timing,
-        host,
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (on_connected, |_| {}),
         async |_, gate, offer| deliver(gate, offer).await,
@@ -183,7 +209,10 @@ pub async fn run_connection_with_worker_and_receipts_observed(
     run_connection_inner(
         client,
         timing,
-        host,
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -263,7 +292,10 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     run_connection_inner(
         client,
         timing,
-        host,
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (on_connected, observe),
         deliver,
@@ -272,13 +304,14 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     .await
 }
 
-/// Maintain an enrolled Windows generation without a provider or Delivery subscription.
+/// Maintain an enrolled Windows generation and optional observations without a Delivery subscription.
 #[cfg(windows)]
 pub async fn run_foreground_worker(
     client: &Client,
     timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
-    observe: impl Fn(WorkerLifecycle),
+    (observe, on_connected): (impl Fn(WorkerLifecycle), impl FnMut(&ConnectedWorker)),
 ) -> Result<(), ClientError> {
     let stop = async {
         shutdown.await;
@@ -287,9 +320,12 @@ pub async fn run_foreground_worker(
     let result = run_connections(
         client,
         timing,
-        None,
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         stop,
-        (|_| {}, &observe),
+        (on_connected, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
         (false, &HookReceiptQueue::default(), None, true),
     )
@@ -312,7 +348,10 @@ pub async fn run_managed_connection(
     run_connections(
         client,
         timing,
-        Some(host),
+        ObservationSources {
+            terminal: Some(host),
+            ..Default::default()
+        },
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -324,7 +363,7 @@ pub async fn run_managed_connection(
 async fn run_connection_inner(
     client: &Client,
     timing: WorkerTiming,
-    host: Option<Box<dyn WorkerHost>>,
+    sources: ObservationSources,
     shutdown: impl Future<Output = ()>,
     (on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
@@ -353,7 +392,7 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
+            client, timing, sources, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
         ) => result,
         result = intake => result,
     };
@@ -371,6 +410,8 @@ async fn run_connection_inner(
 enum ConnectionEvent {
     #[serde(rename = "worker_connection_lost")]
     Lost { reason: &'static str },
+    #[serde(rename = "worker_owned_codex_activation_blocked")]
+    OwnedCodexActivationBlocked { guidance: &'static str },
     #[serde(rename = "worker_reconnect_attempt")]
     Attempt { attempt: u64, backoff_ms: u128 },
     #[serde(rename = "worker_reconnected")]
@@ -387,7 +428,9 @@ fn log_connection_event(event: ConnectionEvent) {
     }
 
     let priority = match event {
-        ConnectionEvent::Lost { .. } => Priority::Cause,
+        ConnectionEvent::Lost { .. } | ConnectionEvent::OwnedCodexActivationBlocked { .. } => {
+            Priority::Cause
+        }
         ConnectionEvent::Recovered { .. } => Priority::Important,
         ConnectionEvent::Attempt { .. } => Priority::Routine,
     };
@@ -412,7 +455,10 @@ struct Outage {
 async fn run_connections(
     client: &Client,
     timing: WorkerTiming,
-    mut host: Option<Box<dyn WorkerHost>>,
+    ObservationSources {
+        terminal: mut host,
+        mut independent,
+    }: ObservationSources,
     shutdown: impl Future<Output = ()>,
     (mut on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     mut deliver: impl AsyncFnMut(
@@ -432,6 +478,7 @@ async fn run_connections(
     tokio::pin!(shutdown);
     let mut connected_once = false;
     let mut initial_wait_notified = false;
+    let mut activation_blocked = false;
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
@@ -456,14 +503,24 @@ async fn run_connections(
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
+            let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
+            let reports_owned = independent.is_some()
+                || host
+                    .as_ref()
+                    .is_some_and(|host| host.supports_owned_observations())
+                || reports
+                    .as_ref()
+                    .is_some_and(ObservationReports::supports_owned_observations);
+            let client = client.clone().with_owned_observations(reports_owned);
             #[cfg(windows)]
             if generation_only {
                 return Ok((
-                    client.connect_foreground_worker(report.clone()).await?,
+                    client
+                        .connect_foreground_worker(report.clone(), reports_observations)
+                        .await?,
                     None,
                 ));
             }
-            let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
                 let client = client.clone().with_coordinator_guides();
                 let client = if cfg!(unix) && reports_observations {
@@ -477,6 +534,7 @@ async fn run_connections(
                     client
                 };
                 client
+                    .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
             } else if reports_observations {
@@ -492,6 +550,16 @@ async fn run_connections(
             () = &mut shutdown => return Ok(()),
             result = attempt => result,
         };
+        let waiting_for_legacy_workers = matches!(
+            connected,
+            Err(ClientError::WorkerOwnedCodexActivationBlocked)
+        );
+        if waiting_for_legacy_workers && !activation_blocked {
+            log_connection_event(ConnectionEvent::OwnedCodexActivationBlocked {
+                guidance: "Stop the older Workers connected to this Server. This Worker will retry automatically.",
+            });
+        }
+        activation_blocked = waiting_for_legacy_workers;
         let failure = match connected {
             Ok((worker, subscription)) => {
                 if subscription.is_some() {
@@ -500,11 +568,12 @@ async fn run_connections(
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
                 let mut observation_reports = if worker.supports_observations() {
-                    if let Some(host) = host.take() {
+                    if host.is_some() || independent.is_some() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
-                        reports = Some(ObservationReports::for_host(
-                            host,
+                        reports = Some(ObservationReports::for_sources(
+                            host.take(),
+                            independent.take().map(|receiver| (receiver, timing)),
                             worker.generation().into(),
                             Arc::new(catalog),
                         ));
@@ -694,7 +763,9 @@ async fn serve_connection(
         }
     };
     let managed = control.is_some();
-    let direct_input = reports.as_deref().map(ObservationReports::direct_input);
+    let direct_input = reports
+        .as_deref()
+        .and_then(ObservationReports::direct_input);
     let submit_direct = |offer: Delivery, retrying, tracking| {
         let input = direct_input.clone();
         let worker = worker.clone();
@@ -802,7 +873,7 @@ async fn serve_connection(
             Err(error) => break Err(error),
         };
         if !worker.supports_delivery_input() {
-            if offer.action.as_known() == Some(DeliveryAction::HandOff)
+            if offer.action.as_known() == Some(DeliveryAction::FencedHandOff)
                 && let Err(error) = defer_unroutable_offer(worker, offer).await
             {
                 break Err(error);
@@ -810,8 +881,7 @@ async fn serve_connection(
             continue;
         }
         let input = DeliveryInputGate::for_offer(&offer, worker.generation());
-        let delivery = deliver(worker, &input, offer);
-        tokio::pin!(delivery);
+        let mut delivery = Box::pin(deliver(worker, &input, offer));
         let stop = async {
             tokio::select! {
                 biased;
@@ -845,7 +915,7 @@ async fn serve_connection(
         .await;
         match interrupted {
             DeliveryStep::Completed(Ok(())) => {}
-            DeliveryStep::Completed(Err(error)) if delivery_refused(&error) => {
+            DeliveryStep::Completed(Err(error)) if offer_refused(&error) => {
                 emit(
                     Priority::Routine,
                     format_args!("Delivery rejected: {error}"),
@@ -868,7 +938,7 @@ async fn serve_connection(
                         );
                         delivery
                             .or_else(|error| {
-                                if delivery_refused(&error) {
+                                if offer_refused(&error) {
                                     Ok(())
                                 } else {
                                     Err(error)
@@ -1323,7 +1393,7 @@ async fn receive_for_delivery<
     loop {
         tokio::select! {
             biased;
-            offer = receive_compatible_offer(subscription) => {
+            offer = receive_negotiated_offer(worker, subscription) => {
                 match offer? {
                     Some(offer) if matches!(
                         offer.action.as_known(),
@@ -1353,8 +1423,15 @@ async fn receive_for_delivery<
 
 async fn receive_compatible_offer(
     subscription: &mut DeliverySubscription,
+    legacy_handoff: bool,
 ) -> Result<Option<Delivery>, ClientError> {
-    while let Some(offer) = subscription.receive().await? {
+    while let Some(mut offer) = subscription.receive().await? {
+        if legacy_handoff
+            && offer.action.as_known() == Some(DeliveryAction::HandOff)
+            && offer.owned_binding_revision.is_none()
+        {
+            offer.action = DeliveryAction::FencedHandOff.into();
+        }
         match validate_received_offer(&offer) {
             Ok(()) => return Ok(Some(offer)),
             Err(reason) => emit(
@@ -1364,6 +1441,43 @@ async fn receive_compatible_offer(
         }
     }
     Ok(None)
+}
+
+async fn receive_negotiated_offer(
+    worker: &ConnectedWorker,
+    subscription: &mut DeliverySubscription,
+) -> Result<Option<Delivery>, ClientError> {
+    while let Some(offer) =
+        receive_compatible_offer(subscription, worker.supports_direct_delivery()).await?
+    {
+        let required = match (offer.action.as_known(), offer.purpose.as_known()) {
+            (_, _)
+                if offer.owned_binding_revision.is_some()
+                    && !worker.supports_owned_task_delivery() =>
+            {
+                "owned Task Delivery"
+            }
+            (Some(DeliveryAction::CheckRecovery), _) if !worker.supports_delivery_recovery() => {
+                "Delivery recovery"
+            }
+            (Some(action), Some(DeliveryPurpose::TaskCancellation))
+                if action != DeliveryAction::Reconcile
+                    && !worker.supports_cancellation_notices() =>
+            {
+                "Task cancellation notices"
+            }
+            _ => return Ok(Some(offer)),
+        };
+        emit(
+            Priority::Routine,
+            format_args!("Delivery offer rejected: missing negotiated capability {required}"),
+        );
+    }
+    Ok(None)
+}
+
+fn offer_refused(error: &ClientError) -> bool {
+    *error == ClientError::DeliveryPayloadSizeUnsupported || delivery_refused(error)
 }
 
 fn is_message_notice_offer(offer: &Delivery) -> bool {
@@ -1482,7 +1596,7 @@ fn interrupted_delivery_result(
     completed: Result<(), ClientError>,
 ) -> Result<(), ClientError> {
     if interruption.is_err_and(should_reconnect)
-        && completed.is_err_and(|error| !should_reconnect(error) && !delivery_refused(&error))
+        && completed.is_err_and(|error| !should_reconnect(error) && !offer_refused(&error))
     {
         return completed;
     }

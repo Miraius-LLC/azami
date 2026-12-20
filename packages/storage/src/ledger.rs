@@ -4,10 +4,10 @@ use std::{
 };
 
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
-    DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, Task, TaskId,
-    TransitionError,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission,
+    DeliveryInputBinding, DeliveryNonSubmissionReport, DeliveryRoute, MemberId, ReplayError,
+    RoleId, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    SeatingPlanError, Task, TaskId, TransitionError,
 };
 use sqlx::{
     FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, Transaction,
@@ -36,18 +36,19 @@ pub(crate) use message_notices::NoticeHistory;
 pub mod messages;
 mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
-// storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
+// Storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
 pub(super) mod rebind;
+pub mod reconnect;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
 mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
-mod seating;
+pub(crate) mod seating;
 pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
@@ -57,8 +58,8 @@ use writer_history::HistoryEvents;
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
 use seating::{
-    SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
-    validate_seating, validate_seating_envelopes,
+    SeatingAdmission, SeatingCommitCheck, SeatingPreconditions, in_formation_order,
+    is_seating_event, same_seating_actor, validate_seating, validate_seating_envelopes,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -67,6 +68,8 @@ const FENCED_OFFER_VERSION: i64 = 2;
 const CONTINUATION_REBIND_VERSION: i64 = 2;
 const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
+const OWNED_BIND_VERSION: i64 = 3;
+const OWNED_DELIVERY_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 const DETAILED_DEFERRAL_VERSION: i64 = 3;
 const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
@@ -199,7 +202,7 @@ impl Storage {
         }))
     }
 
-    #[cfg(any(test, feature = "test-fixtures"))]
+    #[cfg(test)]
     pub(crate) async fn begin_ledger_write(&self) -> Result<LedgerWriteTx, LedgerError> {
         self.begin_named_ledger_write("test_fixture").await
     }
@@ -331,6 +334,26 @@ async fn ledger_event_is_active(
         }
     }
     .map_err(|_| LedgerError::Read)
+}
+
+impl Storage {
+    /// Check whether all owned Delivery outcomes can be written in this Ledger.
+    ///
+    /// # Errors
+    /// Returns an error if the Event Registry cannot be read.
+    pub async fn owned_delivery_events_active(&self) -> Result<bool, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let available = async {
+            for (kind, version) in event_registry::owned_delivery_event_versions() {
+                if !ledger_event_is_active(tx.connection(), kind, version).await? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        .await;
+        tx.finish(available).await
+    }
 }
 
 /// Actor identity captured independently of the transition facts.
@@ -734,7 +757,7 @@ impl Storage {
             generation,
             credential,
             require_input_admission,
-            false,
+            (false, None),
             confirm_connection,
         )
         .await
@@ -750,7 +773,7 @@ impl Storage {
         generation: Option<&str>,
         credential: Option<WorkerCredential<'_>>,
         require_input_admission: bool,
-        register_reference: bool,
+        (register_reference, check_route): (bool, Option<DeliveryRouteCheck<'_>>),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
@@ -767,6 +790,7 @@ impl Storage {
                 credential,
                 require_input_admission,
                 register_reference,
+                check_route,
             },
             confirm_connection,
         )
@@ -923,6 +947,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -982,6 +1007,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -1008,7 +1034,7 @@ impl Storage {
             if recorded_range(tx.connection(), command).await?.is_some() {
                 return Ok(None);
             }
-            if let (Some(binding), Some(admission)) = (expected, admission) {
+            if let (Some(binding), Some(admission)) = (expected, admission.as_ref()) {
                 crate::workers::require_worker_on_connection(
                     tx.connection(),
                     &binding.node_id,
@@ -1149,6 +1175,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -1231,7 +1258,7 @@ impl Storage {
             actor,
             expected_revision,
             intent_digest,
-            binding_is_current,
+            SeatingAdmission::new(binding_is_current),
             None,
         )
         .await
@@ -1247,7 +1274,7 @@ impl Storage {
         actor: &SeatingActor,
         expected_revision: Option<&[usize]>,
         intent_digest: Option<[u8; 32]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
         notice: Option<&FormationNotice>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if entries
@@ -1261,7 +1288,7 @@ impl Storage {
             actor,
             expected_revision,
             intent_digest,
-            binding_is_current,
+            admission,
             (|| Ok(()), notice),
         )
         .await
@@ -1283,7 +1310,7 @@ impl Storage {
             entries,
             actor,
             revision,
-            binding_is_current,
+            SeatingAdmission::new(binding_is_current),
             (confirm_actor, None),
         )
         .await
@@ -1298,7 +1325,7 @@ impl Storage {
         entries: &[NewLedgerEvent],
         actor: &SeatingActor,
         revision: &[usize],
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
         confirmation: (
             impl FnOnce() -> Result<(), LedgerError> + Send,
             Option<&FormationNotice>,
@@ -1315,7 +1342,7 @@ impl Storage {
             actor,
             Some(revision),
             None,
-            binding_is_current,
+            admission,
             confirmation,
         )
         .await
@@ -1327,7 +1354,7 @@ impl Storage {
         actor: &SeatingActor,
         expected_revision: Option<&[usize]>,
         intent_digest: Option<[u8; 32]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
         (confirm_actor, notice): (
             impl FnOnce() -> Result<(), LedgerError> + Send,
             Option<&FormationNotice>,
@@ -1350,14 +1377,16 @@ impl Storage {
             actor,
             intent_digest,
             expected_revision,
-            binding_is_current: Box::new(binding_is_current),
+            binding_is_current: admission.binding_is_current,
             notice,
         };
-        append_command(
+        append_command_with_admission(
             self,
             entries,
             CommandWrite::Seating(preconditions),
             confirm_actor,
+            None,
+            admission.confirm_commit,
         )
         .await
     }
@@ -1366,14 +1395,14 @@ impl Storage {
     ///
     /// # Errors
     /// Rejects invalid credentials, unavailable seats, stale observations, and conflicting commands.
-    pub async fn append_enrolled_create<G: Send>(
+    pub async fn append_enrolled_create<G: Send + 'static>(
         &self,
         entries: &[NewLedgerEvent],
         actor: &SeatingActor,
         origin: &str,
         digest: &[u8; 32],
         confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
-        notice: Option<&FormationNotice>,
+        (notice, confirm_commit): (Option<&FormationNotice>, Option<SeatingCommitCheck<'_>>),
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
             return Err(LedgerError::RunActorRequired);
@@ -1466,16 +1495,28 @@ impl Storage {
                         )
                         .await?;
                     }
-                    Ok((result, guard))
+                    let gates = match confirm_commit {
+                        Some(check) if !replay => Some(check.await?),
+                        _ => None,
+                    };
+                    Ok((result, guard, gates))
                 }
                 CommandAppend::TaskReplay { .. } => Err(LedgerError::InvalidCommand),
             }
         }
         .await;
-        transaction
-            .finish(result)
-            .await
-            .map(|(result, _guard)| result)
+        match result {
+            Ok((result, guard, Some(gates))) => {
+                self.complete_with_guard(transaction, (guard, gates), true)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
+                Ok(result)
+            }
+            other => transaction
+                .finish(other)
+                .await
+                .map(|(result, _guard, _gates)| result),
+        }
     }
 
     /// Return only requested live enrollment targets that are still vacant.
@@ -1863,7 +1904,7 @@ impl Storage {
             worker,
             reason,
             occurred_at,
-            (non_submission, None),
+            (non_submission, None, None),
             confirm_connection,
         )
         .await
@@ -1879,7 +1920,7 @@ impl Storage {
         worker: (&str, &str),
         reason: DeliveryDeferralReason,
         occurred_at: i64,
-        (non_submission, credential): WorkerDeferralEvidence<'_>,
+        (non_submission, credential, check_route): WorkerDeferralEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let (node, generation) = worker;
@@ -1964,6 +2005,16 @@ impl Storage {
                 .await?;
                 let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
                 let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                if let Some(report) =
+                    non_submission.filter(|report| report.admission_event_id.is_none())
+                {
+                    require_delivery_route(
+                        &projection,
+                        delivery,
+                        report.details.route.delivery_route(),
+                        check_route,
+                    )?;
+                }
                 projection
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
@@ -2014,6 +2065,37 @@ impl Storage {
         credential: Option<WorkerCredential<'_>>,
         confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
+        self.append_delivery_input_with_guard(
+            delivery,
+            node,
+            binding,
+            (lease_ms, grace_ms),
+            credential,
+            |destination, _| async move {
+                confirm_connection(destination.as_ref())?;
+                Ok(None::<()>)
+            },
+        )
+        .await
+    }
+
+    /// Hold the owned Node gate from the final admission comparison through COMMIT.
+    ///
+    /// # Errors
+    /// Rejects invalid credentials, stale placement, and unavailable input.
+    pub async fn append_delivery_input_with_guard<F, G>(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        (lease_ms, grace_ms): (i64, i64),
+        credential: Option<WorkerCredential<'_>>,
+        confirm_connection: impl FnOnce(Option<SeatBinding>, Option<[u8; 32]>) -> F + Send,
+    ) -> Result<Option<CommittedDeliveryInput>, LedgerError>
+    where
+        F: Future<Output = Result<Option<G>, LedgerError>> + Send,
+        G: Send + 'static,
+    {
         let DeliveryInputBinding {
             generation,
             expected_session_id,
@@ -2024,7 +2106,8 @@ impl Storage {
             if let Some((origin, digest)) = credential {
                 crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
             }
-            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await? else {
+            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await?
+            else {
                 return Ok(None);
             };
             if lease_ms <= 0 || grace_ms < 0 {
@@ -2035,24 +2118,45 @@ impl Storage {
                 &mut transaction,
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
-            ).await?;
-            let bind_matches = active_delivery_bind(history.events(), delivery).is_some_and(|bind| {
-                bind.event_id == bind_event_id
-                    && bind.node_id.as_deref() == Some(node)
-                    && matches!(&bind.event.transition,
-                        RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
-                            if evidence.session_id == expected_session_id)
-            });
-            if !bind_matches {
-                return Err(LedgerError::DeliveryTransition(
-                    TransitionError::InvalidReceiptEvidence,
-                ));
+            )
+            .await?;
+            let invalid_bind =
+                || LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+            let bound = active_delivery_bind(history.events(), delivery)
+                .filter(|bind| {
+                    bind.event_id == bind_event_id && bind.node_id.as_deref() == Some(node)
+                })
+                .ok_or_else(invalid_bind)?;
+            let RunTransition::BindDeliverySession { evidence, .. } = &bound.event.transition
+            else {
+                return Err(invalid_bind());
+            };
+            if evidence.session_id() != expected_session_id {
+                return Err(invalid_bind());
             }
+            let owned_revision = match evidence {
+                DeliveryBindEvidence::NativeHook {
+                    native_session_id: Some(_),
+                    ..
+                } => None,
+                DeliveryBindEvidence::Owned {
+                    revision_digest, ..
+                } => Some(*revision_digest),
+                DeliveryBindEvidence::NativeHook {
+                    native_session_id: None,
+                    ..
+                } => return Err(invalid_bind()),
+            };
+            let owned = owned_revision.is_some();
             // An admission must not open until its definitive outcome is writable.
             require_active(
                 &mut transaction,
                 GatedEventKind::DeliveryInputNotSent.name(),
-                SCHEMA_VERSION,
+                if owned {
+                    OWNED_DELIVERY_VERSION
+                } else {
+                    SCHEMA_VERSION
+                },
             )
             .await?;
             let kind = GatedEventKind::DeliveryInputAdmitted.name();
@@ -2088,7 +2192,22 @@ impl Storage {
                 },
             };
             let mut projection = history.projection()?.clone();
-            managed_restart::reject_held_delivery(&mut transaction, &projection, history.events(), delivery, holds).await?;
+            if owned && !projection.is_task_work_delivery(delivery) {
+                return Err(invalid_bind());
+            }
+            managed_restart::reject_held_delivery(
+                &mut transaction,
+                &projection,
+                history.events(),
+                delivery,
+                holds,
+            )
+            .await?;
+            if projection.fenced_delivery_generation(delivery) != Some(generation) {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryOfferGenerationMismatch,
+                ));
+            }
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -2096,23 +2215,49 @@ impl Storage {
             let is_notice = projection.is_message_notice(delivery);
             let mut validity_ms = lease_ms;
             if is_notice {
-                let deadline = message_notices::admit(&mut transaction, delivery, occurred_at).await?;
+                let deadline =
+                    message_notices::admit(&mut transaction, delivery, occurred_at).await?;
                 validity_ms = validity_ms.min(deadline.saturating_sub(occurred_at));
             }
-            let validity_ms = u64::try_from(validity_ms).map_err(|_| LedgerError::InvalidCommand)?;
+            let validity_ms =
+                u64::try_from(validity_ms).map_err(|_| LedgerError::InvalidCommand)?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
-            confirm_connection(
+            let guard = confirm_connection(
                 if is_notice {
                     projection.message_notice_destination(delivery)
                 } else {
                     projection.delivery_destination(delivery)
+                }
+                .cloned(),
+                owned_revision,
+            )
+            .await?;
+            if owned && guard.is_none() {
+                return Err(invalid_bind());
+            }
+            Ok(Some((
+                CommittedDeliveryInput {
+                    event_id,
+                    validity_ms,
                 },
-            )?;
-            Ok(Some(CommittedDeliveryInput { event_id, validity_ms }))
+                guard,
+            )))
         }
         .await;
-        transaction.finish(outcome).await
+        match outcome {
+            Ok(Some((admission, Some(guard)))) => {
+                self.complete_with_guard(transaction, guard, true)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
+                Ok(Some(admission))
+            }
+            other => {
+                transaction
+                    .finish(other.map(|value| value.map(|(admission, _)| admission)))
+                    .await
+            }
+        }
     }
 
     /// Resolves a registered native Delivery reference digest.
@@ -2187,7 +2332,7 @@ impl Storage {
                 transaction.finish(outcome).await
             }
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if let Ok(events) = &result {
             crate::test_fixtures::record_run_event_read(events.len());
         }
@@ -2227,8 +2372,6 @@ pub struct CommittedDeliveryInput {
 /// A fenced Delivery whose unchanged destination may accept a replacement offer.
 #[derive(Debug)]
 pub struct DeliveryReoffer {
-    /// Successor offers require recovery negotiation even on reconnect.
-    pub requires_recovery_capability: bool,
     pub run: RunId,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
@@ -2336,7 +2479,6 @@ impl Storage {
                             }
                             delivery.0.strip_prefix("delivery:")?;
                             Some(DeliveryReoffer {
-                                requires_recovery_capability: projection.delivery_root(delivery) != Some(delivery),
                                 run: run.clone(),
                                 delivery: delivery.clone(),
                                 destination: destination.clone(),
@@ -2544,6 +2686,12 @@ fn active_delivery_bind<'a>(
         .map(|row| &row.entry)
 }
 
+/// Recognize the stored Herdr identity of an independently launched Codex session.
+pub fn is_stock_codex_session(session: &str) -> bool {
+    session.starts_with('[')
+        && serde_json::from_str::<[String; 3]>(session).is_ok_and(|[_, agent, _]| agent == "codex")
+}
+
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
     rows: HistoryEvents<'_>,
@@ -2553,12 +2701,44 @@ async fn validate_receipt_admission(
     let RunTransition::RecordDeliveryReceipt {
         delivery,
         hook_evidence,
+        owned_evidence,
         ..
     } = &entry.event.transition
     else {
         return Err(LedgerError::InvalidCommand);
     };
     let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    if let Some(proof) = owned_evidence {
+        let bind = active_delivery_bind(rows, delivery).ok_or(LedgerError::DeliveryTransition(
+            TransitionError::InvalidReceiptEvidence,
+        ))?;
+        let RunTransition::BindDeliverySession {
+            evidence: DeliveryBindEvidence::Owned { session_id, .. },
+            ..
+        } = &bind.event.transition
+        else {
+            return Err(invalid_evidence);
+        };
+        if hook_evidence.is_some()
+            || proof.session_id != *session_id
+            || proof.bind_event_id != bind.event_id
+            || bind.node_id.is_none()
+            || entry.node_id != bind.node_id
+            || !rows.iter().any(|row| {
+                row.entry.event_id == proof.admission_event_id
+                    && row.entry.node_id == bind.node_id
+                    && matches!(&row.entry.event.transition,
+                        RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+                            if admitted == delivery
+                                && admission.bind_event_id == proof.bind_event_id
+                                && admission.expected_session_id == proof.session_id
+                                && admission.generation == proof.admission_generation)
+            })
+        {
+            return Err(invalid_evidence);
+        }
+        return Ok(());
+    }
     if require_input_admission && hook_evidence.is_none() {
         return Err(invalid_evidence);
     }
@@ -2571,8 +2751,17 @@ async fn validate_receipt_admission(
             Ok(())
         };
     };
-    let RunTransition::BindDeliverySession { evidence, .. } = &bind.event.transition else {
-        return Err(LedgerError::InvalidEvent);
+    let RunTransition::BindDeliverySession {
+        evidence:
+            DeliveryBindEvidence::NativeHook {
+                session_id,
+                token_digest,
+                ..
+            },
+        ..
+    } = &bind.event.transition
+    else {
+        return Err(invalid_evidence);
     };
     const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
         WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
@@ -2580,7 +2769,7 @@ async fn validate_receipt_admission(
         match transaction.connection() {
             LedgerConnection::Sqlite(connection) => {
                 sqlx::query_scalar::<_, bool>(SQL)
-                    .bind(evidence.token_digest.as_slice())
+                    .bind(token_digest.as_slice())
                     .bind(&delivery.0)
                     .bind(command)
                     .fetch_one(connection)
@@ -2588,7 +2777,7 @@ async fn validate_receipt_admission(
             }
             LedgerConnection::Postgres(connection) => {
                 sqlx::query_scalar::<_, bool>(SQL)
-                    .bind(evidence.token_digest.as_slice())
+                    .bind(token_digest.as_slice())
                     .bind(&delivery.0)
                     .bind(command)
                     .fetch_one(connection)
@@ -2613,7 +2802,7 @@ async fn validate_receipt_admission(
                 && matches!(&row.entry.event.transition, RunTransition::AdmitDeliveryInput {
                     delivery: admitted, admission,
                 } if admitted == delivery && admission.bind_event_id == bind.event_id
-                    && admission.expected_session_id == evidence.session_id)
+                    && admission.expected_session_id == *session_id)
         })
     {
         Ok(())
@@ -2870,11 +3059,13 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 delivery,
                 receipt,
                 hook_evidence,
+                owned_evidence,
             },
             RunTransition::RecordDeliveryReceipt {
                 delivery: retry_delivery,
                 receipt: retry_receipt,
                 hook_evidence: retry_evidence,
+                owned_evidence: retry_owned_evidence,
             },
         ) => {
             recorded.node_id == retry.node_id
@@ -2882,6 +3073,7 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 && receipt.stage == retry_receipt.stage
                 && receipt.source == retry_receipt.source
                 && receipt.source_at == retry_receipt.source_at
+                && owned_evidence == retry_owned_evidence
                 && hook_evidence == retry_evidence
         }
         (
@@ -2952,9 +3144,29 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             ..
         } => CROSS_PANE_NOTICE_VERSION,
         RunTransition::BindDeliverySession {
-            native_session_id: Some(_),
+            evidence:
+                DeliveryBindEvidence::NativeHook {
+                    native_session_id: Some(_),
+                    ..
+                },
             ..
         } => NATIVE_BIND_VERSION,
+        RunTransition::BindDeliverySession {
+            evidence: DeliveryBindEvidence::Owned { .. },
+            ..
+        } => OWNED_BIND_VERSION,
+        RunTransition::RecordDeliveryReceipt {
+            owned_evidence: Some(_),
+            ..
+        }
+        | RunTransition::ConfirmDeliveryNoInput {
+            details:
+                azami_formation::DeliveryNonSubmission {
+                    route: azami_formation::DeliveryNativeRoute::Owned,
+                    ..
+                },
+            ..
+        } => OWNED_DELIVERY_VERSION,
         RunTransition::DeferDelivery {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
@@ -3238,8 +3450,7 @@ async fn recorded_range(
     const RECORDED: &str =
         "SELECT run_id, first_sequence, last_sequence FROM azami_ledger_command_results
          WHERE command_id = $1";
-    const LEGACY: &str = "SELECT run_id, sequence AS first_sequence, sequence AS last_sequence
-         FROM azami_ledger_events WHERE command_id = $1 LIMIT 2";
+    const EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE command_id = $1)";
 
     macro_rules! lookup {
         ($connection:expr) => {{
@@ -3248,32 +3459,30 @@ async fn recorded_range(
                 .fetch_optional(&mut *$connection)
                 .await
                 .map_err(|_| LedgerError::Read)?;
-            if recorded.is_some() {
-                return Ok(recorded);
+            if recorded.is_none()
+                && sqlx::query_scalar(EXISTS)
+                    .bind(command)
+                    .fetch_one($connection)
+                    .await
+                    .map_err(|_| LedgerError::Read)?
+            {
+                return Err(LedgerError::CommandConflict);
             }
-            sqlx::query_as(LEGACY)
-                .bind(command)
-                .fetch_all($connection)
-                .await
-                .map_err(|_| LedgerError::Read)?
+            Ok(recorded)
         }};
     }
 
-    // Older ledgers recorded command IDs on events without batch boundaries.
-    let legacy: Vec<CommandRange> = match connection {
+    match connection {
         LedgerConnection::Sqlite(connection) => lookup!(connection),
         LedgerConnection::Postgres(connection) => lookup!(connection),
-    };
-    if legacy.len() > 1 {
-        return Err(LedgerError::CommandConflict);
     }
-    Ok(legacy.into_iter().next())
 }
 
 type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
 type WorkerDeferralEvidence<'a> = (
     Option<DeliveryNonSubmissionReport<'a>>,
     Option<WorkerCredential<'a>>,
+    Option<DeliveryRouteCheck<'a>>,
 );
 
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
@@ -3285,6 +3494,35 @@ type DeliveryReservation<'a> = &'a mut (
                 + Send
         );
 
+/// Classify the transaction's original Delivery destination using Server evidence.
+pub type DeliveryRouteCheck<'a> =
+    &'a (dyn Fn(&SeatBinding) -> Result<DeliveryRoute, LedgerError> + Sync);
+
+fn require_delivery_route(
+    projection: &Run,
+    delivery: &DeliveryId,
+    expected: DeliveryRoute,
+    check: Option<DeliveryRouteCheck<'_>>,
+) -> Result<(), LedgerError> {
+    let binding =
+        projection
+            .delivery_destination(delivery)
+            .ok_or(LedgerError::DeliveryTransition(
+                TransitionError::UnknownDelivery,
+            ))?;
+    let actual = match check {
+        Some(check) => check(binding)?,
+        None => DeliveryRoute::Native,
+    };
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::InvalidReceiptEvidence,
+        ))
+    }
+}
+
 enum CommandWrite<'a> {
     Regular,
     WorkerEvidence {
@@ -3292,6 +3530,7 @@ enum CommandWrite<'a> {
         credential: Option<WorkerCredential<'a>>,
         require_input_admission: bool,
         register_reference: bool,
+        check_route: Option<DeliveryRouteCheck<'a>>,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -3546,7 +3785,7 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
-    append_command_with_admission(storage, entries, write, confirm_connection, None).await
+    append_command_with_admission(storage, entries, write, confirm_connection, None, None).await
 }
 
 async fn append_command_with_admission(
@@ -3555,6 +3794,7 @@ async fn append_command_with_admission(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     admission: Option<MemberWriteAdmission<'_>>,
+    confirm_seating_commit: Option<SeatingCommitCheck<'_>>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
@@ -3582,6 +3822,8 @@ async fn append_command_with_admission(
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = crate::ledger::ledger_write!(storage).await?;
+    let mut commit_guard = None;
+    let mut seating_guard = None;
     let outcome = async {
         let mut admitted_history = None;
         if let Some(admission) = &admission {
@@ -3638,7 +3880,20 @@ async fn append_command_with_admission(
             confirm_connection()?;
         }
         if let Some(admission) = &admission {
-            (admission.confirm_live)()?;
+            if let Some(gate) = &admission.commit_gate {
+                #[cfg(feature = "test-fixtures")]
+                storage.wait_before_owned_gate().await;
+                let guard = gate.clone().lock_owned().await;
+                (admission.confirm_live)()?;
+                commit_guard = Some(guard);
+            } else {
+                (admission.confirm_live)()?;
+            }
+        }
+        if let Some(check) = confirm_seating_commit
+            && matches!(result, CommandAppend::Recorded(_, false))
+        {
+            seating_guard = Some(check.await?);
         }
         if let (Some(render), CommandAppend::Recorded(recorded, false)) = (notice, &result) {
             messages::try_formation_notices(
@@ -3668,7 +3923,14 @@ async fn append_command_with_admission(
         Err(error) => Err(error),
     };
     if let Some(admission) = admission {
-        let completion = transaction.0.complete(outcome.is_ok()).await;
+        let commit = outcome.is_ok();
+        let completion = if let Some(guard) = commit_guard {
+            storage
+                .complete_with_guard(transaction, guard, commit)
+                .await
+        } else {
+            transaction.0.complete(commit).await
+        };
         #[cfg(feature = "test-fixtures")]
         let completion = if completion.is_ok()
             && outcome.as_ref().is_ok_and(|(_, replayed)| !replayed)
@@ -3683,8 +3945,112 @@ async fn append_command_with_admission(
         let (result, status) = prepared_completion(outcome, completion);
         (admission.record_outcome)(status);
         result
+    } else if let Some(guard) = seating_guard {
+        let commit = outcome.is_ok();
+        let completion = storage
+            .complete_with_guard(transaction, guard, commit)
+            .await;
+        prepared_completion(outcome, completion).0
     } else {
         transaction.finish(outcome.map(|(result, _)| result)).await
+    }
+}
+
+impl Storage {
+    #[cfg(feature = "test-fixtures")]
+    async fn wait_before_owned_gate(&self) {
+        let pause = self
+            .pause_owned_before_gate
+            .lock()
+            .expect("owned gate fixture")
+            .take();
+        if let Some((reached, resume)) = pause {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+    }
+
+    /// Inspect the physical Result body and the recorded sequence range for a fixture.
+    ///
+    /// # Errors
+    /// Returns a ledger read error.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub async fn fixture_result_body_and_range(
+        &self,
+        body: &str,
+        command: &str,
+    ) -> Result<(i64, Option<(i64, i64)>), LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = async {
+            const COUNT: &str = "SELECT COUNT(*) FROM azami_report_content WHERE body = $1";
+            let bodies = match read.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar(COUNT)
+                        .bind(body)
+                        .fetch_one(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar(COUNT)
+                        .bind(body)
+                        .fetch_one(connection)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let range = recorded_range(read.connection(), command)
+                .await?
+                .map(|range| (range.first_sequence, range.last_sequence));
+            Ok((bodies, range))
+        }
+        .await;
+        read.finish(result).await
+    }
+
+    /// Read the persisted body keyed by the Report Event sequence.
+    ///
+    /// # Errors
+    /// Returns a ledger read error.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub async fn fixture_report_body_at(
+        &self,
+        run: &RunId,
+        sequence: i64,
+    ) -> Result<Option<String>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = report_content::read_bodies(read.connection(), run, &[sequence], i64::MIN)
+            .await
+            .map(|mut bodies| bodies.remove(&sequence));
+        read.finish(result).await
+    }
+
+    async fn complete_with_guard<G: Send + 'static>(
+        &self,
+        transaction: LedgerWriteTx,
+        guard: G,
+        commit: bool,
+    ) -> Result<(), LedgerError> {
+        // Keep authorization until SQL completion even when the caller goes away.
+        #[cfg(feature = "test-fixtures")]
+        let pause = self
+            .pause_owned_commit
+            .lock()
+            .expect("owned commit fixture")
+            .take();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let completion = transaction.0.complete(commit).await;
+            #[cfg(feature = "test-fixtures")]
+            if let Some((complete, resume)) = pause {
+                let _ = complete.send(());
+                let _ = resume.await;
+            }
+            completion
+        })
+        .await
+        .unwrap_or(Err(LedgerError::Write))
     }
 }
 
@@ -3797,19 +4163,17 @@ async fn append_in_transaction(
                 ..
             }
         ) {
-            register_delivery_reference(
-                transaction.connection(),
-                &evidence.token_digest,
-                delivery,
-                command,
-            )
-            .await?;
+            let DeliveryBindEvidence::NativeHook { token_digest, .. } = evidence else {
+                return Err(LedgerError::InvalidCommand);
+            };
+            register_delivery_reference(transaction.connection(), token_digest, delivery, command)
+                .await?;
         }
         let history = transaction.0.current_writer_history(run).await?;
         let holds = managed_restart::read_holds(
             transaction,
             run,
-            managed_restart::HoldSubject::Session(&evidence.session_id),
+            managed_restart::HoldSubject::Session(evidence.session_id()),
         )
         .await?;
         let projection = history.projection()?.clone();
@@ -3949,6 +4313,10 @@ async fn append_in_transaction(
 
     let reserve_delivery = write.take_delivery_reservation();
     let mut projected_entries = Cow::Borrowed(entries);
+    let check_delivery_route = match &write {
+        CommandWrite::WorkerEvidence { check_route, .. } => *check_route,
+        _ => None,
+    };
     let mut projection = match (entries, bind_projection) {
         ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
         _ => {
@@ -3965,7 +4333,10 @@ async fn append_in_transaction(
     let entries = projected_entries.as_ref();
     let first = &entries[0];
     for entry in entries {
-        if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &entry.event.transition {
+        if let RunTransition::RecordDeliveryReceipt {
+            delivery, receipt, ..
+        } = &entry.event.transition
+        {
             let destination = projection.delivery_destination(delivery).ok_or(
                 LedgerError::DeliveryTransition(TransitionError::UnknownDelivery),
             )?;
@@ -3973,6 +4344,14 @@ async fn append_in_transaction(
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence,
                 ));
+            }
+            if receipt.source == azami_formation::DeliveryReceiptSource::Worker {
+                require_delivery_route(
+                    &projection,
+                    delivery,
+                    DeliveryRoute::Native,
+                    check_delivery_route,
+                )?;
             }
         }
     }
@@ -4028,12 +4407,6 @@ async fn append_in_transaction(
                                     previous_generation: None,
                                 }
                             }
-                            Err(LedgerError::EventKindUnavailable) => {
-                                RunTransition::ReserveDeliveryOffer {
-                                    delivery: delivery.clone(),
-                                    generation,
-                                }
-                            }
                             Err(error) => return Err(error),
                         },
                         false => RunTransition::ReserveDeliveryOffer {
@@ -4044,7 +4417,7 @@ async fn append_in_transaction(
                     // A legacy reader can still read an ordinary deferral.
                     // Keep the Assignment visible without streaming an offer
                     // whose overflow cannot be recorded.
-                    Err(LedgerError::EventKindUnavailable) => {
+                    Err(LedgerError::EventKindUnavailable) if !fenced => {
                         defer(DeliveryDeferralReason::WorkerUnavailable)
                     }
                     Err(error) => return Err(error),
@@ -4289,17 +4662,27 @@ async fn project_command(
     }
     let first = &entries[0];
     let run = &first.event.run;
-    if matches!(
-        first.event.transition,
-        RunTransition::RecordDeliveryReceipt { .. }
-    ) {
-        let require_input_admission = matches!(
-            &write,
-            CommandWrite::WorkerEvidence {
-                require_input_admission: true,
-                ..
-            }
-        );
+    if let RunTransition::RecordDeliveryReceipt {
+        delivery,
+        hook_evidence,
+        ..
+    } = &first.event.transition
+    {
+        // Stock Codex turn evidence needs the original input admission.
+        // The Worker handoff Receipt remains a separate delivery stage.
+        let stock_hook = hook_evidence.is_some()
+            && projection
+                .as_ref()
+                .and_then(|run| run.delivery_destination(delivery))
+                .is_some_and(|binding| is_stock_codex_session(&binding.session_id));
+        let require_input_admission = stock_hook
+            || matches!(
+                &write,
+                CommandWrite::WorkerEvidence {
+                    require_input_admission: true,
+                    ..
+                }
+            );
         validate_receipt_admission(transaction, rows, first, require_input_admission).await?;
     }
     let admissions = match (&write, &first.event.transition) {
@@ -4391,6 +4774,18 @@ async fn project_command(
                     .is_some_and(|state| state.task().member == report.by)
             {
                 return Err(LedgerError::RunActorRequired);
+            }
+            if task_delivery && let RunTransition::IssueTask { by, task } = &first.event.transition
+            {
+                if projection.occupant(&projection.start_facts().definition.coordinator) != Some(by)
+                {
+                    return Err(LedgerError::RunActorRequired);
+                }
+                if projection.seat_binding(&task.member).is_none() {
+                    return Err(LedgerError::DeliveryTransition(
+                        TransitionError::MemberNotSeated,
+                    ));
+                }
             }
             while let (Some(check), RunTransition::CloseTask { task, by }) =
                 (close_lease, &first.event.transition)
@@ -4983,6 +5378,7 @@ impl EventRow {
                 &self.event_id,
                 self.occurred_at,
                 self.source_at,
+                self.schema_version,
             )
         }
         .map_err(|_| LedgerError::InvalidEvent)?;
@@ -5020,8 +5416,18 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
-            NATIVE_BIND_VERSION
+            NATIVE_BIND_VERSION | OWNED_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            OWNED_DELIVERY_VERSION
+                if matches!(
+                    self.event_type.as_str(),
+                    "delivery_receipt_recorded"
+                        | "delivery_receipt_after_end"
+                        | "delivery_input_not_sent"
+                ) =>
             {
                 (self.decode_event_facts()?, None, None)
             }
@@ -5196,8 +5602,6 @@ async fn advance_credential_snapshot(
         matches!(
             stored.entry.event.transition,
             RunTransition::IssueTask { .. }
-                | RunTransition::HandoverTask { .. }
-                | RunTransition::AcknowledgeTask { .. }
                 | RunTransition::RecordReport { .. }
                 | RunTransition::CloseTask { .. }
         )
@@ -5655,13 +6059,7 @@ mod core_contract {
             .migrate(crate::MigrationMode::Explicit)
             .await
             .unwrap();
-        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap();
-        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
-            panic!("the fixture starts a Run");
-        };
+        let start = v1::fixture_start();
         let run = RunId("ledger-core".into());
         let role = RoleId("worker".into());
         let member = MemberId("SeLf".into());
@@ -5711,7 +6109,7 @@ mod core_contract {
                 "start",
                 RunTransition::StartWithSeating {
                     name: None,
-                    start,
+                    start: Box::new(start),
                     operator_id: "operator".into(),
                     communication_tag: None,
                     source_run: None,
@@ -6411,10 +6809,8 @@ mod core_contract {
 async fn sqlite_worker_delivery_fence_and_credentials() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("worker-fence.db");
-    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
-        .await
-        .unwrap();
-    worker_delivery_fence_contract(storage).await;
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    worker_delivery_fence_contract(&url).await;
 }
 
 #[cfg(test)]
@@ -6432,16 +6828,11 @@ async fn postgres_worker_delivery_fence_and_credentials() {
         .execute(pool)
         .await
         .unwrap();
-    let options = url
-        .parse::<sqlx::postgres::PgConnectOptions>()
-        .unwrap()
-        .options([("search_path", "azami_worker_fence_contract")]);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "This storage test isolates its fixture in a disposable schema."
-    )]
-    let fixture_pool = sqlx::PgPool::connect_with(options).await.unwrap();
-    worker_delivery_fence_contract(Storage::from_pool(Pool::Postgres(fixture_pool))).await;
+    let mut fixture_url = url::Url::parse(&url).unwrap();
+    fixture_url
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_worker_fence_contract");
+    worker_delivery_fence_contract(fixture_url.as_str()).await;
     sqlx::query("DROP SCHEMA azami_worker_fence_contract CASCADE")
         .execute(pool)
         .await
@@ -6461,11 +6852,10 @@ fn credential_fixture_snapshot(history: &[LedgerEvent]) -> (Run, i64) {
 }
 
 #[cfg(test)]
-async fn worker_delivery_fence_contract(storage: Storage) {
-    use azami_formation::{DeliveryHookEvidence, Report, ReportId, ReportKind, Task};
+async fn worker_delivery_fence_contract(url: &str) {
+    use azami_formation::{Report, ReportId, ReportKind, Task};
 
-    storage
-        .migrate(crate::MigrationMode::Explicit)
+    let storage = Storage::open_ledger(url, crate::MigrationMode::Explicit)
         .await
         .unwrap();
     let run = RunId("worker-fence-run".into());
@@ -6479,24 +6869,9 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     };
     let origin = "https://worker-fence.example.test";
     let digest = [23; 32];
-    assert!(
-        storage
-            .create_worker_pairing(
-                &binding.node_id,
-                origin,
-                &[22; 32],
-                std::time::Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &[22; 32], &digest)
-            .await
-            .unwrap(),
-        crate::workers::WorkerPairingOutcome::Enrolled(binding.node_id.clone()),
-    );
+    crate::test_fixtures::seed_enrolled_worker(&storage, &binding.node_id, origin, &digest)
+        .await
+        .unwrap();
     let event = |id: &str, actor, transition| NewLedgerEvent {
         event_id: id.into(),
         occurred_at: 1,
@@ -6513,30 +6888,18 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let mut write = storage.begin_ledger_write().await.unwrap();
     // Seed the reader gates and Run without enabling the incomplete PostgreSQL
     // server capability or depending on the seating and registry ports.
-    for (kind, version) in [
-        (GatedEventKind::DeliveryRegistered, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryCapacityDeferred, SCHEMA_VERSION),
-        (
-            GatedEventKind::DeliveryFencedOfferReserved,
-            FENCED_OFFER_VERSION,
-        ),
-        (GatedEventKind::DeliverySessionBound, NATIVE_BIND_VERSION),
-        (GatedEventKind::DeliveryInputAdmitted, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryInputNotSent, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryDeferred, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryOfferReserved, SCHEMA_VERSION),
-    ] {
+    async fn activate_fixture_gate(transaction: &mut LedgerWriteTx, kind: &str, version: i64) {
         const ADD_GATE: &str = "INSERT INTO azami_ledger_active_events
             (event_type, schema_version) VALUES ($1, $2) ON CONFLICT DO NOTHING";
-        match write.connection() {
+        match transaction.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query(ADD_GATE)
-                .bind(kind.name())
+                .bind(kind)
                 .bind(version)
                 .execute(conn)
                 .await
                 .map(|_| ()),
             LedgerConnection::Postgres(conn) => sqlx::query(ADD_GATE)
-                .bind(kind.name())
+                .bind(kind)
                 .bind(version)
                 .execute(conn)
                 .await
@@ -6544,13 +6907,25 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         }
         .unwrap();
     }
-    let first = include_str!("../tests/fixtures/ledger-v1.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let RunTransition::Start(start) = v1::decode(first).unwrap() else {
-        panic!("fixture starts a Run");
-    };
+    for (kind, version) in [
+        (GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION),
+        (
+            GatedEventKind::DeliveryCapacityDeferred.name(),
+            SCHEMA_VERSION,
+        ),
+        (
+            GatedEventKind::DeliverySessionBound.name(),
+            NATIVE_BIND_VERSION,
+        ),
+        (GatedEventKind::DeliveryInputAdmitted.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryInputNotSent.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryDeferred.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryOfferReserved.name(), SCHEMA_VERSION),
+        (report_content::KIND, report_content::VERSION),
+    ] {
+        activate_fixture_gate(&mut write, kind, version).await;
+    }
+    let start = v1::fixture_start();
     let operator = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
@@ -6560,7 +6935,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             LedgerActor::default(),
             RunTransition::StartWithSeating {
                 name: None,
-                start,
+                start: Box::new(start),
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
@@ -6625,10 +7000,17 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         task("worker-fence-next", "next"),
     ];
     for entry in progress {
-        storage
-            .append_bound_member_command(&entry, &binding)
-            .await
-            .unwrap();
+        if matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
+            storage
+                .append_bound_member_report(&entry, &binding, "Fixture report")
+                .await
+                .unwrap();
+        } else {
+            storage
+                .append_bound_member_command(&entry, &binding)
+                .await
+                .unwrap();
+        }
         let expected = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
         let mut transaction = storage.begin_ledger_write().await.unwrap();
         for (snapshot, sequence) in &checkpoints {
@@ -6644,7 +7026,103 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         checkpoints.push(expected);
     }
 
+    let simple = task("worker-fence-simple", "simple");
+    let simple_delivery = DeliveryId("delivery:worker-fence-simple".into());
+    let simple_result = storage
+        .append_task_fenced_delivery(&simple, &binding, |_, _| {
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        simple_result
+            .projection
+            .delivery_deferral_reason(&simple_delivery),
+        Some(DeliveryDeferralReason::WorkerUnavailable)
+    );
+    assert!(
+        !simple_result
+            .projection
+            .delivery_is_pending(&simple_delivery)
+    );
+    assert_eq!(
+        storage
+            .read_run_events(&run)
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .schema_version,
+        SCHEMA_VERSION
+    );
+
+    let historical = task("worker-fence-legacy-offer", "legacy-offer");
+    let historical_delivery = DeliveryId("delivery:worker-fence-legacy-offer".into());
+    let historical_result = storage
+        .append_task_delivery(&historical, &binding, |_| Ok("legacy-generation".into()))
+        .await
+        .unwrap();
+    assert!(
+        historical_result
+            .projection
+            .delivery_is_pending(&historical_delivery)
+    );
+    assert!(matches!(
+        &storage.read_run_events(&run).await.unwrap().last().unwrap().entry.event.transition,
+        RunTransition::ReserveDeliveryOffer { delivery, generation }
+            if delivery == &historical_delivery && generation == "legacy-generation"
+    ));
+
+    let before_rejection = storage.read_run_events(&run).await.unwrap();
     let create_task = task("worker-fence-assign", "worker-fence-assignment");
+    assert_eq!(
+        storage
+            .append_task_fenced_delivery(&create_task, &binding, |_, _| {
+                Ok(("generation".into(), true))
+            })
+            .await,
+        Err(LedgerError::EventKindUnavailable)
+    );
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap(),
+        before_rejection
+    );
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    for version in [DETAILED_DEFERRAL_VERSION, CODEX_THREAD_DEFERRAL_VERSION] {
+        assert_eq!(
+            require_active(
+                &mut writer,
+                GatedEventKind::DeliveryDeferred.name(),
+                version
+            )
+            .await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+    }
+    writer.finish(Ok(())).await.unwrap();
+    let early_offline = task("worker-fence-early-offline", "early-offline");
+    let result = storage
+        .append_task_fenced_delivery(&early_offline, &binding, |_, _| {
+            Err(DeliveryDeferralReason::WorkerOffline)
+        })
+        .await
+        .unwrap();
+    let early_delivery = DeliveryId("delivery:worker-fence-early-offline".into());
+    assert!(!result.projection.delivery_is_pending(&early_delivery));
+    assert_eq!(
+        result.projection.delivery_deferral_reason(&early_delivery),
+        Some(DeliveryDeferralReason::WorkerUnavailable)
+    );
+
+    let mut activation = storage.begin_ledger_write().await.unwrap();
+    activate_fixture_gate(
+        &mut activation,
+        GatedEventKind::DeliveryFencedOfferReserved.name(),
+        FENCED_OFFER_VERSION,
+    )
+    .await;
+    activation.finish(Ok(())).await.unwrap();
+
     storage
         .append_task_fenced_delivery(&create_task, &binding, |_, _| {
             Ok(("generation".into(), true))
@@ -6680,11 +7158,11 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         LedgerActor::default(),
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: binding.session_id.clone(),
                 token_digest: [24; 32],
+                native_session_id: Some("native-session".into()),
             },
-            native_session_id: Some("native-session".into()),
         },
     );
     bind.node_id = Some(binding.node_id.clone());
@@ -6707,7 +7185,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
                 (&binding.node_id, "old"),
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 2,
-                (None, credential),
+                (None, credential, None),
                 || Ok(()),
             )
             .await,
@@ -6835,7 +7313,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::PayloadTooLarge,
             3,
-            (None, credential),
+            (None, credential, None),
             || Ok(()),
         )
     };
@@ -6858,7 +7336,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             (&binding.node_id, "generation"),
             reason,
             3,
-            (None, credential),
+            (None, credential, None),
             || Ok(()),
         )
     };
@@ -6896,7 +7374,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::CodexThreadMissing,
             3,
-            (None, credential),
+            (None, credential, None),
             || Ok(()),
         )
         .await
@@ -6945,6 +7423,44 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             .unwrap()
     );
     assert_eq!(admit().await, Err(LedgerError::WorkerCredentialRejected));
+
+    let retained = storage.read_run_events(&run).await.unwrap();
+    let (before_reopen, _) = credential_fixture_snapshot(&retained);
+    drop(storage);
+    let reopened = Storage::open_ledger(
+        url,
+        crate::MigrationMode::Startup {
+            budget: std::time::Duration::from_secs(10),
+        },
+    )
+    .await
+    .unwrap();
+    let reader = reopened.register_ledger_reader().await.unwrap();
+    let reopened_events = reopened.read_run_events(&run).await.unwrap();
+    assert_eq!(reopened_events, retained);
+    let (after_reopen, _) = credential_fixture_snapshot(&reopened_events);
+    assert_eq!(after_reopen, before_reopen);
+    assert!(after_reopen.delivery_is_pending(&historical_delivery));
+    assert_eq!(
+        after_reopen.fenced_delivery_generation(&historical_delivery),
+        None
+    );
+    for (id, reason) in [
+        (simple_delivery, DeliveryDeferralReason::WorkerUnavailable),
+        (
+            DeliveryId("delivery:worker-fence-offline".into()),
+            DeliveryDeferralReason::WorkerUnavailable,
+        ),
+        (
+            no_socket_delivery,
+            DeliveryDeferralReason::NativeSocketMissing,
+        ),
+        (codex_delivery, DeliveryDeferralReason::CodexThreadMissing),
+        (oversized_delivery, DeliveryDeferralReason::PayloadTooLarge),
+    ] {
+        assert_eq!(after_reopen.delivery_deferral_reason(&id), Some(reason));
+    }
+    reader.retire().await.unwrap();
 }
 
 #[cfg(test)]
@@ -7060,13 +7576,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                 transition,
             },
         };
-        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap();
-        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
-            panic!("the fixture starts a Run");
-        };
+        let start = v1::fixture_start();
         storage
             .append_seating_command(
                 &[
@@ -7076,7 +7586,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                         LedgerActor::default(),
                         RunTransition::StartWithSeating {
                             name: None,
-                            start,
+                            start: Box::new(start),
                             operator_id: "operator".into(),
                             communication_tag: None,
                             source_run: None,
@@ -7178,7 +7688,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             },
         );
         storage
-            .append_bound_member_command(&report, &binding)
+            .append_bound_member_report(&report, &binding, "Fixture result")
             .await
             .unwrap();
         let close = |command, task| {
@@ -7217,26 +7727,10 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         );
 
         let origin = "https://worker.example.test";
-        let pairing_digest = [1; 32];
         let worker_digest = [2; 32];
-        assert!(
-            storage
-                .create_worker_pairing(
-                    "node",
-                    origin,
-                    &pairing_digest,
-                    std::time::Duration::from_secs(60)
-                )
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
-                .await
-                .unwrap(),
-            crate::workers::WorkerPairingOutcome::Enrolled("node".into())
-        );
+        crate::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &worker_digest)
+            .await
+            .unwrap();
         for (digest, expected) in [
             ([0; 32], LedgerError::WorkerCredentialRejected),
             (worker_digest, LedgerError::SeatBindingChanged),
@@ -7313,19 +7807,46 @@ async fn replays_a_version_one_end_with_tagged_actor() {
         unreachable!();
     };
 
-    let start = include_str!("../tests/fixtures/ledger-v1.jsonl")
-        .lines()
-        .next()
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let actor = SeatingActor::Operator {
+        operator_id: "owning-operator".into(),
+    };
+    let entry = NewLedgerEvent {
+        event_id: "start".into(),
+        occurred_at: 0,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some("start".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: RunId("run".into()),
+            transition: RunTransition::StartWithSeating {
+                name: Some(azami_formation::TeamName::parse("ended").unwrap()),
+                start: Box::new(v1::fixture_start()),
+                operator_id: "owning-operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 1,
+            },
+        },
+    };
+    let mut seat = entry.clone();
+    seat.event_id = "seat".into();
+    seat.event.transition = RunTransition::ChangeSeat(SeatingChange::Add {
+        role: RoleId("lead".into()),
+        member: MemberId("lead".into()),
+        binding: SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        },
+    });
+    storage
+        .append_seating_command(&[entry, seat], &actor, None, |_| true)
+        .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO azami_ledger_events
-         (event_id, run_id, event_type, schema_version, occurred_at, transition)
-         VALUES ('start', 'run', 'run_started', 1, 0, ?)",
-    )
-    .bind(start)
-    .execute(pool)
-    .await
-    .unwrap();
     let end = v1::encode(&RunTransition::End).unwrap();
     assert_eq!(end, r#"{"run_ended":{}}"#);
     sqlx::query(
@@ -7340,7 +7861,7 @@ async fn replays_a_version_one_end_with_tagged_actor() {
     .unwrap();
     let records = storage.read_run_events(&RunId("run".into())).await.unwrap();
     assert_eq!(
-        records[1].seating_actor,
+        records[2].seating_actor,
         Some(SeatingActor::Operator {
             operator_id: "owning-operator".into(),
         }),
@@ -7351,9 +7872,6 @@ async fn replays_a_version_one_end_with_tagged_actor() {
         .collect();
     assert!(Run::replay(&events).unwrap().is_ended());
 }
-
-#[cfg(test)]
-mod release_contract;
 
 #[cfg(test)]
 mod delivery_scan_tests;

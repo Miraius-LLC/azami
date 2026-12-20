@@ -1,4 +1,6 @@
-use std::{cell::Cell, ffi::OsString};
+use std::ffi::OsString;
+
+use std::cell::Cell;
 
 use azami_cli::{
     Failure, RunSubcommand, operator_client, write_run_end_notice_result, write_run_end_result,
@@ -18,7 +20,7 @@ struct NoKeyring;
 
 impl CredentialKeyring for NoKeyring {
     fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-        Err(KeyringError::Unavailable)
+        Ok(None)
     }
 
     fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
@@ -32,7 +34,7 @@ fn missing_formation_server_origin_uses_the_display_language() {
     let invocation = Invocation::default();
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
     let store = CredentialStore::new(None, NoKeyring);
-    let failure = operator_client(&settings, &store, None, None, false)
+    let failure = operator_client(&settings, &store, None, None, true)
         .err()
         .unwrap();
     let english = failure.report();
@@ -361,7 +363,8 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     let status = "azami team show --team='run-1'";
     let failure = Failure::RunEnd {
         unconfirmed_correction_roles: Vec::new(),
-        error: ClientError::OutcomeUnknown,
+        command_id: "end-1".into(),
+        error: Box::new(ClientError::OutcomeUnknown),
         inspect_command: status.into(),
         retry_command: command.into(),
     };
@@ -394,7 +397,8 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
     ] {
         let failure = Failure::RunEnd {
             unconfirmed_correction_roles: Vec::new(),
-            error,
+            command_id: "end-1".into(),
+            error: Box::new(error),
             inspect_command: "azami team show --team='run-1'".into(),
             retry_command: command.into(),
         };

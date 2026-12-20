@@ -1,4 +1,5 @@
 use super::*;
+use crate::delivery::tests::append_fixture_field as field;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -14,11 +15,7 @@ enum Reply {
         succeeds: bool,
     },
     Deny,
-}
-
-fn field(message: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
-    message.extend([tag, u8::try_from(bytes.len()).unwrap()]);
-    message.extend(bytes);
+    OwnedCutoverRefusal(&'static str),
 }
 
 async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
@@ -42,6 +39,13 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                     "application/json",
                     br#"{"code":"unavailable"}"#.to_vec(),
                 )),
+                Reply::OwnedCutoverRefusal(message) => replies.push((
+                    "HandshakeService/Handshake",
+                    "400 Bad Request",
+                    "application/json",
+                    format!(r#"{{"code":"failed_precondition","message":"{message}"}}"#)
+                        .into_bytes(),
+                )),
                 Reply::Deny => replies.push((
                     "HandshakeService/Handshake",
                     "401 Unauthorized",
@@ -59,6 +63,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "worker.delivery-receipts",
                         "worker.delivery-offers",
                         "worker.delivery-input",
+                        "worker.delivery-reoffer",
                     ] {
                         field(&mut peer, 26, capability.as_bytes());
                     }
@@ -75,19 +80,26 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         handshake,
                     ));
                     let body = if matches!(reply, Reply::Delivery) {
-                        let mut malformed = vec![56, 1];
+                        let mut malformed = vec![56, 4];
                         field(&mut malformed, 10, b"malformed-delivery");
-                        let mut delivery = vec![56, 1];
-                        field(&mut delivery, 10, b"fixture-delivery");
-                        field(&mut delivery, 18, b"run:fixture");
-                        field(&mut delivery, 26, b"task:fixture");
-                        field(&mut delivery, 34, b"member-1");
-                        field(&mut delivery, 42, b"fixture-pane");
-                        field(&mut delivery, 50, &[]);
-                        field(&mut delivery, 66, b"fixture-session");
+                        let offer = |action: u8, id: &[u8]| {
+                            let mut delivery = vec![56, action];
+                            field(&mut delivery, 10, id);
+                            field(&mut delivery, 18, b"run:fixture");
+                            field(&mut delivery, 26, b"task:fixture");
+                            field(&mut delivery, 34, b"member-1");
+                            field(&mut delivery, 42, b"fixture-pane");
+                            field(&mut delivery, 50, &[]);
+                            field(&mut delivery, 66, b"fixture-session");
+                            delivery
+                        };
 
                         let mut frames = Vec::new();
-                        for offer in [malformed, delivery] {
+                        for offer in [
+                            malformed,
+                            offer(1, b"unfenced-delivery"),
+                            offer(4, b"fixture-delivery"),
+                        ] {
                             frames.push(0);
                             frames.extend(u32::try_from(offer.len()).unwrap().to_be_bytes());
                             frames.extend(offer);
@@ -182,6 +194,43 @@ fn immediate_timing() -> WorkerTiming {
     timing.reconnect_initial_delay = Duration::ZERO;
     timing.reconnect_max_delay = Duration::ZERO;
     timing
+}
+
+#[tokio::test]
+async fn owned_cutover_waits_for_old_workers_and_exits_on_upgrade_required() {
+    let (client, server) = fixture(vec![
+        Reply::OwnedCutoverRefusal("worker_owned_codex_activation_blocked"),
+        Reply::OwnedCutoverRefusal("worker_owned_codex_upgrade_required"),
+    ])
+    .await;
+    let events = Mutex::new(Vec::new());
+    let (diagnostic, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+    let run = run_connection_with_worker_and_receipts_observed(
+        &client,
+        immediate_timing(),
+        None,
+        (pending(), |event| events.lock().unwrap().push(event)),
+        async |_, _, _| panic!("activation refusals must not permit Delivery"),
+        async || pending().await,
+    );
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::diagnostics::with_sink(move |_, line| diagnostic.send(line).unwrap(), run),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, Err(ClientError::ProtocolIncompatible));
+    assert_eq!(
+        *events.lock().unwrap(),
+        [WorkerLifecycle::InitialWaiting, WorkerLifecycle::Failed]
+    );
+    let line = diagnostics.try_recv().unwrap();
+    assert!(
+        line.contains("worker_owned_codex_activation_blocked"),
+        "{line}"
+    );
+    assert!(line.contains("Stop the older Workers"), "{line}");
+    server.await.unwrap();
 }
 
 #[tokio::test]

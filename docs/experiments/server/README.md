@@ -6,6 +6,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Records
 
+- [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
@@ -21,6 +22,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | Latency | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
+| 2026-12-20 | Latency | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
+| 2026-12-20 | Diagnosis | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
 | 2026-12-15 | Latency | Qualify Server replacement after ordering command drain | Adopted | All four same-revision replacements completed 67 operations with zero failures, duplicate or missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#ordered-drain-qualification) |
 | 2026-12-15 | Latency | Check reconnect and readiness gates in a TLS Server swap | Adopted | Both drain regressions passed and the isolated TLS replacement completed all 67 operations without failure, duplication, missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#drain-gaps-tls) |
 | 2026-12-12 | Diagnosis | Return SQLite startup timeouts without waiting for busy handler restoration | Adopted | A gate on the SQLite worker reproduced a second wait after the timeout was known. Discard the affected connection instead of waiting for its original busy handler to be restored. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-sqlite-timeout-cleanup) |
@@ -31,9 +34,15 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
+| 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-21 | Memory | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
 | 2026-12-21 | Latency | Compare cold and warm reads with exact Event vector capacity | On hold | Cold and warm read-time differences stayed inside the baseline width and the response bytes matched. | [Record](../server/exact-history-capacity.md#reads) |
 | 2026-12-21 | Memory | Calibrate retained Ledger history weight against live allocations | On hold | Two text weights plus one Event slot cover observed live allocations. The 93,000-Event regression warms all 29 Teams without repeated full reads. | [Record](../server/history-weight.md) |
+| 2026-12-20 | Latency | Discover deferred Tasks with an evidence index | On hold | The initial candidate scheduled all 16 samples in 10–31 ms. Review found that a fenced reoffer history read could still delay dispatch. | [Record](../server/deferred-recovery-index.md#recovery-schedule-latency) |
+| 2026-12-20 | Latency | Repeat recovery schedule timing after dispatch review | On hold | The reviewed candidate scheduled all 16 samples in 10–22 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#recovery-dispatch-review) |
+| 2026-12-20 | Latency | Verify schedule timing with independent recovery jobs | On hold | The independent recovery candidate scheduled all 16 samples in 10–31 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#independent-recovery-jobs) |
+| 2026-12-20 | Wall | Measure writer lock during deferred recovery index creation | On hold | The synthetic lock measurements completed on both backends. Deployment timing depends on a rehearsal with a representative copy. | [Record](../server/deferred-recovery-index.md#index-build-while-writes-are-stopped) |
+| 2026-12-20 | Diagnosis | Deferred Task discovery after Worker reconnects | On hold | Short Worker generations prevented discovery in the larger histories. No product change was evaluated. | [Record](../server/deferred-recovery-scan.md) |
 | 2026-12-18 | Latency | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | Diagnosis | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-15 | Latency | Replace a development Server under active PostgreSQL work | On hold | Cold replacement preserved acknowledged effects but surfaced command failures and barred rollback to the old reader. | [Record](../server/develop-server-swap.md) |
@@ -54,6 +63,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Time a recovery subscription without the full native capability set | Stopped | The fixture omitted the Receipt capability. The Server did not open the recovery stream, so the samples cannot compare discovery speed. | [Record](../server/deferred-recovery-index.md#invalid-attempts) |
+| 2026-12-20 | Diagnosis | Prepare file-backed deferred recovery samples | Stopped | The first fixture exited before collecting samples because the SQLite file URL was incomplete. | [Record](../server/deferred-recovery-scan.md#invalid-file-url) |
 | 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 | 2026-12-15 | Latency | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 | 2026-12-15 | Latency | Verify seat discovery recovery in repeated TLS swaps | Stopped | The first updated TLS sample still had four failed commands during the old Server drain. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
@@ -68,9 +79,17 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Revisit conditions
 
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
+- **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
 - **Compare cold and warm reads with exact Event vector capacity** — Repeat the matched read workload if ordinary latency variation obscures the result. ([Record](../server/exact-history-capacity.md#reads))
 - **Calibrate retained Ledger history weight against live allocations** — Repeat with a dedicated disposable fixture matching the live Event mix and text-length distribution. ([Record](../server/history-weight.md))
+- **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))
+- **Repeat recovery schedule timing after dispatch review** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a trial misses an inherited check or fenced reoffer. ([Record](../server/deferred-recovery-index.md#recovery-dispatch-review))
+- **Verify schedule timing with independent recovery jobs** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a blocked recovery job delays the other jobs. ([Record](../server/deferred-recovery-index.md#independent-recovery-jobs))
+- **Measure writer lock during deferred recovery index creation** — Run the explicit migration against a copy of the intended Ledger with writers stopped. Require the full operation to fit the maintenance window before scheduling deployment. ([Record](../server/deferred-recovery-index.md#index-build-while-writes-are-stopped))
+- **Time a recovery subscription without the full native capability set** — For the same 3,000-entry fixture, advertise the complete native capability set and run the recovery subscription in both revisions with identical reconnect intervals. ([Record](../server/deferred-recovery-index.md#invalid-attempts))
+- **Deferred Task discovery after Worker reconnects** — Repeat this fixture with direct deferred-candidate lookup. Require the target to enter the schedule before a two-second reconnect at 3,000 completed registrations and verify exactly one fenced successor under concurrent recovery. ([Record](../server/deferred-recovery-scan.md))
+- **Prepare file-backed deferred recovery samples** — Open the disposable SQLite file with create enabled, then repeat the registered recovery scan. ([Record](../server/deferred-recovery-scan.md#invalid-file-url))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
 - **Qualify independent Server and managed Worker replacements** — Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback. ([Record](../server/operational-replacement-acceptance.md#preregistration))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))

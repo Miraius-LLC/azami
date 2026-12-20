@@ -44,35 +44,6 @@ impl OperatorRead {
     }
 }
 
-#[derive(Debug, Error)]
-pub enum SetupHerdrError {
-    #[error("Herdr did not respond within {0} seconds.")]
-    Timeout(u64),
-    #[error("Herdr returned {0}.")]
-    Exit(std::process::ExitStatus),
-    #[error("Herdr could not connect to its service ({0}).")]
-    Connection(std::process::ExitStatus),
-    #[error("Herdr returned invalid plugin status JSON (line {line}, column {column}).")]
-    InvalidStatus { line: usize, column: usize },
-    #[error("The Herdr operation could not access its target: {0}.")]
-    Io(#[from] std::io::Error),
-}
-
-impl SetupHerdrError {
-    fn message(&self, language: Language) -> String {
-        let (key, detail) = match self {
-            Self::Timeout(seconds) => ("cli-error-setup-herdr-timeout", seconds.to_string()),
-            Self::Exit(status) => ("cli-error-setup-herdr-exit", status.to_string()),
-            Self::Connection(status) => ("cli-error-setup-herdr-connection", status.to_string()),
-            Self::InvalidStatus { line, column } => {
-                ("cli-error-setup-herdr-status", format!("{line}:{column}"))
-            }
-            Self::Io(error) => ("cli-error-setup-herdr-io", error.to_string()),
-        };
-        crate::diagnostics::render(language, key, &[("detail", MessageValue::Text(&detail))])
-    }
-}
-
 /// Failures while exporting or resolving provisioned TLS trust.
 #[derive(Clone, Copy, Debug, Error)]
 pub enum TrustFailure {
@@ -134,6 +105,12 @@ impl TrustFailure {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Reconnect {
+        error: crate::member_current::ReconnectFailure,
+        no_response: bool,
+        command: String,
+        next: Vec<String>,
+    },
     LocalProtectedStateUnsupported {
         next_command: &'static str,
     },
@@ -146,7 +123,7 @@ pub enum Failure {
         error: EnrollmentFailure,
         next: String,
     },
-    Message(crate::team_messages::MessageFailure),
+    Message(Box<crate::team_messages::MessageFailure>),
     MessageLookupWithWriteInput,
     AgentLaunch {
         diagnostic: String,
@@ -231,7 +208,7 @@ pub enum Failure {
         error: Box<Failure>,
         observed_progress: Vec<crate::task_wait::TaskProgress>,
         next_cursor: String,
-        rejected_task: Option<(String, Option<String>)>,
+        rejected_task: Option<Box<(String, Option<String>)>>,
         resume: Option<Box<str>>,
     },
     Skills(#[from] crate::skills::SkillsError),
@@ -424,25 +401,53 @@ pub enum Failure {
         source: std::io::Error,
     },
     #[error("Setup requires a terminal or explicit --yes.")]
-    SetupTerminalRequired,
+    SetupTerminalRequired {
+        next: String,
+    },
     #[error("Setup input ended before the prompt was answered.")]
-    SetupInputClosed,
+    SetupInputClosed {
+        next: Option<String>,
+    },
     #[error("The selected agent was not detected.")]
     SetupAgentUnavailable,
-    #[error("Herdr could not configure the Azami plugin.")]
-    SetupHerdrFailed {
+    #[error("The plugin setup operation failed.")]
+    SetupPluginFailed {
         path: std::path::PathBuf,
+        inspect: bool,
         next: String,
+        reason_key: &'static str,
+        detail: String,
         #[source]
-        reason: SetupHerdrError,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("Could not save the plugin configuration.")]
+    SetupPluginConfig {
+        path: Option<std::path::PathBuf>,
+        source: std::io::Error,
+    },
+    #[error("Some plugin skills were preserved.")]
+    SetupPluginSkillCleanup {
+        next: String,
+    },
+    #[error("Unknown plugin {id:?}.")]
+    UnknownPlugin {
+        id: String,
+    },
+    #[error("Plugin {id:?} is unavailable.")]
+    PluginUnavailable {
+        id: String,
+    },
+    #[error("The managed Worker reads {expected:?}, but this command would edit {current:?}.")]
+    PluginWorkerConfigMismatch {
+        current: std::path::PathBuf,
+        expected: std::path::PathBuf,
+        next: String,
     },
     #[error("Some setup components could not be checked or installed.")]
     SetupIncomplete {
         setup: Box<serde_json::Value>,
         next_commands: Vec<String>,
     },
-    #[error("This installation does not contain the Azami Herdr manifest.")]
-    SetupHerdrManifestMissing,
     #[error("The recorded Message could not be displayed.")]
     MessageRecordedOutput {
         next: String,
@@ -464,12 +469,23 @@ pub enum Failure {
         inspect_command: Option<String>,
     },
     OperatorConnection(ClientError),
+    ClientSelfRevocationUnknown {
+        origin: String,
+        credential_id: String,
+        inspect: String,
+    },
     MemberConnection(ClientError),
     MemberPreparationTimedOut {
         deadline: std::time::Instant,
     },
     ReportRetry {
         error: ClientError,
+        retry_command: String,
+    },
+    ResultSeatBindingChanged {
+        error: ClientError,
+        command_id: String,
+        inspect_command: String,
         retry_command: String,
     },
     ReportTooLarge {
@@ -495,8 +511,9 @@ pub enum Failure {
         command: String,
     },
     RunEnd {
-        error: ClientError,
+        error: Box<ClientError>,
         unconfirmed_correction_roles: Vec<String>,
+        command_id: String,
         inspect_command: String,
         retry_command: String,
     },
@@ -559,9 +576,19 @@ pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
     next_note: Option<String>,
+    #[serde(skip)]
+    terminal_message: Option<String>,
+    #[serde(skip)]
+    terminal_details: bool,
     #[serde(skip)]
     log_code: &'static str,
 }
@@ -813,7 +840,7 @@ impl Failure {
             let mut report = error.terminal_report(language);
             report.observed_progress = Some(observed_progress);
             report.next_cursor = Some(next_cursor);
-            if let Some((task, remaining)) = rejected_task {
+            if let Some((task, remaining)) = rejected_task.as_deref() {
                 report.failed_task_id = Some(task);
                 report.next_commands = remaining.iter().map(String::as_str).collect();
                 let key = if remaining.is_some() {
@@ -843,6 +870,12 @@ impl Failure {
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)
             }
+            Self::Reconnect { error, .. } => (
+                error.code(),
+                error.retry_safe(),
+                "azami member reconnect --help",
+                5,
+            ),
             Self::Message(error) => error.classification(),
             Self::MessageLookupWithWriteInput => {
                 ("invalid_arguments", false, "azami message write --help", 2)
@@ -951,9 +984,16 @@ impl Failure {
             Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
                 (error.code(), false, "azami worker install", 5)
             }
-            Self::Service(error @ ServiceFailure::ProviderPaneUnverified) => {
+            Self::Service(error @ ServiceFailure::ProviderUnavailable) => {
+                (error.code(), false, "azami worker status", 5)
+            }
+            Self::Service(error @ ServiceFailure::ProviderTargetUnverified) => {
                 (error.code(), false, "azami worker install --help", 5)
             }
+            Self::Service(
+                error @ (ServiceFailure::AdapterRestartRequired
+                | ServiceFailure::AdapterStartFailed),
+            ) => (error.code(), true, "azami worker restart", 5),
             Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
                 (error.code(), false, "azami worker --help", 78)
             }
@@ -1253,21 +1293,35 @@ impl Failure {
             Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config explain", 78)
             }
-            Self::SetupTerminalRequired => {
-                ("setup_terminal_required", false, "azami setup --yes", 2)
+            Self::SetupTerminalRequired { next } => {
+                ("setup_terminal_required", false, next.as_str(), 2)
             }
-            Self::SetupInputClosed => ("setup_input_closed", false, "azami setup", 2),
+            Self::SetupInputClosed { next } => (
+                "setup_input_closed",
+                false,
+                next.as_deref().unwrap_or("azami setup"),
+                2,
+            ),
             Self::SetupAgentUnavailable => {
                 ("setup_agent_unavailable", false, "azami setup --help", 2)
             }
-            Self::SetupHerdrFailed { next, .. } => ("setup_herdr_failed", false, next.as_str(), 5),
+            Self::SetupPluginFailed { next, .. } => {
+                ("setup_plugin_failed", false, next.as_str(), 5)
+            }
+            Self::SetupPluginConfig { .. } => ("setup_plugin_config", false, "azami setup", 5),
+            Self::SetupPluginSkillCleanup { next } => {
+                ("setup_plugin_skill_cleanup", false, next.as_str(), 5)
+            }
+            Self::UnknownPlugin { .. } => {
+                ("unknown_plugin", false, "azami config plugin --help", 2)
+            }
+            Self::PluginUnavailable { .. } => {
+                ("plugin_unavailable", false, "azami config plugin --help", 5)
+            }
+            Self::PluginWorkerConfigMismatch { next, .. } => {
+                ("plugin_worker_config_mismatch", false, next.as_str(), 5)
+            }
             Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
-            Self::SetupHerdrManifestMissing => (
-                "setup_herdr_manifest_missing",
-                false,
-                "herdr plugin link --help",
-                5,
-            ),
 
             Self::Trust(error) => error.classification(),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
@@ -1328,6 +1382,12 @@ impl Failure {
                 };
                 (code, false, "azami operator forget", 78)
             }
+            Self::ClientSelfRevocationUnknown { inspect, .. } => (
+                "client_self_revocation_unknown",
+                false,
+                inspect.as_str(),
+                ClientError::OutcomeUnknown.exit_code(),
+            ),
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
@@ -1341,7 +1401,7 @@ impl Failure {
             }
             Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
                 error.code(),
-                *stage == MemberBindingFailure::ObservationUnavailable,
+                matches!(stage, MemberBindingFailure::ObservationUnavailable(_)),
                 member_binding_guidance(*stage).2,
                 error.exit_code(),
             ),
@@ -1380,6 +1440,16 @@ impl Failure {
                 error.code(),
                 error.retry_safe(),
                 retry_command.as_str(),
+                error.exit_code(),
+            ),
+            Self::ResultSeatBindingChanged {
+                error,
+                inspect_command,
+                ..
+            } => (
+                error.code(),
+                false,
+                inspect_command.as_str(),
                 error.exit_code(),
             ),
             Self::ReportTooLarge { retry_command, .. } => {
@@ -1447,17 +1517,17 @@ impl Failure {
                 error,
                 inspect_command,
                 ..
-            } if *error == ClientError::OutcomeUnknown
+            } if **error == ClientError::OutcomeUnknown
                 || error.code() == "ledger_command_conflict" =>
             {
-                client_classification(*error, None, |_| inspect_command)
+                client_classification(**error, None, |_| inspect_command)
             }
             Self::RunEnd {
                 error,
                 retry_command,
                 ..
-            } => client_classification(*error, Some(retry_command), |action| {
-                run_guidance(*error, action, "azami team close --help")
+            } => client_classification(**error, Some(retry_command), |action| {
+                run_guidance(**error, action, "azami team close --help")
             }),
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
@@ -1506,7 +1576,48 @@ impl Failure {
             Self::ServerListener { log_code } => *log_code,
             _ => code,
         };
+        let observation_stage = match self.member_binding_stage() {
+            Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
+            _ => None,
+        };
+        let mut message = self.message(code, language);
+        if let Some(stage) = observation_stage {
+            message.push(' ');
+            message.push_str(&crate::diagnostics::render(
+                language,
+                "cli-member-observation-stage",
+                &[("stage", MessageValue::Text(stage))],
+            ));
+        }
+        let outcome_command_id = if code == "client_outcome_unknown" {
+            match self {
+                Self::RunWrite { command_id, .. } => command_id.as_deref(),
+                Self::RunEnd { command_id, .. } => Some(command_id.as_ref()),
+                Self::Message(failure) => failure.command_id.as_deref(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let terminal_message = if let Some(id) = outcome_command_id {
+            let id = crate::formation::escape_terminal_text(id, false);
+            Some(crate::diagnostics::render(
+                language,
+                "cli-error-command-outcome-unknown",
+                &[("command", MessageValue::Text(&id))],
+            ))
+        } else if matches!(self, Self::Message(failure) if failure.prepare_timed_out) {
+            Some(crate::diagnostics::render(
+                language,
+                "cli-message-prepare-timed-out-unsent",
+                &[],
+            ))
+        } else {
+            None
+        };
         FailureReport {
+            terminal_message,
+            terminal_details: outcome_command_id.is_some() && !matches!(self, Self::Message(_)),
             actor: None,
             observed_progress: None,
             next_cursor: None,
@@ -1514,7 +1625,7 @@ impl Failure {
             unconfirmed_correction_roles: corrections,
             code,
             log_code,
-            message: self.message(code, language),
+            message,
             cause: match self {
                 Self::LedgerUnavailable { cause, .. } => Some(cause),
                 Self::ServerMigrationTimedOut { .. } => Some("startup_deadline_exceeded"),
@@ -1528,6 +1639,7 @@ impl Failure {
             retry_safe,
             retry_same_command: None,
             next_commands: match self {
+                Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
@@ -1546,7 +1658,7 @@ impl Failure {
                     vec![detail.help.as_str(), next_command]
                 }
                 Self::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable,
+                    MemberBindingFailure::ObservationUnavailable(_),
                 )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut { .. } => {
@@ -1580,7 +1692,11 @@ impl Failure {
                         (code == "client_member_credential_rejected")
                             .then_some(crate::DiagnosticReason::MemberBindingRejected)
                     })
-                    .map(crate::Diagnostic::credential),
+                    .map(|reason| {
+                        let mut diagnostic = crate::Diagnostic::credential(reason);
+                        diagnostic.observation_stage = observation_stage;
+                        diagnostic
+                    }),
             },
             setup: match self {
                 Self::SetupIncomplete { setup, .. } => Some(setup),
@@ -1603,6 +1719,18 @@ impl Failure {
             },
             credential_removal: match self {
                 Self::OperatorCredentialForget(status) => Some(*status),
+                _ => None,
+            },
+            origin: match self {
+                Self::ClientSelfRevocationUnknown { origin, .. } => Some(origin),
+                _ => None,
+            },
+            credential_id: match self {
+                Self::ClientSelfRevocationUnknown { credential_id, .. } => Some(credential_id),
+                _ => None,
+            },
+            command_id: match self {
+                Self::Reconnect { command, .. } => Some(command),
                 _ => None,
             },
             keychain: self.macos_keychain_save(),
@@ -1636,8 +1764,8 @@ impl Failure {
             | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
             | Self::RunWrite { error, .. }
-            | Self::RunStatus { error, .. }
-            | Self::RunEnd { error, .. } => Some(error),
+            | Self::RunStatus { error, .. } => Some(error),
+            Self::RunEnd { error, .. } => Some(error.as_ref()),
             _ => None,
         };
         error == Some(&ClientError::RemoteAuthenticationRejected)
@@ -1794,10 +1922,9 @@ impl Failure {
             Self::WorkerSavedCredentialRejected => {
                 "cli-error-worker-saved-credential-rejected".to_owned()
             }
-            Self::RunEnd {
-                error: ClientError::OutcomeUnknown,
-                ..
-            } => "cli-error-run-end-outcome-unknown".to_owned(),
+            Self::RunEnd { error, .. } if **error == ClientError::OutcomeUnknown => {
+                "cli-error-run-end-outcome-unknown".to_owned()
+            }
             _ => message_key_for_code(code),
         }
     }
@@ -1904,6 +2031,10 @@ impl Failure {
                 "cli-error-service-executable-unavailable",
                 vec![("path", MessageValue::Text(path))],
             )),
+            Self::Service(ServiceFailure::AdapterApprovalUnsafe { path }) => Some((
+                "cli-error-service-adapter-approval-unsafe",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::Service(ServiceFailure::RecoveryRequired { path }) => Some((
                 "cli-error-service-recovery-required",
                 vec![("path", MessageValue::Text(path))],
@@ -1973,6 +2104,21 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::Reconnect {
+            error, no_response, ..
+        } = self
+        {
+            if *no_response
+                && let Some(message) = product_message(language, "cli-error-reconnect-no-response")
+            {
+                return message;
+            }
+            return product_message(
+                language,
+                &format!("cli-error-{}", error.code().replace('_', "-")),
+            )
+            .unwrap_or_else(|| error.to_string());
+        }
         if let Self::OperatorCredentialSave { resume, .. } = self
             && let Some(keychain) = self.macos_keychain_save()
         {
@@ -2013,6 +2159,23 @@ impl Failure {
                 "cli-error-report-body-size",
                 &[("bytes", MessageValue::Text(&bytes))],
             ).unwrap_or_else(|| format!("Report is {bytes} bytes. The limit is 64 KiB. Shorten the text before retrying with the same Command ID."));
+        }
+        if let Self::ResultSeatBindingChanged {
+            command_id,
+            retry_command,
+            ..
+        } = self
+        {
+            let command = crate::formation::escape_terminal_text(command_id, false);
+            let retry = crate::formation::escape_terminal_text(retry_command, false);
+            return crate::diagnostics::render(
+                language,
+                "cli-error-result-seat-binding-changed",
+                &[
+                    ("command", MessageValue::Text(&command)),
+                    ("retry", MessageValue::Text(&retry)),
+                ],
+            );
         }
         if let Self::RecordedOutput {
             summary_key,
@@ -2063,12 +2226,29 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
-            Self::SetupLanguageSave { path, source } => match path {
-                Some(path) => format!("{message} {path:?}: {source}"),
-                None => format!("{message} {source}"),
-            },
-            Self::SetupHerdrFailed { reason, .. } => {
-                format!("{message} {}", reason.message(language))
+            Self::SetupLanguageSave { path, source } | Self::SetupPluginConfig { path, source } => {
+                match path {
+                    Some(path) => format!("{message} {path:?}: {source}"),
+                    None => format!("{message} {source}"),
+                }
+            }
+            Self::UnknownPlugin { id } | Self::PluginUnavailable { id } => {
+                format!("{message} {id:?}")
+            }
+            Self::PluginWorkerConfigMismatch {
+                current, expected, ..
+            } => {
+                format!("{message} {expected:?} / {current:?}")
+            }
+            Self::SetupPluginFailed {
+                reason_key, detail, ..
+            } => {
+                let reason = crate::diagnostics::render(
+                    language,
+                    reason_key,
+                    &[("detail", MessageValue::Text(detail))],
+                );
+                format!("{message} {reason}")
             }
             Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
@@ -2113,6 +2293,9 @@ fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) ->
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
+    if error.code() == "codex_owned_launch_required" {
+        return "azami agent run codex --help";
+    }
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment
@@ -2173,7 +2356,7 @@ fn member_binding_guidance(
             "cli-member-observation-missing",
             "azami worker status",
         ),
-        Stage::ObservationUnavailable => (
+        Stage::ObservationUnavailable(_) => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-unavailable",
             "azami worker status",
@@ -2269,7 +2452,9 @@ impl fmt::Display for FailureReport<'_> {
         write!(
             formatter,
             "{}: {}\nretry_safe: {}",
-            self.code, self.message, self.retry_safe
+            self.code,
+            self.terminal_message.as_deref().unwrap_or(&self.message),
+            self.retry_safe
         )?;
         if let Some(actor) = &self.actor {
             write!(
@@ -2298,6 +2483,13 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(command) = self.retry_same_command {
             write!(formatter, "\nretry: {command}")?;
+        }
+        if self.terminal_details {
+            write!(
+                formatter,
+                "\n{}",
+                crate::formation::escape_terminal_text(&self.message, false)
+            )?;
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
@@ -2446,6 +2638,12 @@ pub enum ServiceFailure {
     ConfigurationAncestorUnsafe { path: String },
     #[error("service start failed")]
     StartFailed,
+    #[error("service adapter settings require a restart")]
+    AdapterRestartRequired,
+    #[error("service did not start with the updated adapter settings")]
+    AdapterStartFailed,
+    #[error("the adapter approval configuration is unsafe at {path}")]
+    AdapterApprovalUnsafe { path: String },
     #[error("service stop timed out")]
     StopTimeout,
     #[error("Worker is not ready to retire")]
@@ -2467,10 +2665,10 @@ pub enum ServiceFailure {
     OperationFailed,
     #[error("a foreground Worker is already running")]
     ForegroundWorker,
-    #[error("the selected Herdr socket is unavailable")]
+    #[error("the selected terminal adapter is unavailable")]
     ProviderUnavailable,
-    #[error("could not verify the current pane at the default Herdr socket")]
-    ProviderPaneUnverified,
+    #[error("could not verify the current target at the default adapter endpoint")]
+    ProviderTargetUnverified,
 }
 
 impl ServiceFailure {
@@ -2487,6 +2685,9 @@ impl ServiceFailure {
             Self::ConfigurationAncestorUnsafe { .. } => "service_configuration_ancestor_unsafe",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
+            Self::AdapterRestartRequired => "service_adapter_restart_required",
+            Self::AdapterStartFailed => "service_adapter_start_failed",
+            Self::AdapterApprovalUnsafe { .. } => "service_adapter_approval_unsafe",
             Self::StopTimeout => "service_stop_timeout",
             Self::ActivationBusy => "service_activation_busy",
             Self::ActivationTargetChanged => "service_activation_target_changed",
@@ -2501,7 +2702,7 @@ impl ServiceFailure {
             Self::OperationFailed => "service_operation_failed",
             Self::ForegroundWorker => "service_foreground_worker",
             Self::ProviderUnavailable => "service_provider_unavailable",
-            Self::ProviderPaneUnverified => "service_provider_pane_unverified",
+            Self::ProviderTargetUnverified => "service_provider_pane_unverified",
         }
     }
 }

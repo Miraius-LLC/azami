@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-20"
 topic = "worker"
 trial_kind = "latency"
@@ -6,9 +7,23 @@ title = "Compare Codex attention during an active turn"
 status = "On hold"
 reason = "The protocol probe does not establish a safe production handoff."
 revisit_when = "Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy."
+
+[[trials]]
+date = "2026-12-20"
+topic = "worker"
+trial_kind = "latency"
+title = "Establish the active-turn observation fixture"
+status = "Stopped"
+reason = "Early runs stopped on process discovery, a failed trace assertion, or missing TUI observer notifications."
+revisit_when = "Repeat the same gated tool and response fixture with confirmed thread history before measuring input visibility."
+anchor = "preliminary-attempts"
 +++
 
 # Codex attention during an active turn
+
+The active-turn steering exploration was outside develop.
+
+Targets: the native queue and steering paths described below. Paired A/A spread and Worker A/B latency: Not measured. The timings depend on the host and fixture; machine independence is Unverified.
 
 ## Preregistration
 
@@ -44,6 +59,8 @@ model, independently of any generated answer. A queue-only control ran
 with the same tool and response gates. The two complete runs used the same
 order. This is a protocol probe with repeated scripted conditions, with no
 A/A or production latency estimate.
+
+<a id="preliminary-attempts"></a>
 
 The first launch attempts stopped at package discovery and the macOS
 sandbox's system `ps` restriction. A manually launched shared socket then
@@ -92,6 +109,11 @@ The fixture TUI, App Server and localhost model were stopped after the run.
 No fixture process or listening control socket was present at the cleanup
 check. The isolated working files and original logs were retained as
 temporary evidence.
+
+### Checksums for accompanying artifacts
+
+- [codex-active-turn-attention.jsonl](codex-active-turn-attention.jsonl) — SHA-256 `8a66de5b228cc064f35a041ece94d971fc386bb6b3a53f54e29dcb410b2f8664`.
+- [codex-active-turn-worker.jsonl](codex-active-turn-worker.jsonl) — SHA-256 `9fd0c2c42c1abb278960fa6ddd78a38b15fe13d689c2bfe01bf81accfd078500`.
 
 ## Decision
 

@@ -134,6 +134,29 @@ impl GatedEventKind {
     }
 }
 
+pub(super) fn owned_delivery_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
+    [
+        (
+            GatedEventKind::DeliverySessionBound,
+            super::OWNED_BIND_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryReceiptRecorded,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryReceiptAfterEnd,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryInputNotSent,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, version)| (kind.name(), version))
+}
+
 // These pairs require reader agreement before the writer can activate them.
 fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
     GatedEventKind::ALL
@@ -186,6 +209,7 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
             ),
             (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
+        .chain(owned_delivery_event_versions())
 }
 
 #[cfg(test)]
@@ -381,6 +405,20 @@ pub struct LedgerReaderLease {
 }
 
 impl Storage {
+    /// Register a reader from before owned Delivery Event codecs were available.
+    ///
+    /// # Errors
+    /// Returns an error if the older reader cannot be admitted.
+    #[cfg(feature = "test-fixtures")]
+    pub async fn register_pre_owned_delivery_reader_fixture(
+        &self,
+    ) -> Result<LedgerReaderLease, LedgerError> {
+        let versions: Vec<_> = gated_event_versions()
+            .filter(|pair| !owned_delivery_event_versions().any(|owned| owned == *pair))
+            .collect();
+        advertise(self, &versions, |_| {}).await
+    }
+
     /// Admit this server with the Event codecs it supports.
     ///
     /// # Errors
@@ -834,6 +872,26 @@ mod tests {
         assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
         assert!(!reader.is_current());
         failure
+    }
+
+    #[tokio::test]
+    async fn owned_delivery_versions_wait_for_the_old_reader_to_retire() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let old_versions: Vec<_> = gated_event_versions()
+            .filter(|pair| {
+                *pair
+                    != (
+                        GatedEventKind::DeliverySessionBound.name(),
+                        super::super::OWNED_BIND_VERSION,
+                    )
+            })
+            .collect();
+        let old = advertise(&storage, &old_versions, |_| {}).await.unwrap();
+        let _current = storage.register_ledger_reader().await.unwrap();
+        assert!(!storage.owned_delivery_events_active().await.unwrap());
+        old.retire().await.unwrap();
+        assert!(storage.owned_delivery_events_active().await.unwrap());
     }
 
     #[tokio::test]

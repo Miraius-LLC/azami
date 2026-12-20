@@ -59,7 +59,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         executable: home.join("bin/azami & development"),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("herdr.sock"),
+        provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -503,7 +503,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
         ("HERDR_SOCKET_PATH", false, Some("current"), "other", true),
     ] {
         plan.provider_source = source.into();
-        let listener = UnixListener::bind(&plan.provider_socket).unwrap();
+        let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
         let (result, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 verify_install_provider(&plan, saved, pane),
@@ -515,12 +515,12 @@ async fn implicit_install_verifies_current_pane_before_registration() {
         if allowed {
             result.unwrap();
         } else {
-            assert!(matches!(result, Err(Error::ProviderPaneUnverified)));
+            assert!(matches!(result, Err(Error::ProviderTargetUnverified)));
         }
         assert!(!paths.manifest().exists());
         assert!(!paths.plist.exists());
         drop(listener);
-        fs::remove_file(&plan.provider_socket).unwrap();
+        fs::remove_file(plan.provider_socket.as_ref().unwrap()).unwrap();
     }
 
     assert!(matches!(
@@ -540,7 +540,7 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::net::UnixListener;
 
     let (_temp, _paths, plan) = fixture();
-    let listener = UnixListener::bind(&plan.provider_socket).unwrap();
+    let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
     let stall = async {
         let (stream, _) = listener.accept().await.unwrap();
         let mut connection = BufReader::new(stream);
@@ -693,7 +693,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         executable: executable.clone(),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("late-herdr.sock"),
+        provider_socket: Some(home.join("late-herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -846,9 +846,9 @@ async fn file_created_while_waiting_for_herdr_is_not_replaced() {
     let _lock = lock(&paths).unwrap();
     let manager = FakeManager::default();
     assert!(owned(&paths, &manager).unwrap().0.is_none());
-    let listener = tokio::net::UnixListener::bind(&plan.provider_socket).unwrap();
+    let listener = tokio::net::UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
     let probe = async {
-        assert!(provider_available(&plan.provider_socket).await);
+        assert!(provider_available(plan.provider_socket.as_ref().unwrap()).await);
         assert!(matches!(
             prepare_files(&paths, &plan),
             Err(Error::DefinitionConflict)

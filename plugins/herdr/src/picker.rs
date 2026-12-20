@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod terminal;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env,

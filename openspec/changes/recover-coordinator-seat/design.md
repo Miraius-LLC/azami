@@ -56,14 +56,14 @@ the existing seating flow can establish a new coordinator under its
 own rules. This recovery does not offer automatic discovery by label or
 a destructive fallback.
 
-The existing seated Member form remains unchanged. A lost coordinator
-calling without `--operator` gets guidance to ask the owner to recover
-the seat. An ordinary Member, another Operator and a Worker credential
-cannot request or preview this recovery. A CLI refusal does not switch
-credentials. A future self-recovery proposal would need a proof granted
-by the old verified coordinator before loss and bound to the expected
-placement and new live context at consumption. This change issues no
-such credential. The urgent route uses the existing owning Operator.
+The existing seated Member form restores another Member. The explicit
+owner intent here requires the current owning Operator. An ordinary
+Member, another Operator and a Worker credential cannot request,
+preview or reconcile that intent. A CLI refusal does not switch
+credentials. The separate [same-pane reconnect design](../archive/2026-12-21-reconnect-member-seat/design.md)
+defines the narrow evidence under which a replacement conversation can
+recover itself. When that evidence is unavailable, the owning Operator
+uses the command described here.
 
 ## Commit and retire the correct placement
 

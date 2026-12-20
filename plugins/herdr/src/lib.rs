@@ -3,21 +3,45 @@
 
 #[cfg(unix)]
 mod observation;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod picker;
+#[cfg(unix)]
+pub mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod setup;
+#[cfg(windows)]
+pub mod windows_foreground;
 #[cfg(unix)]
 mod worker;
 
 #[cfg(unix)]
 pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 
-use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin};
+use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin, SkillBundle};
+
+const SKILLS: [SkillBundle; 1] = [SkillBundle {
+    name: "azami-herdr",
+    markdown: include_str!("../skills/azami-herdr/SKILL.md"),
+    policy: include_str!("../skills/azami-herdr/agents/openai.yaml"),
+}];
 
 pub struct HerdrPlugin;
 
 impl Plugin for HerdrPlugin {
     fn name(&self) -> &'static str {
         "herdr"
+    }
+
+    fn skills(&self) -> &'static [SkillBundle] {
+        &SKILLS
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn setup(
+        &self,
+        selection: azami_plugin::setup::Selection,
+    ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
+        Box::pin(setup::discover(selection))
     }
 
     fn register(&self, hooks: &mut dyn HookRegistry) {
@@ -41,4 +65,25 @@ fn report_latency(name: &str, mut samples: Vec<u128>) {
         quantile(95) as f64 / 1_000.0,
         quantile(99) as f64 / 1_000.0,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declares_a_plugin_owned_skill() {
+        let [skill] = HerdrPlugin.skills() else {
+            panic!("expected one skill contribution");
+        };
+        assert_eq!(skill.name, "azami-herdr");
+        assert!(
+            skill
+                .markdown
+                .lines()
+                .any(|line| line == "name: azami-herdr")
+        );
+        assert!(skill.markdown.contains("disable-model-invocation: true"));
+        assert!(skill.policy.contains("allow_implicit_invocation: false"));
+    }
 }

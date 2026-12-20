@@ -24,7 +24,7 @@ reusable Formation file defines team roles and work defaults.
 
 ## Quick start
 
-1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
+1. [Install a compatible Azami build](docs/getting-started.md#install-azami). Then [register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Assign two agent panes to Team roles](docs/getting-started.md#seat-the-panes).
 3. [Send one Task and receive the Result](docs/getting-started.md#send-one-task-and-read-the-result).
@@ -34,11 +34,11 @@ reusable Formation file defines team roles and work defaults.
 Seat agents on several machines in one Formation Team. A coordinator can
 assign work to Members on other machines and read their Reports from the
 same Team. The server stores Team history in SQLite or PostgreSQL. To add a
-machine, enroll and connect a Worker. Each Worker delivers Messages to
-agent panes on its own machine.
+machine, enroll and connect a Worker. On eligible routes, the Worker
+delivers Messages to local agent panes.
 
-<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
-<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
 
 In one [two-machine trial](docs/experiments/formation/live-formation-with-server-replacement.md),
 both Workers reconnected after the server was replaced, and the
@@ -58,11 +58,18 @@ A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
-It sends Messages directly to verified Codex and Claude Code sessions. If
-it cannot safely send input to the intended session, it records why the
-Message is waiting.
+It sends Messages directly to eligible Codex and Claude Code sessions and
+records the reason when it detects a condition that prevents Delivery. In
+stock Claude Code, a switch can leave the earlier seat visible, and that
+display alone cannot confirm the current conversation. Follow the
+[checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
+
+On Windows 11 x64, an enrolled foreground Worker supports
+[manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
+A coordinator on Linux or macOS seats the Windows Member. The Member
+lists assigned Tasks and submits Results from the conversation.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
@@ -77,20 +84,9 @@ for direct TLS acceptance by database and placement.
 A Formation file defines Roles and names the coordinator in TOML. Check it
 in with your project so the team can review and reuse the definition.
 
-### A minimal example
-
-This file defines one role and names it as the coordinator. See the
-[Formation file guide](docs/formation-file.md) for additional Roles,
-suggested Task settings, and validation rules.
-
-```toml
-version = 1
-id = "solo-review"
-coordinator = "lead"
-
-[[roles]]
-id = "lead"
-```
+Start with the [minimal Formation file](docs/formation-file.md#minimal-example).
+The same guide covers additional Roles, suggested Task settings, and
+validation rules.
 
 See the [documentation index](docs/README.md) for more guides and design references.
 

@@ -386,6 +386,8 @@ async fn exercise(url: &str, arrival: Arrival) {
             WORKER_DIRECT_DELIVERY_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY,
         ]
         .into_iter()
         .chain(with_seating_notices.then_some(WORKER_SEATING_NOTICE_CAPABILITY))

@@ -74,8 +74,8 @@ are selectors. They do not imply a separate client resolution RPC.
 | `message read`, `message write --command-id` | Seated **3 / 6** | Waits and reacquires authority under the verified binding when the retry calls for it. Write-by-ID is lookup only. Pending is returned without polling the notice. [Dispatch](../../apps/azami/src/team_messages.rs#L46), [lookup](../../apps/azami/src/team_messages.rs#L108). |
 | New `message write` | Seated **4 / 7** | Waits on preparation. Submit uses its prepared ID, and on uncertainty checks that same ID. A confirmed Pending can submit the original request once. Must not resend with a new ID or resolve a mutable destination name again. [Submit and recovery](../../apps/azami/src/team_messages.rs#L161). |
 | `worker recover` | **1 / 1** | Waits on authenticated negotiation. Saves the recovered origin locally once, after that check. [Dispatch](../../apps/azami/src/main.rs#L2189), [handshake](../../packages/client/src/lib.rs#L1546). |
-| `worker join` | First enrollment **1 / 2**. Add **1 / 2** per distinct old origin inspected with a saved credential. | The old-enrollment handshake waits. The inspection RPC is one-shot and failures can leave impact unknown. Enrollment is one attempt, including its current handshake. Must not replay a possibly consumed pairing input. [Origin inspection](../../apps/azami/src/worker_pairing.rs#L129), [Enroll](../../packages/client/src/lib.rs#L1395), [inspection](../../packages/client/src/lib.rs#L1479). |
-| `worker pairing`, `worker revoke` | **1 / 1** HTTP | One request. Must not replay after possible dispatch. [CLI](../../apps/azami/src/worker_pairing.rs#L20), [client](../../packages/client/src/lib.rs#L1315). |
+| `worker join` | First enrollment **1 / 2**. Add **1 / 2** per distinct old origin inspected with a saved credential. | The old-enrollment handshake waits. The inspection RPC is one-shot and failures can leave impact unknown. Enrollment is one attempt, including its current handshake. Must not replay a possibly consumed pairing input. [Origin inspection](https://github.com/Miraius-LLC/azami/blob/7eb610cce2251d54408ab1b7d1668b4409eedb0d/apps/azami/src/worker_pairing.rs#L129), [Enroll](../../packages/client/src/lib.rs#L1395), [inspection](../../packages/client/src/lib.rs#L1479). |
+| `worker pairing`, `worker revoke` | **1 / 1** HTTP | One request. Must not replay after possible dispatch. [CLI](https://github.com/Miraius-LLC/azami/blob/7eb610cce2251d54408ab1b7d1668b4409eedb0d/apps/azami/src/worker_pairing.rs#L20), [client](../../packages/client/src/lib.rs#L1315). |
 | `worker start` | Variable, long-lived connection generations | Reconnects as a service, not a short command retry. Observation and Delivery commands have a narrow retry policy plus their generation and identity checks. [Connection](../../apps/worker/src/connection.rs), [internal retries](../../packages/client/src/lib.rs#L1001). |
 | `worker install`, `worker status`, `worker restart`, `worker uninstall` | **0 / 0** from the CLI itself | No server cutover retry in the CLI. Local manager polling is below. The managed child has its own connection lifecycle. [Service dispatch](../../apps/azami/src/worker_service.rs#L1380). |
 | `server check-ready` | **1 / 1** loopback HTTP | Does not wait or retry. One readiness observation is the command contract. [Dispatch](../../apps/azami/src/main.rs#L983). |
@@ -201,7 +201,7 @@ All estimates here save **zero server transports and RPCs** directly.
 - **Worker join** already deduplicates saved, configured and requested origins.
   Each inspected origin represents potentially different enrollment impact.
   **Zero proposed lines**. Do not infer one origin's authority from another or
-  turn discovery into a permanent cache. [Deduplication](../../apps/azami/src/worker_pairing.rs#L129).
+  turn discovery into a permanent cache. [Deduplication](https://github.com/Miraius-LLC/azami/blob/7eb610cce2251d54408ab1b7d1668b4409eedb0d/apps/azami/src/worker_pairing.rs#L129).
 
 ## 4. Polling outside Task wait
 
@@ -228,7 +228,7 @@ Picker tabs refresh on navigation or a key action.
   repeated server requests. **0 proposed lines, 0 / 0 saved**.
   [Manager subprocess](../../apps/azami/src/worker_service.rs#L144),
   [version subprocess](../../apps/azami/src/worker_service.rs#L1201),
-  [terminal input](../../apps/azami/src/worker_pairing.rs#L432).
+  [terminal input](https://github.com/Miraius-LLC/azami/blob/7eb610cce2251d54408ab1b7d1668b4409eedb0d/apps/azami/src/worker_pairing.rs#L432).
 - **Worker start** has long-lived managed reconnect, readiness and lock waits.
   It is a service loop. **0 proposed lines, no projected request saving**.
   [Managed waits](../../apps/azami/src/managed_worker.rs#L1320).

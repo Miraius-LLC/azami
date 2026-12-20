@@ -96,7 +96,7 @@ async fn reports_an_unavailable_sqlite_file() {
 // Ledger replay
 
 #[tokio::test]
-async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
+async fn rebuilds_legacy_run_and_assignment_from_reopened_sqlite_ledger() {
     let directory = tempfile::Builder::new()
         .prefix("azami-storage-")
         .tempdir()
@@ -398,6 +398,103 @@ async fn reads_and_writes_frozen_v1_payloads() {
     assert_eq!(rewritten, payloads);
 }
 
+#[tokio::test]
+async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
+    let (_directory, url, storage) = ledger().await;
+    let start = start();
+    seed_start(&storage, &start).await;
+    let mut other = start.clone();
+    other.event_id = "other-start".into();
+    other.command_id = Some("other-start".into());
+    other.event.run = RunId("other-run".into());
+    if let RunTransition::StartWithSeating { name, .. } = &mut other.event.transition {
+        *name = Some(azami_formation::TeamName::parse("other").unwrap());
+    }
+    seed_start(&storage, &other).await;
+    let task = work("issue", Some("issue"), "fixture-task");
+    let mut contradictory = task.clone();
+    contradictory.actor.member = Some(MemberId("other-member".into()));
+    assert_eq!(
+        storage.append_run_command(&[contradictory]).await,
+        Err(LedgerError::InvalidEvent)
+    );
+    let first = storage
+        .append_run_command(std::slice::from_ref(&task))
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .append_run_command(std::slice::from_ref(&task))
+            .await,
+        Ok(first)
+    );
+    let task_id = TaskId("fixture-task".into());
+    let member = MemberId("lead-member".into());
+    let RunTransition::ChangeSeat(azami_formation::SeatingChange::Add { binding, .. }) =
+        credential_test_seat("lead-member", "lead")
+    else {
+        unreachable!();
+    };
+    let mut report = event(
+        "result",
+        Some("result"),
+        RunTransition::RecordReport {
+            task: task_id.clone(),
+            report: azami_formation::Report {
+                id: azami_formation::ReportId("result".into()),
+                kind: azami_formation::ReportKind::Result,
+                by: member.clone(),
+            },
+        },
+    );
+    report.actor = LedgerActor {
+        member: Some(member.clone()),
+        role: Some(RoleId("lead".into())),
+        session_id: Some(binding.session_id.clone()),
+        ..Default::default()
+    };
+    storage
+        .append_bound_member_report(&report, &binding, "Verified fixture")
+        .await
+        .unwrap();
+    let mut close = event(
+        "close",
+        Some("close"),
+        RunTransition::CloseTask {
+            by: member,
+            task: task_id.clone(),
+        },
+    );
+    close.actor = report.actor.clone();
+    let finished = storage
+        .append_bound_member_command(&close, &binding)
+        .await
+        .unwrap();
+    let expected = storage.read_run_events(&start.event.run).await.unwrap();
+    drop(storage);
+
+    let reopened = Storage::open_ledger(&url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let actual = reopened.read_run_events(&start.event.run).await.unwrap();
+    assert_eq!(actual, expected);
+    assert!(actual[2].sequence > actual[1].sequence + 1);
+    assert_eq!(actual[2].entry, task);
+    assert_eq!(
+        Run::replay(
+            &actual
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>()
+        )
+        .unwrap(),
+        finished.projection
+    );
+    let state = finished.projection.task(&task_id).unwrap();
+    assert!(state.is_closed());
+    assert_eq!(state.reports().len(), 1);
+}
+
 // Command deduplication
 
 async fn ledger() -> (tempfile::TempDir, String, Storage) {
@@ -430,30 +527,53 @@ fn event(id: &str, command: Option<&str>, transition: RunTransition) -> NewLedge
     }
 }
 
+fn operator() -> azami_formation::SeatingActor {
+    azami_formation::SeatingActor::Operator {
+        operator_id: "fixture-operator".into(),
+    }
+}
+
 fn start() -> NewLedgerEvent {
-    event(
+    let RunTransition::Start(start) = credential_test_start() else {
+        unreachable!()
+    };
+    credential_test_event(
         "start",
-        None,
-        RunTransition::Start(Box::new(RunStart {
-            definition: FormationDefinition::from_toml(
-                "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
-            )
-            .unwrap(),
-            definition_digest: "test-definition".into(),
-            azami_version: "0.0.1".into(),
-            policy_version: "1".into(),
-            enrolled_create: None,
-        })),
+        RunTransition::StartWithSeating {
+            name: Some(azami_formation::TeamName::parse("fixture").unwrap()),
+            start,
+            operator_id: "fixture-operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: 1,
+        },
     )
 }
 
-fn seat(id: &str, command: Option<&str>, member: &str) -> NewLedgerEvent {
+async fn seed_start(storage: &Storage, start: &NewLedgerEvent) {
+    let mut initial = start.clone();
+    initial.event_id.push_str("-seat");
+    initial.event.transition = credential_test_seat("lead-member", "lead");
+    storage.register_ledger_reader().await.unwrap();
+    storage
+        .append_seating_command(&[start.clone(), initial], &operator(), None, |_| true)
+        .await
+        .unwrap();
+}
+
+fn work(id: &str, command: Option<&str>, task: &str) -> NewLedgerEvent {
     event(
         id,
         command,
-        RunTransition::SeatMember {
-            member: MemberId(member.into()),
-            role: RoleId("lead".into()),
+        RunTransition::IssueTask {
+            by: MemberId("lead-member".into()),
+            task: Task {
+                id: TaskId(task.into()),
+                member: MemberId("lead-member".into()),
+                summary: format!("Check {task}"),
+                touching: vec![],
+                acceptance: vec!["Return the Result".into()],
+            },
         },
     )
 }
@@ -461,32 +581,37 @@ fn seat(id: &str, command: Option<&str>, member: &str) -> NewLedgerEvent {
 #[tokio::test]
 async fn retry_with_a_new_event_id_returns_the_original_sequence() {
     let (_directory, _url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
-    let entry = seat("seat", Some("seat-command"), "coordinator");
-    let original = storage.append_run_event(&entry).await.unwrap();
-    let retry = seat("retry", Some("seat-command"), "coordinator");
-    assert_eq!(storage.append_run_event(&retry).await, Ok(original));
+    seed_start(&storage, &start()).await;
+    let entry = work("seat", Some("seat-command"), "coordinator");
+    let original = storage
+        .append_run_command(std::slice::from_ref(&entry))
+        .await
+        .unwrap();
+    let retry = work("retry", Some("seat-command"), "coordinator");
+    assert_eq!(
+        storage
+            .append_run_command(std::slice::from_ref(&retry))
+            .await,
+        Ok(original)
+    );
     let recorded = storage.read_run_events(&entry.event.run).await.unwrap();
-    assert_eq!(recorded.len(), 2);
-    assert_eq!(recorded[1].entry, entry);
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[2].entry, entry);
 }
 
 #[tokio::test]
 async fn batch_retry_after_reopen_returns_the_original_projection() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    seed_start(&storage, &start()).await;
     let batch = [
-        seat("first", Some("batch"), "first"),
-        seat("second", Some("batch"), "second"),
+        work("first", Some("batch"), "first"),
+        work("second", Some("batch"), "second"),
     ];
     let original = storage.append_run_command(&batch).await.unwrap();
-    assert_eq!(original.sequences, [2, 3]);
-    assert_eq!(
-        original.projection.occupant(&RoleId("lead".into())),
-        Some(&MemberId("second".into()))
-    );
+    assert_eq!(original.sequences, [3, 4]);
+    assert!(original.projection.task(&TaskId("second".into())).is_some());
     storage
-        .append_run_event(&seat("later", Some("later"), "later"))
+        .append_run_command(&[work("later", Some("later"), "later")])
         .await
         .unwrap();
     drop(storage);
@@ -500,18 +625,18 @@ async fn batch_retry_after_reopen_returns_the_original_projection() {
     }
     assert_eq!(reopened.append_run_command(&retry).await, Ok(original));
     let history = reopened.read_run_events(&batch[0].event.run).await.unwrap();
-    assert_eq!(history.len(), 4);
-    assert_eq!(history[1].entry, batch[0]);
-    assert_eq!(history[2].entry, batch[1]);
+    assert_eq!(history.len(), 5);
+    assert_eq!(history[2].entry, batch[0]);
+    assert_eq!(history[3].entry, batch[1]);
 }
 
 #[tokio::test]
 async fn changed_intent_is_rejected_without_writing() {
     let (_directory, _url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    seed_start(&storage, &start()).await;
     let batch = [
-        seat("first", Some("batch"), "first"),
-        seat("second", Some("batch"), "second"),
+        work("first", Some("batch"), "first"),
+        work("second", Some("batch"), "second"),
     ];
     storage.append_run_command(&batch).await.unwrap();
     let run = &batch[0].event.run;
@@ -524,7 +649,7 @@ async fn changed_intent_is_rejected_without_writing() {
         entry.event.run = RunId("another-run".into());
     }
     let mut changed_payload = batch.clone();
-    changed_payload[0] = seat("retry", Some("batch"), "another-member");
+    changed_payload[0] = work("retry", Some("batch"), "another-member");
     let reordered = [batch[1].clone(), batch[0].clone()];
     for retry in [
         changed_actor.as_slice(),
@@ -544,19 +669,19 @@ async fn changed_intent_is_rejected_without_writing() {
 async fn invalid_and_partially_written_batches_leave_no_result() {
     let (_directory, _url, storage) = ledger().await;
     let start = start();
-    storage.append_run_event(&start).await.unwrap();
-    let mut invalid = seat("invalid", Some("batch"), "invalid");
-    invalid.event.transition = RunTransition::SeatMember {
-        member: MemberId("invalid".into()),
-        role: RoleId("unknown".into()),
+    seed_start(&storage, &start).await;
+    let mut invalid = work("invalid", Some("batch"), "invalid");
+    let RunTransition::IssueTask { task, .. } = &mut invalid.event.transition else {
+        unreachable!();
     };
-    let first = seat("first", Some("batch"), "first");
+    task.member = MemberId("unknown".into());
+    let first = work("first", Some("batch"), "first");
     assert_eq!(
         storage.append_run_command(&[first.clone(), invalid]).await,
         Err(LedgerError::InvalidEvent)
     );
 
-    let mut second = seat("start", Some("batch"), "second");
+    let mut second = work("start", Some("batch"), "second");
     assert_eq!(
         storage
             .append_run_command(&[first.clone(), second.clone()])
@@ -569,21 +694,21 @@ async fn invalid_and_partially_written_batches_leave_no_result() {
             .await
             .unwrap()
             .len(),
-        1
+        2
     );
 
     second.event_id = "second".into();
     let result = storage.append_run_command(&[first, second]).await.unwrap();
-    assert_eq!(result.sequences, [2, 3]);
+    assert_eq!(result.sequences, [3, 4]);
 }
 
 #[tokio::test]
 async fn concurrent_retries_share_one_result() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    seed_start(&storage, &start()).await;
     let peer = Storage::connect(&url).await.unwrap();
-    let original = [seat("first", Some("command"), "lead")];
-    let retry = [seat("second", Some("command"), "lead")];
+    let original = [work("first", Some("command"), "lead")];
+    let retry = [work("second", Some("command"), "lead")];
     let (first, second) = tokio::join!(
         storage.append_run_command(&original),
         peer.append_run_command(&retry),
@@ -595,7 +720,7 @@ async fn concurrent_retries_share_one_result() {
             .await
             .unwrap()
             .len(),
-        2
+        3
     );
 }
 
@@ -610,9 +735,8 @@ proptest! {
             .unwrap()
             .block_on(async {
                 let (_directory, _url, storage) = ledger().await;
-                let mut start = start();
-                start.command_id = Some("batch".into());
-                let batch = [start, seat("seat", Some("batch"), "lead")];
+                seed_start(&storage, &start()).await;
+                let batch = [work("first", Some("batch"), "first"), work("second", Some("batch"), "second")];
                 let original = storage.append_run_command(&batch).await.unwrap();
                 for index in 0..retries {
                     let mut attempt = batch.clone();
@@ -623,7 +747,7 @@ proptest! {
                 }
                 let recorded = storage.read_run_events(&batch[0].event.run).await.unwrap();
                 let events: Vec<_> = recorded.into_iter().map(|row| row.entry.event).collect();
-                prop_assert_eq!(events.len(), batch.len());
+                prop_assert_eq!(events.len(), batch.len() + 2);
                 prop_assert_eq!(Run::replay(&events).unwrap(), original.projection);
                 Ok(())
             })?;
@@ -631,28 +755,26 @@ proptest! {
 }
 
 #[tokio::test]
-async fn older_commands_keep_unambiguous_results_and_reject_ambiguous_ones() {
+async fn baseline_commands_reject_missing_ranges_even_for_one_event() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    seed_start(&storage, &start()).await;
     for member in ["original", "later"] {
         storage
-            .append_run_event(&seat(member, None, member))
+            .append_run_command(&[work(member, Some(member), member)])
             .await
             .unwrap();
     }
 
-    // Model the provenance left by the event-only ledger.
+    // Model Events whose Command ID has no recorded range.
     let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
     sqlx::query("UPDATE azami_ledger_events SET command_id = 'legacy' WHERE event_id = 'original'")
         .execute(&mut connection)
         .await
         .unwrap();
-    let retry = [seat("retry", Some("legacy"), "original")];
-    let result = storage.append_run_command(&retry).await.unwrap();
-    assert_eq!(result.sequences, [2]);
+    let retry = [work("retry", Some("legacy"), "original")];
     assert_eq!(
-        result.projection.occupant(&RoleId("lead".into())),
-        Some(&MemberId("original".into()))
+        storage.append_run_command(&retry).await,
+        Err(LedgerError::CommandConflict)
     );
 
     sqlx::query("UPDATE azami_ledger_events SET command_id = 'legacy' WHERE event_id = 'later'")
@@ -669,7 +791,7 @@ async fn older_commands_keep_unambiguous_results_and_reject_ambiguous_ones() {
             .await
             .unwrap()
             .len(),
-        3
+        4
     );
 }
 
@@ -683,12 +805,7 @@ async fn credential_test_ledger() -> (tempfile::TempDir, String, Storage) {
     );
     let storage = Storage::connect(&url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    for entry in [
-        credential_test_event("start", credential_test_start()),
-        credential_test_event("seat", credential_test_seat("lead-member", "lead")),
-    ] {
-        storage.append_run_event(&entry).await.unwrap();
-    }
+    seed_start(&storage, &start()).await;
     (directory, url, storage)
 }
 
@@ -699,7 +816,7 @@ fn credential_test_event(id: &str, transition: RunTransition) -> NewLedgerEvent 
         source_at: None,
         actor: LedgerActor::default(),
         node_id: None,
-        command_id: None,
+        command_id: Some(id.into()),
         causation_id: None,
         event: RunEvent {
             run: RunId("run".into()),
@@ -722,10 +839,16 @@ fn credential_test_start() -> RunTransition {
 }
 
 fn credential_test_seat(member: &str, role: &str) -> RunTransition {
-    RunTransition::SeatMember {
+    RunTransition::ChangeSeat(azami_formation::SeatingChange::Add {
         member: MemberId(member.into()),
         role: RoleId(role.into()),
-    }
+        binding: azami_formation::SeatBinding {
+            window_id: None,
+            node_id: "fixture-node".into(),
+            pane_id: format!("{role}-pane"),
+            session_id: format!("{role}-session"),
+        },
+    })
 }
 
 fn issue(summary: &str, acceptance: &str) -> NewLedgerEvent {
@@ -758,12 +881,15 @@ async fn rejects_credentials_in_new_assignment_text() {
     let synthetic = synthetic_value();
     let summary = format!("Use API_TOKEN = \"{synthetic}\".");
     let entry = issue(&summary, "The example runs");
-    let error = storage.append_run_event(&entry).await.unwrap_err();
+    let error = storage
+        .append_run_command(std::slice::from_ref(&entry))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "ledger_contains_secret");
     assert!(!error.to_string().contains(&synthetic));
 
     let mut batch = [
-        credential_test_event("add-member", credential_test_seat("next-member", "worker")),
+        work("second-task", Some("assign-work"), "second-task"),
         issue(
             "Run the example",
             &format!("Authorization: Bearer {synthetic}"),
@@ -796,21 +922,40 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     let synthetic = synthetic_value();
     let text = format!("API_TOKEN = \"{synthetic}\"");
     let run = RunId("new-run".into());
-    let RunTransition::Start(mut run_start) = credential_test_start() else {
+    let mut entry = credential_test_event("start-with-defaults", credential_test_start());
+    entry.event.run = run.clone();
+    let RunTransition::Start(mut start) = entry.event.transition else {
         unreachable!();
     };
-    run_start.definition.task_defaults.acceptance = vec![text.clone()];
+    start.definition.task_defaults.acceptance = vec![text.clone()];
+    entry.event.transition = RunTransition::StartWithSeating {
+        start,
+        operator_id: "fixture-operator".into(),
+        name: Some(azami_formation::TeamName::parse("new-fixture-team").unwrap()),
+        communication_tag: None,
+        source_run: None,
+        seats: 1,
+    };
 
-    let mut entry = credential_test_event("start-with-defaults", RunTransition::Start(run_start));
-    entry.event.run = run.clone();
-    let error = storage.append_run_event(&entry).await.unwrap_err();
+    let mut seat = entry.clone();
+    seat.event_id = "new-seat".into();
+    seat.event.transition = credential_test_seat("lead-member", "lead");
+    let mut batch = [entry, seat];
+    let error = storage
+        .append_seating_command(&batch, &operator(), None, |_| true)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "ledger_contains_secret");
     assert!(!error.to_string().contains(&synthetic));
+    assert!(storage.read_run_events(&run).await.unwrap().is_empty());
 
-    entry.command_id = Some("start-with-defaults".into());
+    if let RunTransition::StartWithSeating { start, .. } = &mut batch[0].event.transition {
+        start.definition.task_defaults.acceptance.clear();
+    }
+    batch[0].node_id = Some(text);
     assert_eq!(
         storage
-            .append_run_command(std::slice::from_ref(&entry))
+            .append_seating_command(&batch, &operator(), None, |_| true)
             .await
             .unwrap_err()
             .code(),
@@ -818,21 +963,12 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     );
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
 
-    entry.event.transition = credential_test_start();
-    entry.actor.session_id = Some(text);
-    assert_eq!(
-        storage
-            .append_run_command(std::slice::from_ref(&entry))
-            .await
-            .unwrap_err()
-            .code(),
-        "ledger_contains_secret"
-    );
-    assert!(storage.read_run_events(&run).await.unwrap().is_empty());
-
-    entry.actor.session_id = None;
-    let result = storage.append_run_command(&[entry]).await.unwrap();
-    assert_eq!(result.sequences, [3]);
+    batch[0].node_id = None;
+    let result = storage
+        .append_seating_command(&batch, &operator(), None, |_| true)
+        .await
+        .unwrap();
+    assert_eq!(result.sequences, [3, 4]);
 }
 
 #[tokio::test]

@@ -595,12 +595,14 @@ pub(super) fn placement_event_id_in<'a>(
 }
 
 /// Work the Server may perform synchronously under the existing writer fence.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MemberWriteAdmission<'a> {
     pub query: MemberEntryQuery<'a>,
     pub credential: (&'a str, &'a [u8; 32]),
     pub consume: &'a (dyn Fn(&[MemberPlacement]) -> Result<(), LedgerError> + Sync),
     pub confirm_live: &'a (dyn Fn() -> Result<(), LedgerError> + Sync),
+    /// Final authorization for a Result bound to an owned launch.
+    pub commit_gate: Option<std::sync::Arc<tokio::sync::Mutex<()>>>,
     pub record_outcome: &'a (dyn Fn(MemberWriteOutcome) + Sync),
 }
 
@@ -650,6 +652,7 @@ impl Storage {
             },
             || Ok(()),
             Some(admission),
+            None,
         )
         .await
     }
@@ -682,6 +685,7 @@ impl Storage {
             },
             || Ok(()),
             Some(admission),
+            None,
         )
         .await
     }

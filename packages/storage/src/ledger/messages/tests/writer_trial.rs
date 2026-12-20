@@ -2,9 +2,7 @@ use super::*;
 use crate::ledger::member_discovery_tests::counted_rows;
 use crate::ledger::member_discovery_tests::directory_trial::counted_streamed_rows;
 use crate::{MemberEntryQuery, MemberWriteAdmission};
-use azami_formation::{
-    DeliveryHookEvidence, DeliveryInputBinding, Report, ReportId, ReportKind, Task, TaskId,
-};
+use azami_formation::{DeliveryInputBinding, Report, ReportId, ReportKind, Task, TaskId};
 
 #[tokio::test]
 #[ignore = "structural trial uses a disposable long-history Ledger"]
@@ -40,6 +38,7 @@ fn admission<'a>(seat: &'a Seat, team: &'a RunId) -> MemberWriteAdmission<'a> {
             Ok(())
         },
         confirm_live: &|| Ok(()),
+        commit_gate: None,
         record_outcome: &|_| {},
     }
 }
@@ -268,11 +267,11 @@ async fn trial(url: &str) {
         &lead,
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
-            evidence: DeliveryHookEvidence {
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                 session_id: lead.binding.session_id.clone(),
                 token_digest: [19; 32],
+                native_session_id: Some("trial-native-session".into()),
             },
-            native_session_id: Some("trial-native-session".into()),
         },
     );
     bind.actor = LedgerActor::default();

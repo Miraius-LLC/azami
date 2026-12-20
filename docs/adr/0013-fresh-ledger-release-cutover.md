@@ -30,6 +30,19 @@ and [0011](0011-seated-run-authority.md) for this cutover. Their descriptions
 of the earlier design and current reader, writer, and delivery fences remain
 part of the historical record.
 
+### Baselines at the cutover
+
+A fresh baseline and retirement of legacy credentials are release cutover
+work. A compatible development replacement retains PostgreSQL migrations
+0001–0019 and SQLite migrations 0001–0023, including the matching SQLx
+history. Those numbers belong to the retained history and cannot be reused
+for a new baseline. Choose and verify the release baseline separately.
+Obtain maintainer approval before replacing the development Ledger and
+keep the original build, effective configuration, and verified backup
+together for rollback. A replacement can activate Event versions that the
+original build cannot read, even when the migration history matches.
+Restore the pre-replacement backup before restarting that build.
+
 ## Alternatives
 
 An in-place upgrade would require compatibility coverage for the published

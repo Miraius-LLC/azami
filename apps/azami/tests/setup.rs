@@ -48,7 +48,7 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
         .env_clear()
         .env("HOME", &home)
         .env("USERPROFILE", &home)
-        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("PATH", bin)
@@ -90,12 +90,36 @@ fn no_tty_or_ci_creates_nothing_without_yes() {
         assert!(diagnostic.contains("azami setup --yes"), "{diagnostic}");
         if ci {
             let json: Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(json["next_commands"][0], "azami setup --yes");
+            assert_eq!(json["next_commands"][0], "azami setup --yes --json");
             assert_eq!(json["retry_safe"], false);
         }
         assert!(!root.path().join("home/.claude").exists());
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn setup_retry_preserves_agent_language_and_json() {
+    let root = setup_root();
+    let output = env(root.path(), &["claude", "codex"])
+        .args(["--lang", "en", "setup", "--agent", "claude", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let retry = diagnostic["next_commands"][0].as_str().unwrap();
+    assert_eq!(diagnostic["code"], "setup_terminal_required");
+    assert_eq!(retry, "azami --lang en setup --yes --agent claude --json");
+    let output = env(root.path(), &["claude", "codex"])
+        .args(retry.split_whitespace().skip(1))
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(&output)["detected_agents"],
+        serde_json::json!(["claude"])
+    );
+    assert!(!root.path().join("home/.codex/hooks.json").exists());
 }
 
 #[test]
@@ -133,7 +157,10 @@ fn setup_rejects_closed_stdin_and_pipes_without_installing() {
         assert!(output.stdout.is_empty(), "{output:?}");
         let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(diagnostic["code"], "setup_terminal_required");
-        assert_eq!(diagnostic["next_commands"][0], "azami setup --yes");
+        assert_eq!(
+            diagnostic["next_commands"][0],
+            "azami setup --yes --agent claude --json"
+        );
     }
     assert!(!root.path().join("home/.claude").exists());
 }
@@ -207,7 +234,8 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
         "{failure}"
     );
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
-    assert_eq!(report["steps"][2]["outcome"], "not_applicable", "{report}");
+    assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
+    assert_eq!(report["steps"][2]["next_command"], "azami worker install");
     assert!(
         report["registration_commands"]
             .as_array()
@@ -219,7 +247,12 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
         "invalid JSON"
     );
-    assert!(!root.path().join("config/azami/worker-origin").exists());
+    assert!(
+        !root
+            .path()
+            .join("home/.config/azami/worker-origin")
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -318,7 +351,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
         "Claude Code",
         "[x] スキル",
         "[x] フック",
-        "[-] 自動起動",
+        "[x] 自動起動",
         "スペース 切り替え",
     ] {
         assert!(first.contains(label), "{first}");
@@ -347,16 +380,25 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(result.contains("フック (claude): スキップ"), "{result}");
     assert!(!root.path().join("home/.claude/settings.json").exists());
     assert!(!root.path().join("home/.codex").exists());
-    assert!(!root.path().join("config/azami/config.toml").exists());
+    assert!(!root.path().join("home/.config/azami/config.toml").exists());
 }
 
 #[test]
 #[cfg(unix)]
 fn interactive_setup_cancels_without_writing() {
     let root = setup_root();
-    let (mut terminal, mut child) = interactive(root.path(), &["claude", "codex", "herdr"]);
+    let mut command = env(root.path(), &["claude", "codex"]);
+    let herdr = root.path().join("bin/herdr");
+    fs::write(
+        &herdr,
+        "#!/bin/sh\n[ \"$1\" = --version ] && printf 'herdr 0.9.5\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut terminal, mut child) =
+        spawn_setup_at(command.env("AZAMI_LANG", "ja").arg("setup"), 92, 32);
     let first = terminal.wait_output(&mut child, "Esc 中止");
-    for label in ["Claude Code", "Codex", "プラグイン", "[-] Herdr"] {
+    for label in ["Claude Code", "Codex", "プラグイン", "[x] Herdr"] {
         assert!(first.contains(label), "{first}");
     }
     terminal.send(b"\t");
@@ -366,7 +408,7 @@ fn interactive_setup_cancels_without_writing() {
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(!root.path().join("config/azami/config.toml").exists());
+    assert!(!root.path().join("home/.config/azami/config.toml").exists());
     assert!(!root.path().join("home/.claude").exists());
     assert!(!root.path().join("home/.codex").exists());
 }
@@ -406,10 +448,46 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
         let diagnostic = output.output();
         assert_eq!(result.status.code(), Some(2), "{diagnostic}");
         assert!(diagnostic.contains("setup_input_closed"), "{diagnostic}");
-        assert!(diagnostic.contains("next: azami setup"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("azami --lang en setup --agent claude"),
+            "{diagnostic}"
+        );
         assert!(result.stdout.is_empty(), "{result:?}");
         assert!(!root.path().join("home/.claude").exists());
     }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn picker_exits_when_only_its_input_terminal_disconnects() {
+    let root = setup_root();
+    let input = pairing_terminal::Terminal::new();
+    let mut output = pairing_terminal::Terminal::new();
+    rustix::termios::tcsetwinsize(
+        &output.slave,
+        rustix::termios::Winsize {
+            ws_row: 29,
+            ws_col: 104,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    let mut child = env(root.path(), &[])
+        .env("HERDR_SOCKET_PATH", root.path().join("absent.sock"))
+        .args(["--lang", "en", "herdr-picker-popup"])
+        .stdin(input.slave.try_clone().unwrap())
+        .stdout(output.slave.try_clone().unwrap())
+        .stderr(output.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    output.wait_output(&mut child, "Current Team");
+    drop(input);
+    // Drain the remaining frame so a full output PTY cannot prevent the exit.
+    output.wait_output(&mut child, "\x1b[?1049l");
+    assert!(pairing_terminal::finish(child).status.success());
+    assert!(!root.path().join("config").exists());
+    assert!(!root.path().join("data").exists());
 }
 
 #[test]
@@ -421,7 +499,7 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
 
     for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
         let root = setup_root();
-        let config = root.path().join("config/azami");
+        let config = root.path().join("home/.config/azami");
         fs::create_dir_all(&config).unwrap();
         fs::write(
             config.join("config.toml"),
@@ -524,7 +602,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
             "{stage}: {diagnostic}"
         );
         assert!(
-            diagnostic.contains("next: azami setup"),
+            diagnostic.contains("azami --lang en setup --agent claude"),
             "{stage}: {diagnostic}"
         );
         assert_eq!(
@@ -532,7 +610,12 @@ fn setup_stops_on_eof_at_each_input_prompt() {
             matches!(stage, "origin" | "role"),
             "{stage}",
         );
-        assert!(!root.path().join("config/azami/worker-origin").exists());
+        assert!(
+            !root
+                .path()
+                .join("home/.config/azami/worker-origin")
+                .exists()
+        );
         assert!(!root.path().join("data/azami/credentials").exists());
     }
 }
@@ -541,7 +624,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
 #[cfg(unix)]
 fn setup_can_explicitly_skip_a_saved_registration_origin() {
     let root = setup_root();
-    let home = root.path().join("config/azami");
+    let home = root.path().join("home/.config/azami");
     fs::create_dir_all(&home).unwrap();
     let path = home.join("worker-origin");
     azami_config::save_worker_origin(&path, "http://127.0.0.1:1").unwrap();
@@ -576,7 +659,7 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
         assert!(plan.contains(line), "{plan}");
     }
     let assert_unmodified = || {
-        assert!(!root.path().join("config/azami/config.toml").exists());
+        assert!(!root.path().join("home/.config/azami/config.toml").exists());
         assert!(!root.path().join("home/.claude").exists());
     };
     assert_unmodified();
@@ -596,16 +679,138 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 
 #[test]
 #[cfg(unix)]
-fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
+fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     let root = setup_root();
+    let compiled = Path::new(env!("CARGO_BIN_EXE_azami"));
+    let executable = if cfg!(debug_assertions) {
+        // Keep all executable-relative manifest candidates inside the fixture.
+        let standalone_bin = root.path().join("standalone/bin");
+        fs::create_dir_all(&standalone_bin).unwrap();
+        let executable = standalone_bin.join("azami");
+        fs::copy(compiled, &executable).unwrap();
+        executable
+    } else {
+        compiled.to_path_buf()
+    };
+    let setup_command = || setup_env(Command::new(&executable), root.path(), &["claude"]);
     let run = || {
-        env(root.path(), &[])
+        setup_command()
             .args(["setup", "-y", "--json"])
             .output()
             .unwrap()
     };
-    let bin = root.path().join("bin");
-    fs::create_dir(&bin).unwrap();
+    stub_managed_herdr(root.path());
+    let get_plugin = |report: &serde_json::Value| {
+        report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["plugin_id"] == "herdr")
+            .cloned()
+    };
+    let first = result(&run());
+    let step = get_plugin(&first).unwrap();
+    assert_eq!(step["component"], "plugin");
+    assert_eq!(step["outcome"], "ready", "{step}");
+    assert_eq!(step["registration"], "ready");
+    assert_eq!(step["plugin_skills"][0]["outcome"], "ready");
+    let skill = root.path().join("home/.claude/skills/azami-herdr/SKILL.md");
+    assert!(skill.is_file());
+    let checkout_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/herdr/popup/herdr-plugin.toml")
+        .canonicalize()
+        .unwrap();
+    let linked_manifest = fs::read_to_string(root.path().join("home/manifest")).unwrap();
+    assert_eq!(Path::new(linked_manifest.trim_end()), checkout_manifest);
+    assert_eq!(get_plugin(&result(&run())), Some(step));
+    let config = root.path().join("home/.config/azami/config.toml");
+    assert!(
+        !config.exists(),
+        "automatic setup must allow a Worker without a socket"
+    );
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "version = 1\n[plugins.herdr.worker]\nenabled = false\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("home/enabled"), "false\n").unwrap();
+    assert!(get_plugin(&result(&run())).is_none());
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false")
+    );
+    assert!(
+        skill.is_file(),
+        "skipping leaves existing skill files alone"
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
+        "--enabled\n"
+    );
+    let mut command = setup_command();
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    let checklist = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(checklist.contains("[ ] Herdr"), "{checklist}");
+    for _ in 0..3 {
+        terminal.send(b"\x1b[B");
+    }
+    terminal.send(b" ");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/enabled")).unwrap(),
+        "true\n"
+    );
+    fs::write(root.path().join("home/source"), "github\n").unwrap();
+    fs::write(root.path().join("home/enabled"), "false\n").unwrap();
+    let managed = result(&run());
+    assert_eq!(
+        get_plugin(&managed).unwrap()["next_command"],
+        "herdr plugin list --plugin azami --json"
+    );
+    assert_eq!(get_plugin(&managed).unwrap()["outcome"], "preserved");
+
+    let external = root.path().join("external-herdr.toml");
+    fs::write(&external, "# externally managed link").unwrap();
+    fs::write(
+        root.path().join("home/manifest"),
+        format!("{}\n", external.display()),
+    )
+    .unwrap();
+    fs::remove_file(root.path().join("home/source")).unwrap();
+    let mut command = setup_command();
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.contains("existing registration preserved"),
+        "{output}"
+    );
+    assert!(output.contains(external.to_str().unwrap()), "{output}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
+        "--enabled\nenable\n"
+    );
+}
+
+#[cfg(unix)]
+fn stub_managed_herdr(root: &Path) {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
     let herdr = bin.join("herdr");
     fs::write(
         &herdr,
@@ -633,81 +838,433 @@ case "$2" in
         printf '%s\n' "$3" > "$HOME/manifest"
         printf '%s\n' "$4" >> "$HOME/herdr-operations"
         ;;
+    enable)
+        [ "$3" = azami ] && [ -f "$HOME/manifest" ] || exit 1
+        printf 'true\n' > "$HOME/enabled"
+        printf 'enable\n' >> "$HOME/herdr-operations"
+        ;;
+    disable)
+        [ "$3" = azami ] && [ -f "$HOME/manifest" ] || exit 1
+        printf 'false\n' > "$HOME/enabled"
+        printf 'disable\n' >> "$HOME/herdr-operations"
+        ;;
+    unlink)
+        [ "$3" = azami ] || exit 1
+        /bin/rm "$HOME/manifest" "$HOME/enabled" || exit 1
+        printf 'unlink\n' >> "$HOME/herdr-operations"
+        ;;
     *) exit 1 ;;
 esac
 "#,
     )
     .unwrap();
     fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
-    let first = result(&run());
-    let step = &first["steps"][0];
-    assert_eq!(step["component"], "herdr_plugin");
-    assert_eq!(step["outcome"], "disabled", "{step}");
-    let next = step["next_command"].as_str().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
+    let root = setup_root();
+    stub_managed_herdr(root.path());
+    let run = |action: &str| {
+        env(root.path(), &["claude", "codex"])
+            .args(["config", "plugin", action, "herdr", "--json"])
+            .output()
+            .unwrap()
+    };
+    let home = root.path().join("home");
+    let claude = home.join(".claude/skills/azami-herdr/SKILL.md");
+    let codex = home.join(".agents/skills/azami-herdr/SKILL.md");
+    let enabled = result(&run("enable"));
+    assert_eq!(enabled["plugin_id"], "herdr");
+    assert_eq!(enabled["outcome"], "ready");
+    assert!(claude.is_file() && codex.is_file());
+    assert!(!home.join(".claude/skills/azami-member").exists());
+    assert!(!home.join(".claude/settings.json").exists());
+    let registration = fs::read_to_string(home.join("manifest")).unwrap();
+
+    let disabled = result(&run("disable"));
+    assert_eq!(disabled["outcome"], "disabled");
+    assert!(!claude.exists() && !codex.exists());
+    assert_eq!(
+        fs::read_to_string(home.join("manifest")).unwrap(),
+        registration
+    );
+    let config = home.join(".config/azami/config.toml");
     assert!(
-        next.starts_with("herdr plugin link ") && next.ends_with(" --enabled"),
-        "{next}"
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false")
     );
 
-    assert_eq!(first, result(&run()));
-    assert_eq!(
-        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
-        "--disabled\n"
+    let general = result(
+        &env(root.path(), &["claude", "codex"])
+            .args(["setup", "--yes", "--json"])
+            .output()
+            .unwrap(),
     );
-    let mut command = env(root.path(), &[]);
-    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
-    terminal.wait_output(&mut child, "Esc Cancel");
-    review(&mut terminal, &mut child, "en");
-    terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
-    let output = pairing_terminal::finish(child);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        fs::read_to_string(root.path().join("home/enabled")).unwrap(),
-        "true\n"
+    assert!(
+        general["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step.get("plugin_id").is_none())
     );
-    fs::write(root.path().join("home/source"), "github\n").unwrap();
-    fs::write(root.path().join("home/enabled"), "false\n").unwrap();
-    let managed = result(&run());
-    assert_eq!(
-        managed["steps"][0]["next_command"],
-        "herdr plugin list --plugin azami --json"
-    );
-    assert_eq!(managed["steps"][0]["outcome"], "preserved");
+    assert!(!claude.exists() && !codex.exists());
+    let role = home.join(".claude/skills/azami-member/SKILL.md");
+    let hooks = home.join(".claude/settings.json");
+    let original_role = fs::read(&role).unwrap();
+    let original_hooks = fs::read(&hooks).unwrap();
 
-    let external = root.path().join("external-herdr.toml");
-    fs::write(&external, "# externally managed link").unwrap();
+    assert_eq!(result(&run("enable"))["outcome"], "ready");
+    assert_eq!(
+        fs::read_to_string(home.join("manifest")).unwrap(),
+        registration
+    );
+    assert!(claude.is_file() && codex.is_file());
+    fs::write(&claude, "Local edits").unwrap();
+    let busy = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.join(".agents/skills/.azami-skills.lock"))
+        .unwrap();
+    busy.try_lock().unwrap();
+    let initial = failed_setup(&run("remove"));
+    let step = &initial["steps"][0];
+    assert_eq!(step["registration"], "removed");
+    assert_eq!(step["next_command"], "azami config plugin remove herdr");
+    let copies = step["plugin_skills"].as_array().unwrap();
+    for (agent, outcome) in [("claude", "preserved"), ("codex", "failed")] {
+        assert!(
+            copies
+                .iter()
+                .any(|copy| copy["agent"] == agent && copy["outcome"] == outcome),
+            "{copies:?}"
+        );
+    }
+    assert!(
+        copies
+            .iter()
+            .any(|copy| copy["agent"] == "codex" && copy["error"]["code"] == "skills_busy")
+    );
+    assert_eq!(fs::read_to_string(&claude).unwrap(), "Local edits");
+    assert!(codex.exists() && !home.join("manifest").exists());
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false")
+    );
+
+    drop(busy);
+    let retry = failed_setup(&run("remove"));
+    let copies = retry["steps"][0]["plugin_skills"].as_array().unwrap();
+    assert!(
+        copies
+            .iter()
+            .any(|copy| copy["agent"] == "codex" && copy["outcome"] == "removed")
+    );
+    assert!(!codex.exists());
+
+    let retry = failed_setup(&run("remove"));
+    let copies = retry["steps"][0]["plugin_skills"].as_array().unwrap();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(copies[0]["agent"], "claude");
+    assert_eq!(copies[0]["outcome"], "preserved");
+    assert_eq!(
+        fs::read_to_string(home.join("herdr-operations")).unwrap(),
+        "--enabled\ndisable\nenable\nunlink\n"
+    );
+    assert_eq!(fs::read(role).unwrap(), original_role);
+    assert_eq!(fs::read(hooks).unwrap(), original_hooks);
+}
+
+#[test]
+#[cfg(unix)]
+fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
+    for action in ["disable", "remove"] {
+        let root = setup_root();
+        stub_managed_herdr(root.path());
+        let home = root.path().join("home");
+        let worker_config = home.join(".config/azami/config.toml");
+        let elsewhere = home.join("other config");
+        let other_config = elsewhere.join("azami/config.toml");
+        let skill = home.join(".claude/skills/azami-herdr/SKILL.md");
+        let operations = home.join("herdr-operations");
+        result(
+            &env(root.path(), &["claude"])
+                .args(["config", "plugin", "enable", "herdr", "--json"])
+                .output()
+                .unwrap(),
+        );
+        let approval = fs::read(&worker_config).unwrap();
+        let installed_skill = fs::read(&skill).unwrap();
+        let initial_operations = fs::read(&operations).unwrap();
+
+        #[cfg(target_os = "linux")]
+        let (state, label) = (
+            home.join(".local/state/azami/worker"),
+            "azami-worker.service",
+        );
+        #[cfg(target_os = "macos")]
+        let (state, label) = (
+            home.join("Library/Application Support/azami/org.azami.worker"),
+            "org.azami.worker",
+        );
+        fs::create_dir_all(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = state.join("ownership.json");
+        let ownership = serde_json::json!({
+            "schema": 1,
+            "label": label,
+            "plist_sha256": "",
+            "plan": {
+                "executable": "/bin/sh",
+                "config": null,
+                "working_directory": home,
+                "provider_socket": null,
+                "provider_source": "",
+                "environment": {"XDG_CONFIG_HOME": home.join(".config")},
+            },
+        });
+        fs::write(&manifest, ownership.to_string()).unwrap();
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let output = env(root.path(), &["claude"])
+            .env("XDG_CONFIG_HOME", &elsewhere)
+            .args(["config", "plugin", action, "herdr", "--json"])
+            .output()
+            .unwrap();
+        let failure = failed_setup(&output);
+        let step = &failure["steps"][0];
+        assert_eq!(step["diagnostic"]["code"], "plugin_worker_config_mismatch");
+        let message = step["diagnostic"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(worker_config.to_str().unwrap()),
+            "{message}"
+        );
+        assert!(!other_config.exists());
+        assert_eq!(fs::read(&worker_config).unwrap(), approval);
+        assert_eq!(fs::read(&skill).unwrap(), installed_skill);
+        assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+
+        let retry = format!(
+            "XDG_CONFIG_HOME='{}' azami config plugin {action} herdr",
+            home.join(".config").display()
+        );
+        assert_eq!(step["next_command"], retry);
+        let retried = env(root.path(), &["claude"])
+            .args(["config", "plugin", action, "herdr", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result(&retried)["outcome"],
+            if action == "disable" {
+                "disabled"
+            } else {
+                "removed"
+            }
+        );
+        assert!(!skill.exists());
+        assert!(!other_config.exists());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn named_plugin_reports_exact_id_and_available_operations() {
+    let root = setup_root();
+    stub_managed_herdr(root.path());
+    let unknown = env(root.path(), &[])
+        .args(["config", "plugin", "enable", "her", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&unknown.stderr).unwrap();
+    assert_eq!(report["code"], "unknown_plugin");
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!(["azami config plugin --help"])
+    );
+    assert!(!root.path().join("home/.config/azami/config.toml").exists());
+    assert!(!root.path().join("home/herdr-operations").exists());
+    let missing = setup_root();
+    let unavailable = env(missing.path(), &[])
+        .args(["config", "plugin", "enable", "herdr", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(unavailable.status.code(), Some(5));
+    let report: Value = serde_json::from_slice(&unavailable.stderr).unwrap();
+    assert_eq!(report["code"], "plugin_unavailable");
+    assert!(
+        !missing
+            .path()
+            .join("home/.config/azami/config.toml")
+            .exists()
+    );
+    let help = env(root.path(), &[])
+        .args(["config", "plugin", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for action in ["enable", "disable", "remove"] {
+        assert!(help.contains(action), "{help}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn plugin_setup_retries_the_skill_after_registration_succeeds() {
+    let root = setup_root();
+    let run = || {
+        env(root.path(), &["claude"])
+            .args(["setup", "--yes", "--json"])
+            .output()
+            .unwrap()
+    };
+    let _ = env(root.path(), &["claude"]);
+    let herdr = root.path().join("bin/herdr");
     fs::write(
-        root.path().join("home/manifest"),
-        format!("{}\n", external.display()),
+        &herdr,
+        r#"#!/bin/sh
+case "$1:$2" in
+    --version:) printf 'herdr 0.9.5\n' ;;
+    plugin:list)
+        if [ -f "$HOME/manifest" ]; then
+            read -r manifest < "$HOME/manifest"
+            printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":true}]}}\n' "$manifest"
+        else
+            printf '{"result":{"plugins":[]}}\n'
+        fi
+        ;;
+    plugin:link)
+        printf '%s\n' "$3" > "$HOME/manifest"
+        printf 'linked\n' >> "$HOME/operations"
+        /bin/mkdir -p "$HOME/.claude/skills/azami-herdr"
+        printf 'local skill\n' > "$HOME/.claude/skills/azami-herdr/SKILL.md"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
     )
     .unwrap();
-    fs::remove_file(root.path().join("home/source")).unwrap();
-    let (mut terminal, mut child) =
-        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
-    terminal.wait_output(&mut child, "Esc Cancel");
-    review(&mut terminal, &mut child, "en");
-    terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
-    let output = pairing_terminal::finish(child);
-    assert!(output.status.success(), "{output:?}");
-    let output = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        output.contains("existing registration preserved"),
-        "{output}"
-    );
-    assert!(output.contains(external.to_str().unwrap()), "{output}");
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let first = failed_setup(&run());
+    let plugin = first["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["plugin_id"] == "herdr")
+        .unwrap();
+    assert_eq!(plugin["registration"], "ready");
+    assert_eq!(plugin["skill_installation"], "failed");
+    assert_eq!(plugin["outcome"], "failed");
+    assert_eq!(plugin["next_command"], "azami setup");
+    let skill = root.path().join("home/.claude/skills/azami-herdr/SKILL.md");
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "local skill\n");
+    fs::remove_file(&skill).unwrap();
+    fs::remove_dir(skill.parent().unwrap()).unwrap();
+    let retried = result(&run());
+    let plugin = retried["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["plugin_id"] == "herdr")
+        .unwrap();
+    assert_eq!(plugin["outcome"], "ready");
+    assert_eq!(plugin["plugin_skills"][0]["outcome"], "ready");
+    assert!(skill.is_file());
     assert_eq!(
-        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
-        "--disabled\n--enabled\n"
+        fs::read_to_string(root.path().join("home/operations")).unwrap(),
+        "linked\n"
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn setup_leaves_a_disabled_adapter_out_of_the_worker_plan() {
+    let root = setup_root();
+    let (mut command, listener) = setup_with_unselected_adapter_fixture(root.path());
+    let registry = root.path().join("home/.config/herdr/plugins.json");
+    let before = r#"[{"plugin_id":"azami","manifest_path":"fixture.toml","enabled":false}]"#;
+    fs::write(&registry, before).unwrap();
+
+    let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    assert!(
+        report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step.get("plugin_id").is_none())
+    );
+    assert_eq!(fs::read_to_string(&registry).unwrap(), before);
+    assert!(!root.path().join("home/registry-action").exists());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn setup_diagnoses_legacy_config_before_registering_the_plugin() {
+    let root = setup_root();
+    let (mut command, _listener) = setup_with_unselected_adapter_fixture(root.path());
+    let config = root.path().join("home/.config/azami/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let legacy = "listen = 'localhost:7420'\ndatabase_url = 'sqlite://fixture.db'\n";
+    fs::write(&config, legacy).unwrap();
+
+    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    let plugin = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["plugin_id"] == "herdr")
+        .unwrap();
+    assert_eq!(plugin["diagnostic"]["code"], "setup_plugin_config");
+    assert!(
+        plugin["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Move legacy server settings")
+    );
+    assert!(plugin.get("registration").is_none());
+    assert!(!root.path().join("home/registry-action").exists());
+    assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
+}
+
+#[cfg(unix)]
+fn setup_with_unselected_adapter_fixture(
+    root: &Path,
+) -> (Command, std::os::unix::net::UnixListener) {
+    let command = env(root, &["claude"]);
+    let path = root.join("bin/herdr");
+    fs::write(
+        &path,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf 'herdr 0.9.5\n'
+else
+    : > "$HOME/registry-action"
+    exit 1
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = root.join("home/.config/herdr/herdr.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    (command, listener)
 }
 
 #[test]
 #[cfg(unix)]
 fn interactive_language_change_preserves_user_settings() {
     let root = setup_root();
-    let config = root.path().join("config/azami/config.toml");
+    let config = root.path().join("home/.config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let initial = "# personal preferences\nversion = 1\nlang = 'en' # display only\n\n[client]\n\n";
     fs::write(&config, initial).unwrap();
@@ -753,7 +1310,7 @@ fn interactive_language_change_preserves_user_settings() {
 #[cfg(unix)]
 fn explicit_language_and_yes_leave_preferences_unmodified() {
     let root = setup_root();
-    let config = root.path().join("config/azami/config.toml");
+    let config = root.path().join("home/.config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let original = "version = 1\nlang = 'ja'\n";
     fs::write(&config, original).unwrap();
@@ -789,7 +1346,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     skip_registration(&mut terminal, &mut child, "en");
     assert!(pairing_terminal::finish(child).status.success());
     assert_eq!(
-        fs::read_to_string(root.path().join("config/azami/config.toml")).unwrap(),
+        fs::read_to_string(root.path().join("home/.config/azami/config.toml")).unwrap(),
         "lang = \"en\"\nversion = 1\n"
     );
 }
@@ -843,22 +1400,15 @@ fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
     let herdr = root.path().join("bin/herdr");
     fs::write(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
     fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
-    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
-    let failure = &report["steps"][2];
-    assert_eq!(failure["component"], "herdr_plugin");
-    assert_eq!(failure["outcome"], "unavailable");
-    assert_eq!(failure["operation"], "detect");
-    assert_eq!(failure["path"], herdr.to_str().unwrap());
-    assert_eq!(failure["diagnostic"]["code"], "setup_herdr_failed");
     assert!(
-        failure["diagnostic"]["message"]
-            .as_str()
+        report["steps"]
+            .as_array()
             .unwrap()
-            .contains("did not respond"),
-        "{failure}"
+            .iter()
+            .all(|step| step.get("plugin_id").is_none())
     );
-    assert_eq!(failure["next_command"], "herdr --version");
 }
 
 #[test]
@@ -942,12 +1492,31 @@ esac
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(checklist.contains("[x] Herdr"), "{checklist}");
-    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
     let registry = root.path().join("home/queried-registry");
     assert!(!registry.exists());
     terminal.send(&[3]);
     assert!(pairing_terminal::finish(child).status.success());
     assert!(!registry.exists());
+    let mut command = env(root.path(), &["claude"]);
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    let checklist = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(checklist.contains("[x] Herdr"), "{checklist}");
+    for _ in 0..3 {
+        terminal.send(b"\x1b[B");
+    }
+    terminal.send(b" ");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
+    let plugins = review(&mut terminal, &mut child, "en");
+    assert!(!plugins.contains("Herdr"), "{plugins}");
+    terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!registry.exists());
+    assert!(!root.path().join("home/.claude/skills/azami-herdr").exists());
 }
 
 #[test]
@@ -970,7 +1539,12 @@ esac
     fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
     let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready");
-    let failure = &report["steps"][2];
+    let failure = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["plugin_id"] == "herdr")
+        .unwrap();
     assert_eq!(failure["operation"], "detect");
     assert_eq!(failure["outcome"], "unavailable");
     assert!(
@@ -1009,7 +1583,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(
             report["steps"].as_array().unwrap().last().unwrap()["outcome"],
-            "not_applicable"
+            "deferred"
         );
         for (provider, files) in [
             (
@@ -1032,7 +1606,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
                 );
             }
         }
-        assert!(!root.path().join("config/azami/config.toml").exists());
+        assert!(!root.path().join("home/.config/azami/config.toml").exists());
     }
 }
 
@@ -1086,7 +1660,11 @@ fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state(
         (executable, manifest.canonicalize().unwrap())
     };
     let (_, old_manifest) = installed("0.0.3");
-    let (current, current_manifest) = installed("0.0.4");
+    let (_, current_manifest) = installed("0.0.4");
+    let opt = root_path.join("opt");
+    fs::create_dir(&opt).unwrap();
+    std::os::unix::fs::symlink(root_path.join("Cellar/azami/0.0.4"), opt.join("azami")).unwrap();
+    let current = opt.join("azami/bin/azami");
     fs::remove_file(&old_manifest).unwrap();
 
     for (enabled, flag, outcome) in [
@@ -1128,18 +1706,37 @@ case "$1:$2" in
 esac
 "#).unwrap();
         fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(result(&run())["steps"][0]["outcome"], outcome);
-        assert_eq!(
-            fs::read_to_string(home.join("manifest"))
-                .unwrap()
-                .trim_end(),
-            current_manifest.to_str().unwrap()
-        );
-        assert_eq!(result(&run())["steps"][0]["outcome"], outcome);
-        assert_eq!(
-            fs::read_to_string(home.join("operations")).unwrap(),
-            format!("{flag}\n")
-        );
+        let first = result(&run());
+        let plugin = first["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["plugin_id"] == "herdr")
+            .unwrap();
+        assert_eq!(plugin["outcome"], outcome);
+        let actual_manifest = fs::read_to_string(home.join("manifest")).unwrap();
+        let expected = if enabled {
+            &current_manifest
+        } else {
+            &old_manifest
+        };
+        assert_eq!(actual_manifest.trim_end(), expected.to_str().unwrap());
+        let second = result(&run());
+        let plugin = second["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["plugin_id"] == "herdr")
+            .unwrap();
+        assert_eq!(plugin["outcome"], outcome);
+        if enabled {
+            assert_eq!(
+                fs::read_to_string(home.join("operations")).unwrap(),
+                format!("{flag}\n")
+            );
+        } else {
+            assert!(!home.join("operations").exists());
+        }
     }
 }
 
@@ -1174,7 +1771,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
     };
 
     let root = setup_root();
-    let directory = root.path().join("config/herdr");
+    let directory = root.path().join("home/.config/herdr");
     let socket = directory
         .join("sessions")
         .join(session.unwrap_or("main"))
@@ -1293,7 +1890,9 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
     use tokio::{net::UnixListener, process::Command as AsyncCommand};
 
     let root = setup_root();
-    let main = root.path().join("config/herdr/sessions/main/herdr.sock");
+    let main = root
+        .path()
+        .join("home/.config/herdr/sessions/main/herdr.sock");
     fs::create_dir_all(main.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(main).unwrap();
     let mut command = AsyncCommand::from(env(root.path(), &[]));
@@ -1350,7 +1949,7 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
 #[cfg(unix)]
 fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     let root = setup_root();
-    let config = root.path().join("config/azami/config.toml");
+    let config = root.path().join("home/.config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let original = "version = 1\n[client\n";
     fs::write(&config, original).unwrap();
@@ -1375,7 +1974,10 @@ fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     assert_eq!(worker["diagnostic"]["exit_code"], 78);
     assert_eq!(worker["next_command"], "azami config explain");
     let reason = worker["diagnostic"]["message"].as_str().unwrap();
-    assert!(reason.contains(config.to_str().unwrap()), "{reason}");
+    assert!(
+        reason.contains("~/.config/azami/config.toml:2:8"),
+        "{reason}"
+    );
     assert!(reason.contains("Correct the TOML syntax"), "{reason}");
     assert_eq!(fs::read_to_string(config).unwrap(), original);
 }
@@ -1384,7 +1986,7 @@ fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
 #[cfg(unix)]
 fn preference_save_failure_is_reported_after_other_installers_finish() {
     let root = setup_root();
-    let config = root.path().join("config/azami/config.toml");
+    let config = root.path().join("home/.config/azami/config.toml");
     let (mut terminal, mut child) = spawn_setup(
         env(root.path(), &["claude"])
             .env("AZAMI_LANG", "ja")
@@ -1426,8 +2028,13 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "Server HTTPS URL");
     assert!(root.path().join("home/.claude/settings.json").is_file());
-    assert!(!root.path().join("config/azami/config.toml").exists());
-    assert!(!root.path().join("config/azami/worker-origin").exists());
+    assert!(!root.path().join("home/.config/azami/config.toml").exists());
+    assert!(
+        !root
+            .path()
+            .join("home/.config/azami/worker-origin")
+            .exists()
+    );
     assert!(!root.path().join("data/azami/credentials").exists());
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
@@ -1581,7 +2188,7 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let origin = "https://127.0.0.1:9";
-    let config = root.path().join("config/azami");
+    let config = root.path().join("home/.config/azami");
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -1623,7 +2230,7 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
 fn server_choice_reports_worker_bound_to_another_origin() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
-    let saved = root.path().join("config/azami/worker-origin");
+    let saved = root.path().join("home/.config/azami/worker-origin");
     fs::create_dir_all(saved.parent().unwrap()).unwrap();
     azami_config::save_worker_origin(&saved, "https://127.0.0.1:8").unwrap();
     let (mut terminal, mut child) =

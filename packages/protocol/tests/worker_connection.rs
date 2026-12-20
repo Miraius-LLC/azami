@@ -127,3 +127,75 @@ fn reconnect_changes_transport_generation_and_preserves_receipt_identity() {
     assert_eq!(retry.receipt, receipt.receipt);
     assert_ne!(retry.connection_generation, receipt.connection_generation);
 }
+
+#[test]
+fn direct_message_wire_coexists_with_owned_handoff() {
+    use azami_protocol::azami::v1::{
+        DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC, DirectDeliveryOutcome,
+        DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, TeamMessageRequest,
+        TeamMessageResponse, team_message_request, team_message_response,
+    };
+
+    // Encoded by protoc against the deployed schema at cf52b469. A returning
+    // offer keeps the direct action, the original body, and its pickup reference.
+    let direct_bytes = b"\x0a\x12delivery:message:m\x32\x12\x0a\x09message:m\x12\x05Hello\x38\x05\x42\x07session\x50\x02\x62\x08abcd1234\x7a\x06window\x80\x01\x01";
+    let direct = Delivery::decode_from_slice(direct_bytes).unwrap();
+    assert_eq!(direct.delivery_id, "delivery:message:m");
+    assert_eq!(
+        direct.action.as_known(),
+        Some(DeliveryAction::DirectHandOff)
+    );
+    assert_eq!(direct.message.body, "Hello");
+    assert_eq!(direct.short_reference, "abcd1234");
+    assert_eq!(direct.window_id.as_deref(), Some("window"));
+    assert!(direct.retransmission);
+    assert!(direct.owned_binding_revision.is_none());
+    assert_eq!(direct.encode_to_vec(), direct_bytes);
+
+    let outcome_bytes = b"\x0a\x12delivery:message:m\x12\x06worker\x18\x01\x28\x01\x32\x06window";
+    let outcome = ReportDirectDeliveryOutcomeRequest::decode_from_slice(outcome_bytes).unwrap();
+    assert_eq!(
+        DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC.procedure,
+        "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome"
+    );
+    assert_eq!(outcome.delivery_id, direct.delivery_id);
+    assert_eq!(
+        outcome.outcome.as_known(),
+        Some(DirectDeliveryOutcome::HandedOff)
+    );
+    assert_eq!(
+        outcome.route.as_known(),
+        Some(DirectDeliveryRoute::SessionQueue)
+    );
+    assert_eq!(outcome.window_id, direct.window_id);
+    assert_eq!(outcome.encode_to_vec(), outcome_bytes);
+
+    let sent = TeamMessageRequest::decode_from_slice(b"\x2a\x02\x08\x01").unwrap();
+    assert!(
+        matches!(sent.action, Some(team_message_request::Action::ListSent(list)) if list.undelivered)
+    );
+    let reply_bytes = b"\x2a\x18\x0a\x16\x0a\x14\x0a\x09message:m\x4a\x07started";
+    let reply = TeamMessageResponse::decode_from_slice(reply_bytes).unwrap();
+    assert_eq!(reply.encode_to_vec(), reply_bytes);
+    let Some(team_message_response::Result::Sent(page)) = reply.result else {
+        panic!("expected the sent Message page");
+    };
+    assert_eq!(
+        page.messages[0].receipt.message_id,
+        direct.message.message_id
+    );
+    assert_eq!(
+        page.messages[0].receipt.delivery_stage.as_deref(),
+        Some("started")
+    );
+
+    // Encoded against 451bfe41. These additions use separate field/action numbers.
+    let owned_bytes = b"\x38\x04\x72\x0eowned-revision";
+    let owned = Delivery::decode_from_slice(owned_bytes).unwrap();
+    assert_eq!(owned.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    assert_eq!(
+        owned.owned_binding_revision.as_deref(),
+        Some("owned-revision")
+    );
+    assert_eq!(owned.encode_to_vec(), owned_bytes);
+}

@@ -65,5 +65,5 @@ eligible recipients. SQL count, writer hold time and response size
 have trial targets. Existing deadlines and transport limits govern
 execution. Calling the single-recipient CLI in a loop leaves partial
 commits and can retarget after a lost response.
-See [the design](../../openspec/changes/announce-to-coordinators/design.md)
+See [the design](../../openspec/changes/archive/2026-12-21-announce-to-coordinators/design.md)
 for authority, retry, and partial-notice behavior.

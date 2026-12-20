@@ -4,6 +4,7 @@ description = "Herdr plugin for seating Formation Members in Herdr panes."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -12,20 +13,34 @@ tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 hex = "0.4"
-rustix = { version = "1", features = ["fs", "net"] }
+sha2.workspace = true
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 serde.workspace = true
 serde_json = "1"
-sha2.workspace = true
 thiserror = "2"
-tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "use-dev-tty"] }
+toml.workspace = true
+semver = "1"
+unicode-width = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket", "user"] }
 proc_pidinfo = "0.1.4"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
+[target.'cfg(windows)'.dependencies]
+serde.workspace = true
+serde_json = "1"
+tokio = { workspace = true, features = ["io-util", "sync"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["process", "test-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

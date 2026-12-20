@@ -315,11 +315,7 @@ impl WorkerTransport {
                 .connections
                 .reserve_task_offer(destination, None)
                 .ok()?;
-            Some((
-                offer.generation.clone(),
-                offer.fenced,
-                (destination.clone(), offer),
-            ))
+            Some((offer.generation.clone(), true, (destination.clone(), offer)))
         };
         let offers = match self
             .storage

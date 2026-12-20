@@ -8,23 +8,29 @@
 pub mod code_enrollment;
 mod compatibility;
 mod ledger;
+
+pub use ledger::is_stock_codex_session;
 #[cfg(test)]
 mod migration_tests;
 mod postgres;
 mod sqlite;
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
 mod writer_diagnostics;
 
+pub use ledger::DeliveryRouteCheck;
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
     RecordedMemberCommand, placement_event_id,
 };
-pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};
+pub use ledger::rebind::{
+    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindReferenceTarget,
+};
+pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::writer_history::HistoryEvents;
@@ -34,9 +40,9 @@ pub use ledger::{
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
-pub use ledger::{continuation, managed_restart};
+pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
-pub use postgres::{PostgresTestTargetError, test_postgres_url};
+pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
 pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
 
 use std::time::Duration;
@@ -83,6 +89,12 @@ impl Backend {
     }
 }
 
+#[cfg(feature = "test-fixtures")]
+type OwnedCommitPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
@@ -91,6 +103,10 @@ pub struct Storage {
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-fixtures")]
+    pause_owned_commit: std::sync::Mutex<Option<OwnedCommitPause>>,
+    #[cfg(feature = "test-fixtures")]
+    pause_owned_before_gate: std::sync::Mutex<Option<OwnedCommitPause>>,
 }
 
 enum Pool {
@@ -150,6 +166,10 @@ impl Storage {
             writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-fixtures")]
+            pause_owned_commit: std::sync::Mutex::default(),
+            #[cfg(feature = "test-fixtures")]
+            pause_owned_before_gate: std::sync::Mutex::default(),
         }
     }
 
@@ -174,6 +194,43 @@ impl Storage {
     pub fn lose_next_prepared_commit_acknowledgement(&self) {
         self.lose_prepared_commit_ack
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Pause the next owned Result after the database completes its commit.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn pause_owned_commit_completion(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        Self::pause_owned_write(&self.pause_owned_commit)
+    }
+
+    /// Pause an owned Result with its rows staged, before taking the Node gate.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn pause_owned_result_before_gate(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        Self::pause_owned_write(&self.pause_owned_before_gate)
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    fn pause_owned_write(
+        slot: &std::sync::Mutex<Option<OwnedCommitPause>>,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (complete, wait_completed) = tokio::sync::oneshot::channel();
+        let (resume, wait_resume) = tokio::sync::oneshot::channel();
+        *slot.lock().expect("owned commit fixture") = Some((complete, wait_resume));
+        (wait_completed, resume)
     }
 
     /// Check whether this pool can complete a read-only query.
@@ -255,6 +312,7 @@ pub enum MigrationFailure {
     InvalidHistory,
     MissingMigrationPolicy,
     IncompleteSchema,
+    CommitUnconfirmed,
     Apply,
 }
 
@@ -270,7 +328,7 @@ impl MigrationFailure {
             Self::InvalidHistory => "ledger_history_invalid",
             Self::MissingMigrationPolicy => "ledger_migration_policy_missing",
             Self::IncompleteSchema => "ledger_schema_incomplete",
-            Self::Apply => "ledger_migration_failed",
+            Self::CommitUnconfirmed | Self::Apply => "ledger_migration_failed",
         }
     }
 
@@ -286,7 +344,7 @@ impl MigrationFailure {
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
             Self::MissingMigrationPolicy => MigrationRemediation::UseReleaseWithMigrationPolicy,
             Self::IncompleteSchema => MigrationRemediation::RestoreCompleteBackup,
-            Self::Apply => MigrationRemediation::CheckDatabaseAndRecover,
+            Self::CommitUnconfirmed | Self::Apply => MigrationRemediation::CheckDatabaseAndRecover,
         }
     }
 }
@@ -336,6 +394,10 @@ impl std::fmt::Display for MigrationRemediation {
 pub enum ConnectionFailure {
     #[error("The Ledger connection settings are invalid.")]
     InvalidConfiguration,
+    #[error(
+        "Select an existing, accessible PostgreSQL Ledger schema explicitly in the connection settings."
+    )]
+    InvalidSchema,
     #[error("The Ledger network endpoint is unreachable.")]
     NetworkUnreachable,
     #[error("The Ledger host could not be resolved.")]
@@ -364,6 +426,7 @@ impl ConnectionFailure {
     pub const fn code(self) -> &'static str {
         match self {
             Self::InvalidConfiguration => "invalid_configuration",
+            Self::InvalidSchema => "invalid_ledger_schema",
             Self::NetworkUnreachable => "network_unreachable",
             Self::NameResolution => "name_resolution",
             Self::TlsFailed => "tls_failed",

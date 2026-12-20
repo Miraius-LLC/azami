@@ -13,6 +13,7 @@ use azami_config::{
     CredentialTarget, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
     PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
     diagnostic_path, load_repository_config, load_system_config, load_user_config, resolve,
+    user_home_from,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -25,6 +26,21 @@ use crate::{Failure, SuccessReport, write_json};
 pub enum ConfigCommand {
     /// Show effective public settings and their sources.
     Explain,
+    /// Manage one bundled integration and its agent skill.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PluginCommand {
+    /// Enable or repair the named integration.
+    Enable { id: String },
+    /// Disable the named integration and retain its registration.
+    Disable { id: String },
+    /// Remove the named integration's managed registration.
+    Remove { id: String },
 }
 
 /// Shared configuration files used by CLI processes.
@@ -40,6 +56,25 @@ impl LocalConfig {
             system: load_system_config(Path::new(SYSTEM_CONFIG_PATH))?,
             user: load_user_config(xdg, home)?,
         })
+    }
+
+    /// Combine standard system settings with an independently opened user configuration.
+    pub fn with_user_config(user: Option<ConfigFile<UserConfig>>) -> Result<Self, ConfigError> {
+        Ok(Self {
+            system: load_system_config(Path::new(SYSTEM_CONFIG_PATH))?,
+            user,
+        })
+    }
+
+    /// Get the Worker setting explicitly saved for this plugin.
+    pub fn worker_adapter(&self, id: &str) -> Option<&azami_config::WorkerAdapterConfig> {
+        self.user
+            .as_ref()?
+            .settings
+            .plugins
+            .get(id)?
+            .worker
+            .as_ref()
     }
 
     /// Supply the local settings to the shared configuration resolver.
@@ -98,12 +133,9 @@ pub fn explain_config(
         diagnostic: format!("Cannot locate the working directory ({}).", error.kind()),
     })?;
     let xdg = env::var_os("XDG_CONFIG_HOME");
-    let home = env::var_os("HOME");
-    let local = LocalConfig::load(
-        xdg.as_deref().map(Path::new),
-        home.as_deref().map(Path::new),
-    )
-    .map_err(invalid_config)?;
+    let home = user_home_from(|key| env::var_os(key));
+    let local = LocalConfig::load(xdg.as_deref().map(Path::new), home.as_deref())
+        .map_err(invalid_config)?;
     let repository = repository_root(&directory)?
         .map(load_repository_config)
         .transpose()

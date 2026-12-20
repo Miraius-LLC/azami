@@ -1,17 +1,22 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
     ClientError, ConnectedWorker, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationOutcome,
-    WorkerObservationReport,
+    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+    OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
 };
 use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
-    ContinuityLost, HostUnavailable, ObservationChange, PaneObservation, WorkerHost, WorkerProvider,
+    ContinuityLost, HostFuture, HostUnavailable, ObservationChange, PaneObservation, TargetId,
+    WorkerHost, WorkerProvider, worker::OwnedLaunch,
 };
 
-use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
+use crate::{
+    activate_provider,
+    connection::next_retry_delay,
+    observations::{NATIVE_LAUNCH_TARGET_PREFIX, WorkerObservations},
+};
 
 /// An active provider and its initial local observation subscription.
 pub struct ActiveHost {
@@ -46,14 +51,15 @@ pub struct ObservationReport {
 #[derive(Clone, Debug)]
 pub enum ObservationPayload {
     Snapshot(Vec<ObservedPane>),
-    PaneUpdated(ObservedPane),
+    PaneUpdated(Box<ObservedPane>),
     PaneRemoved(String),
     ContinuityLost(ContinuityLost),
 }
 
 /// Produces one sequence of reports for an authenticated connection generation.
 pub struct ObservationReports {
-    host: Arc<dyn WorkerHost>,
+    host: Option<Arc<dyn WorkerHost>>,
+    mixed: Option<MixedObservations>,
     observations: Option<WorkerObservations>,
     connection_generation: Arc<str>,
     catalog: Arc<AgentCatalog>,
@@ -78,7 +84,8 @@ impl ActiveHost {
     ) -> (Arc<dyn WorkerHost>, ObservationReports) {
         let host: Arc<dyn WorkerHost> = self.host.into();
         let reports = ObservationReports {
-            host: Arc::clone(&host),
+            host: Some(Arc::clone(&host)),
+            mixed: None,
             observations: Some(self.observations),
             connection_generation,
             catalog,
@@ -91,17 +98,39 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
-    pub(crate) fn direct_input(&self) -> (Arc<dyn WorkerHost>, Arc<AgentCatalog>) {
-        (self.host.clone(), self.catalog.clone())
+    pub(crate) fn direct_input(&self) -> Option<(Arc<dyn WorkerHost>, Arc<AgentCatalog>)> {
+        Some((self.host.as_ref()?.clone(), self.catalog.clone()))
     }
 
-    pub(crate) fn for_host(
+    pub(crate) fn supports_owned_observations(&self) -> bool {
+        self.mixed.is_some()
+            || self
+                .host
+                .as_ref()
+                .is_some_and(|host| host.supports_owned_observations())
+    }
+
+    #[cfg(test)]
+    fn for_host(
         host: Box<dyn WorkerHost>,
         connection_generation: Arc<str>,
         catalog: Arc<AgentCatalog>,
     ) -> Self {
+        Self::for_sources(Some(host), None, connection_generation, catalog)
+    }
+
+    pub(crate) fn for_sources(
+        host: Option<Box<dyn WorkerHost>>,
+        independent: Option<(
+            tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+            WorkerTiming,
+        )>,
+        connection_generation: Arc<str>,
+        catalog: Arc<AgentCatalog>,
+    ) -> Self {
         Self {
-            host: host.into(),
+            host: host.map(Arc::from),
+            mixed: independent.map(|(receiver, timing)| MixedObservations::new(receiver, timing)),
             observations: None,
             connection_generation,
             catalog,
@@ -194,9 +223,7 @@ impl ObservationReports {
                         ..Default::default()
                     }))
                 }
-                ObservationPayload::PaneUpdated(pane) => {
-                    WorkerObservationReport::PaneUpdated(Box::new(pane))
-                }
+                ObservationPayload::PaneUpdated(pane) => WorkerObservationReport::PaneUpdated(pane),
                 ObservationPayload::PaneRemoved(id) => WorkerObservationReport::PaneRemovedId(id),
                 ObservationPayload::ContinuityLost(reason) => {
                     let reason = match reason {
@@ -229,6 +256,12 @@ impl ObservationReports {
             self.sequence = 0;
             self.snapshot = Some(SnapshotSource::FreshSubscription);
             self.backoff_before_snapshot = false;
+            if let Some(mixed) = &mut self.mixed {
+                mixed.adapter.clear();
+                mixed.independent.clear();
+                mixed.adapter_poll = None;
+                mixed.retry = mixed.timing.reconnect_initial_delay;
+            }
         }
     }
 
@@ -242,7 +275,17 @@ impl ObservationReports {
     /// The server projection checks report order and handles identical retries.
     pub async fn next_report(&mut self) -> Result<ObservationReport, ContinuityLost> {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
-        let payload = if let Some(source) = self.snapshot {
+        let payload = if let Some(mixed) = &mut self.mixed {
+            let snapshot = self.snapshot.take().is_some();
+            mixed
+                .next_payload(
+                    self.host.as_ref(),
+                    &self.catalog,
+                    &self.connection_generation,
+                    snapshot,
+                )
+                .await
+        } else if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
             if matches!(source, SnapshotSource::FreshSubscription)
                 || observations
@@ -251,9 +294,11 @@ impl ObservationReports {
                     .is_none()
             {
                 *observations = Some(
-                    WorkerObservations::subscribe(self.host.as_ref())
-                        .await
-                        .map_err(|_| ContinuityLost::Disconnected)?,
+                    WorkerObservations::subscribe(
+                        self.host.as_deref().ok_or(ContinuityLost::Disconnected)?,
+                    )
+                    .await
+                    .map_err(|_| ContinuityLost::Disconnected)?,
                 );
             }
             let observations = observations.as_ref().ok_or(ContinuityLost::Gap)?;
@@ -265,7 +310,9 @@ impl ObservationReports {
                         pane,
                         &self.catalog,
                         observations.continuity_only(&pane.target),
-                        observations.foreground_claude_launch(&pane.target),
+                        observations.qualified_foreground_process(&pane.target),
+                        observations.owned_launch(&pane.target),
+                        &self.connection_generation,
                     )
                 })
                 .collect();
@@ -276,12 +323,14 @@ impl ObservationReports {
             let observations = self.observations.as_mut().ok_or(ContinuityLost::Gap)?;
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
-                    ObservationPayload::PaneUpdated(observed_pane(
+                    ObservationPayload::PaneUpdated(Box::new(observed_pane(
                         &pane,
                         &self.catalog,
                         observations.continuity_only(&pane.target),
-                        observations.foreground_claude_launch(&pane.target),
-                    ))
+                        observations.qualified_foreground_process(&pane.target),
+                        observations.owned_launch(&pane.target),
+                        &self.connection_generation,
+                    )))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)
@@ -315,6 +364,269 @@ impl ObservationReports {
     }
 }
 
+/// The optional terminal adapter and ordered native launch changes.
+#[derive(Default)]
+pub struct ObservationSources {
+    /// Terminal-backed observations.
+    pub terminal: Option<Box<dyn WorkerHost>>,
+    /// Verified launch changes from the independent native source.
+    pub independent: Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
+}
+
+/// A verified native launch change, scoped to the connection that established it.
+pub enum IndependentLaunchChange {
+    /// Publish or refresh the launch supplied by the native verifier.
+    Upsert(OwnedLaunch),
+    /// Withdraw one launch in the specified Worker generation.
+    Remove {
+        /// Identifier of the launch that ended.
+        id: [u8; 16],
+        /// The Worker generation that registered it.
+        connection_generation: Arc<str>,
+    },
+}
+
+type AdapterPoll =
+    HostFuture<'static, Result<(WorkerObservations, Option<ObservationChange>), ContinuityLost>>;
+
+struct MixedObservations {
+    adapter: BTreeMap<String, ObservedPane>,
+    independent: BTreeMap<String, ObservedPane>,
+    receiver: Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
+    // A native event must not cancel a read that may already have consumed a
+    // terminal update. Poll the same future until it finishes or the generation ends.
+    adapter_poll: Option<AdapterPoll>,
+    retry: Duration,
+    timing: WorkerTiming,
+}
+
+impl MixedObservations {
+    fn new(
+        receiver: tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+        timing: WorkerTiming,
+    ) -> Self {
+        Self {
+            adapter: BTreeMap::new(),
+            independent: BTreeMap::new(),
+            receiver: Some(receiver),
+            adapter_poll: None,
+            retry: timing.reconnect_initial_delay,
+            timing,
+        }
+    }
+
+    fn withdraw_closed_native(&mut self) -> bool {
+        if !self
+            .receiver
+            .as_ref()
+            .is_some_and(tokio::sync::mpsc::Receiver::is_closed)
+        {
+            return false;
+        }
+        self.receiver = None;
+        let had_panes = !self.independent.is_empty();
+        self.independent.clear();
+        had_panes
+    }
+
+    fn snapshot(&self) -> ObservationPayload {
+        let mut panes: Vec<_> = self
+            .adapter
+            .values()
+            .chain(self.independent.values())
+            .cloned()
+            .collect();
+        panes.sort_unstable_by(|left, right| left.pane_id.cmp(&right.pane_id));
+        ObservationPayload::Snapshot(panes)
+    }
+
+    fn native_change(
+        &mut self,
+        change: IndependentLaunchChange,
+        catalog: &AgentCatalog,
+        generation: &str,
+    ) -> Option<ObservationPayload> {
+        let (id, launch) = match change {
+            IndependentLaunchChange::Upsert(launch)
+                if launch.connection_generation.as_ref() == generation =>
+            {
+                (launch.id, Some(launch))
+            }
+            IndependentLaunchChange::Remove {
+                id,
+                connection_generation,
+            } if connection_generation.as_ref() == generation => (id, None),
+            _ => return None,
+        };
+        let id = format!("{NATIVE_LAUNCH_TARGET_PREFIX}{}", hex::encode(id));
+        if let Some(launch) = launch {
+            let pane = observed_pane(
+                &PaneObservation {
+                    target: TargetId(id.clone()),
+                    window_id: None,
+                    label: None,
+                    session: None,
+                },
+                catalog,
+                false,
+                None,
+                Some(launch),
+                generation,
+            );
+            if self.independent.get(&id) == Some(&pane) {
+                return None;
+            }
+            self.independent.insert(id, pane.clone());
+            Some(ObservationPayload::PaneUpdated(Box::new(pane)))
+        } else {
+            self.independent
+                .remove(&id)
+                .map(|_| ObservationPayload::PaneRemoved(id))
+        }
+    }
+
+    async fn next_payload(
+        &mut self,
+        host: Option<&Arc<dyn WorkerHost>>,
+        catalog: &AgentCatalog,
+        generation: &str,
+        snapshot: bool,
+    ) -> ObservationPayload {
+        if self.adapter_poll.is_none() {
+            self.adapter_poll =
+                host.map(|host| subscribe_adapter(Arc::clone(host), Duration::ZERO));
+        }
+        let native_withdrawn = self.withdraw_closed_native();
+        if snapshot {
+            // Consume only the messages already queued at the snapshot boundary.
+            let queued = self
+                .receiver
+                .as_ref()
+                .map_or(0, tokio::sync::mpsc::Receiver::len);
+            for _ in 0..queued {
+                let Some(change) = self
+                    .receiver
+                    .as_mut()
+                    .and_then(|receiver| receiver.try_recv().ok())
+                else {
+                    break;
+                };
+                self.native_change(change, catalog, generation);
+            }
+            self.withdraw_closed_native();
+            return self.snapshot();
+        }
+        if native_withdrawn {
+            return self.snapshot();
+        }
+
+        loop {
+            let payload = tokio::select! {
+                result = async {
+                    match &mut self.adapter_poll {
+                        Some(poll) => poll.await,
+                        None => pending().await,
+                    }
+                } => {
+                    match result {
+                        Ok((mut observations, change)) => {
+                            let payload = self.adapter_change(&observations, change, catalog, generation);
+                            self.adapter_poll = Some(Box::pin(async move {
+                                let change = observations.next_change().await?;
+                                Ok((observations, Some(change)))
+                            }));
+                            payload
+                        }
+                        Err(_) => {
+                            let retry = self.retry;
+                            self.retry = next_retry_delay(retry, self.timing.reconnect_max_delay);
+                            self.adapter_poll = host.map(|host| subscribe_adapter(Arc::clone(host), retry));
+                            let had_panes = !self.adapter.is_empty();
+                            self.adapter.clear();
+                            had_panes.then(|| self.snapshot())
+                        }
+                    }
+                }
+                change = async {
+                    match &mut self.receiver {
+                        Some(receiver) => receiver.recv().await,
+                        None => pending().await,
+                    }
+                } => {
+                    change.and_then(|change| self.native_change(change, catalog, generation))
+                }
+            };
+            // recv can return a buffered message after all senders are gone. Also
+            // check after adapter events so their snapshots cannot retain stale native rows.
+            if self.withdraw_closed_native() {
+                return self.snapshot();
+            }
+            if let Some(payload) = payload {
+                return payload;
+            }
+        }
+    }
+
+    fn adapter_change(
+        &mut self,
+        observations: &WorkerObservations,
+        change: Option<ObservationChange>,
+        catalog: &AgentCatalog,
+        generation: &str,
+    ) -> Option<ObservationPayload> {
+        let project = |pane: &PaneObservation| {
+            observed_pane(
+                pane,
+                catalog,
+                observations.continuity_only(&pane.target),
+                observations.qualified_foreground_process(&pane.target),
+                observations.owned_launch(&pane.target),
+                generation,
+            )
+        };
+        match change {
+            None => {
+                self.retry = self.timing.reconnect_initial_delay;
+                let panes = observations
+                    .current_panes()
+                    .expect("fresh adapter snapshot")
+                    .map(|pane| (pane.target.0.clone(), project(pane)))
+                    .collect();
+                if self.adapter == panes {
+                    return None;
+                }
+                self.adapter = panes;
+                Some(self.snapshot())
+            }
+            Some(ObservationChange::PaneUpdated(pane)) => {
+                let observed = project(&pane);
+                if self.adapter.get(&pane.target.0) == Some(&observed) {
+                    return None;
+                }
+                self.adapter.insert(pane.target.0, observed.clone());
+                Some(ObservationPayload::PaneUpdated(Box::new(observed)))
+            }
+            Some(ObservationChange::PaneRemoved(target)) => self
+                .adapter
+                .remove(&target.0)
+                .map(|_| ObservationPayload::PaneRemoved(target.0)),
+            Some(_) => None,
+        }
+    }
+}
+
+fn subscribe_adapter(host: Arc<dyn WorkerHost>, delay: Duration) -> AdapterPoll {
+    Box::pin(async move {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let observations = WorkerObservations::subscribe(host.as_ref())
+            .await
+            .map_err(|_| ContinuityLost::Disconnected)?;
+        Ok((observations, None))
+    })
+}
+
 pub(crate) fn foreground_launch((pid, start): (u32, std::num::NonZeroU64)) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
@@ -342,20 +654,10 @@ fn observed_pane(
     catalog: &AgentCatalog,
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
+    owned: Option<azami_plugin::worker::OwnedLaunch>,
+    connection_generation: &str,
 ) -> ObservedPane {
-    let session = pane.session.as_ref().map(|session| ObservedSession {
-        session_id: session.id.0.clone(),
-        agent_runtime_id: session
-            .agent_label
-            .as_deref()
-            .and_then(|alias| catalog.resolve_herdr_alias(alias))
-            .map(|definition| definition.id.as_str().to_owned()),
-        activity: session.activity.clone(),
-        continuity_only,
-        foreground_launch: launch.and_then(foreground_launch),
-        ..ObservedSession::default()
-    });
-    ObservedPane {
+    let mut result = ObservedPane {
         pane_id: pane.target.0.clone(),
         window_id: pane
             .window_id
@@ -363,9 +665,51 @@ fn observed_pane(
             .filter(|id| !id.is_empty() && id.len() <= 256)
             .cloned(),
         label: pane.label.clone(),
-        session: session.into(),
         ..ObservedPane::default()
+    };
+    if let Some(owned) = owned {
+        // The old relay can still be unwinding when a new subscription takes its snapshot.
+        if owned.connection_generation.as_ref() != connection_generation {
+            return result;
+        }
+        let (provider, runtime) = match owned.provider {
+            azami_plugin::worker::OwnedLaunchProvider::Codex => {
+                (OwnedLaunchProvider::Codex, "codex")
+            }
+        };
+        let launch_id = hex::encode(owned.id);
+        result.session = ObservedSession {
+            session_id: azami_client::OwnedSessionProvider::Codex.session_id(&launch_id),
+            agent_runtime_id: Some(runtime.into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id,
+                provider: provider.into(),
+                task_delivery_supported: owned.task_delivery_supported,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into();
+        return result;
     }
+    result.session = pane
+        .session
+        .as_ref()
+        .map(|session| ObservedSession {
+            session_id: session.id.0.clone(),
+            agent_runtime_id: session
+                .agent_label
+                .as_deref()
+                .and_then(|alias| catalog.resolve_herdr_alias(alias))
+                .map(|definition| definition.id.as_str().to_owned()),
+            activity: session.activity.clone(),
+            continuity_only,
+            foreground_launch: launch.and_then(foreground_launch),
+            ..ObservedSession::default()
+        })
+        .into();
+    result
 }
 
 #[cfg(test)]
@@ -422,6 +766,353 @@ mod tests {
             initial: ObservationSnapshot { panes },
             updates: Box::new(Updates(changes.into_iter().collect())),
         }
+    }
+
+    fn independent_launch(id: u8) -> IndependentLaunchChange {
+        IndependentLaunchChange::Upsert(OwnedLaunch {
+            id: [id; 16],
+            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+            connection_generation: "fixture-generation".into(),
+            task_delivery_supported: false,
+        })
+    }
+
+    fn mixed_reports(
+        subscription: ObservationSubscription,
+        receiver: tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+    ) -> ObservationReports {
+        ObservationReports::for_sources(
+            Some(Box::new(FixtureHost(Mutex::new(VecDeque::from([
+                subscription,
+            ]))))),
+            Some((
+                receiver,
+                azami_config::WorkerDeployment::default().resolve().unwrap(),
+            )),
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        )
+    }
+
+    #[tokio::test]
+    async fn fresh_worker_preserves_the_legacy_id_from_a_delayed_adapter() {
+        let legacy = "w1:p1";
+        let native = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let unclaimed = "native-launch:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
+        let adapter = pane(legacy, "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..adapter.clone()
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(0x1a)).await.unwrap();
+        let mut reports = mixed_reports(
+            subscription(
+                vec![
+                    adapter.clone(),
+                    pane(native, "shell"),
+                    pane(unclaimed, "shell"),
+                ],
+                [
+                    Ok(ObservationChange::PaneUpdated(adapter)),
+                    Ok(ObservationChange::PaneRemoved(TargetId(native.into()))),
+                    Ok(ObservationChange::PaneUpdated(updated)),
+                ],
+            ),
+            receiver,
+        );
+
+        let ObservationPayload::Snapshot(first) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected a native-only snapshot before the adapter is polled");
+        };
+        assert_eq!(first.len(), 1);
+
+        let ObservationPayload::Snapshot(mixed) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected the legacy adapter row to join the native view");
+        };
+        assert_eq!(mixed.len(), 2);
+        assert_eq!(mixed[1].pane_id, legacy);
+        assert_eq!(mixed[1].session.session_id, format!("session-{legacy}"));
+        assert_eq!(first[0].pane_id, native);
+        assert_eq!(mixed[0], first[0]);
+
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 3);
+        assert!(
+            matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == legacy && pane.label.as_deref() == Some("updated"))
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_native_source_with_buffered_updates_is_never_published() {
+        let adapter = pane("adapter", "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..adapter.clone()
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(1)).await.unwrap();
+        let mut reports = mixed_reports(
+            subscription(vec![adapter], [Ok(ObservationChange::PaneUpdated(updated))]),
+            receiver,
+        );
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 1));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 2));
+
+        sender.send(independent_launch(2)).await.unwrap();
+        drop(sender);
+        let withdrawal = reports.next_report().await.unwrap();
+        assert_eq!(withdrawal.sequence, 3);
+        assert!(
+            matches!(withdrawal.payload, ObservationPayload::Snapshot(panes)
+            if panes.len() == 1 && panes[0].pane_id == "adapter")
+        );
+
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 4);
+        assert!(
+            matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == "adapter" && pane.label.as_deref() == Some("updated"))
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_only_source_rejects_reserved_ids_and_keeps_legacy_cli_ids() {
+        let legacy = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let reserved = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let original = pane(legacy, "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..original.clone()
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
+            vec![original, pane(reserved, "shell")],
+            [
+                Ok(ObservationChange::PaneUpdated(pane(reserved, "shell"))),
+                Ok(ObservationChange::PaneUpdated(updated)),
+                Ok(ObservationChange::PaneRemoved(TargetId(reserved.into()))),
+                Ok(ObservationChange::PaneRemoved(TargetId(legacy.into()))),
+            ],
+        )]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+
+        let (logged, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+        crate::diagnostics::with_sink(move |_, message| logged.send(message).unwrap(), async {
+            let snapshot = reports.next_report().await.unwrap();
+            assert_eq!(snapshot.sequence, 1);
+            assert!(
+                matches!(snapshot.payload, ObservationPayload::Snapshot(panes)
+                    if panes.len() == 1 && panes[0].pane_id == legacy)
+            );
+
+            let update = reports.next_report().await.unwrap();
+            assert_eq!(update.sequence, 2);
+            assert!(
+                matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+                    if pane.pane_id == legacy && pane.label.as_deref() == Some("updated"))
+            );
+
+            let removal = reports.next_report().await.unwrap();
+            assert_eq!(removal.sequence, 3);
+            assert!(
+                matches!(removal.payload, ObservationPayload::PaneRemoved(id)
+                    if id == legacy)
+            );
+        })
+        .await;
+        for _ in 0..3 {
+            assert!(
+                diagnostics
+                    .try_recv()
+                    .unwrap()
+                    .contains("reserved target ID prefix \"native-launch:\"")
+            );
+        }
+        assert!(diagnostics.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn pending_native_report_discards_buffered_update_after_sender_closes() {
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(1)).await.unwrap();
+        let mut reports = ObservationReports::for_sources(
+            None,
+            Some((
+                receiver,
+                azami_config::WorkerDeployment::default().resolve().unwrap(),
+            )),
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let initial = reports.next_report().await.unwrap();
+        assert_eq!(initial.sequence, 1);
+        assert!(
+            matches!(initial.payload, ObservationPayload::Snapshot(panes)
+            if panes.len() == 1 && panes[0].session.owned_launch.launch_id == "01".repeat(16))
+        );
+
+        let mut report = std::pin::pin!(reports.next_report());
+        // Poll through the initial closure check and stop at the empty receive.
+        std::future::poll_fn(|context| {
+            assert!(report.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        sender.try_send(independent_launch(2)).unwrap();
+        drop(sender);
+
+        let withdrawal = report.await.unwrap();
+        assert_eq!(withdrawal.sequence, 2);
+        assert!(
+            matches!(withdrawal.payload, ObservationPayload::Snapshot(panes)
+            if panes.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn owned_observation_uses_only_the_verified_pane_and_withdraws_on_loss() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
+
+        struct VerifiedOwner(bool);
+        impl ObservationUpdates for VerifiedOwner {
+            fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+                (self.0 && target.0 == "verified").then_some(OwnedLaunch {
+                    provider: OwnedLaunchProvider::Codex,
+                    id: [0x1a; 16],
+                    connection_generation: "fixture-generation".into(),
+                    task_delivery_supported: false,
+                })
+            }
+
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                self.0 = false;
+                Box::pin(ready(Ok(ObservationChange::PaneUpdated(PaneObservation {
+                    session: None,
+                    ..pane("verified", "codex")
+                }))))
+            }
+        }
+
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![pane("verified", "codex"), pane("adjacent", "codex")],
+                },
+                updates: Box::new(VerifiedOwner(true)),
+            },
+        ]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let ObservationPayload::Snapshot(panes) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected a snapshot");
+        };
+        assert_eq!(panes[0].pane_id, "adjacent");
+        assert!(panes[0].session.owned_launch.as_option().is_none());
+        assert_eq!(panes[0].session.session_id, "session-adjacent");
+        assert_eq!(panes[1].pane_id, "verified");
+        assert_eq!(
+            panes[1].session.session_id,
+            format!("owned:codex:{}", "1a".repeat(16)),
+        );
+        assert!(panes[1].session.owned_launch.as_option().is_some());
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 2);
+        assert!(matches!(
+            update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == "verified" && pane.session.as_option().is_none()
+        ));
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_publish_a_launch_while_the_old_relay_is_still_registered() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
+
+        struct Launches {
+            registered: Arc<Mutex<OwnedLaunch>>,
+            changed: VecDeque<()>,
+        }
+
+        impl ObservationUpdates for Launches {
+            fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+                (target.0 == "owned").then(|| self.registered.lock().unwrap().clone())
+            }
+
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                self.changed.pop_front().expect("fixture pane update");
+                Box::pin(ready(Ok(ObservationChange::PaneUpdated(pane(
+                    "owned", "codex",
+                )))))
+            }
+        }
+
+        let registered = Arc::new(Mutex::new(OwnedLaunch {
+            provider: OwnedLaunchProvider::Codex,
+            id: [1; 16],
+            connection_generation: "old".into(),
+            task_delivery_supported: false,
+        }));
+        let subscribe = || ObservationSubscription {
+            initial: ObservationSnapshot {
+                panes: vec![pane("owned", "codex"), pane("adjacent", "codex")],
+            },
+            updates: Box::new(Launches {
+                registered: Arc::clone(&registered),
+                changed: VecDeque::from([(), ()]),
+            }),
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            subscribe(),
+            subscribe(),
+        ]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "old".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let old = reports.next_report().await.unwrap();
+        let ObservationPayload::Snapshot(panes) = old.payload else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(panes[1].session.owned_launch.launch_id, "01".repeat(16));
+
+        // Reconnect without allowing the first relay to clear its entry.
+        reports.restart("new".into());
+        let new = reports.next_report().await.unwrap();
+        assert_eq!(new.connection_generation.as_ref(), "new");
+        assert_eq!(new.sequence, 1);
+        let ObservationPayload::Snapshot(panes) = new.payload else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(
+            registered.lock().unwrap().connection_generation.as_ref(),
+            "old"
+        );
+        assert_eq!(panes[0].session.session_id, "session-adjacent");
+        assert!(panes[1].session.as_option().is_none());
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(pane) if pane.session.as_option().is_none()));
+
+        *registered.lock().unwrap() = OwnedLaunch {
+            provider: OwnedLaunchProvider::Codex,
+            id: [2; 16],
+            connection_generation: "new".into(),
+            task_delivery_supported: false,
+        };
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(pane) if pane.session.owned_launch.launch_id == "02".repeat(16)));
     }
 
     #[tokio::test]
@@ -489,8 +1180,19 @@ mod tests {
     async fn reports_snapshot_updates_and_refresh_in_connection_order() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
             subscription(
-                vec![pane("z", "unknown"), pane("a", "claude")],
+                vec![
+                    pane("z", "unknown"),
+                    pane("a", "claude"),
+                    pane("native-launch:reserved", "unknown"),
+                ],
                 [
+                    Ok(ObservationChange::PaneUpdated(pane(
+                        "native-launch:reserved",
+                        "unknown",
+                    ))),
+                    Ok(ObservationChange::PaneRemoved(TargetId(
+                        "native-launch:reserved".into(),
+                    ))),
                     Ok(ObservationChange::PaneUpdated(pane("a", "codex"))),
                     Ok(ObservationChange::PaneRemoved(TargetId("z".into()))),
                     Err(ContinuityLost::Gap),
@@ -527,10 +1229,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "z"]
         );
-        let session = panes[0].session.as_option().unwrap();
-        assert_eq!(session.session_id, "session-a");
-        assert_eq!(session.agent_runtime_id.as_deref(), Some("claude-code"));
-        assert_eq!(session.activity.as_deref(), Some("idle"));
+        assert!(
+            panes[0].session.as_option().is_none(),
+            "the raw Claude session must not become a seating candidate"
+        );
         assert_eq!(panes[0].label.as_deref(), Some("window"));
         assert_eq!(panes[1].session.as_option().unwrap().agent_runtime_id, None);
 

@@ -92,7 +92,7 @@ fn principal_from_request_extensions(ctx: &RequestContext) -> Result<&RunPrincip
 
 fn run_id(value: String) -> Result<RunId, ConnectError> {
     if value.trim().is_empty() {
-        return Err(ConnectError::invalid_argument("Run ID is required"));
+        return Err(ConnectError::invalid_argument("Team ID is required"));
     }
     Ok(RunId(value))
 }
@@ -114,7 +114,7 @@ pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectErro
 
 pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
-        ReadRunError::NotFound => ConnectError::not_found("Run not found"),
+        ReadRunError::NotFound => ConnectError::not_found("Team not found"),
         ReadRunError::TeamNameNotFound => ConnectError::failed_precondition("team_name_not_found"),
         ReadRunError::InvalidCursor => ConnectError::invalid_argument("Invalid ledger cursor"),
         ReadRunError::Load(LoadRunError::Authorization(RunAuthorizationError::Denied)) => {
@@ -136,7 +136,7 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         }
         ReadRunError::Load(error) => ledger_read_diagnostic(&error)
-            .unwrap_or_else(|| ConnectError::internal("Could not read the Run ledger")),
+            .unwrap_or_else(|| ConnectError::internal("Could not read the Team ledger")),
     }
 }
 
@@ -286,6 +286,7 @@ fn wire_receipt(evidence: DeliveryReadReceipt) -> DeliveryReceipt {
     let source = match receipt.source {
         DeliveryReceiptSource::Worker => ReceiptSource::Worker,
         DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
+        DeliveryReceiptSource::OwnedProvider => ReceiptSource::OwnedProvider,
     };
     let mut wire = DeliveryReceipt {
         delivery_id: evidence.delivery.0,
@@ -398,6 +399,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         let route = match details.route {
             Route::SessionQueue => DeliveryNativeRoute::SessionQueue,
             Route::SessionSocket => DeliveryNativeRoute::SessionSocket,
+            Route::Owned => DeliveryNativeRoute::OwnedCodex,
         };
         let reason = match details.reason {
             Reason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,
@@ -925,6 +927,19 @@ mod directory_tests {
 #[cfg(test)]
 mod read_diagnostics_tests {
     use super::*;
+
+    #[test]
+    fn team_read_errors_use_public_team_terminology() {
+        use connectrpc::ErrorCode;
+
+        let missing_id = run_id(String::new()).unwrap_err();
+        assert_eq!(missing_id.code, ErrorCode::InvalidArgument);
+        assert_eq!(missing_id.message.as_deref(), Some("Team ID is required"));
+
+        let missing_team = read_error(ReadRunError::NotFound);
+        assert_eq!(missing_team.code, ErrorCode::NotFound);
+        assert_eq!(missing_team.message.as_deref(), Some("Team not found"));
+    }
 
     #[test]
     fn read_diagnostics_distinguish_history_io_and_verified_ended_team() {

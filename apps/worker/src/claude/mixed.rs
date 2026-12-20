@@ -24,14 +24,16 @@ struct Pane {
     observation: PaneObservation,
     process: Option<Process>,
     continuity_only: bool,
+    owned: Option<azami_plugin::worker::OwnedLaunch>,
 }
 
 impl Pane {
     fn read(observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
         let target = &observation.target;
         Self {
-            process: updates.foreground_claude_launch(target),
+            process: updates.qualified_foreground_process(target),
             continuity_only: updates.continuity_only(target),
+            owned: updates.owned_launch(target),
             observation,
         }
     }
@@ -279,8 +281,12 @@ impl Drop for Updates {
 }
 
 impl ObservationUpdates for Updates {
-    fn foreground_claude_launch(&self, target: &TargetId) -> Option<Process> {
+    fn qualified_foreground_process(&self, target: &TargetId) -> Option<Process> {
         self.current.get(target)?.process
+    }
+
+    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        self.current.get(target)?.owned.clone()
     }
 
     fn continuity_only(&self, target: &TargetId) -> bool {
@@ -342,6 +348,7 @@ mod tests {
                 observation,
                 process: Some((pid, NonZeroU64::MIN)),
                 continuity_only: false,
+                owned: None,
             },
         )
     }

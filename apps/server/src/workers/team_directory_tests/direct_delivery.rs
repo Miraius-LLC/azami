@@ -504,7 +504,9 @@ async fn direct_delivery(url: &str, failures: bool) {
         })
         .await
         .expect("a malformed row must not keep the Node retry running");
-        transport.connections.disconnect("node", "generation");
+        transport
+            .connections
+            .request_disconnect("node", "generation");
         transport.connections.connect(
             "bystander",
             "other-generation",
@@ -1436,6 +1438,7 @@ async fn direct_delivery(url: &str, failures: bool) {
                 },
                 authority,
                 None,
+                azami_storage::RebindDelivery::Native,
                 async |_| Ok(((), Ok(Some(window.into())))),
             )
             .await

@@ -1,0 +1,106 @@
+Index lock series 1
+lock backend=sqlite events=65000 sample=1 ms=23.566
+plan backend=sqlite events=65000 [{"id":5,"parent":0,"notused":112,"detail":"SEARCH azami_ledger_events USING INDEX azami_ledger_events_deferred_recovery (node_id=? AND sequence<?)"}]
+lock backend=postgres events=65000 sample=1 ms=12.629
+plan backend=postgres events=65000 Limit   ->  Index Only Scan using azami_ledger_events_deferred_recovery on azami_ledger_events         Index Cond: ((node_id = 'node:0'::text) AND (sequence < 9000000))
+lock backend=sqlite events=65000 sample=2 ms=24.934
+lock backend=postgres events=65000 sample=2 ms=16.413
+lock backend=sqlite events=65000 sample=3 ms=23.563
+lock backend=postgres events=65000 sample=3 ms=14.749
+lock backend=sqlite events=260000 sample=1 ms=92.567
+plan backend=sqlite events=260000 [{"id":5,"parent":0,"notused":132,"detail":"SEARCH azami_ledger_events USING INDEX azami_ledger_events_deferred_recovery (node_id=? AND sequence<?)"}]
+lock backend=postgres events=260000 sample=1 ms=46.833
+plan backend=postgres events=260000 Limit   ->  Index Only Scan using azami_ledger_events_deferred_recovery on azami_ledger_events         Index Cond: ((node_id = 'node:0'::text) AND (sequence < 9000000))
+lock backend=sqlite events=260000 sample=2 ms=88.419
+lock backend=postgres events=260000 sample=2 ms=32.018
+lock backend=sqlite events=260000 sample=3 ms=91.131
+lock backend=postgres events=260000 sample=3 ms=44.987
+check measure-lock exit=0
+
+Index lock series 2
+Host: Linux 7.3.6-3-cachyos x86_64
+CPU: AMD Ryzen 9 9955HX 16-Core Processor
+CPU mask:  0-31
+postgres (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+Load before checks: 10.45 15.63 17.71
+lock backend=sqlite events=65000 sample=1 ms=110.386
+plan backend=sqlite events=65000 [{"id":5,"parent":0,"notused":112,"detail":"SEARCH azami_ledger_events USING INDEX azami_ledger_events_deferred_recovery (node_id=? AND sequence<?)"}]
+lock backend=postgres events=65000 sample=1 ms=103.460
+plan backend=postgres events=65000 Limit   ->  Index Only Scan using azami_ledger_events_deferred_recovery on azami_ledger_events         Index Cond: ((node_id = 'node:0'::text) AND (sequence < 9000000))
+lock backend=sqlite events=65000 sample=2 ms=108.699
+lock backend=postgres events=65000 sample=2 ms=74.577
+lock backend=sqlite events=65000 sample=3 ms=98.189
+lock backend=postgres events=65000 sample=3 ms=60.124
+lock backend=sqlite events=260000 sample=1 ms=232.419
+plan backend=sqlite events=260000 [{"id":5,"parent":0,"notused":132,"detail":"SEARCH azami_ledger_events USING INDEX azami_ledger_events_deferred_recovery (node_id=? AND sequence<?)"}]
+lock backend=postgres events=260000 sample=1 ms=94.374
+plan backend=postgres events=260000 Limit   ->  Index Only Scan using azami_ledger_events_deferred_recovery on azami_ledger_events         Index Cond: ((node_id = 'node:0'::text) AND (sequence < 9000000))
+lock backend=sqlite events=260000 sample=2 ms=202.276
+lock backend=postgres events=260000 sample=2 ms=33.972
+lock backend=sqlite events=260000 sample=3 ms=118.500
+lock backend=postgres events=260000 sample=3 ms=51.781
+check measure-lock exit=0
+
+Final product and corrected recovery probe
+Baseline: e31a8a4c0a81f4f01d42c55adc9c3eacb7e12872
+Candidate patch SHA-256: 1d7bf80ace60ad0b93d29c6454687771fbd76cd5e468ec074d3050d1f824498e
+Probe SHA-256: 39e24a38a55974f26e6decd319d31c684f22b8078babf8e383a4bbd036043a44
+check final-postgres-capacity exit=0
+cohort revision=after backend=sqlite fixture=plain load=14.55 28.04 29.59
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=false history=3000 setup_ms=58498
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=13
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=12
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=13
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=13
+check measure-after-sqlite-plain exit=0
+cohort revision=after backend=sqlite fixture=resolved load=11.50 24.78 28.38
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=true history=3000 setup_ms=96392
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=21 elapsed_ms=23
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=21 elapsed_ms=23
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=31 elapsed_ms=32
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=31 elapsed_ms=32
+check measure-after-sqlite-resolved exit=0
+cohort revision=after backend=postgres fixture=plain load=9.76 20.48 26.47
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=false history=3000 setup_ms=49728
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=12
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+check measure-after-postgres-plain exit=0
+cohort revision=after backend=postgres fixture=resolved load=7.42 18.23 25.39
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=true history=3000 setup_ms=95531
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=21 elapsed_ms=23
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=20 elapsed_ms=22
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=21 elapsed_ms=23
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=21 elapsed_ms=23
+check measure-after-postgres-resolved exit=0
+cohort revision=before backend=sqlite fixture=plain load=10.23 16.12 23.93
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=false history=3000 setup_ms=72146
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6004
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30004
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30005
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6010
+check measure-before-sqlite-plain exit=0
+cohort revision=before backend=sqlite fixture=resolved load=13.75 16.19 22.64
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=true history=3000 setup_ms=111201
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6011
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30007
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30005
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6006
+check measure-before-sqlite-resolved exit=0
+cohort revision=before backend=postgres fixture=plain load=12.95 14.81 20.94
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=false history=3000 setup_ms=67212
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6011
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30005
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30005
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6006
+check measure-before-postgres-plain exit=0
+cohort revision=before backend=postgres fixture=resolved load=8.50 12.93 19.43
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=true history=3000 setup_ms=84503
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6008
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30004
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=15 generations=2 snapshot_ms=0 found_ms=null elapsed_ms=30004
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=2 generations=3 snapshot_ms=0 found_ms=null elapsed_ms=6007
+check measure-before-postgres-resolved exit=0
+completed after 997s; exit=0

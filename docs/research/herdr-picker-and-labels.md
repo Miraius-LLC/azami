@@ -139,7 +139,7 @@ needed for this choice.
   example. While editing a field or confirming a change, the TUI needs
   to make clear where those keys go and keep the seating draft when
   switching views. This follows the popup boundary in the
-  [picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+  [picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md).
 - Keep the existing `prefix+f` and `prefix+a` assignments. Expose
   one qualified Azami open action so users can invoke it without a
   binding or bind an unused chord in their Herdr configuration.

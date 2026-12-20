@@ -3,8 +3,25 @@ use std::collections::HashMap;
 use azami_client::{ClientError, MemberBindingFailure};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
-    ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost,
+    ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
+
+// Reserve this namespace before either source publishes, including after a process restart.
+pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
+
+fn terminal_target_allowed(id: &str) -> bool {
+    if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
+        return true;
+    }
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Important,
+        format_args!(
+            "Worker rejected a terminal observation using the reserved target ID prefix \
+             {NATIVE_LAUNCH_TARGET_PREFIX:?}"
+        ),
+    );
+    false
+}
 
 /// The Worker's current pane observations from one provider subscription.
 pub struct WorkerObservations {
@@ -19,7 +36,11 @@ impl WorkerObservations {
         let panes = initial
             .panes
             .into_iter()
-            .map(|pane| (pane.target.clone(), pane))
+            .filter(|pane| terminal_target_allowed(&pane.target.0))
+            .map(|mut pane| {
+                require_native_qualification(&mut pane, updates.as_ref());
+                (pane.target.clone(), pane)
+            })
             .collect();
         Ok(Self {
             panes,
@@ -50,11 +71,19 @@ impl WorkerObservations {
             .is_ok_and(|updates| updates.window_layout_changed())
     }
 
-    pub(crate) fn foreground_claude_launch(
+    pub(crate) fn qualified_foreground_process(
         &self,
         target: &TargetId,
     ) -> Option<(u32, std::num::NonZeroU64)> {
-        self.updates.as_ref().ok()?.foreground_claude_launch(target)
+        let updates = self.updates.as_ref().ok()?;
+        if updates.continuity_only(target) {
+            return None;
+        }
+        updates.qualified_foreground_process(target)
+    }
+
+    pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+        self.updates.as_ref().ok()?.owned_launch(target)
     }
 
     /// Apply and return the next ordered change. After continuity is lost,
@@ -65,9 +94,18 @@ impl WorkerObservations {
             Ok(updates) => updates,
             Err(reason) => return self.invalidate(reason),
         };
-        let result = updates.next().await;
-        match result.as_ref() {
+        let mut result = loop {
+            match updates.next().await {
+                Ok(ObservationChange::PaneUpdated(pane))
+                    if !terminal_target_allowed(&pane.target.0) => {}
+                Ok(ObservationChange::PaneRemoved(target))
+                    if !terminal_target_allowed(&target.0) => {}
+                result => break result,
+            }
+        };
+        match result.as_mut() {
             Ok(ObservationChange::PaneUpdated(pane)) => {
+                require_native_qualification(pane, updates.as_ref());
                 self.panes.insert(pane.target.clone(), pane.clone());
             }
             Ok(ObservationChange::PaneRemoved(target)) => {
@@ -84,6 +122,18 @@ impl WorkerObservations {
         self.updates = Err(reason);
         self.panes.clear();
         Err(reason)
+    }
+}
+
+fn require_native_qualification(pane: &mut PaneObservation, updates: &dyn ObservationUpdates) {
+    if pane.session.as_ref().is_some_and(|session| {
+        matches!(
+            session.agent_label.as_deref(),
+            Some("claude" | "claude-code")
+        ) || crate::claude_binding::parse(&session.id).is_some()
+    }) && updates.qualified_foreground_process(&pane.target).is_none()
+    {
+        pane.session = None;
     }
 }
 
@@ -125,7 +175,9 @@ pub(crate) async fn check_local_member_binding(
     let session = host
         .member_binding_at(target, Some(expected))
         .await
-        .map_err(|_| ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable))?;
+        .map_err(|_| {
+            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None))
+        })?;
     match session.as_ref() {
         Some(session) if session == expected => Ok(()),
         Some(_) => Err(ClientError::MemberBinding(

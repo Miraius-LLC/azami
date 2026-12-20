@@ -94,19 +94,6 @@ and use it for enrollment administration.
 - **THEN** the Server refuses the conflicting registration or configuration before admitting it
 - **AND** any ambiguous authentication is rejected without falling back to a different authority
 
-### Requirement: Preserve authorization when upgrading an existing deployment
-
-The server SHALL keep configured static Client and Worker token hashes
-valid with their existing permissions. It SHALL recognize the existing
-Client token as the single Operator of the deployment, skip bootstrap
-for the existing deployment, and preserve existing Run ownership.
-
-#### Scenario: Continue operating an upgraded deployment
-
-- **WHEN** an existing Client or Worker connects after the upgrade with its configured static token
-- **THEN** it keeps its existing access without pairing again
-- **AND** the existing Client can approve an additional device for the Operator
-
 ### Requirement: Enroll over validated endpoint trust
 
 The first short-code release SHALL use verified HTTPS to the canonical

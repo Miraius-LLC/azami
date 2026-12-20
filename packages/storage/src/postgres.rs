@@ -127,6 +127,8 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL",
             "AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL",
             "AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL",
+            "AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL",
+            "AZAMI_TEST_POSTGRES_RECOVERY_CANCEL_URL",
             "AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL",
         ];
         const OPTIONAL: &[&str] = &[
@@ -235,6 +237,73 @@ pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres")
 
 #[cfg(test)]
 mod admission_tests;
+
+fn ledger_options(url: &url::Url) -> Result<PgConnectOptions, ConnectionFailure> {
+    PgConnectOptions::from_url(url).map_err(|_| ConnectionFailure::InvalidConfiguration)
+}
+
+fn ledger_database(options: &PgConnectOptions) -> &str {
+    options
+        .get_database()
+        .unwrap_or_else(|| options.get_username())
+}
+
+/// Resolve the PostgreSQL Ledger's database, role and transport without opening
+/// a connection. The selector omits credentials and TLS material.
+///
+/// # Errors
+/// Rejects invalid PostgreSQL connection settings.
+pub fn postgres_ledger_selector(raw: &str) -> Result<Vec<u8>, ConnectionFailure> {
+    use sha2::{Digest as _, Sha256};
+
+    let url = url::Url::parse(raw).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let options = ledger_options(&url)?;
+    let host = options.get_host();
+    let socket = options
+        .get_socket()
+        .map(std::path::PathBuf::as_path)
+        .or_else(|| host.starts_with('/').then(|| std::path::Path::new(host)));
+    let endpoint = if let Some(socket) = socket {
+        (
+            "unix",
+            std::path::absolute(socket)
+                .map_err(|_| ConnectionFailure::InvalidConfiguration)?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        let address = std::env::var("PGHOSTADDR").ok();
+        (
+            "tcp",
+            effective_hostaddr(&url, address.as_deref())
+                .map_or_else(|| host.to_owned(), |ip| ip.to_string()),
+        )
+    };
+    // Startup options can select a different Ledger schema. Keep only their
+    // digest in the selector, since other session options can contain secrets.
+    let startup_options = options
+        .get_options()
+        .map(|value| <[u8; 32]>::from(Sha256::digest(value)));
+    serde_json::to_vec(&(
+        endpoint,
+        options.get_port(),
+        ledger_database(&options),
+        options.get_username(),
+        startup_options,
+    ))
+    .map_err(|_| ConnectionFailure::InvalidConfiguration)
+}
+
+fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<std::net::IpAddr> {
+    let explicit = url
+        .query_pairs()
+        .filter(|(key, _)| key == "hostaddr")
+        .last();
+    explicit.map_or_else(
+        || inherited.and_then(|address| address.parse().ok()),
+        |(_, address)| address.parse().ok(),
+    )
+}
 
 #[expect(
     clippy::disallowed_methods,

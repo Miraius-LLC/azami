@@ -1230,6 +1230,8 @@ exit 0
             assert_eq!(failure.report().exit_code, 1);
             assert!(!failure.report().retry_safe);
 
+            // A parallel test can fork before close-on-exec releases its copy.
+            lock.unlock().unwrap();
             drop(lock);
             apply_to_files(&claude, &codex, [action; 2], None, persist).unwrap();
         }

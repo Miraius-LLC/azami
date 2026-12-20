@@ -576,10 +576,10 @@ impl TaskWaitState {
             error: Box::new(error),
             observed_progress: self.observed(),
             next_cursor: self.cursor(),
-            rejected_task: Some((
+            rejected_task: Some(Box::new((
                 task.to_owned(),
                 (self.args.tasks.len() > 1).then(|| self.wait_command(Some(task), true)),
-            )),
+            ))),
             resume: None,
         }
     }

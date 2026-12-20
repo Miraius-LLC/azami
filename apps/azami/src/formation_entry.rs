@@ -70,7 +70,7 @@ pub(super) async fn picker_statuses(
     })?
     .map_err(|_| {
         Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable,
+            MemberBindingFailure::ObservationUnavailable(None),
         ))
     })?;
     if !unchanged {
@@ -464,7 +464,7 @@ impl MessageSender<'_> {
         match submit_message(proof, submit.clone()).await {
             Err(
                 error @ Error::Connection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable,
+                    MemberBindingFailure::ObservationUnavailable(_),
                 )),
             ) => return Err(error),
             Err(error) if message_needs_lookup(error) => {}
@@ -671,7 +671,8 @@ pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
     matches!(
         error,
         Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationMissing | MemberBindingFailure::ObservationUnavailable
+            MemberBindingFailure::ObservationMissing
+                | MemberBindingFailure::ObservationUnavailable(_)
         ))
     )
 }
@@ -691,7 +692,7 @@ async fn execute_read(
         let mut expiry = ClientError::DeadlineExceeded;
         match prepared.execute(command.clone()).await {
             Err(
-                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
             ) => expiry = error,
             Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
             result => return result.map_err(Failure::MemberConnection),
@@ -708,9 +709,15 @@ async fn execute_read(
             )
             .await
             {
+                Ok(Err(Failure::MemberConnection(
+                    error @ ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(_),
+                    ),
+                ))) => expiry = error,
                 Ok(Err(error)) if report_observation_interrupted(&error) => {
-                    expiry =
-                        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                    expiry = ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(None),
+                    );
                 }
                 Ok(result) => break result?.ok_or_else(incompatible)?,
                 Err(_) => return Err(Failure::MemberConnection(expiry)),
@@ -784,7 +791,7 @@ async fn complete_task(
     }
     .map_err(|error| {
         if let azami_client::TaskCompletionError::Client(
-            error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
         ) = error
         {
             return Failure::MemberConnection(error).for_member(&selected);
@@ -1081,7 +1088,7 @@ pub(super) async fn dispatch_single_task(
                 }
                 if matches!(
                     error,
-                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_))
                 ) {
                     return Failure::MemberConnection(error).for_member(&selected);
                 }
@@ -1116,7 +1123,7 @@ pub(super) async fn dispatch_single_task(
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
             let budget_ms = configuration.resolve()?.unary_deadline_ms.value.get();
-            // Read stdin once, keeping the original bytes for confirmed legacy fallback.
+            // Keep one copy of the input for preparation and reconciliation.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
@@ -1143,7 +1150,10 @@ pub(super) async fn dispatch_single_task(
                 let unresolved = match &failure {
                     Failure::MemberPreparationTimedOut { .. } => true,
                     Failure::MemberConnection(error) => {
-                        *error == ClientError::OutcomeUnknown || error.retry_safe()
+                        matches!(
+                            error,
+                            ClientError::OutcomeUnknown | ClientError::ProtocolIncompatible
+                        ) || error.retry_safe()
                     }
                     _ => false,
                 };
@@ -1195,7 +1205,26 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|error| {
+                let inspect_command = || {
+                    format!(
+                        "azami task read {} --team={} --history",
+                        azami_cli::quote_shell_word(&target),
+                        azami_cli::quote_shell_word(&selected.run)
+                    )
+                };
                 let failure = match error {
+                    error
+                        if !reconcile_only
+                            && kind == azami_client::ReportKind::Result
+                            && error.code() == "seat_binding_changed" =>
+                    {
+                        Failure::ResultSeatBindingChanged {
+                            error,
+                            command_id: id.clone(),
+                            inspect_command: inspect_command(),
+                            retry_command: retry,
+                        }
+                    }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,
                         retry_command: retry,
@@ -1265,8 +1294,9 @@ pub(super) async fn dispatch_single_task(
                     azami_cli::TaskReportsArgs::read_failure(&request, error)
                 }
                 Failure::MemberConnection(
-                    error
-                    @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                    error @ ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(_),
+                    ),
                 ) => azami_cli::TaskReportsArgs::read_failure(&request, error),
                 failure => failure,
             })?
@@ -1511,6 +1541,7 @@ pub(super) async fn contexts(
         run: scoped_team.clone(),
         as_member: selector.as_member,
     };
+    let recipients_only = matches!(intent, Intent::MemberList) && team.is_some();
     let request = match intent {
         Intent::TaskList { cursor, open_only } => {
             WireCommand::from(azami_client::ReadInboxRequest {
@@ -1525,7 +1556,7 @@ pub(super) async fn contexts(
         Intent::MemberShow | Intent::MemberList | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
                 run_id: scoped_team,
-                message_recipients_only: matches!(intent, Intent::MemberList) && team.is_some(),
+                message_recipients_only: recipients_only,
                 ..Default::default()
             })
         }
@@ -1557,7 +1588,7 @@ pub(super) async fn contexts(
                 .contexts
                 .iter()
                 .zip(&actors)
-                .all(|(status, actor)| status.run_id == actor.run) =>
+                .all(|(status, actor)| status_matches_context(status, actor, recipients_only)) =>
         {
             ContextViews::Status(statuses.contexts)
         }
@@ -1573,6 +1604,49 @@ pub(super) async fn contexts(
     }))
 }
 
+fn status_matches_context(
+    status: &azami_client::ReadRunStatusResponse,
+    actor: &MemberArgs,
+    recipients_only: bool,
+) -> bool {
+    status.run_id == actor.run
+        && if recipients_only {
+            status.message_recipients.is_set()
+        } else {
+            status.member_overview.is_set()
+        }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_status_requires_the_projection_for_the_prepared_context() {
+    let actor = MemberArgs {
+        run: "run:fixture".into(),
+        as_member: "member-fixture".into(),
+    };
+    let mut status = azami_client::ReadRunStatusResponse {
+        run_id: actor.run.clone(),
+        ..Default::default()
+    };
+    assert!(!status_matches_context(&status, &actor, false));
+    assert!(!status_matches_context(&status, &actor, true));
+
+    status.member_overview = Some(azami_client::RunMemberOverview {
+        scope: "none".into(),
+        ..Default::default()
+    })
+    .into();
+    assert!(status_matches_context(&status, &actor, false));
+    assert!(!status_matches_context(&status, &actor, true));
+
+    status.member_overview = None.into();
+    status.message_recipients = Some(Default::default()).into();
+    assert!(status_matches_context(&status, &actor, true));
+    assert!(!status_matches_context(&status, &actor, false));
+    status.run_id = "run:other".into();
+    assert!(!status_matches_context(&status, &actor, true));
+}
+
 pub(super) async fn wait_reader(
     args: &azami_cli::task_wait::TaskWaitArgs,
     binding: &mut Option<MemberConnectionBinding>,
@@ -1586,6 +1660,7 @@ pub(super) async fn wait_reader(
     let mut targets = args.tasks.clone();
     let mut pinned = None::<Vec<_>>;
     let mut retry = super::TaskWaitPolling::new(1);
+    let mut preparation_observation = None;
     while Instant::now() < wait_deadline {
         let deadline = super::wait_preparation_deadline(wait_deadline)?;
         let attempt = async {
@@ -1681,6 +1756,11 @@ pub(super) async fn wait_reader(
             {
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
+            Err(Failure::MemberConnection(
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    Some(azami_client::MemberObservationStage::ServerPrepare),
+                )),
+            )) => preparation_observation = Some(error),
             Err(error) if report_observation_interrupted(&error) => {}
             Err(Failure::MemberConnection(
                 ClientError::FormationIssuerChanged | ClientError::Unavailable,
@@ -1689,9 +1769,19 @@ pub(super) async fn wait_reader(
                 Failure::MemberPreparationTimedOut { .. }
                 | Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(_)),
             ) if first => {}
+            Err(error @ Failure::TaskWaitTimeout { .. }) => {
+                return Err(preparation_observation.map_or(error, Failure::MemberConnection));
+            }
             Err(error) => return Err(error),
         }
-        tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline)).await;
+        let now = Instant::now();
+        if now >= wait_deadline {
+            break;
+        }
+        tokio::time::sleep_until((now + retry.delay(false)).min(wait_deadline)).await;
+    }
+    if let Some(error) = preparation_observation {
+        return Err(Failure::MemberConnection(error));
     }
     Err(Failure::task_wait_timeout(
         args.open_wait_command(args.after.as_deref(), false),

@@ -496,11 +496,11 @@ mod tests {
             run,
             RunTransition::BindDeliverySession {
                 delivery: delivery.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: DeliveryBindEvidence::NativeHook {
                     session_id: "session".into(),
                     token_digest: [7; 32],
+                    native_session_id: Some("native".into()),
                 },
-                native_session_id: Some("native".into()),
             },
         )
         .unwrap();
@@ -638,6 +638,7 @@ mod tests {
                     source: DeliveryReceiptSource::AgentHook,
                     after_run_end: false,
                 },
+                owned_evidence: None,
                 hook_evidence: Some(DeliveryHookEvidence {
                     session_id: "native".into(),
                     token_digest: [digest; 32],
@@ -706,6 +707,7 @@ mod tests {
                     source: DeliveryReceiptSource::Worker,
                     after_run_end: false,
                 },
+                owned_evidence: None,
                 hook_evidence: None,
             },
         )

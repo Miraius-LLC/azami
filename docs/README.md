@@ -20,7 +20,7 @@
 | Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
-| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
+| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Direct Delivery](../openspec/changes/deliver-directly/specs/direct-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
 | Wait for Task reports | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
@@ -42,6 +42,11 @@
 - [operations/](operations/) contains the [server deployment guide](operations/server.md).
 - [roadmap/](roadmap/) records release plans, starting with the [v0.0.2 roadmap](roadmap/v0-0-2.md).
 - [research/](research/) records investigations and their sources.
+- [Live agent clearing and compaction](research/agent-live-clear-compact.md), [Claude interruption](research/claude-interrupt-delivery.md), and [Codex clear delivery](research/codex-clear-delivery.md).
+- [Claude Remote Control](research/claude-remote-control-session.md), [Claude spare attachment](research/claude-spare-attachment.md), and [Codex exit and fresh restart](research/codex-managed-exit-clear.md).
+- [Native delivery without Herdr](research/native-delivery-without-herdr.md).
+- [Database round-trip floors](research/database-round-trip-floor.md) and [unattended reboot verification](research/reboot-verification.md).
+- [Claude Code receipt envelope verification](reviews/claude-receipt-envelope.md).
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
   - [Shepherdr and Azami](research/shepherdr-comparison.md)
@@ -50,6 +55,7 @@
   - [Deferred Delivery investigation](research/deferred-delivery.md)
   - [Codex Delivery timing research](research/delivery-timing.md)
   - [Seating a fresh Codex pane](research/codex-fresh-seat.md)
+  - [Codex App Server turn-start frames](research/codex-app-server-turn-order.md)
   - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
   - [Historical seats and command retry](research/historical-seat-retry.md)
   - [Multi-machine validation results](research/phase1-acceptance.md)

@@ -1,0 +1,1257 @@
+//! Relay two owned Member operations over the authorized Worker's connection.
+
+use azami_client::{
+    Client, ClientError, ListAssignmentReportsRequest, ReadInboxRequest, ReportKind,
+    SubmitReportRequest,
+    formation_entry::{
+        FormationEntryActor, Intent, PrepareFormationEntryRequest,
+        execute_formation_entry_request::Command,
+        execute_formation_entry_response::Result as Entry,
+    },
+};
+use azami_mcp::{Rejection, Reply, Request, Task};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::watch;
+
+type ForegroundCheckFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+type ForegroundCheck = dyn Fn() -> ForegroundCheckFuture + Send + Sync;
+
+struct LaunchAuthority {
+    live: watch::Receiver<bool>,
+    foreground: Box<ForegroundCheck>,
+    revoked: AtomicBool,
+}
+
+/// One placement selection shared by the tool stream and automatic Delivery.
+pub(super) struct OwnedSeat {
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    selection: FormationEntryActor,
+    authority: Arc<LaunchAuthority>,
+    pinned: tokio::sync::Mutex<Option<MemberTools>>,
+    read_placement: bool,
+}
+
+impl OwnedSeat {
+    /// Share one live launch and foreground check across tools and Delivery.
+    pub(super) fn checked(
+        worker: Client,
+        pane_id: String,
+        session_id: String,
+        generation: String,
+        selection: FormationEntryActor,
+        (live, read_placement): (watch::Receiver<bool>, bool),
+        foreground: impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            authority: Arc::new(LaunchAuthority {
+                live,
+                foreground: Box::new(foreground),
+                revoked: AtomicBool::new(false),
+            }),
+            pinned: tokio::sync::Mutex::new(None),
+            read_placement,
+        }
+    }
+
+    async fn select(&self) -> Result<MemberTools, Rejection> {
+        let mut pinned = self.pinned.lock().await;
+        if let Some(tools) = pinned.as_ref() {
+            return Ok(tools.clone());
+        }
+        let tools = self.resolve(&self.selection).await?;
+        *pinned = Some(tools.clone());
+        Ok(tools)
+    }
+
+    async fn resolve(&self, selection: &FormationEntryActor) -> Result<MemberTools, Rejection> {
+        MemberTools::select(
+            self.worker.clone(),
+            self.pane_id.clone(),
+            self.session_id.clone(),
+            self.generation.clone(),
+            selection.clone(),
+            self.authority.clone(),
+            self.read_placement,
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
+        let Ok(pinned) = self.select().await else {
+            return false;
+        };
+        if pinned.seat.team_id != team || pinned.seat.member_id != member {
+            return false;
+        }
+        let Ok(current) = self.resolve(&pinned.seat).await else {
+            return false;
+        };
+        current.seat.placement_event_id == pinned.seat.placement_event_id
+            && self.authority.confirm().await
+    }
+}
+
+impl LaunchAuthority {
+    fn is_live(&self) -> bool {
+        !self.revoked.load(Ordering::Relaxed)
+            && *self.live.borrow()
+            && self.live.has_changed().is_ok()
+    }
+
+    async fn confirm(&self) -> bool {
+        let current = self.is_live() && (self.foreground)().await && self.is_live();
+        if !current {
+            self.revoked.store(true, Ordering::Relaxed);
+        }
+        current
+    }
+}
+
+/// The Worker hands this channel the authorized seat selection and its own
+/// already configured Client. Tool parameters cannot change the selection.
+#[derive(Clone)]
+pub(crate) struct MemberTools {
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    seat: FormationEntryActor,
+    authority: Arc<LaunchAuthority>,
+}
+
+struct ResultLookup {
+    command_id: String,
+    report_id: String,
+    next_command: String,
+}
+
+impl ResultLookup {
+    fn new(team_id: &str, task_id: &str, command_id: String) -> Self {
+        let next_command =
+            azami_cli::TaskReportsArgs::first_page_command(&ListAssignmentReportsRequest {
+                run_id: team_id.to_owned(),
+                assignment_id: task_id.to_owned(),
+                ..Default::default()
+            });
+        Self {
+            report_id: format!("report:{command_id}"),
+            command_id,
+            next_command,
+        }
+    }
+
+    fn rejection(&self) -> Rejection {
+        Rejection::OutcomeUnknown {
+            command_id: self.command_id.clone(),
+            report_id: self.report_id.clone(),
+            next_command: self.next_command.clone(),
+        }
+    }
+}
+
+struct PendingResult(Option<ResultLookup>);
+
+impl Drop for PendingResult {
+    fn drop(&mut self) {
+        if let Some(lookup) = &self.0 {
+            tracing::warn!(
+                command_id = %lookup.command_id,
+                report_id = %lookup.report_id,
+                next_command = %lookup.next_command,
+                "Owned Member Result outcome is unknown. Ask an authorized coordinator to inspect the Task history."
+            );
+        }
+    }
+}
+
+impl MemberTools {
+    async fn select(
+        worker: Client,
+        pane_id: String,
+        session_id: String,
+        generation: String,
+        selection: FormationEntryActor,
+        authority: Arc<LaunchAuthority>,
+        read_placement: bool,
+    ) -> Result<Self, Rejection> {
+        if !matches!(
+            azami_client::ExternalSession::classify(&session_id),
+            azami_client::ExternalSession::Owned { .. }
+        ) || pane_id.is_empty()
+            || !authority.is_live()
+        {
+            return Err(Rejection::Unavailable);
+        }
+        let intent = Intent::TaskList {
+            cursor: None,
+            open_only: true,
+        };
+        let request = PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: selection.team_id.clone(),
+            pane_id: pane_id.clone(),
+            session_id: session_id.clone(),
+            payload_digest: intent.payload_digest().to_vec(),
+            owned_actor: selection.clone().into(),
+            owned_generation: generation.clone(),
+            ..Default::default()
+        };
+        let seat = if read_placement {
+            worker
+                .read_owned_placement(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?
+        } else {
+            let prepared = worker
+                .clone()
+                .prepare_owned_formation_entry(request)
+                .await
+                .map_err(|_| Rejection::Unavailable)?;
+            let [seat] = prepared.scope.actors.as_slice() else {
+                return Err(Rejection::Unavailable);
+            };
+            seat.clone()
+        };
+        if seat.team_id.is_empty()
+            || seat.member_id.is_empty()
+            || seat.placement_event_id.is_empty()
+            || (!selection.team_id.is_empty() && seat.team_id != selection.team_id)
+            || (!selection.member_id.is_empty() && seat.member_id != selection.member_id)
+        {
+            return Err(Rejection::Unavailable);
+        }
+        let tools = Self {
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            seat,
+            authority,
+        };
+        tools.ensure_live()?;
+        Ok(tools)
+    }
+
+    fn ensure_live(&self) -> Result<(), Rejection> {
+        if !self.authority.is_live() {
+            return Err(Rejection::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &self,
+        intent: Intent<'_>,
+        targets: Vec<String>,
+        lookup: Option<ResultLookup>,
+        command: Command,
+    ) -> impl std::future::Future<Output = Result<(Entry, PendingResult), Rejection>> + Send + use<>
+    {
+        let tools = self.clone();
+        let prepare = PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: self.seat.team_id.clone(),
+            pane_id: self.pane_id.clone(),
+            session_id: self.session_id.clone(),
+            target_ids: targets,
+            command_id: lookup
+                .as_ref()
+                .map(|lookup| lookup.command_id.clone())
+                .unwrap_or_default(),
+            payload_digest: intent.payload_digest().to_vec(),
+            owned_actor: self.seat.clone().into(),
+            owned_generation: self.generation.clone(),
+            ..Default::default()
+        };
+        async move {
+            tools.ensure_live()?;
+            let prepared = tools
+                .worker
+                .clone()
+                .prepare_owned_formation_entry(prepare)
+                .await
+                .map_err(|_| Rejection::Unavailable)?;
+            if !matches!(prepared.scope.actors.as_slice(), [actor]
+            if actor.team_id == tools.seat.team_id
+                && actor.member_id == tools.seat.member_id
+                && actor.placement_event_id == tools.seat.placement_event_id)
+            {
+                return Err(Rejection::Unavailable);
+            }
+            if !tools.authority.confirm().await {
+                return Err(Rejection::Unavailable);
+            }
+            let mut pending = PendingResult(lookup);
+            let reply = match prepared.execute_owned(command).await {
+                Ok(reply) => reply,
+                Err(ClientError::OutcomeUnknown) => {
+                    return Err(pending
+                        .0
+                        .as_ref()
+                        .map_or(Rejection::Unavailable, ResultLookup::rejection));
+                }
+                Err(_) => {
+                    return Err(if pending.0.take().is_some() {
+                        Rejection::ResultRefused
+                    } else {
+                        Rejection::Unavailable
+                    });
+                }
+            };
+            tools.ensure_live()?;
+            Ok((reply, pending))
+        }
+    }
+
+    async fn dispatch(self, request: Request) -> Result<(Reply, PendingResult), Rejection> {
+        match request {
+            Request::TaskList { cursor } => {
+                let open_only = true;
+                let (reply, pending) = self
+                    .execute(
+                        Intent::TaskList {
+                            cursor: cursor.as_deref(),
+                            open_only,
+                        },
+                        Vec::new(),
+                        None,
+                        Command::ListTasks(Box::new(ReadInboxRequest {
+                            run_id: self.seat.team_id.clone(),
+                            cursor: cursor.clone(),
+                            open_only,
+                            ..Default::default()
+                        })),
+                    )
+                    .await?;
+                let Entry::TaskList(mut reply) = reply else {
+                    return Err(Rejection::Unavailable);
+                };
+                let [page] = reply.contexts.as_mut_slice() else {
+                    return Err(Rejection::Unavailable);
+                };
+                let tasks = std::mem::take(&mut page.entries)
+                    .into_iter()
+                    .filter(|entry| entry.assignee_member_id == self.seat.member_id)
+                    .map(|entry| Task {
+                        task_id: entry.assignment_id,
+                        summary: entry.summary,
+                        acceptance_criteria: entry.acceptance,
+                        editable_paths: entry.touching,
+                    })
+                    .collect();
+                Ok((
+                    Reply::Tasks {
+                        tasks,
+                        next_cursor: page.next_cursor.take(),
+                    },
+                    pending,
+                ))
+            }
+            Request::TaskResult { task_id, body } => {
+                let mut nonce = [0_u8; 16];
+                getrandom::fill(&mut nonce).map_err(|_| Rejection::ResultRefused)?;
+                let command_id = format!("report-{}", hex::encode(nonce));
+                let lookup = ResultLookup::new(&self.seat.team_id, &task_id, command_id.clone());
+                let (reply, pending) = self
+                    .execute(
+                        Intent::TaskWrite {
+                            task: Some(&task_id),
+                            kind: ReportKind::Result,
+                            body: body.as_bytes(),
+                        },
+                        vec![task_id.clone()],
+                        Some(lookup),
+                        Command::WriteTask(Box::new(SubmitReportRequest {
+                            assignment_id: task_id.clone(),
+                            command_id: command_id.clone(),
+                            kind: ReportKind::Result.into(),
+                            body: body.clone(),
+                            ..Default::default()
+                        })),
+                    )
+                    .await?;
+                let Entry::WrittenTask(reply) = reply else {
+                    return Err(pending
+                        .0
+                        .as_ref()
+                        .map_or(Rejection::Unavailable, ResultLookup::rejection));
+                };
+                Ok((
+                    Reply::Result {
+                        report_id: reply.report_id,
+                    },
+                    pending,
+                ))
+            }
+        }
+    }
+}
+
+mod local {
+    use std::{ffi::OsStr, io, path::Path, process::ExitCode, time::Duration};
+
+    use azami_mcp::{Rejection, Request};
+    use serde::Serialize;
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        sync::{mpsc, oneshot, watch},
+        time::timeout,
+    };
+
+    #[cfg(unix)]
+    pub(crate) type Stream = tokio::net::UnixStream;
+    #[cfg(windows)]
+    pub(crate) type Stream = crate::owned_worker::windows::OwnedPipe;
+
+    pub(crate) const TOOL: &str = "--azami-owned-mcp";
+    pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
+    pub(crate) const REFERENCE: &str = "AZAMI_OWNED_MCP_REFERENCE";
+
+    fn disabled(value: &bool) -> bool {
+        !*value
+    }
+
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub(crate) enum Hello<'a> {
+        Probe,
+        Owner {
+            key: &'a [u8; 32],
+            id: &'a [u8; 16],
+            pane: &'a str,
+            provider_pid: u32,
+            provider_image: (u64, u64),
+            epoch: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            team: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            member: &'a str,
+            #[serde(skip_serializing_if = "disabled")]
+            task_delivery_supported: bool,
+        },
+        Tool {
+            key: &'a [u8; 32],
+        },
+    }
+
+    pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<Stream> {
+        #[cfg(unix)]
+        let mut stream = Stream::connect(path).await?;
+        #[cfg(windows)]
+        let mut stream = crate::owned_worker::windows::connect(
+            path,
+            crate::owned_worker::windows::image(&std::env::current_exe()?)?,
+        )?;
+        let mut frame = zeroize::Zeroizing::new(serde_json::to_vec(&hello)?);
+        let len = u16::try_from(frame.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+        stream.write_u16(len).await?;
+        stream.write_all(&frame).await?;
+        zeroize::Zeroize::zeroize(&mut *frame);
+        Ok(stream)
+    }
+
+    pub(crate) async fn acknowledged(
+        stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> io::Result<()> {
+        if stream.read_u8().await? != 1 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn invocation() -> Option<ExitCode> {
+        let mut args = std::env::args_os().skip(1);
+        if args.next()?.as_os_str() != OsStr::new(TOOL) || args.next().is_some() {
+            return None;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else {
+            return Some(ExitCode::FAILURE);
+        };
+        let result = runtime.block_on(run_adapter());
+        runtime.shutdown_timeout(Duration::from_millis(100));
+        Some(if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        })
+    }
+
+    async fn run_adapter() -> io::Result<()> {
+        let endpoint = std::env::var_os(ENDPOINT).ok_or(io::ErrorKind::PermissionDenied)?;
+        let reference = zeroize::Zeroizing::new(
+            std::env::var(REFERENCE).map_err(|_| io::ErrorKind::PermissionDenied)?,
+        );
+        let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+        hex::decode_to_slice(reference.as_bytes(), &mut *key)
+            .map_err(|_| io::ErrorKind::PermissionDenied)?;
+        let stream = timeout(
+            Duration::from_secs(5),
+            connect(Path::new(&endpoint), Hello::Tool { key: &key }),
+        )
+        .await??;
+        drop(key);
+        drop(reference);
+        let (mut read, mut write) = tokio::io::split(stream);
+        let (_live, receiver) = watch::channel(true);
+        let (requests, mut pending) = mpsc::channel::<(
+            Request,
+            oneshot::Sender<Result<azami_mcp::Reply, Rejection>>,
+        )>(1);
+        let relay = async {
+            acknowledged(&mut read).await?;
+            let mut response = None;
+            loop {
+                tokio::select! {
+                    biased;
+                    reply = super::read_frame(&mut read) => {
+                        let reply = match reply {
+                            Ok(reply) => reply,
+                            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                            Err(error) => return Err(error),
+                        };
+                        let respond: oneshot::Sender<_> = response.take()
+                            .ok_or(io::ErrorKind::InvalidData)?;
+                        let _ = respond.send(reply);
+                    }
+                    request = pending.recv(), if response.is_none() => {
+                        let Some((request, respond)) = request else { return Ok(()) };
+                        super::write_frame(&mut write, &request).await?;
+                        response = Some(respond);
+                    }
+                }
+            }
+        };
+        let stdio = azami_mcp::serve(
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            receiver,
+            async |request| {
+                let (send, receive) = oneshot::channel();
+                requests
+                    .send((request, send))
+                    .await
+                    .map_err(|_| Rejection::Unavailable)?;
+                receive.await.map_err(|_| Rejection::Unavailable)?
+            },
+        );
+        tokio::select! {
+            biased;
+            result = relay => result,
+            result = stdio => result,
+        }
+    }
+}
+
+pub(crate) use local::{
+    ENDPOINT, Hello, REFERENCE, Stream, TOOL, acknowledged, connect, invocation,
+};
+
+const MAX_LOCAL_FRAME: usize = 1024 * 1024;
+
+async fn read_frame<T: serde::de::DeserializeOwned>(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> std::io::Result<T> {
+    use tokio::io::AsyncReadExt as _;
+    let len = input.read_u32().await? as usize;
+    if len == 0 || len > MAX_LOCAL_FRAME {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut frame = vec![0; len];
+    input.read_exact(&mut frame).await?;
+    Ok(serde_json::from_slice(&frame)?)
+}
+
+fn write_frame<'a, W: tokio::io::AsyncWrite + Unpin + Send, T: serde::Serialize>(
+    output: &'a mut W,
+    value: &T,
+) -> impl std::future::Future<Output = std::io::Result<()>> + Send + use<'a, W, T> {
+    use tokio::io::AsyncWriteExt as _;
+    let frame = serde_json::to_vec(value);
+    async move {
+        let frame = frame?;
+        if frame.len() > MAX_LOCAL_FRAME {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        output
+            .write_u32(u32::try_from(frame.len()).map_err(|_| std::io::ErrorKind::InvalidData)?)
+            .await?;
+        output.write_all(&frame).await?;
+        output.flush().await
+    }
+}
+
+#[cfg(test)]
+async fn serve_checked(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    selection: FormationEntryActor,
+    (live, foreground): (
+        watch::Receiver<bool>,
+        impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
+    ),
+) -> std::io::Result<()> {
+    serve_seat(
+        stream,
+        &OwnedSeat::checked(
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            (live, false),
+            foreground,
+        ),
+    )
+    .await
+}
+
+pub(super) async fn serve_seat(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    seat: &OwnedSeat,
+) -> std::io::Result<()> {
+    let (mut read, mut write) = tokio::io::split(stream);
+    let mut lifetime = seat.authority.live.clone();
+    let session = async move {
+        loop {
+            let request = read_frame(&mut read).await?;
+            let tools = match seat.select().await {
+                Ok(tools) => tools,
+                Err(error) => {
+                    if !seat.authority.confirm().await {
+                        return Ok(());
+                    }
+                    write_frame(&mut write, &Err::<Reply, _>(error)).await?;
+                    continue;
+                }
+            };
+            let reply = tools.dispatch(request).await;
+            if !seat.authority.confirm().await {
+                return Ok(());
+            }
+            match reply {
+                Ok((reply, mut pending)) => {
+                    write_frame(&mut write, &Ok::<_, Rejection>(reply)).await?;
+                    pending.0 = None;
+                }
+                Err(error) => write_frame(&mut write, &Err::<Reply, _>(error)).await?,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = lifetime.wait_for(|active| !*active) => Ok(()),
+        result = session => result,
+    }
+}
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool)> {
+    use std::{io, time::Duration};
+    use tokio::io::AsyncReadExt as _;
+
+    tokio::time::timeout(Duration::from_millis(500), async {
+        let mut stream = connect(endpoint, Hello::Probe).await?;
+        acknowledged(&mut stream).await?;
+        let len = stream.read_u16().await? as usize;
+        if !(1..=256).contains(&len) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = vec![0; len];
+        stream.read_exact(&mut bytes).await?;
+        let epoch = String::from_utf8(bytes).map_err(io::Error::other)?;
+        #[cfg(unix)]
+        let task_delivery = match stream.read_u8().await {
+            Ok(version) => version == 1,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+            Err(error) => return Err(error),
+        };
+        #[cfg(windows)]
+        let task_delivery = false;
+        Ok::<_, io::Error>((epoch, task_delivery))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
+pub(crate) struct Launch {
+    endpoint: std::path::PathBuf,
+    reference: zeroize::Zeroizing<[u8; 32]>,
+    pane: String,
+    epoch: String,
+    task_delivery: bool,
+    executable: std::path::PathBuf,
+    image: (u64, u64),
+    selection: FormationEntryActor,
+}
+
+impl Launch {
+    pub(crate) async fn from_environment(
+        selection: FormationEntryActor,
+    ) -> std::io::Result<Option<Self>> {
+        let require_seat = !selection.team_id.is_empty();
+        let resolved = Self::for_supported_worker(selection).await?;
+        if require_seat && resolved.is_none() {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        Ok(resolved)
+    }
+
+    async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
+        use std::io;
+        let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
+            return Ok(None);
+        };
+        if pane.is_empty() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        let (endpoint, program) = {
+            let Ok(receipt) =
+                crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
+            else {
+                return Ok(None);
+            };
+            (receipt.with_file_name("owned.sock"), "codex")
+        };
+        #[cfg(windows)]
+        let (endpoint, program) = {
+            let Ok(path) = crate::owned_worker::windows::rendezvous() else {
+                return Ok(None);
+            };
+            (path, "codex.exe")
+        };
+        let Some((executable, image)) = azami_cli::skills::executable_on_path(program)
+            .as_deref()
+            .and_then(native_image)
+        else {
+            return Ok(None);
+        };
+        let Some((epoch, task_delivery)) = supported_epoch(&endpoint).await else {
+            return Ok(None);
+        };
+        let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
+        getrandom::fill(&mut *reference).map_err(|_| io::ErrorKind::Other)?;
+        Ok(Some(Self {
+            endpoint,
+            reference,
+            pane,
+            epoch,
+            task_delivery,
+            executable,
+            image,
+            selection,
+        }))
+    }
+
+    pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        #[cfg(unix)]
+        command.env(CODEX_IMAGE, &self.executable);
+        command
+            .env(ENDPOINT, &self.endpoint)
+            .env(REFERENCE, hex::encode(self.reference.as_slice()));
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn executable(&self) -> &std::path::Path {
+        &self.executable
+    }
+
+    pub(crate) async fn register(
+        &self,
+        id: &[u8; 16],
+        provider_pid: u32,
+        task_delivery_supported: bool,
+    ) -> std::io::Result<Stream> {
+        let mut worker = connect(
+            &self.endpoint,
+            Hello::Owner {
+                key: &self.reference,
+                id,
+                pane: &self.pane,
+                provider_pid,
+                provider_image: self.image,
+                epoch: &self.epoch,
+                team: &self.selection.team_id,
+                member: &self.selection.member_id,
+                task_delivery_supported: task_delivery_supported && self.task_delivery,
+            },
+        )
+        .await?;
+        acknowledged(&mut worker).await?;
+        Ok(worker)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn task_delivery_supported(&self) -> bool {
+        self.task_delivery
+    }
+}
+
+#[cfg(unix)]
+fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
+    use std::{io::Read as _, os::unix::fs::MetadataExt as _};
+
+    let executable = path.canonicalize().ok()?;
+    let mut file = std::fs::File::open(&executable).ok()?;
+    let metadata = file.metadata().ok()?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).ok()?;
+    // Script interpreters and wrappers can select their own program at exec.
+    // Only offer a native candidate; the Worker verifies the launched image.
+    #[cfg(target_os = "linux")]
+    let native = &magic == b"\x7fELF";
+    #[cfg(target_os = "macos")]
+    let native = matches!(
+        u32::from_be_bytes(magic),
+        0xfeed_face
+            | 0xcefa_edfe
+            | 0xfeed_facf
+            | 0xcffa_edfe
+            | 0xcafe_babe
+            | 0xbeba_feca
+            | 0xcafe_babf
+            | 0xbfba_feca
+    );
+    (native && metadata.is_file()).then_some((executable, (metadata.dev(), metadata.ino())))
+}
+
+#[cfg(windows)]
+fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
+    let executable = path.canonicalize().ok()?;
+    let image = crate::owned_worker::windows::image(&executable).ok()?;
+    Some((executable, image))
+}
+
+#[cfg(unix)]
+pub(crate) const CODEX_IMAGE: &str = "AZAMI_OWNED_CODEX_IMAGE";
+
+pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io::Result<()> {
+    let application = std::env::current_exe()?;
+    let application = application
+        .to_str()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut server = toml::Table::new();
+    server.insert("command".into(), toml::Value::String(application.into()));
+    server.insert(
+        "args".into(),
+        toml::Value::Array(vec![toml::Value::String(TOOL.into())]),
+    );
+    server.insert(
+        "env_vars".into(),
+        toml::Value::Array(vec![
+            toml::Value::String(ENDPOINT.into()),
+            toml::Value::String(REFERENCE.into()),
+        ]),
+    );
+    server.insert("required".into(), toml::Value::Boolean(true));
+    command.arg("-c").arg(format!(
+        "mcp_servers.{}={}",
+        azami_mcp::MEMBER_SERVER_NAME,
+        toml::Value::Table(server)
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_native_binary_has_the_identity_of_its_canonical_image() {
+        use std::os::unix::fs::{MetadataExt as _, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("codex");
+        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+        symlink(&executable, &link).unwrap();
+        let metadata = executable.metadata().unwrap();
+        assert_eq!(
+            native_image(&link),
+            Some((executable, (metadata.dev(), metadata.ino())))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_existing_socket_must_confirm_a_negotiated_generation() {
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::UnixListener,
+        };
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let endpoint = root.path().join("owned.sock");
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        let worker = tokio::spawn(async move {
+            for (available, automatic) in [(false, false), (true, false), (true, true)] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let len = stream.read_u16().await.unwrap();
+                let mut hello = vec![0; usize::from(len)];
+                stream.read_exact(&mut hello).await.unwrap();
+                assert_eq!(hello, br#"{"kind":"probe"}"#);
+                if available {
+                    let epoch = b"negotiated-epoch";
+                    stream.write_u8(1).await.unwrap();
+                    stream
+                        .write_u16(u16::try_from(epoch.len()).unwrap())
+                        .await
+                        .unwrap();
+                    stream.write_all(epoch).await.unwrap();
+                    if automatic {
+                        stream.write_u8(1).await.unwrap();
+                    }
+                }
+            }
+        });
+        assert_eq!(supported_epoch(&endpoint).await, None);
+        assert_eq!(
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), false))
+        );
+        assert_eq!(
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), true))
+        );
+        worker.await.unwrap();
+    }
+
+    #[test]
+    fn codex_mcp_configuration_carries_only_environment_variable_names() {
+        let mut command = tokio::process::Command::new("codex");
+        let launch = Launch {
+            endpoint: "/tmp/fixture-owned.sock".into(),
+            reference: zeroize::Zeroizing::new([78; 32]),
+            pane: "fixture-pane".into(),
+            epoch: "fixture-epoch".into(),
+            task_delivery: false,
+            executable: "/tmp/codex".into(),
+            image: (1, 2),
+            selection: FormationEntryActor {
+                team_id: "fixture-team".into(),
+                member_id: "fixture-member".into(),
+                ..Default::default()
+            },
+        };
+        launch.configure(&mut command);
+        configure_codex(&mut command).unwrap();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "-c");
+        assert!(!args[1].contains("fixture-owned.sock"));
+        assert!(!args[1].contains("4e4e4e4e"));
+        for id in [&launch.selection.team_id, &launch.selection.member_id] {
+            assert!(!args[1].contains(id));
+            assert!(!command.as_std().get_envs().any(|(_, value)| {
+                value.is_some_and(|value| value.to_string_lossy().contains(id))
+            }));
+        }
+        let config: toml::Value = toml::from_str(args[1]).unwrap();
+        let server = &config["mcp_servers"]["azami_member"];
+        assert_eq!(server["args"].as_array().unwrap()[0].as_str(), Some(TOOL));
+        assert_eq!(server["required"].as_bool(), Some(true));
+        let names: Vec<_> = server["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(names, [ENDPOINT, REFERENCE]);
+    }
+
+    #[test]
+    fn unknown_result_names_the_original_report_in_the_coordinator_read() {
+        let lookup = ResultLookup::new("run:example", "task:assigned", "report-original".into());
+        let rejection = lookup.rejection();
+        let payload = serde_json::to_value(&rejection).unwrap();
+        assert_eq!(payload["command_id"], "report-original");
+        assert_eq!(payload["report_id"], "report:report-original");
+        assert_eq!(
+            payload["next_command"],
+            azami_cli::TaskReportsArgs::first_page_command(&ListAssignmentReportsRequest {
+                run_id: "run:example".into(),
+                assignment_id: "task:assigned".into(),
+                ..Default::default()
+            })
+        );
+        assert!(
+            payload["next_command"]
+                .as_str()
+                .unwrap()
+                .ends_with(" --history")
+        );
+        assert!(rejection.to_string().contains("authorized coordinator"));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn automatic_delivery_uses_the_mcp_placement_even_when_the_pane_has_other_seats() {
+        use axum::{Router, body::Body, response::Response, routing::post};
+        use azami_client::{Credential, formation_entry::PrepareFormationEntryResponse};
+        use azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+        let changed = Arc::new(AtomicBool::new(false));
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post({
+                let changed = Arc::clone(&changed);
+                move || async move {
+                    let actor = FormationEntryActor {
+                        team_id: "run:a".into(),
+                        member_id: "member-a".into(),
+                        placement_event_id: if changed.load(Ordering::SeqCst) {
+                            "new-placement".into()
+                        } else {
+                            "original-placement".into()
+                        },
+                        ..Default::default()
+                    };
+                    let reply = PrepareFormationEntryResponse {
+                        version: OWNED_PLACEMENT_READ_VERSION,
+                        actors: vec![actor],
+                        ..Default::default()
+                    };
+                    Response::builder()
+                        .header("content-type", "application/proto")
+                        .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (_live, active) = watch::channel(true);
+        let foreground = Arc::new(AtomicBool::new(true));
+        let seat = OwnedSeat::checked(
+            worker,
+            "pane".into(),
+            "owned:codex:0123456789abcdef0123456789abcdef".into(),
+            "generation".into(),
+            FormationEntryActor::default(),
+            (active, true),
+            {
+                let foreground = Arc::clone(&foreground);
+                move || Box::pin(std::future::ready(foreground.load(Ordering::SeqCst)))
+            },
+        );
+        let mcp = seat.select().await.unwrap();
+        assert_eq!(mcp.seat.team_id, "run:a");
+        assert!(!seat.allows_delivery("run:b", "member-b").await);
+        assert!(!seat.allows_delivery("run:a", "another").await);
+        assert!(seat.allows_delivery("run:a", "member-a").await);
+        changed.store(true, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        assert_eq!(
+            seat.select().await.unwrap().seat.placement_event_id,
+            "original-placement"
+        );
+        changed.store(false, Ordering::SeqCst);
+        foreground.store(false, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_after_prepare_prevents_result_execute() {
+        foreground_loss(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_after_execute_withholds_the_buffered_reply() {
+        foreground_loss(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_after_task_list_prepare_prevents_execute() {
+        foreground_loss(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_withholds_the_buffered_task_list() {
+        foreground_loss(true, false).await;
+    }
+
+    async fn foreground_loss(after_execute: bool, writes_result: bool) {
+        use axum::{Router, body::Body, response::Response, routing::post};
+        use azami_client::{
+            Credential, SubmitReportResponse,
+            formation_entry::{ExecuteFormationEntryResponse, PrepareFormationEntryResponse},
+        };
+        use azami_protocol::{
+            FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER,
+            azami::v1::{FormationEntryInboxes, InboxEntry},
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let foreground = Arc::new(AtomicBool::new(true));
+        let prepares = Arc::new(AtomicUsize::new(0));
+        let executes = Arc::new(AtomicUsize::new(0));
+        let paused = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let router = Router::new()
+            .route(
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post({
+                    let foreground = Arc::clone(&foreground);
+                    let prepares = Arc::clone(&prepares);
+                    let paused = Arc::clone(&paused);
+                    let release = Arc::clone(&release);
+                    move || async move {
+                        if prepares.fetch_add(1, Ordering::SeqCst) == 1 && !after_execute {
+                            paused.notify_one();
+                            release.notified().await;
+                            foreground.store(false, Ordering::SeqCst);
+                        }
+                        let reply = PrepareFormationEntryResponse {
+                            version: 1,
+                            actors: vec![FormationEntryActor {
+                                team_id: "run:example".into(),
+                                member_id: "member".into(),
+                                placement_event_id: "placement".into(),
+                                ..Default::default()
+                            }],
+                            capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                            ..Default::default()
+                        };
+                        Response::builder()
+                            .header("content-type", "application/proto")
+                            .header(FORMATION_PREPARATION_HEADER, "fixture-proof")
+                            .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
+                post({
+                    let foreground = Arc::clone(&foreground);
+                    let executes = Arc::clone(&executes);
+                    let paused = Arc::clone(&paused);
+                    let release = Arc::clone(&release);
+                    move || async move {
+                        executes.fetch_add(1, Ordering::SeqCst);
+                        let result = if writes_result {
+                            Entry::WrittenTask(Box::new(SubmitReportResponse {
+                                report_id: "report:buffered".into(),
+                                ..Default::default()
+                            }))
+                        } else {
+                            Entry::TaskList(Box::new(FormationEntryInboxes {
+                                contexts: vec![azami_client::ReadInboxResponse {
+                                    entries: vec![InboxEntry {
+                                        assignee_member_id: "member".into(),
+                                        assignment_id: "task:buffered".into(),
+                                        summary: "Buffered Task body".into(),
+                                        ..Default::default()
+                                    }],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            }))
+                        };
+                        let reply = ExecuteFormationEntryResponse {
+                            result: Some(result),
+                            ..Default::default()
+                        };
+                        if after_execute {
+                            paused.notify_one();
+                            release.notified().await;
+                            foreground.store(false, Ordering::SeqCst);
+                        }
+                        Response::builder()
+                            .header("content-type", "application/proto")
+                            .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                            .unwrap()
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (mut adapter, socket) = tokio::io::duplex(4096);
+        let (live, receiver) = watch::channel(true);
+        let check = move || -> Pin<Box<dyn Future<Output = bool> + Send>> {
+            let foreground = Arc::clone(&foreground);
+            // A failed observation must stay final even if the pane returns.
+            Box::pin(async move { foreground.swap(true, Ordering::SeqCst) })
+        };
+        let relay = serve_checked(
+            socket,
+            worker,
+            "pane".into(),
+            "owned:codex:fedcba9876543210fedcba9876543210".into(),
+            "generation".into(),
+            Default::default(),
+            (receiver, check),
+        );
+        let adapter = async {
+            let request = if writes_result {
+                Request::TaskResult {
+                    task_id: "task:assigned".into(),
+                    body: "Result body".into(),
+                }
+            } else {
+                Request::TaskList { cursor: None }
+            };
+            write_frame(&mut adapter, &request).await.unwrap();
+            paused.notified().await;
+            assert_eq!(executes.load(Ordering::SeqCst), usize::from(after_execute));
+            release.notify_one();
+            let error = read_frame::<Result<Reply, Rejection>>(&mut adapter)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+            assert!(
+                *live.borrow(),
+                "the lifetime channel stays open after foreground loss"
+            );
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(relay, adapter)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert_eq!(prepares.load(Ordering::SeqCst), 2);
+        assert_eq!(executes.load(Ordering::SeqCst), usize::from(after_execute));
+        server.abort();
+    }
+}

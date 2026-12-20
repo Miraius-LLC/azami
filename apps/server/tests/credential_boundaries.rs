@@ -1,16 +1,6 @@
 use std::time::{Duration, Instant};
 
 use azami_config::ServerCredentialLifetimes;
-use azami_server::worker_access::{WorkerManagement, WorkerPrincipal};
-
-#[test]
-fn only_the_operator_can_manage_workers() {
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Operator).is_some());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::CoordinatorMember).is_none());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Member).is_none());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Worker).is_none());
-}
-
 #[test]
 fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     use azami_server::observations::{
@@ -30,6 +20,72 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     let b = binding("b", "old-b");
     let returned = binding("a", "new-a");
     let pane = |seat: &MemberBinding| PaneObservation {
+        window_id: None,
+        pane_id: seat.pane_id.clone(),
+        label: None,
+        owned_launch: None,
+        session: Some(SessionObservation {
+            session_id: seat.session_id.clone(),
+            agent_runtime_id: None,
+            activity: None,
+            continuity_only: false,
+            foreground_launch: None,
+        }),
+    };
+    let mut projection = ObservationProjection::new("node", "generation");
+    projection.report(
+        "node",
+        "generation",
+        1,
+        ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
+    );
+    let now = Instant::now();
+    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let mut credentials = MemberCredentials::default();
+    let mut issue = |seat: &MemberBinding| {
+        let authorization = PendingMemberCredential::prepare("node", seat, &projection)
+            .unwrap()
+            .confirm("node", seat, seat, &projection, now, lifetimes)
+            .unwrap();
+        credentials
+            .issue(authorization, seat, &projection, now)
+            .unwrap()
+            .unwrap()
+    };
+    let old_a = issue(&a);
+    let old_b = issue(&b);
+    let new_a = issue(&returned);
+    let old_pending = PendingMemberCredential::prepare("node", &a, &projection).unwrap();
+    assert!(
+        old_pending
+            .confirm("node", &a, &returned, &projection, now, lifetimes)
+            .is_none()
+    );
+    assert!(!credentials.authenticate(&old_a, &returned, &projection, now));
+    assert!(!credentials.authenticate(&old_b, &returned, &projection, now));
+    assert!(credentials.authenticate(&new_a, &returned, &projection, now));
+}
+
+#[test]
+fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refresh() {
+    use azami_server::observations::{
+        ObservationProjection, ObservationReport, PaneObservation, SessionObservation,
+    };
+    use azami_server::worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential};
+
+    let binding = |pane: &str, placement: &str| MemberBinding {
+        node_id: "node".into(),
+        run_id: "run".into(),
+        member_id: "lead".into(),
+        pane_id: pane.into(),
+        session_id: format!("session-{pane}"),
+        placement_event: placement.into(),
+    };
+    let a = binding("a", "old-a");
+    let b = binding("b", "old-b");
+    let returned = binding("a", "new-a");
+    let pane = |seat: &MemberBinding| PaneObservation {
+        owned_launch: None,
         pane_id: seat.pane_id.clone(),
         window_id: None,
         label: None,
@@ -118,6 +174,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         pane_id: binding.pane_id.clone(),
         window_id: None,
         label: None,
+        owned_launch: None,
         session: Some(SessionObservation {
             continuity_only: false,
             session_id: session_id.into(),
@@ -265,7 +322,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         ActiveRepositorySeat, MemberBinding, MemberCredentials, PendingMemberCredential,
         authorize_repository_read,
     };
-    use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome};
+    use azami_storage::{MigrationMode, Storage};
     use secrecy::SecretString;
 
     let node = "node-1";
@@ -288,6 +345,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         pane_id: binding.pane_id.clone(),
         window_id: None,
         label: None,
+        owned_launch: None,
         session: Some(SessionObservation {
             continuity_only: false,
             session_id: binding.session_id.clone(),
@@ -364,25 +422,9 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         use sha2::{Digest as _, Sha256};
         Sha256::digest(worker_credential.expose_secret().as_bytes()).into()
     };
-    let pairing_digest = [1; 32];
-    assert!(
-        storage
-            .create_worker_pairing(
-                node,
-                origin,
-                &pairing_digest,
-                std::time::Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.to_owned())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &worker_digest)
+        .await
+        .unwrap();
     let changes = [SeatingChange::Add {
         role: reviewer.clone(),
         member: reviewer_member.clone(),

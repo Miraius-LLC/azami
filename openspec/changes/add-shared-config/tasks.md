@@ -24,7 +24,7 @@
   The [CLI smoke suite](../../../apps/azami/tests/cli_smoke.rs) exercises
   localized help, help and version with unusable configuration, English
   fallback, and OS locale selection. The picker portion moved to
-  [Herdr picker task 3.2](../add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-inspect-public-settings-and-setup-guidance).
+  [Herdr picker task 3.2](../archive/2026-12-21-add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-inspect-public-settings-and-setup-guidance).
 - [x] 2.3 Read the versioned server user layer and preserve the existing
   unversioned user format, other server layers, and container port behavior.
   Test explicit deployment selection without working-directory discovery,

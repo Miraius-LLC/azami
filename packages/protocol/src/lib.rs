@@ -19,6 +19,7 @@ mod generated;
 pub use generated::azami;
 
 pub mod formation_entry;
+pub mod owned_session;
 
 /// Maximum time to wait for window handoff before committing a Team closure.
 pub const TEAM_CLOSE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -67,6 +68,23 @@ pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
 
 /// Capability for sending ordered observation reports for a Worker generation.
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
+/// Capability for receiving verified, launch-scoped Worker observations.
+pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
+/// This Worker can deliver Tasks through a verified owned Codex exchange.
+pub const WORKER_OWNED_DELIVERY_CAPABILITY: &str = "worker.owned-task-delivery";
+
+/// This Worker participates in the deployment that retires stock Codex authority.
+pub const WORKER_OWNED_CODEX_CAPABILITY: &str = "worker.owned-codex";
+/// This Worker only maintains a generation, without observations or Delivery.
+pub const WORKER_GENERATION_ONLY_CAPABILITY: &str = "worker.generation-only";
+
+/// The requested binding belongs to an independently launched Codex session.
+pub const CODEX_OWNED_LAUNCH_REQUIRED: &str = "codex_owned_launch_required";
+
+/// Worker Handshake is waiting for legacy generations to disconnect.
+pub const WORKER_OWNED_CODEX_ACTIVATION_BLOCKED: &str = "worker_owned_codex_activation_blocked";
+/// Worker Handshake requires a Worker that supports the active owned Codex cutover.
+pub const WORKER_OWNED_CODEX_UPGRADE_REQUIRED: &str = "worker_owned_codex_upgrade_required";
 /// Capability for claiming seats from verified foreground conversation use.
 pub const WORKER_CONTINUATION_CAPABILITY: &str = "worker.continuation-seat";
 pub const WORKER_OBSERVATION_CONTINUITY_CAPABILITY: &str = "worker.observation-continuity";
@@ -93,6 +111,20 @@ pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
 /// A Worker can bind a new token after a fenced offer changes generation.
 pub const WORKER_DELIVERY_REOFFER_CAPABILITY: &str = "worker.delivery-reoffer";
 
+/// Capabilities shared by native routes that reserve, bind, and admit input.
+pub const WORKER_NATIVE_INPUT_CAPABILITIES: [&str; 4] = [
+    WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY,
+];
+
+/// Derive the stable Command ID for the original owned turn-start Receipt.
+#[must_use]
+pub fn owned_delivery_receipt_command_id(delivery_id: &str) -> String {
+    format!("owned-turn-started:{delivery_id}")
+}
+
 /// Capability for pausing and sealing reservations on a retiring generation.
 pub const WORKER_RETIREMENT_CAPABILITY: &str = "worker.retirement";
 /// Worker and server can report an oversized native payload before input.
@@ -109,7 +141,7 @@ pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
 /// Sensitive response header carrying the credential issued by enrollment.
 pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
 
-/// Sensitive response header carrying a Member credential issued to a Worker.
+// Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
 /// Sensitive single-use proof binding a credential preparation to its exchange.

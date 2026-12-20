@@ -774,7 +774,12 @@ cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選
 cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
-cli-details-task = 対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先、wait、close、cancel の Task は明示してください。
+cli-details-task =
+    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
+
+    すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
+      azami task list --team TEAM
+      azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
@@ -1434,3 +1439,115 @@ herdr-picker-reading-teams = 稼働中のチームを取得中…
 herdr-picker-settings-context = 適用中の設定と起動キー
 herdr-picker-shortcut-set = 設定済み
 herdr-picker-explain-settings = 設定の確認
+
+cli-service-adapter-no-endpoint = なし
+cli-service-adapter-absent = 端末アダプターを使わずに Worker を起動します。
+cli-setup-plugin = プラグイン
+cli-setup-integration-skill = 連携とエージェント用スキル
+cli-setup-plugin-registration = 登録
+cli-setup-registration-still-enabled = 既存の登録は有効なままです。
+cli-setup-registration-still-disabled = 既存の登録は無効なままです。
+cli-setup-plugin-skill-installation = スキルの導入
+cli-setup-removed = 取り外し済み
+cli-setup-skill-preserved = ローカルのスキルを保持
+cli-setup-getting-started = はじめかた
+cli-error-setup-plugin-failed = プラグインの設定処理に失敗しました。
+cli-error-setup-plugin-config = プラグインの設定を保存できませんでした。
+cli-error-setup-plugin-skill-cleanup = 一部のプラグイン用スキルを取り外せませんでした。
+cli-error-setup-plugin-timeout = 連携先が { $detail } 秒以内に応答しませんでした。
+cli-error-setup-plugin-exit = 連携先が { $detail } で終了しました。
+cli-error-setup-plugin-connection = 連携先のサービスに接続できませんでした（{ $detail }）。
+cli-error-setup-plugin-status = 連携先が返したプラグイン状態の JSON が正しくありません（{ $detail }）。
+cli-error-setup-plugin-io = 連携先が対象にアクセスできませんでした（{ $detail }）。
+cli-error-unknown-plugin = この ID の同梱プラグインはありません。
+cli-error-plugin-unavailable = プラグインの実行ファイルまたは同梱ファイルを利用できません。
+cli-error-plugin-worker-config-mismatch = 管理 Worker とこのコマンドが使う設定ファイルが異なります。先に表示した Worker の設定を使ってください。
+cli-service-adapter = 端末アダプター
+cli-service-adapter-pending = Worker のアダプター設定は反映待ちです。azami worker restart の後に azami worker status を実行してください。
+cli-service-adapter-applied = 稼働中の Worker がアダプター設定を確認しました。
+cli-service-adapter-start-pending = Worker は端末アダプターなしで起動しました。保留中の設定を適用するには、azami worker restart の後に azami worker status を実行してください。
+cli-error-service-adapter-restart-required = Worker サービスのアダプター設定を更新する必要があります。azami worker restart の後に azami worker status を実行してください。
+cli-error-service-adapter-start-failed = 更新したアダプター設定で Worker を起動できませんでした。復旧用に以前の定義を保持しています。azami worker restart で再試行してください。
+cli-error-service-adapter-approval-unsafe = { $path } のアダプター設定は、自分が所有し、自分だけが書き込める必要があります。設定ファイルとその親ディレクトリを確認してから再試行してください。
+cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID は取得できませんでした。
+
+cli-member-observation-stage =
+    { $stage ->
+        [local_herdr] ローカルの Herdr から観測を取得できませんでした。Herdr のセッションを確認してください。
+        [server_prepare] Server がコマンドを準備する段階で観測を確認できませんでした。
+       *[server_execute] Server が準備済みのコマンドを実行する段階で観測を確認できませんでした。
+    }
+
+cli-error-command-outcome-unknown = Command ID "{ $command }"。再送前に結果を照合してください。
+
+cli-error-result-seat-binding-changed =
+    この依頼に使った Member の席を Server が確認できなくなったため、Result は拒否されました。
+    Task の Report 履歴を最後のページまで確認し、report:{ $command } を探してください。
+    未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
+    履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
+
+cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex を起動し、配席画面でそのペインを選んでください。
+
+cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、azami login で登録してください。
+
+herdr-picker-workspace = 開いている場所
+
+herdr-picker-unassigned = 未割り当て
+
+herdr-picker-source-hint = コーディネーターは「この窓」と表示された窓に割り当てます。
+
+herdr-picker-source-occupied = 開いた窓にはすでに席があります。空いている準備済みの窓で開いてください。
+
+cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
+
+cli-option-agent-run-member = 選んだ Team 内の Member を ID で選びます。
+
+cli-owned-console-waiting = 待機中 | Enter で入力 | Ctrl+D で終了
+
+cli-owned-console-typing = 入力中 | Enter で送信 | Ctrl+C で取消
+
+cli-owned-console-prompt-waiting = 送信待ち | Enter でコマンド入力 | Ctrl+C で送信待ちを取消
+
+cli-owned-console-typing-command = コマンド入力中 | Enter で実行 | Ctrl+C で下書きを取消
+
+cli-owned-console-task-waiting = 待機中の Task あり
+
+cli-owned-console-invalid-draft = 入力が長すぎるか、制御文字を含んでいます。
+
+cli-owned-console-draft-kept = 入力を保持しました。
+
+cli-owned-console-draft-waiting = 送信待ちの文があります。この下書きは入力欄に残っています。
+
+cli-setup-review-continue = ↑/↓ スクロール  Enter 次へ  Backspace 編集  Esc 中止
+
+cli-error-client-self-revocation-unknown = サーバーがこの Client 資格を失効させた可能性があります。サーバーの管理者にローカル管理コマンドでの照合を依頼してください。
+
+cli-client-self-revoked = Client 資格を失効しました
+
+cli-service-member-reconnect-recorded = Member の席を引き継ぎました。
+
+cli-service-member-reconnect-list-tasks = 残っている Task の確認コマンド
+
+cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
+
+cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。対応プロバイダーを使っている場合は Worker を更新し、管理サービスを再起動してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+
+cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
+
+cli-error-reconnect-destination-pending = Server は引き継ぎ先の現在の会話をまだ観測できていません。Worker が確認した後に再接続を試してください。
+
+cli-error-reconnect-source-alive = 元の会話に対応する Claude がまだ動いています。そのプロセスを終了してから再接続してください。
+
+cli-error-reconnect-source-unknown = 元の会話に対応するすべての起動の終了を確認できませんでした。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+
+cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+
+cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+
+cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認するか、司令塔または所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+
+cli-error-reconnect-ambiguous = 引き継げる席が複数の Team にあります。次のコマンドから対象の Team を選んでください。
+
+cli-error-reconnect-cannot-confirm = 結果を確認できませんでした。書き込みはやり直さず、元の Command ID で照会してください。
+
+cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。古い Worker または管理サービスが動いている可能性があります。Worker を更新して管理サービスを再起動し、書き込みは繰り返さずに元の Command ID で照会してください。

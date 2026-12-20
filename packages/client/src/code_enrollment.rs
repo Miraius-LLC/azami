@@ -488,3 +488,42 @@ fn rpc_error(error: ConnectError, writes: bool) -> CodeEnrollmentError {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) async fn discover_code_peer(
+    handshake: &HandshakeServiceClient<OriginTransport>,
+    deadline: tokio::time::Instant,
+) -> Result<azami_protocol::azami::v1::HandshakeResponse, CodeEnrollmentError> {
+    let request = HandshakeRequest {
+        peer: PeerCompatibility {
+            version: HIGHEST_WIRE_VERSION,
+            minimum_supported_version: MINIMUM_WIRE_VERSION,
+            capabilities: vec![CODE_ENROLLMENT_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let peer = timeout_at(
+        deadline,
+        handshake.handshake_with_options(
+            request,
+            CallOptions::default()
+                .with_timeout(deadline.saturating_duration_since(tokio::time::Instant::now())),
+        ),
+    )
+    .await
+    .map_err(|_| ClientError::DeadlineExceeded)?
+    .map_err(|error| rpc_error(error, false))?
+    .into_owned();
+    negotiated_version(&peer)?;
+    if !peer
+        .peer
+        .capabilities
+        .iter()
+        .any(|id| id == CODE_ENROLLMENT_CAPABILITY)
+    {
+        return Err(CodeEnrollmentError::Unsupported);
+    }
+
+    Ok(peer)
+}

@@ -5,6 +5,8 @@ pub use azami_storage::ReaderRenewalFailure;
 pub use azami_storage::{ConnectionFailure, MigrationRemediation, StorageError};
 
 mod config;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod enrollment_admin;
 pub mod formation_reads;
 mod member_status;
 mod metrics;
@@ -239,6 +241,9 @@ fn api_router(
     admission: ApiAdmission,
 ) -> Router {
     if workers.enrollment_recovery_required {
+        if workers.has_local_enrollment_authority() {
+            return Router::new();
+        }
         return workers
             .recovery_router()
             .layer(middleware::from_fn_with_state(admission, admit_api));
@@ -674,7 +679,10 @@ async fn serve_inner(
         return Err(ListenerConfigError::PortConflict.into());
     }
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    if remote && (config.tls.is_none() || config.token_hashes.is_empty()) {
+    if remote
+        && (config.tls.is_none()
+            || (config.token_hashes.is_empty() && config.enrollment_admin.is_none()))
+    {
         return Err(invalid(
             "Non-loopback API listeners require TLS and bearer authentication",
         ));
@@ -687,6 +695,13 @@ async fn serve_inner(
         ),
         None => None,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let admin = config
+        .enrollment_admin
+        .as_ref()
+        .map(|_| enrollment_admin::Endpoint::bind(&config))
+        .transpose()
+        .map_err(io::Error::other)?;
     let database_url = database_url(&mut config, remote)?;
     let enrollment_code_key = config.startup_enrollment_code_key()?;
 
@@ -729,6 +744,7 @@ async fn serve_inner(
         result = migrate_at_startup(database_url) => result?,
     };
     storage.configure_enrollment_registry(
+        config.enrollment_authority().as_ref(),
         config.token_hashes.client.as_ref(),
         config.token_hashes.worker.as_ref(),
         enrollment_code_key.as_ref(),
@@ -775,6 +791,7 @@ async fn serve_inner(
             config.token_hashes,
         )
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
+        .with_local_enrollment_authority(config.enrollment_admin.as_ref())
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_formation_notice_renderer(config.formation_notice_renderer)
@@ -783,15 +800,16 @@ async fn serve_inner(
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));
+    let admission = ApiAdmission {
+        reader: Arc::clone(&reader),
+        phase: phase.subscribe(),
+        active: Arc::clone(&active_api),
+    };
     let api_service = api_router(
         Arc::clone(&workers),
         config.token_hashes,
         tls.is_some(),
-        ApiAdmission {
-            reader: Arc::clone(&reader),
-            phase: phase.subscribe(),
-            active: Arc::clone(&active_api),
-        },
+        admission.clone(),
     )
     .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
@@ -813,6 +831,16 @@ async fn serve_inner(
     if !reader.is_current() {
         return Err(io::Error::other(LedgerError::ReaderLeaseExpired));
     }
+    let admin_server = async {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((endpoint, config)) = admin.as_ref().zip(config.enrollment_admin.as_ref()) {
+            return endpoint
+                .serve(config, enrollment_code_key, &storage, &workers, &admission)
+                .await;
+        }
+        std::future::pending::<io::Result<()>>().await
+    };
+    tokio::pin!(admin_server);
     phase.send_replace(ServerPhase::Ready);
     tracing::info!(%listen, %health_address, "Server listening");
     hooks.server_started.run(&ServerStarted {
@@ -828,6 +856,7 @@ async fn serve_inner(
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,
+                result = &mut admin_server => return result,
                 result = &mut probe_server => return result,
                 result = &mut signal => (result, false),
                 result = &mut renew_reader => (result, true),
@@ -877,6 +906,7 @@ async fn serve_inner(
         });
         let drained = tokio::select! {
             result = drain => result,
+            result = &mut admin_server => return result,
             result = &mut renew_reader, if !renewal_stopped => return result,
         };
         (signal_result, drained, drain_started)
@@ -1458,11 +1488,12 @@ mod tests {
     #[tokio::test]
     async fn api_requires_bearer_authentication_and_has_no_probe_routes() {
         let token = "test-only-client-token";
-        let (base, task) = start_router(api(TokenHashes {
-            client: Some(Sha256::digest(token.as_bytes()).into()),
-            worker: None,
-        }))
-        .await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let workers = api_auth_fixture(&base, Some(token)).await;
+        let router = workers::with_request_origin(api(TokenHashes::default()), false)
+            .layer(axum::Extension(workers));
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let request = || client.get(format!("{base}/livez"));
         assert_eq!(
@@ -1490,8 +1521,32 @@ mod tests {
         }
         task.abort();
     }
+    async fn api_auth_fixture(origin: &str, token: Option<&str>) -> Arc<workers::WorkerTransport> {
+        let storage = Arc::new(
+            Storage::open_ledger("sqlite://:memory:", MigrationMode::Explicit)
+                .await
+                .unwrap(),
+        );
+        if let Some(token) = token {
+            azami_storage::test_fixtures::seed_enrolled_client(
+                &storage,
+                "fixture-client",
+                origin,
+                &Sha256::digest(token).into(),
+            )
+            .await
+            .unwrap();
+        }
+        Arc::new(workers::WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes::default(),
+        ))
+    }
+
     #[tokio::test]
-    async fn bearer_authentication_passes_the_credential_kind_to_handlers() {
+    async fn ordinary_api_accepts_only_registered_client_bearers() {
         let client_token = "test-only-client-token";
         let worker_token = "test-only-worker-token";
         let router = || {
@@ -1510,19 +1565,24 @@ mod tests {
         };
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for client_configured in [false, true] {
-            let (base, task) = start_router(authenticated_api(
-                router(),
-                TokenHashes {
-                    client: client_configured
-                        .then(|| Sha256::digest(client_token.as_bytes()).into()),
-                    worker: Some(Sha256::digest(worker_token.as_bytes()).into()),
-                },
-            ))
-            .await;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let workers = api_auth_fixture(&base, client_configured.then_some(client_token)).await;
+            let api = workers::with_request_origin(
+                authenticated_api(router(), TokenHashes::default()),
+                false,
+            )
+            .layer(axum::Extension(workers));
+            let task = tokio::spawn(async move { axum::serve(listener, api).await });
             let request = || client.get(format!("{base}/actor"));
             let worker = request().bearer_auth(worker_token).send().await.unwrap();
-            assert_eq!(worker.status(), StatusCode::OK);
-            assert_eq!(worker.text().await.unwrap(), "worker");
+            assert_eq!(worker.status(), StatusCode::UNAUTHORIZED);
+            let old_client = request()
+                .bearer_auth("retired-static-client")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(old_client.status(), StatusCode::UNAUTHORIZED);
             let operator = request().bearer_auth(client_token).send().await.unwrap();
             if client_configured {
                 assert_eq!(operator.status(), StatusCode::OK);

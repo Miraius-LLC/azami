@@ -28,7 +28,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         executable: "/bin/sh".into(),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("herdr.sock"),
+        provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -153,7 +153,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     // available for a repeated install.
     plan.config = Some(paths.home.join("missing config.toml"));
     plan.working_directory = paths.home.join("old working directory");
-    plan.provider_socket = paths.home.join("unavailable/herdr.sock");
+    plan.provider_socket = Some(paths.home.join("unavailable/herdr.sock"));
     plan.environment
         .insert("PATH".into(), "/saved/cli path".into());
     {
@@ -318,6 +318,7 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
         for running in [false, true] {
             let (_temp, mut paths, mut plan) = fixture();
             paths.platform = platform;
+            set_adapter(&mut plan, None, "default").unwrap();
             plan.config = Some(paths.home.join("saved.toml"));
             plan.environment.insert(
                 "XDG_RUNTIME_DIR".into(),
@@ -364,7 +365,14 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
             let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
             interrupted.write_all(b"{").unwrap();
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                load_host_plan(
+                    &paths,
+                    |key| plan.environment.get(key).map(Into::into),
+                    |_| panic!("adapter should keep its settings"),
+                )
+                .await
+                .unwrap()
+                .environment,
                 plan.environment
             );
 
@@ -376,7 +384,14 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
             assert_eq!(result.plan, Some(plan.clone()));
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                load_host_plan(
+                    &paths,
+                    |key| plan.environment.get(key).map(Into::into),
+                    |_| panic!("adapter should keep its settings"),
+                )
+                .await
+                .unwrap()
+                .environment,
                 plan.environment
             );
 

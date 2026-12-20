@@ -19,30 +19,21 @@ Use an HTTPS server that supports code enrollment. Ask its administrator
 for the verified origin, including any nondefault port, and arrange for
 an Operator to approve your request.
 
-If the server uses a private CA, the administrator exports its
-[configured public CA](conventions/cli.md#setup-and-remote-access) on the
-server host. Replace the example with the verified HTTPS origin:
-
-```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
-```
-
-Transfer `azami-trust.json` through a trusted channel. Import it as each
-requesting or approving OS account that needs the private CA:
-
-```sh
-azami worker trust-import azami-trust.json
-```
+If the server uses a private CA, follow the
+[export and import procedure](operations/server.md#provision-private-ca-trust)
+before setup. Use the same verified origin on both terminals.
 
 1. Run `azami setup` in a terminal. Select the Codex skills and receipt
    hooks, the Herdr plugin, and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
-2. On the approving terminal, use the saved Operator credential for that
-   origin or supply the deployment's Operator token via `AZAMI_TOKEN`.
+2. On the approving terminal, use the deployment Operator token for that
+   origin. If it is not already saved, supply it via `AZAMI_TOKEN` for
+   the approval command.
    Run `azami approve https://server.example:8443` with the same origin.
    Enter the request code, review the origin and effects, and enter the
-   verification phrase from the requesting terminal's live screen.
+   verification phrase from the requesting terminal's live screen. Confirm
+   approval and wait for registration to finish on the requesting terminal.
 3. Check the Worker service with `azami worker status`, then
    [seat the panes](#seat-the-panes). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
@@ -99,7 +90,8 @@ TOML
 
 Open another terminal and change to the `azami-preview` directory you just
 created. Check readiness and request the one-time pairing input in this
-terminal. Keep both credentials private.
+terminal. Keep both credentials private. Leave stdout attached to the
+terminal so the pairing command can display the one-time input.
 
 ```sh
 azami server check-ready --config server.toml &&
@@ -201,18 +193,19 @@ azami --json task create --team first-review --member reviewer \
   --command-id first-review-task
 ```
 
-If the notification is missing after create succeeds, check `result.delivery` and run the returned `team show` command to inspect delivery.
+A successful create records the Task. For delivery status, check
+`result.delivery` and run the `team show` command in `result.next_commands`.
 
-When the notification reaches `reviewer`, the agent uses the included
-`azami task list --json` command to read the scope and acceptance criteria.
+In `reviewer`, use the delivered `azami task list --json` command to read
+the scope and acceptance criteria. If the notice is still pending, ask the
+reviewer to run `azami task list --team first-review --json` from that seat.
+The existing Task is available there.
 
 <a id="create-write-read-and-close-a-task"></a>
 
-In `reviewer`, send the actual Result on standard input using the delivered `azami task write` command.
-
-If Reports arrive in `lead`'s conversation, end the turn while waiting.
-For a seat without direct delivery, see [Wait for Task reports](task-wait.md).
-To reread the Result or check uncertain delivery, use `azami task read TASK_ID --team first-review`.
+In `reviewer`, send the actual Result on standard input using the delivered
+`azami task write` command. In `lead`, follow
+[Wait for Task reports](task-wait.md) to wait for or reread the Result.
 
 ## After the first Task
 
@@ -259,11 +252,13 @@ Check the installed version with `azami --version`.
 On x86-64 GNU Linux, install [mise](https://mise.jdx.dev/installing-mise.html)
 2026.12.11 or later and
 [activate it in your shell](https://mise.jdx.dev/getting-started.html#activate-mise).
-Replace the example version with the published Azami version used by your
-deployment:
+Set `AZAMI_VERSION` to the published version used by your deployment.
+This walkthrough requires v0.0.3 or later. Use
+[Build from source](#build-from-source) if your deployment uses a
+development build or the required release is unavailable.
 
 ```sh
-mise use --global github:Miraius-LLC/azami@0.0.2
+mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
 ```
 
 Open a new shell and check that it resolves the mise-installed executable

@@ -1,5 +1,8 @@
 #![cfg(windows)]
 
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
+
 use std::{fs, os::windows::fs::OpenOptionsExt as _, path::Path, process::Stdio, time::Duration};
 
 use serde_json::Value;
@@ -162,6 +165,7 @@ async fn explicit_operator_checks_the_ca_at_the_userprofile_config_root() {
     fs::write(config, format!("version = 1\nserver_url = {origin:?}\n")).unwrap();
     fs::write(&slot, b"saved trust").unwrap();
 
+    let _saved = fixture_operator::FixtureOperator::save(root, &origin, "fixture-operator");
     let mut explicit = command(root, &origin);
     explicit
         .env_remove("HOME")

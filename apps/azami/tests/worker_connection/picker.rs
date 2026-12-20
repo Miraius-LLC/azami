@@ -1077,7 +1077,21 @@ pub(super) async fn exercise_read_guards(
         !frame.contains("lead desk") && !frame.contains("No pane observations"),
         "{frame}"
     );
-    drop(wrong);
+    drop(std::mem::replace(
+        &mut wrong.terminal,
+        File::open("/dev/null").unwrap(),
+    ));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(status) = wrong.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disconnect closes the Picker without a key press");
 
     let runtime = foreign.parent().unwrap();
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();

@@ -272,6 +272,18 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
             .unwrap(),
     );
     assert_eq!(read["result"]["teams"], serde_json::json!([]));
+
+    let _saved = crate::fixture_operator::FixtureOperator::save(&home, origin, candidate);
+    let read_saved = success(
+        azami(&home)
+            .env("AZAMI_SERVER_URL", origin)
+            .stdin(Stdio::null())
+            .args(["team", "list", "--operator"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(read_saved["result"]["teams"], read["result"]["teams"]);
 }
 
 async fn activate_enrollment(

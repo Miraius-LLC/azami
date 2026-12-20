@@ -52,6 +52,31 @@ pub(super) fn is_seating_event(transition: &RunTransition) -> bool {
     )
 }
 
+/// The final check for a new owned seating command, run with the Ledger writer held.
+pub type SeatingCommitCheck<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<Vec<tokio::sync::OwnedMutexGuard<()>>, LedgerError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+/// Initial binding validation and an optional final check for owned targets.
+pub struct SeatingAdmission<'a> {
+    pub binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
+    pub confirm_commit: Option<SeatingCommitCheck<'a>>,
+}
+
+impl<'a> SeatingAdmission<'a> {
+    /// Use the ordinary binding check for a seating command with no owned targets.
+    pub fn new(check: impl FnMut(&SeatBinding) -> bool + Send + 'a) -> Self {
+        Self {
+            binding_is_current: Box::new(check),
+            confirm_commit: None,
+        }
+    }
+}
+
 pub(super) struct SeatingPreconditions<'a> {
     pub(super) actor: &'a SeatingActor,
     pub(super) intent_digest: Option<[u8; 32]>,

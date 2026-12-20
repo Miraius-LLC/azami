@@ -3,7 +3,7 @@ use super::*;
 use azami_formation::TransitionError;
 use azami_protocol::{
     WORKER_COORDINATOR_GUIDE_CAPABILITY,
-    azami::v1::{DeliveryAction, DeliveryPurpose, Message},
+    azami::v1::{DeliveryPurpose, Message},
     valid_coordinator_guide_team_id,
 };
 
@@ -50,14 +50,14 @@ impl DeliveryRecovery {
             }
             let Some(revision) = self
                 .connections
-                .recovery_binding(&offer.destination, &self.generation)
+                .native_recovery_binding(&offer.destination, &self.generation)
             else {
                 continue;
             };
             let confirm = || {
                 (self
                     .connections
-                    .recovery_binding(&offer.destination, &self.generation)
+                    .native_recovery_binding(&offer.destination, &self.generation)
                     .as_ref()
                     == Some(&revision))
                 .then_some(())
@@ -132,7 +132,7 @@ impl DeliveryRecovery {
                 member_id: offer.member.0,
                 pane_id: offer.destination.pane_id,
                 expected_session_id: offer.destination.session_id,
-                action: DeliveryAction::HandOff.into(),
+                action: handoff_action(&capabilities, false).into(),
                 purpose: DeliveryPurpose::TeamMessage.into(),
                 notice_attempt: offer.attempt,
                 short_reference,

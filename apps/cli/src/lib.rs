@@ -23,6 +23,7 @@ pub mod task_wait;
 pub mod team_directory;
 pub mod team_messages;
 mod worker_pairing;
+mod worker_registration;
 mod worker_running;
 
 use std::{
@@ -35,11 +36,12 @@ pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
-pub use config::{ConfigCommand, LocalConfig, explain_config, formation_communication_tag};
+pub use config::{
+    ConfigCommand, LocalConfig, PluginCommand, explain_config, formation_communication_tag,
+};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, TrustFailure,
-    WorkerRetirementReason,
+    Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure, WorkerRetirementReason,
 };
 pub use formation::provisioned_ca;
 pub use formation::{
@@ -61,6 +63,7 @@ pub use worker_pairing::{
     worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
     write_worker_recovery,
 };
+pub use worker_registration::write_worker_revocation;
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -146,14 +149,14 @@ pub enum Command {
         #[command(subcommand)]
         action: ServerCommand,
     },
-    /// Manage a Run.
+    /// Manage a Team.
     #[command(name = "team", alias = "teams")]
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
     },
     /// Launch an interactive agent in this terminal.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Agent {
         #[command(subcommand)]
         action: AgentCommand,
@@ -164,7 +167,7 @@ pub enum Command {
         #[command(subcommand)]
         action: PaneCommand,
     },
-    /// Inspect shared configuration.
+    /// Inspect settings and manage integrations.
     #[command(display_order = 102)]
     Config {
         #[command(subcommand)]
@@ -179,7 +182,7 @@ pub enum Command {
     },
     /// Review and approve a registration from a verified device.
     Approve { server: Option<String> },
-    /// Manage the local Operator token for the configured server.
+    /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
     Operator {
         #[command(subcommand)]
@@ -207,23 +210,35 @@ pub enum Command {
     HerdrPickerPopup,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Subcommand)]
 pub enum AgentCommand {
-    /// Launch Claude Code under Azami in this terminal.
-    Run { runtime: ManagedAgentRuntime },
+    /// Launch an interactive agent under Azami in this terminal.
+    Run {
+        runtime: ManagedAgentRuntime,
+        /// Select the Team by ID for the owned Codex conversation.
+        #[arg(long, value_name = "TEAM-ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        team: Option<String>,
+        /// Select a Member by ID within the selected Team.
+        #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        member: Option<String>,
+    },
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ManagedAgentRuntime {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Claude,
+    Codex,
 }
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
     /// Save the token from standard input, with hidden terminal input.
     Save,
+    /// Revoke the enrolled credential selected for this invocation.
+    RevokeSelf,
     /// Remove the saved token for the configured server.
     Forget,
 }
@@ -302,6 +317,34 @@ pub enum ServerCommand {
     },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
+    /// Administer the selected server through its private local socket.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Admin {
+        #[command(subcommand)]
+        action: EnrollmentAdminCommand,
+    },
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Subcommand)]
+pub enum EnrollmentAdminCommand {
+    /// Preview and approve a live request using its verification phrase.
+    Approve,
+    /// Read the enrolled Client's current status without modifying it.
+    ClientStatus {
+        /// Canonical HTTPS origin from the self-revocation result.
+        origin: String,
+        /// Non-secret Client credential ID.
+        credential_id: String,
+    },
+    /// Revoke a Client credential belonging to this deployment.
+    RevokeClient { credential_id: String },
+    /// Revoke a Worker Node belonging to this deployment.
+    RevokeWorker { node_id: String },
+    /// Cancel a pending or approved enrollment attempt.
+    Cancel { attempt_id: String },
+    /// Reset the registry when the server is in backup recovery mode.
+    Reset,
 }
 
 #[derive(Subcommand)]
@@ -327,7 +370,7 @@ pub enum WorkerCommand {
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
-    /// Join a server using a one-time pairing input read from standard input.
+    /// Register a Worker with a live approval code.
     Join {
         server: String,
         /// Use a live approval code.
@@ -682,6 +725,37 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn owned_codex_accepts_explicit_team_and_member_selection() {
+        let command = Cli::try_parse_from([
+            "azami",
+            "agent",
+            "run",
+            "codex",
+            "--team",
+            "run:fixture",
+            "--member",
+            "member-2",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Command::Agent {
+                action: AgentCommand::Run {
+                    runtime: ManagedAgentRuntime::Codex,
+                    team: Some(team),
+                    member: Some(member),
+                }
+            } if team == "run:fixture" && member == "member-2"
+        ));
+        assert!(
+            Cli::try_parse_from(["azami", "agent", "run", "codex", "--member", "member-2",])
+                .is_err()
+        );
+    }
 
     #[test]
     fn directory_and_member_reads_keep_targets_separate_from_authority() {

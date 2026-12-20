@@ -1,10 +1,10 @@
 //! Authorization and ledger writes for Run commands.
 
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryNonSubmissionReport,
-    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId,
-    ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
-    Task, TaskId,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
     ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
@@ -53,6 +53,7 @@ pub enum DeliveryReceiptEvidence {
     PaneHandoff,
     AgentHook(DeliveryHookEvidence),
     LateAgentHook(DeliveryHookEvidence),
+    OwnedProvider(azami_formation::OwnedDeliveryEvidence),
 }
 
 #[derive(Debug, Error)]
@@ -137,8 +138,8 @@ impl RunLifecycle {
         self.bind_delivery_session_with_credential(
             (node_id, None),
             command,
-            evidence,
-            (native_session_id, false),
+            DeliveryBindEvidence::native(evidence, native_session_id),
+            false,
             generation,
             confirm_connection,
         )
@@ -153,8 +154,8 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        evidence: DeliveryHookEvidence,
-        (native_session_id, register_reference): (Option<String>, bool),
+        evidence: DeliveryBindEvidence,
+        register_reference: bool,
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
@@ -162,11 +163,11 @@ impl RunLifecycle {
             (node_id, credential),
             command,
             (None, generation, false, register_reference),
+            None,
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
                 evidence,
-                native_session_id,
             },
         )
         .await
@@ -204,6 +205,7 @@ impl RunLifecycle {
             command,
             source_at,
             evidence,
+            None,
             confirm_connection,
         )
         .await
@@ -219,13 +221,15 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
         evidence: DeliveryReceiptEvidence,
+        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         let require_input_admission = matches!(evidence, DeliveryReceiptEvidence::LateAgentHook(_));
-        let (stage, source, hook_evidence) = match evidence {
+        let (stage, source, hook_evidence, owned_evidence) = match evidence {
             DeliveryReceiptEvidence::PaneHandoff => (
                 DeliveryReceiptStage::Received,
                 DeliveryReceiptSource::Worker,
+                None,
                 None,
             ),
             DeliveryReceiptEvidence::AgentHook(hook)
@@ -233,12 +237,20 @@ impl RunLifecycle {
                 DeliveryReceiptStage::TurnStarted,
                 DeliveryReceiptSource::AgentHook,
                 Some(hook),
+                None,
+            ),
+            DeliveryReceiptEvidence::OwnedProvider(proof) => (
+                DeliveryReceiptStage::TurnStarted,
+                DeliveryReceiptSource::OwnedProvider,
+                None,
+                Some(proof),
             ),
         };
         self.write_delivery_command(
             (node_id, credential),
             command,
             (source_at, None, require_input_admission, false),
+            check_route,
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -251,6 +263,7 @@ impl RunLifecycle {
                     after_run_end: false,
                 },
                 hook_evidence,
+                owned_evidence,
             },
         )
         .await
@@ -292,7 +305,7 @@ impl RunLifecycle {
             command,
             generation,
             reason,
-            non_submission,
+            (non_submission, None),
             confirm_connection,
         )
         .await
@@ -308,7 +321,10 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         generation: &str,
         reason: DeliveryDeferralReason,
-        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        (non_submission, check_route): (
+            Option<DeliveryNonSubmissionReport<'_>>,
+            Option<azami_storage::DeliveryRouteCheck<'_>>,
+        ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
@@ -320,7 +336,7 @@ impl RunLifecycle {
                 (node_id, generation),
                 reason,
                 command.occurred_at,
-                (non_submission, credential),
+                (non_submission, credential, check_route),
                 confirm_connection,
             )
             .await?
@@ -337,6 +353,7 @@ impl RunLifecycle {
             bool,
             bool,
         ),
+        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -368,7 +385,7 @@ impl RunLifecycle {
                 generation,
                 credential,
                 require_input_admission,
-                register_reference,
+                (register_reference, check_route),
                 confirm_connection,
             )
             .await?;
@@ -464,22 +481,6 @@ impl RunLifecycle {
         }
     }
 
-    /// Records the authenticated assignee's report under the shared Run policy.
-    ///
-    /// # Errors
-    /// Returns a typed error if authorization, Run loading, or the ledger write fails.
-    pub async fn report(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        id: ReportId,
-        kind: ReportKind,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, task, id, kind, None)
-            .await
-    }
-
     /// Records a Member report with text stored under the ledger retention policy.
     ///
     /// # Errors
@@ -494,25 +495,16 @@ impl RunLifecycle {
         kind: ReportKind,
         body: &str,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, task, id, kind, Some(body))
-            .await
-    }
-
-    async fn record_report(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        id: ReportId,
-        kind: ReportKind,
-        body: Option<&str>,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(command, principal, RunIntent::Report { task }, body, |by| {
-            RunTransition::RecordReport {
+        self.write_member_command(
+            command,
+            principal,
+            RunIntent::Report { task },
+            Some(body),
+            |by| RunTransition::RecordReport {
                 task: task.clone(),
                 report: Report { id, kind, by },
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -651,6 +643,30 @@ impl RunLifecycle {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.seat_with_admission(
+            command,
+            principal,
+            revision,
+            changes,
+            intent_digest,
+            azami_storage::SeatingAdmission::new(binding_is_current),
+        )
+        .await
+    }
+
+    /// Applies a plan with an additional final check for owned targets.
+    ///
+    /// # Errors
+    /// Rejects incompatible, stale or unauthorized seating.
+    pub async fn seat_with_admission(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
+        admission: azami_storage::SeatingAdmission<'_>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::Seat)
             .await?;
@@ -665,7 +681,7 @@ impl RunLifecycle {
                 revision,
                 changes,
                 (intent_digest, principal.placement_event()),
-                binding_is_current,
+                admission,
             )
             .await?)
     }
@@ -685,7 +701,7 @@ impl RunLifecycle {
         revision: &[usize],
         changes: &[SeatingChange],
         intent_digest: [u8; 32],
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: azami_storage::SeatingAdmission<'_>,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let roles = changes
@@ -722,7 +738,7 @@ impl RunLifecycle {
                 &entries,
                 &actor,
                 revision,
-                binding_is_current,
+                admission,
                 (confirm_actor, self.formation_notice.as_deref()),
             )
             .await?)
@@ -814,7 +830,8 @@ impl RunLifecycle {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
         };
-        let entry = command.event(RunTransition::End, &actor, expected);
+        let mut entry = command.event(RunTransition::End, &actor, expected);
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .register_run_end_notices(

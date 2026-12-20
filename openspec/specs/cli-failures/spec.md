@@ -392,3 +392,71 @@ On Windows, a valid invocation requiring protected local state SHALL report `loc
 
 - **WHEN** a noninteractive Operator invocation has no explicit credential and skips saved credential lookup
 - **THEN** the CLI reports the existing missing-credential failure
+
+### Requirement: Identify the stage of a temporary Member observation refusal
+
+When a command reports `member_observation_unavailable` from a known
+observation stage, the CLI SHALL identify the stage in the terminal
+message and in JSON `diagnostic.observation_stage`. The values SHALL be
+`local_herdr`, `server_prepare`, or `server_execute`. The report SHALL
+preserve the existing classification, retry safety, and next commands.
+The CLI SHALL omit this field if it cannot establish a stage.
+
+#### Scenario: Distinguish local and Server observation refusals
+
+- **WHEN** a local Herdr read fails or the Server gives an explicit
+  observation refusal during Prepare or Execute
+- **THEN** text and JSON identify the failing stage
+- **AND** the CLI preserves the original refusal and invocation deadline
+- **AND** neither output includes a pane identifier, session identifier, or credential
+
+### Requirement: Guide retries after a Delivery input lease refusal
+
+For a recognized `delivery_input_lease_active` refusal, the CLI SHALL report
+exit status 5 and `retry_safe: true`. The caller can repeat the same operation
+after the lease and grace period expire.
+
+#### Scenario: The Server includes a deadline
+
+- **WHEN** the caller receives an active input lease diagnostic with a deadline
+- **THEN** terminal output tells the caller to wait approximately the remaining whole seconds before repeating the same command
+- **AND** the abandonment JSON diagnostic preserves `abandon_after_unix_ms`
+
+#### Scenario: The Server omits the deadline
+
+- **WHEN** the caller receives an active input lease diagnostic without a deadline
+- **THEN** terminal output tells the caller to repeat the same command after the lease and grace period expire
+
+### Requirement: Guide a Member after a Result seat binding refusal
+
+When a seated Member's Result write is refused with `seat_binding_changed`, the CLI SHALL explain that the seat used for the request could no longer be verified. The failure SHALL retain its classification and `retry_safe: false`. It SHALL offer the Team and Task's Report history as its next command and tell the Member which Report ID to look for across the available pages.
+
+#### Scenario: Resubmit an unrecorded Result
+
+- **WHEN** the Member confirms that the Report is absent from the complete history
+- **THEN** the diagnostic's resubmission command uses the original Team, Task, kind, and Command ID, and the diagnostic instructs the Member to supply the original Report body on standard input
+
+#### Scenario: History cannot confirm the outcome
+
+- **WHEN** the Member cannot confirm the outcome from history
+- **THEN** the diagnostic directs the Member to ask the coordinator to check the original Command ID before resubmitting
+
+### Requirement: Retain the Command ID in an uncertain terminal failure
+
+The CLI SHALL include the known Command ID in double quotes immediately after the
+`client_outcome_unknown` code on the first terminal error line. It SHALL use
+a brief localized explanation and preserve the recovery commands, process
+exit status, retry safety, and JSON report.
+
+#### Scenario: Record only the first line of an uncertain write failure
+
+- **WHEN** the CLI reports an unknown outcome and knows the original Command ID
+- **THEN** its first terminal error line includes the code and the original Command ID in double quotes
+- **AND** it directs the caller to check the outcome before resending
+- **AND** the next commands and JSON fields retain their existing behavior
+
+#### Scenario: Time out before receiving a Message preparation response
+
+- **WHEN** Message preparation times out before the CLI receives a Command ID or submits the Message
+- **THEN** the CLI does not display a Command ID
+- **AND** it reports that the Message was not sent without changing the exit status or retry safety

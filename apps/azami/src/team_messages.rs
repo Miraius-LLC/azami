@@ -441,7 +441,7 @@ async fn send(
         .await
         .map_err(|error| match error {
             Failure::MemberConnection(ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable,
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
             )) => error,
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
@@ -468,7 +468,7 @@ async fn send(
     let result = result.map_err(|error| match error {
         MessageCallError::Connection(
             error @ ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable,
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
             ),
         ) => Failure::MemberConnection(error).for_member(&actor),
         error => write_failure(error, &inspect, team_address, Some(&recovery)),
@@ -620,7 +620,7 @@ async fn shared_read(
 fn message_seat_failure(error: Failure) -> Failure {
     match error {
         Failure::MemberConnection(ClientError::MemberBinding(
-            azami_client::MemberBindingFailure::ObservationUnavailable,
+            azami_client::MemberBindingFailure::ObservationUnavailable(_),
         )) => error,
         Failure::MemberConnection(
             ClientError::MemberBinding(_) | ClientError::MemberCredentialRejected,
@@ -681,13 +681,16 @@ fn write_failure(
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
     };
-    Failure::Message(MessageFailure {
+    Failure::Message(Box::new(MessageFailure {
+        prepare_timed_out: recovery.is_none()
+            && matches!(error, Error::Connection(ClientError::DeadlineExceeded)),
         team_address,
         error,
         next: next.into(),
         lookup: false,
         candidates: Vec::new(),
-    })
+        command_id: None,
+    }))
 }
 
 #[cfg(unix)]
@@ -709,13 +712,15 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     } else {
         error
     };
-    Failure::Message(MessageFailure {
+    Failure::Message(Box::new(MessageFailure {
         error,
         next: next.into(),
         lookup: true,
         candidates: Vec::new(),
+        command_id: None,
+        prepare_timed_out: false,
         team_address: false,
-    })
+    }))
 }
 
 #[cfg(unix)]
@@ -1501,6 +1506,37 @@ mod tests {
         assert_eq!(
             after.next_commands,
             ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
+        );
+    }
+
+    #[test]
+    fn message_prepare_timeout_reports_no_submission_without_changing_json() {
+        let failure = write_failure(
+            MessageCallError::Connection(ClientError::DeadlineExceeded),
+            "azami team list",
+            false,
+            None,
+        );
+        let english = failure.report();
+        let japanese = failure.terminal_report(Language::Japanese);
+        assert_eq!(
+            english.to_string().lines().next(),
+            Some("client_deadline_exceeded: The Message was not sent. No Command ID was received.")
+        );
+        assert_eq!(
+            japanese.to_string().lines().next(),
+            Some(
+                "client_deadline_exceeded: Message は未送信です。Command ID は取得できませんでした。"
+            )
+        );
+        let json = serde_json::to_value(english).unwrap();
+        assert_eq!(json["exit_code"], 7);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(json["next_commands"], serde_json::json!([WRITE_HELP]));
+        assert!(json.get("command_id").is_none());
+        assert_eq!(
+            json["message"],
+            "The operation could not obtain a valid server reply. Check the connection and command help."
         );
     }
 }

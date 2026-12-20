@@ -97,7 +97,7 @@ The Model Context Protocol (MCP) lifecycle entry points are tracked in
 - [x] 6.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
 
 Popup integration is tracked in
-[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
+[Herdr picker tasks 1.2 and 1.3](../archive/2026-12-21-add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
 
 ## 7. Candidate and Run completion
 
@@ -127,7 +127,7 @@ The controlled measurements are specified in the
 This change introduces `formation-run-lifecycle`. Once its acceptance
 criteria are satisfied, archive it before changes that add, modify, or
 remove requirements for that capability. For example,
-[`cancel-formation-assignments`](../cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
+[`cancel-formation-assignments`](../archive/2026-12-21-cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
 adds requirements and follows this change in the archive order.
 
 During the `5b1e5050` audit, strict validation passed for the historical

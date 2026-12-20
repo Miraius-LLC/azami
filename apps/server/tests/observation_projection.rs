@@ -8,6 +8,7 @@ fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
         pane_id: pane_id.into(),
         window_id: None,
         label: None,
+        owned_launch: None,
         session: Some(SessionObservation {
             continuity_only: false,
             session_id: session_id.into(),

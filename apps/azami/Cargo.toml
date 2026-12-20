@@ -16,6 +16,7 @@ azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-i18n = { path = "../../packages/i18n" }
+azami-mcp = { path = "../mcp" }
 azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
 azami-plugin-herdr.workspace = true
@@ -31,7 +32,7 @@ sha2.workspace = true
 tempfile = "3"
 thiserror = "2"
 zeroize = "1"
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["io-std", "process"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -44,16 +45,20 @@ buffa = "0.9.2"
 nix = { version = "0.32", features = ["signal", "user"] }
 uuid = { version = "1", features = ["v4"] }
 azami-formation.workspace = true
-crossterm = { version = "0.29", default-features = false, features = ["events", "use-dev-tty"] }
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "use-dev-tty"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 unicode-width = "0.2"
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+interprocess = { version = "2.4.4", features = ["tokio"] }
+widestring = "1"
+winsafe = { version = "0.0.29", features = ["advapi"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 rpassword = "7.5.5"
 
 [dev-dependencies]

@@ -76,7 +76,7 @@ impl WorkerConnections {
     }
 
     pub(crate) async fn complete_recovery_check(
-        &self,
+        self: &Arc<Self>,
         storage: &Storage,
         node: &str,
         identity: (&str, &str, &str),
@@ -106,7 +106,7 @@ impl WorkerConnections {
         };
         // An interrupted transaction may have committed without returning its result.
         // Retire that generation so durable fenced reoffer owns the uncertain reservation.
-        let completion = DropGuard::new((), |()| self.disconnect(node, generation));
+        let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
             (self
                 .recovery_binding(&check.candidate.destination, generation)
@@ -153,11 +153,15 @@ impl WorkerConnections {
         } else {
             String::new()
         };
+        let capabilities = self.capabilities(node, generation)?;
         let offer = successor.map(|delivery| {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
             offer.short_reference = short_reference;
-            offer.action = DeliveryAction::HandOff.into();
+            offer.owned_binding_revision =
+                owned_offer_revision(&check.candidate.destination, &check.revision);
+            offer.action =
+                handoff_action(&capabilities, offer.owned_binding_revision.is_some()).into();
             offer
         });
         if let Some(current) = self.recovery_checks.lock().unwrap().get_mut(node)
@@ -258,9 +262,20 @@ impl DeliveryRecovery {
             else {
                 continue;
             };
+            if ExternalSession::classify(&candidate.destination.session_id).is_owned_codex()
+                && !self
+                    .connections
+                    .refresh_owned_delivery_events(&self.storage)
+                    .await
+                    .map_err(recovery_error)?
+            {
+                due.0 = now + RECOVERY_RETRY_MAX;
+                continue;
+            }
             self.deferred.checks += 1;
             let id = format!("{}:{}", self.generation, self.deferred.checks);
             let mut offer = recovery_offer(&candidate);
+            offer.owned_binding_revision = owned_offer_revision(&candidate.destination, &revision);
             offer.short_reference = self
                 .lifecycle
                 .task_delivery_reference(

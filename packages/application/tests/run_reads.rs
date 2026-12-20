@@ -67,7 +67,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             &member
         };
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: id.clone(),
                 occurred_at: index,
                 source_at: None,
@@ -91,7 +91,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
                         },
                     },
                 },
-            })
+            }])
             .await
             .unwrap();
     }
@@ -175,12 +175,13 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         ..legacy
     };
     lifecycle
-        .report(
+        .report_with_body(
             &legacy,
             &principal,
             &task,
             ReportId("legacy".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -240,7 +241,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
 
     let other_task = TaskId("task-0".into());
     let foreign = lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 command_id: "other-task-report",
                 ..modern
@@ -249,6 +250,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             &other_task,
             ReportId("other-task-report".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -261,7 +263,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
 
     let register = async |delivery: &DeliveryId, destination: SeatBinding| {
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: delivery.0.clone(),
                 occurred_at: 56,
                 source_at: None,
@@ -277,7 +279,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
                         destination,
                     },
                 },
-            })
+            }])
             .await
             .unwrap();
     };
@@ -286,7 +288,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     register(&old_delivery, binding("member")).await;
     register(&deferred, binding("member")).await;
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: "deferred".into(),
             occurred_at: 57,
             source_at: None,
@@ -302,7 +304,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
                     reason: DeliveryDeferralReason::WorkerUnavailable,
                 },
             },
-        })
+        }])
         .await
         .unwrap();
     let received = async |delivery: &DeliveryId, command_id: &str| {

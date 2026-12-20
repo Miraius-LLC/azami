@@ -1,0 +1,335 @@
+//! Discovery and lifecycle for the bundled Herdr registration.
+
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
+
+use azami_plugin::{
+    HostFuture,
+    setup::{Action, Applied, Failure, Offer, Reason, Registration, Selection},
+};
+
+#[derive(serde::Deserialize)]
+struct PluginList {
+    result: Plugins,
+}
+
+#[derive(serde::Deserialize)]
+struct Plugins {
+    plugins: Vec<HerdrPlugin>,
+}
+
+#[derive(serde::Deserialize)]
+struct HerdrPlugin {
+    plugin_id: Option<String>,
+    manifest_path: PathBuf,
+    enabled: bool,
+    source: Option<HerdrPluginSource>,
+}
+
+#[derive(serde::Deserialize)]
+struct HerdrPluginSource {
+    kind: String,
+}
+
+pub(super) async fn discover(selection: Selection) -> Option<Offer> {
+    let executable = env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join("herdr"))
+        .find(|path| {
+            fs::metadata(path)
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })?;
+    let manifest = bundled_manifest()?;
+    let version = herdr_action(
+        herdr_process(&executable).arg("--version"),
+        &executable,
+        "herdr --version",
+    )
+    .await
+    .ok()?;
+    if !compatible_version(&manifest, &version.stdout)? {
+        return None;
+    }
+    let selected = match selection {
+        Selection::Automatic { enabled } => {
+            let disabled = installed_without_writes()?.is_some_and(|plugin| !plugin.enabled);
+            enabled != Some(false) && !disabled
+        }
+        Selection::Explicit => true,
+    };
+    Some(Offer {
+        label: "Herdr",
+        guide: concat!(
+            env!("CARGO_PKG_REPOSITORY"),
+            "/blob/develop/plugins/herdr/skills/azami-herdr/SKILL.md"
+        ),
+        selected,
+        registration: Box::new(HerdrRegistration {
+            executable,
+            manifest,
+        }),
+    })
+}
+
+fn compatible_version(manifest: &Path, output: &[u8]) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    struct Requirements {
+        min_herdr_version: Option<String>,
+    }
+    let manifest = fs::read_to_string(manifest).ok()?;
+    let requirements = toml::from_str::<Requirements>(&manifest).ok()?;
+    let Some(minimum) = requirements.min_herdr_version else {
+        return Some(true);
+    };
+    let minimum = semver::Version::parse(&minimum).ok()?;
+    let actual = std::str::from_utf8(output)
+        .ok()?
+        .split_ascii_whitespace()
+        .nth(1)?;
+    Some(semver::Version::parse(actual).ok()? >= minimum)
+}
+
+// The upstream list command can create a registry lock. Consult the existing
+// registry only to establish the default; recheck it through the CLI on apply.
+fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    let path = config.join("herdr/plugins.json");
+    let registry = match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => fs::read(path).ok()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        _ => return None,
+    };
+    Some(
+        serde_json::from_slice::<Vec<HerdrPlugin>>(&registry)
+            .ok()?
+            .into_iter()
+            .find(|plugin| plugin.plugin_id.as_deref() == Some("azami")),
+    )
+}
+
+struct HerdrRegistration {
+    executable: PathBuf,
+    manifest: PathBuf,
+}
+
+impl Registration for HerdrRegistration {
+    fn apply(&self, action: Action, explicit: bool) -> HostFuture<'_, Result<Applied, Failure>> {
+        Box::pin(async move {
+            let list = inspect_herdr(&self.executable).await.map_err(|mut error| {
+                error.inspect = true;
+                error
+            })?;
+            let installed = list.result.plugins.first();
+            if let Some(plugin) = installed {
+                let local = plugin
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source.kind == "local");
+                if !local
+                    || (plugin.manifest_path != self.manifest
+                        && !same_homebrew_package(&plugin.manifest_path, &self.manifest))
+                {
+                    return Ok(Applied::Preserved {
+                        enabled: plugin.enabled,
+                        next: if action.enables() && local {
+                            link_command(&plugin.manifest_path, "--enabled")
+                        } else {
+                            HERDR_STATUS_COMMAND.into()
+                        },
+                    });
+                }
+                if action.enables() && !plugin.enabled && !explicit {
+                    return Ok(Applied::Disabled);
+                }
+            }
+            let command = match action {
+                Action::Enable
+                    if installed.is_some_and(|plugin| {
+                        plugin.enabled && plugin.manifest_path == self.manifest
+                    }) =>
+                {
+                    None
+                }
+                Action::Enable
+                    if installed.is_some_and(|plugin| plugin.manifest_path == self.manifest) =>
+                {
+                    Some(("enable", ""))
+                }
+                Action::Disable if installed.is_none_or(|plugin| !plugin.enabled) => None,
+                Action::Remove if installed.is_none() => None,
+                Action::Enable => Some(("link", "--enabled")),
+                Action::Disable => Some(("disable", "")),
+                Action::Remove => Some(("unlink", "")),
+            };
+            if let Some((operation, flag)) = command {
+                let mut process = herdr_process(&self.executable);
+                process.args(["plugin", operation]);
+                let next = if operation == "link" {
+                    process.arg(&self.manifest).arg(flag);
+                    link_command(&self.manifest, flag)
+                } else {
+                    process.arg("azami");
+                    format!("herdr plugin {operation} azami")
+                };
+                herdr_action(&mut process, &self.manifest, &next).await?;
+            }
+            Ok(Applied::Managed)
+        })
+    }
+}
+
+fn link_command(manifest: &Path, flag: &str) -> String {
+    let path = manifest.to_string_lossy().replace('\'', "'\\''");
+    format!("herdr plugin link '{path}' {flag}")
+}
+
+const HERDR_STATUS_COMMAND: &str = "herdr plugin list --plugin azami --json";
+const HERDR_TIMEOUT_SECS: u64 = 5;
+
+async fn inspect_herdr(herdr: &Path) -> Result<PluginList, Failure> {
+    let mut process = herdr_process(herdr);
+    process.args(["plugin", "list", "--plugin", "azami", "--json"]);
+    let output = herdr_action(&mut process, herdr, HERDR_STATUS_COMMAND).await?;
+    serde_json::from_slice(&output.stdout).map_err(|error| Failure {
+        inspect: false,
+        path: herdr.to_owned(),
+        next: HERDR_STATUS_COMMAND.into(),
+        reason: Reason::InvalidStatus {
+            line: error.line(),
+            column: error.column(),
+        },
+    })
+}
+
+fn herdr_process(executable: &Path) -> tokio::process::Command {
+    let mut process = tokio::process::Command::new(executable);
+    process
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    process
+}
+
+fn same_homebrew_package(previous: &Path, current: &Path) -> bool {
+    fn cellar_formula(path: &Path) -> Option<&Path> {
+        if !path.ends_with("share/azami/herdr/herdr-plugin.toml") {
+            return None;
+        }
+        let formula = path.ancestors().nth(5)?;
+        (formula.ends_with("Cellar/azami")).then_some(formula)
+    }
+    cellar_formula(previous).is_some_and(|formula| cellar_formula(current) == Some(formula))
+}
+
+async fn herdr_action(
+    process: &mut tokio::process::Command,
+    path: &Path,
+    next: &str,
+) -> Result<std::process::Output, Failure> {
+    let failed = |reason| Failure {
+        inspect: false,
+        path: path.to_owned(),
+        next: next.into(),
+        reason,
+    };
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(HERDR_TIMEOUT_SECS),
+        process.output(),
+    )
+    .await
+    .map_err(|_| failed(Reason::Timeout(HERDR_TIMEOUT_SECS)))?
+    .map_err(|error| failed(error.into()))?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    // Manager output can contain inherited environment values. Classify known
+    // connection errors without relaying the child output.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = if stderr.contains("Connection refused")
+        || stderr.contains("failed to connect")
+        || stderr.contains("server_not_running")
+    {
+        Reason::Connection(output.status)
+    } else {
+        Reason::Exit(output.status)
+    };
+    Err(failed(reason))
+}
+
+fn bundled_manifest() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let bin = executable.parent()?;
+    let directories = [bin.parent()?.join("share/azami/herdr"), bin.join("popup")].into_iter();
+    // Cargo can place development binaries outside the checkout. Keep the
+    // build machine's checkout path out of optimized distribution binaries.
+    #[cfg(debug_assertions)]
+    let directories = directories
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/herdr/popup")]);
+    #[cfg(not(debug_assertions))]
+    let directories = directories.chain(
+        bin.parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("plugins/herdr/popup")),
+    );
+    directories
+        .map(|directory| directory.join("herdr-plugin.toml"))
+        .find_map(|manifest| manifest.canonicalize().ok().filter(|path| path.is_file()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn managed_registration_can_be_disabled_reenabled_and_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("herdr");
+        let manifest = root.path().join("herdr-plugin.toml");
+        fs::write(&manifest, "id = 'azami'\n").unwrap();
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+root=${0%/*}
+case "$1:$2" in
+  plugin:list)
+    if [ -f "$root/enabled" ]; then
+      read -r enabled < "$root/enabled"
+      printf '{"result":{"plugins":[{"manifest_path":"%s/herdr-plugin.toml","enabled":%s}]}}\n' "$root" "$enabled"
+    else
+      printf '{"result":{"plugins":[]}}\n'
+    fi
+    ;;
+  plugin:link) [ "$4" = --enabled ] && printf 'true\n' > "$root/enabled" ;;
+  plugin:enable) [ "$3" = azami ] && printf 'true\n' > "$root/enabled" ;;
+  plugin:disable) [ "$3" = azami ] && printf 'false\n' > "$root/enabled" ;;
+  plugin:unlink) [ "$3" = azami ] && /bin/rm "$root/enabled" ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let registration = HerdrRegistration {
+            executable,
+            manifest,
+        };
+        let enabled = root.path().join("enabled");
+        registration.apply(Action::Enable, true).await.unwrap();
+        assert_eq!(fs::read_to_string(&enabled).unwrap(), "true\n");
+        registration.apply(Action::Disable, true).await.unwrap();
+        assert_eq!(fs::read_to_string(&enabled).unwrap(), "false\n");
+        assert!(matches!(
+            registration.apply(Action::Enable, false).await.unwrap(),
+            Applied::Disabled
+        ));
+        registration.apply(Action::Enable, true).await.unwrap();
+        assert_eq!(fs::read_to_string(&enabled).unwrap(), "true\n");
+        registration.apply(Action::Remove, true).await.unwrap();
+        registration.apply(Action::Remove, true).await.unwrap();
+        assert!(!enabled.exists());
+        assert!(registration.manifest.exists());
+    }
+}

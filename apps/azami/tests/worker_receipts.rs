@@ -190,7 +190,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     };
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-result",
@@ -200,6 +200,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &task,
             ReportId("cutover-result".into()),
             ReportKind::Result,
+            "Completed before the cutover.",
         )
         .await
         .unwrap();
@@ -850,7 +851,7 @@ printf '%s\n' '{"id":2,"result":{}}'
         async |worker, gate, offer| {
             let action = offer.action.as_known().unwrap();
             let id = offer.delivery_id.clone();
-            let first = action == DeliveryAction::HandOff && {
+            let first = action == DeliveryAction::FencedHandOff && {
                 let mut original = original.lock().unwrap();
                 if original.is_none() {
                     *original = Some((id.clone(), worker.generation().to_owned()));
@@ -934,7 +935,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     )
                     .await;
                 }
-            } else if action == DeliveryAction::HandOff {
+            } else if action == DeliveryAction::FencedHandOff {
                 let (original, generation) = original.lock().unwrap().clone().unwrap();
                 assert_ne!(id, original);
                 assert_eq!(worker.generation(), generation);
@@ -1237,7 +1238,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert_eq!(recovered_offer.delivery_id, original_offer.delivery_id);
         assert_eq!(
             recovered_offer.action.as_known(),
-            Some(DeliveryAction::HandOff)
+            Some(DeliveryAction::FencedHandOff)
         );
 
         let member = replacement_fixture_member(&client, &origin, &binding).await;
@@ -1443,7 +1444,10 @@ async fn replacement_fixture_member(
             match exchange.prepare_member_credential(binding.clone()).await {
                 Err(
                     ClientError::Unavailable
-                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                    | ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationMissing
+                        | MemberBindingFailure::ObservationUnavailable(_),
+                    ),
                 ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1505,6 +1509,13 @@ struct ReplacementFixtureUpdates;
 
 #[cfg(unix)]
 impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
+    fn qualified_foreground_process(
+        &self,
+        _: &azami_plugin::TargetId,
+    ) -> Option<(u32, std::num::NonZeroU64)> {
+        Some((std::process::id(), std::num::NonZeroU64::MIN))
+    }
+
     fn next(
         &mut self,
     ) -> azami_plugin::HostFuture<

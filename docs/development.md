@@ -216,9 +216,16 @@ reports, coordinator Role additions, cross-Team Messages, lists from
 Member seats, Task completion, Team changes, waits for open Tasks, and
 coordinator announcements.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
-fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
-origin recovery. Keep these targets separate from report fixtures that
-use a different deployment Operator credential.
+fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
+handshake, `AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL` for native
+input negotiation and Receipt-only reconnect, and
+`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery.
+Keep these targets separate from report fixtures that use a different
+deployment Operator credential.
+Set `AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL` and
+`AZAMI_TEST_POSTGRES_RECOVERY_CANCEL_URL` to separate, empty databases.
+The first fixture controls which Event versions its readers activate.
+The second uses the same enrollment credential as the capacity fixture.
 
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
@@ -239,7 +246,13 @@ Use `AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL` and
 Use `AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL` for the window seating fixture.
 It uses the same Worker ID as the direct delivery fixture, so give it a separate database.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
-close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
+close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TASK_REPLAY_URL`
+for Task and Result replay after restarting matching processes. Set
+`AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL` to a separate, empty
+database for the Task write dispatch and reconciliation fixture.
+The PostgreSQL preflight requires both Task test URLs and both Worker
+capability test URLs above.
+Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
 for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
 for the announcement request trace and `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL`
@@ -247,8 +260,8 @@ for cross-Node Message and announcement notice delivery. Use
 `AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
 an unreadable Event. Its temporary schema version must stay outside the
 Team directory seen by other tests. Use `AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL`
-for the Message cleanup test. It holds the writer lock on purpose, which would
-time out tests that share its database.
+for the Message cleanup test. It deliberately locks the Event table and
+notice rows to verify that unrelated writes and expiry still make progress.
 Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
@@ -310,6 +323,26 @@ change are separate checks. Archive the accepted change establishing
 the base before the changes that modify it. See the
 [Team lifecycle example](../openspec/changes/establish-formation-run-lifecycle/tasks.md).
 
+## Rehearse restoring both sides of the Ledger cutover
+
+Set `AZAMI_TEST_PRE_BASELINE_BINARY` to the absolute path of a pinned
+Azami executable from before the baseline switch. Run these opt-in tests
+from the candidate checkout with `sqlite3` and PostgreSQL 19's
+`pg_dump` and `pg_restore` on PATH. For PostgreSQL, set
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1` and supply four separate, empty,
+disposable databases through `AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_URL`,
+`AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_RESTORE_URL`,
+`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_URL`, and
+`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_RESTORE_URL`.
+
+```sh
+cargo test --locked -p azami --test shared_entry_compat cutover_restores_each_ -- --ignored
+```
+
+Each build writes to its own Ledger and restarts on a separate restored
+copy. The test verifies the Result body, replay of the original Task and
+Result Command IDs, and unchanged Event history on the source and copy.
+
 ## Record an improvement
 
 1. Search the [improvements index](experiments/improvements/README.md)
@@ -324,19 +357,19 @@ the base before the changes that modify it. See the
 
 ## Try the current checkout in isolation
 
-On macOS or Linux, with the checkout prerequisites and `herdr` on PATH:
+On macOS or Linux, with the checkout prerequisites, OpenSSL, and `herdr` on PATH:
 
 ```sh
 mise exec -- cargo xtask trial
 ```
 
 Run from the checkout root. The command builds its current source (including
-local changes), starts a loopback SQLite server, checks readiness, enrolls and
-connects a Worker, creates a pane in a new named Herdr session, and verifies
+local changes), starts a loopback HTTPS SQLite server, checks readiness, approves
+a combined registration through the Server's local endpoint, connects the Worker, creates a pane in a new named Herdr session, and verifies
 that the CLI lists that pane on the enrolled Node. It does not launch agents,
 install hooks, replace installed binaries, or operate the main Herdr session.
 
-Each invocation retains a private `/tmp/azt-*` directory with dedicated HOME,
+Each invocation retains a private `/var/tmp/azt-*` directory with dedicated HOME,
 XDG config/data/state/cache/runtime, temporary files and build output. Runtime
 children receive only these paths, a system PATH, shell and locale settings;
 existing Azami/Herdr overrides and agent credentials are not inherited. Build
@@ -351,9 +384,9 @@ it is not a sandbox for untrusted source or build scripts.
 
 The command prints stage exits and a `result.json` path. The result contains
 HEAD, the observed dirty state, binary SHA-256, owned process IDs and cleanup
-results; it never includes raw child output, tokens or pairing values. Failed
+results; it omits raw child output, credentials, codes, and verification phrases. Failed
 build output is withheld too: run the ordinary build separately for compiler
-diagnostics. Pairing uses a private PTY and stdin; Worker credentials remain in
+diagnostics. Code enrollment uses a private terminal; Worker credentials remain in
 the private data directory, never in command arguments. Treat the retained
 directory as secret and remove it when no longer needed. Do not publish its
 contents wholesale. Files are private to the current user, not protected from
@@ -381,7 +414,12 @@ alone and report the uncertainty. Inspect Herdr only with this trial's private
 HOME/XDG values and named session, never the main session. Do not remove session
 files while a corresponding process might still be live. Inspection or signal
 failures, or a missing session-removal confirmation, make the trial fail.
-SIGKILL and host failure cannot run cleanup.
+If enrollment started, the trial records its Operator origin and asks
+`azami operator forget` to confirm the credential is absent after stopping
+the trial processes. If either store cannot confirm removal, such as when
+the keyring is inaccessible, an otherwise successful trial exits 1.
+`result.json` records `operator_cleanup`, `operator_origin`, and the next
+cleanup action. SIGKILL and host failure cannot run cleanup.
 
 After successful process cleanup, the helper also removes the private Herdr
 session's saved state and verifies its socket is gone. Other retained trial

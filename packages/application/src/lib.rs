@@ -27,7 +27,9 @@ use std::sync::Arc;
 use azami_formation::{
     ReplayError, Run, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
-use azami_storage::{LedgerCommandResult, LedgerError, Storage};
+use azami_storage::{
+    LedgerCommandResult, LedgerError, SeatingAdmission, SeatingCommitCheck, Storage,
+};
 use thiserror::Error;
 
 /// Failure to reconstruct the committed state of a Run.
@@ -122,13 +124,14 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Returns a ledger error for invalid authority, stale seats, or an unsuccessful commit.
-    pub async fn start_enrolled<G: Send>(
+    pub async fn start_enrolled<G: Send + 'static>(
         &self,
         command: &SeatingCommand<'_>,
         initial: InitialSeating,
         name: azami_formation::TeamName,
         credential: (&str, &[u8; 32]),
         confirm: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
+        confirm_commit: Option<SeatingCommitCheck<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
             name: Some(name),
@@ -150,7 +153,7 @@ impl RunLifecycle {
                 credential.0,
                 credential.1,
                 confirm,
-                self.formation_notice.as_deref(),
+                (self.formation_notice.as_deref(), confirm_commit),
             )
             .await
     }
@@ -212,8 +215,14 @@ impl RunLifecycle {
         initial: InitialSeating,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(command, initial, None, None, binding_is_current)
-            .await
+        self.start_with_optional_name(
+            command,
+            initial,
+            None,
+            None,
+            SeatingAdmission::new(binding_is_current),
+        )
+        .await
     }
 
     /// Creates a named Team and its initial seats in one ledger command.
@@ -228,14 +237,30 @@ impl RunLifecycle {
         placement_event: Option<&str>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(
+        self.start_named_with_admission(
             command,
             initial,
-            Some(name),
+            name,
             placement_event,
-            binding_is_current,
+            SeatingAdmission::new(binding_is_current),
         )
         .await
+    }
+
+    /// Starts a named Team with final commit authorization for owned targets.
+    ///
+    /// # Errors
+    /// Rejects incompatible, stale or unauthorized initial seating.
+    pub async fn start_named_with_admission(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: azami_formation::TeamName,
+        placement_event: Option<&str>,
+        admission: SeatingAdmission<'_>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.start_with_optional_name(command, initial, Some(name), placement_event, admission)
+            .await
     }
 
     async fn start_with_optional_name(
@@ -244,7 +269,7 @@ impl RunLifecycle {
         initial: InitialSeating,
         name: Option<azami_formation::TeamName>,
         placement_event: Option<&str>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
             name,
@@ -263,7 +288,7 @@ impl RunLifecycle {
                 .map(RunTransition::ChangeSeat)
                 .collect(),
             (None, None, placement_event),
-            binding_is_current,
+            admission,
         )
         .await
     }
@@ -413,7 +438,7 @@ impl RunLifecycle {
             expected_revision,
             changes,
             (None, None),
-            binding_is_current,
+            SeatingAdmission::new(binding_is_current),
         )
         .await
     }
@@ -424,7 +449,7 @@ impl RunLifecycle {
         expected_revision: &[usize],
         changes: &[SeatingChange],
         (intent_digest, placement_event): (Option<[u8; 32]>, Option<&str>),
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let mut transitions = Vec::new();
         for mut change in changes.iter().cloned() {
@@ -461,7 +486,7 @@ impl RunLifecycle {
             header,
             transitions,
             (Some(expected_revision), intent_digest, placement_event),
-            binding_is_current,
+            admission,
         )
         .await
     }
@@ -476,7 +501,7 @@ impl RunLifecycle {
             Option<[u8; 32]>,
             Option<&str>,
         ),
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let mut entries = azami_storage::seating_entries(command, header, changes);
         entries[0].actor.expected_placement_event = placement_event.map(str::to_owned);
@@ -486,7 +511,7 @@ impl RunLifecycle {
                 command.actor,
                 expected_revision,
                 intent_digest,
-                binding_is_current,
+                admission,
                 self.formation_notice.as_deref(),
             )
             .await
