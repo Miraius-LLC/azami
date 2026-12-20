@@ -42,6 +42,11 @@
 - [operations/](operations/) contains the [server deployment guide](operations/server.md).
 - [roadmap/](roadmap/) records release plans, starting with the [v0.0.2 roadmap](roadmap/v0-0-2.md).
 - [research/](research/) records investigations and their sources.
+- [Live agent clearing and compaction](research/agent-live-clear-compact.md), [Claude interruption](research/claude-interrupt-delivery.md), and [Codex clear delivery](research/codex-clear-delivery.md).
+- [Claude Remote Control](research/claude-remote-control-session.md), [Claude spare attachment](research/claude-spare-attachment.md), and [Codex exit and fresh restart](research/codex-managed-exit-clear.md).
+- [Native delivery without Herdr](research/native-delivery-without-herdr.md).
+- [Database round-trip floors](research/database-round-trip-floor.md) and [unattended reboot verification](research/reboot-verification.md).
+- [Claude Code receipt envelope verification](reviews/claude-receipt-envelope.md).
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
   - [Shepherdr and Azami](research/shepherdr-comparison.md)

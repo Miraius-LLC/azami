@@ -1,0 +1,146 @@
+Darwin arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+3165110b01ed68b7d6b7fdbe02a01c0a1921dd1bf6040f7fd5b0cbff5236ef3d
+37d8255cfbdf1a0a99daa3b657b3d793a0aa94d9ce89a8fed0288ea1e8e10543
+18
+68719476736
+WATCH_CASE cap warm_cap load=28.92 33.00 37.09
+WATCH_POLL cap 20911375
+WATCH_POLL cap 275643625
+WATCH_POLL cap 781800416
+WATCH_POLL cap 1787171250
+WATCH_POLL cap 3792962250
+WATCH_POLL cap 7798827625
+WATCH_SAMPLE cap 6 7799080625 7829589083 7831066000 12802603458 12804587208 12834760666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.98s
+WATCH_EXIT cap warm_cap 0
+WATCH_CASE progress warm_progress load=28.29 32.66 36.90
+WATCH_POLL progress 19156208
+WATCH_SAMPLE progress 1 19337208 40530583 42198208 274140125 276133583 307853125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.46s
+WATCH_EXIT progress warm_progress 0
+WATCH_CASE eight warm_eight load=28.29 32.66 36.90
+WATCH_POLL eight 20346083
+WATCH_SAMPLE eight 1 20546458 39744000 40975375 276022917 278781000 312161333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.58s
+WATCH_EXIT eight warm_eight 0
+WATCH_CASE cap cap_1_a load=28.29 32.66 36.90
+WATCH_POLL cap 20600791
+WATCH_POLL cap 275300500
+WATCH_POLL cap 779228916
+WATCH_POLL cap 1785809666
+WATCH_POLL cap 3790756083
+WATCH_POLL cap 7795973916
+WATCH_SAMPLE cap 6 7796205208 7826416250 7827878500 12802028500 12804055208 12834272750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.95s
+WATCH_EXIT cap cap_1_a 0
+WATCH_CASE cap cap_1_b load=27.73 32.39 36.75
+WATCH_POLL cap 19628458
+WATCH_POLL cap 273219583
+WATCH_POLL cap 779041833
+WATCH_POLL cap 1783949625
+WATCH_POLL cap 3789575625
+WATCH_POLL cap 7795341583
+WATCH_SAMPLE cap 6 7795576333 7825023416 7826735750 12800624791 12802444833 12830358583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.94s
+WATCH_EXIT cap cap_1_b 0
+WATCH_CASE progress progress_1_a load=27.39 32.09 36.57
+WATCH_POLL progress 19731333
+WATCH_SAMPLE progress 1 19888333 39451875 40709416 273531583 275358125 306330000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.45s
+WATCH_EXIT progress progress_1_a 0
+WATCH_CASE progress progress_1_b load=27.39 32.09 36.57
+WATCH_POLL progress 19681292
+WATCH_SAMPLE progress 1 19861333 38408375 39888208 273510625 275448042 306779458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.45s
+WATCH_EXIT progress progress_1_b 0
+WATCH_CASE eight eight_1_a load=27.39 32.09 36.57
+WATCH_POLL eight 20095208
+WATCH_SAMPLE eight 1 20299041 38802000 40061083 274618833 276725833 310476666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.57s
+WATCH_EXIT eight eight_1_a 0
+WATCH_CASE eight eight_1_b load=27.39 32.09 36.57
+WATCH_POLL eight 20889000
+WATCH_SAMPLE eight 1 21068917 38823959 40071292 275968417 278230959 308662250
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.57s
+WATCH_EXIT eight eight_1_b 0
+WATCH_CASE eight eight_2_b load=27.39 32.09 36.57
+WATCH_POLL eight 20328666
+WATCH_SAMPLE eight 1 20467208 39949916 41399291 274661125 276879541 308981833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.58s
+WATCH_EXIT eight eight_2_b 0
+WATCH_CASE eight eight_2_a load=27.36 32.00 36.51
+WATCH_POLL eight 19213250
+WATCH_SAMPLE eight 1 19369958 38223958 39495625 273784791 275655333 307932041
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.57s
+WATCH_EXIT eight eight_2_a 0
+WATCH_CASE progress progress_2_b load=27.36 32.00 36.51
+WATCH_POLL progress 18476709
+WATCH_SAMPLE progress 1 18629292 36166125 37358167 273246167 275103417 303535667
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.45s
+WATCH_EXIT progress progress_2_b 0
+WATCH_CASE progress progress_2_a load=27.36 32.00 36.51
+WATCH_POLL progress 20368416
+WATCH_SAMPLE progress 1 20531375 39675708 41328500 275295791 277371333 310270500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.45s
+WATCH_EXIT progress progress_2_a 0
+WATCH_CASE cap cap_2_b load=27.36 32.00 36.51
+WATCH_POLL cap 18125625
+WATCH_POLL cap 272961959
+WATCH_POLL cap 778381709
+WATCH_POLL cap 1783453417
+WATCH_POLL cap 3789057500
+WATCH_POLL cap 7793774875
+WATCH_SAMPLE cap 6 7793944750 7811833125 7813179500 12799211500 12800981625 12824344292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.93s
+WATCH_EXIT cap cap_2_b 0
+WATCH_CASE cap cap_2_a load=27.14 31.81 36.39
+WATCH_POLL cap 17906958
+WATCH_POLL cap 272294125
+WATCH_POLL cap 778079625
+WATCH_POLL cap 1783534333
+WATCH_POLL cap 3789454125
+WATCH_POLL cap 7794482250
+WATCH_SAMPLE cap 6 7794640291 7816510250 7817904541 12801108916 12803148375 12832927375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.94s
+WATCH_EXIT cap cap_2_a 0
+WATCH_CASE cap cap_3_a load=27.86 31.72 36.28
+WATCH_POLL cap 22635583
+WATCH_POLL cap 276697583
+WATCH_POLL cap 782039625
+WATCH_POLL cap 1789062833
+WATCH_POLL cap 3793885333
+WATCH_POLL cap 7800013083
+WATCH_SAMPLE cap 6 7800291458 7829275417 7831034542 12805143500 12806778292 12826593292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.96s
+WATCH_EXIT cap cap_3_a 0
+WATCH_CASE cap cap_3_b load=28.81 31.76 36.21
+WATCH_POLL cap 19554583
+WATCH_POLL cap 272598375
+WATCH_POLL cap 778365167
+WATCH_POLL cap 1783845875
+WATCH_POLL cap 3788331458
+WATCH_POLL cap 7793518292
+WATCH_SAMPLE cap 6 7793730542 7816446167 7818368667 12801137542 12805766417 12843806125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 12.96s
+WATCH_EXIT cap cap_3_b 0
+WATCH_CASE progress progress_3_a load=28.67 31.64 36.12
+WATCH_POLL progress 24093625
+WATCH_SAMPLE progress 1 24269167 45789833 47214708 277889542 279354250 300569125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.53s
+WATCH_EXIT progress progress_3_a 0
+WATCH_CASE progress progress_3_b load=28.67 31.64 36.12
+WATCH_POLL progress 21566041
+WATCH_SAMPLE progress 1 21779583 44957166 46682000 275378916 276837041 298109208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.47s
+WATCH_EXIT progress progress_3_b 0
+WATCH_CASE eight eight_3_a load=28.54 31.56 36.06
+WATCH_POLL eight 21646292
+WATCH_SAMPLE eight 1 21871000 41031542 42282875 276093792 277650542 300312625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.57s
+WATCH_EXIT eight eight_3_a 0
+WATCH_CASE eight eight_3_b load=28.54 31.56 36.06
+WATCH_POLL eight 19613209
+WATCH_SAMPLE eight 1 19768792 39882042 41052792 272910709 274437417 297553750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.57s
+WATCH_EXIT eight eight_3_b 0

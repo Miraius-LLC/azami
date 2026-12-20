@@ -1,0 +1,52 @@
+Reviewed candidate
+Candidate revision 7a8910d3760fefcc7b0760abccdaf274aa6d3f0e
+Product diff SHA-256: 305e5b1e1dfbb04fd062ba9665e4b28b010374f73690eab9bf46b902972c20cb
+Recovery probe SHA-256: 39e24a38a55974f26e6decd319d31c684f22b8078babf8e383a4bbd036043a44
+Machine: Linux 7.3.6-3-cachyos x86_64
+CPU: AMD Ryzen 9 9955HX 16-Core Processor
+CPU mask:  0-31
+postgres (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+check fmt exit=0
+check recovery-sqlite exit=0
+check unanswered-reconnect exit=0
+check storage-delivery-scan exit=0
+check fenced-reoffer-sqlite exit=0
+check receipt-sqlite exit=0
+check recovery-postgres exit=0
+check capability-postgres exit=0
+check fenced-reoffer-postgres exit=0
+check receipt-postgres exit=0
+check clippy exit=0
+Totals: 91 passed, 0 failed (91 items)
+check openspec exit=0
+check xtask-build exit=0
+cohort revision=after backend=sqlite fixture=plain load=6.95 9.23 10.98
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=false history=3000 setup_ms=39966
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=11
+sample postgres=false resolved=false history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=13
+sample postgres=false resolved=false history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=12
+check measure-after-sqlite-plain exit=0
+cohort revision=after backend=sqlite fixture=resolved load=5.77 8.48 10.61
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=false resolved=true history=3000 setup_ms=71377
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=20 elapsed_ms=22
+sample postgres=false resolved=true history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=20 elapsed_ms=21
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=22 elapsed_ms=24
+sample postgres=false resolved=true history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=16 elapsed_ms=19
+check measure-after-sqlite-resolved exit=0
+cohort revision=after backend=postgres fixture=plain load=5.53 7.81 10.22
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=false history=3000 setup_ms=35811
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+sample postgres=true resolved=false history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=11
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+sample postgres=true resolved=false history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=12
+check measure-after-postgres-plain exit=0
+cohort revision=after backend=postgres fixture=resolved load=4.83 7.35 9.96
+test workers::tests::measure_direct_recovery_scan ... fixture postgres=true resolved=true history=3000 setup_ms=68276
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=10 elapsed_ms=11
+sample postgres=true resolved=true history=3000 repeat=1 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=11 elapsed_ms=13
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=15 generations=1 snapshot_ms=0 found_ms=12 elapsed_ms=14
+sample postgres=true resolved=true history=3000 repeat=2 reconnect_s=2 generations=1 snapshot_ms=0 found_ms=14 elapsed_ms=15
+check measure-after-postgres-resolved exit=0
+completed after 279s; exit=0

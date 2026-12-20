@@ -29,6 +29,7 @@ Experiments for `domain/formation` and verification across Formation components.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Direct Message delivery to live agent windows | On hold | Both live providers received the full payload in a single-host acceptance run. There is no paired timing baseline. | [Record](../formation/direct-delivery-live-windows.md) |
 | 2026-12-14 | Latency | Preregister Codex Delivery timing by stage | On hold | A logged-in disposable Codex session and a reviewed fixture are pending. Decide on production instrumentation after attribution and overhead checks. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration) |
 | 2026-12-12 | Diagnosis | Defer Codex Delivery stage measurement to v0.0.3 | On hold | Measure session observation, queueing, and Receipt handling separately in the v0.0.3 follow-up before choosing an optimization. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#trial-record) |
 | 2026-12-12 | Latency | Timer and backend readiness preflight | On hold | The timer and listener were usable for the measurement; these switch observations cannot establish a latency improvement. | [Record](../formation/cross-machine-delivery-latency.md#trial-timer-readiness) |
@@ -54,6 +55,7 @@ Experiments for `domain/formation` and verification across Formation components.
 
 ## Revisit conditions
 
+- **Direct Message delivery to live agent windows** — Before comparing speed, preregister a threshold and matched A/A and A/B runs using the same providers, payload, and acceptance-to-input boundary. ([Record](../formation/direct-delivery-live-windows.md))
 - **Preregister Codex Delivery timing by stage** — On the pinned disposable topology, run A/A and probe-off/on pairs through task create. Require matching Delivery evidence and uncertainty below the registered limits before attributing latency. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration))
 - **Defer Codex Delivery stage measurement to v0.0.3** — Use the fixed Codex Assignment and live route. Instrument session observation, admission, queue, turn start, hook and durable Receipt on matching monotonic boundaries. Run marker-on versus marker-off controls and record A/A; preserve one submission and one Receipt. Apply the native p95 budgets to the offer-to-adapter and dispatch-to-evidenced-turn-start boundaries only. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#trial-record))
 - **Change the database or Delivery path for v0.0.2** — Repeat the fixed Assignment, warm routes, CLI and Ledger boundaries, preserving one input and one Receipt. Require the paired gain to exceed same-backend A/A on both backends with the same outcome and clock bounds. Use matching database placement before attributing a gain to the database engine. ([Record](../decisions/retain-v002-database-and-delivery-behavior.md#trial-record))
