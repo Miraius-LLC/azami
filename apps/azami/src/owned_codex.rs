@@ -764,6 +764,14 @@ impl ConsoleInput {
             Self::Typing(console) => console.busy(),
         }
     }
+
+    fn has_pending_prompt(&self) -> bool {
+        match self {
+            Self::Lines(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Typing(console) => console.has_pending_prompt(),
+        }
+    }
 }
 
 async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
@@ -1157,17 +1165,11 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !partial
+        let can_send_prompt = !partial
             && state.starting.is_none()
             && state.turn.is_none()
             && state.approval.is_none()
-            && let Some(console) = input.terminal()
-            && let Some(prompt) = console.take_prompt()
-        {
-            state.input(connection, thread, &prompt, display).await?;
-            console.status(display).map_err(Error::Console)?;
-        }
+            && input.has_pending_prompt();
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
@@ -1180,7 +1182,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if partial && matches!(&event,
                     ConsoleEvent::Key(crossterm::event::Event::Key(key))
-                    if matches!(key.code, crossterm::event::KeyCode::Char('c' | 'd'))
+                    if key.code == crossterm::event::KeyCode::Char('c')
                         && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
                 ) {
                     break Ok(());
@@ -1267,6 +1269,15 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     return Ok(());
                 }
                 state.interrupt(connection, thread).await?;
+            }
+            () = std::future::ready(()), if can_send_prompt => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(console) = input.terminal()
+                    && let Some(prompt) = console.take_prompt()
+                {
+                    state.input(connection, thread, &prompt, display).await?;
+                    console.status(display).map_err(Error::Console)?;
+                }
             }
             () = evidence_deadline(evidence.as_ref()) => {
                 let expired = evidence.take().expect("only a live correlation has a deadline");
@@ -2627,11 +2638,259 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct ConsoleDisplay<F> {
+        bytes: Vec<u8>,
+        on_flush: F,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl<F: FnMut(&[u8])> Write for ConsoleDisplay<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (self.on_flush)(&self.bytes);
+            self.bytes.clear();
+            Ok(())
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn console_key(
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> io::Result<crossterm::event::Event> {
+        use crossterm::event::{Event, KeyEvent};
+        Ok(Event::Key(KeyEvent::new(code, modifiers)))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn completed_turn_does_not_release_a_prompt_when_cancel_or_disconnect_is_ready() {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+
+        for disconnect in [false, true] {
+            let (client, provider) = duplex(4096);
+            let (output, input) = split(client);
+            let (read, mut provider) = split(provider);
+            let mut frames = BufReader::new(read).lines();
+            let mut connection = Connection {
+                input,
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+            let (pending, waiting) = oneshot::channel();
+            let (disconnect_worker, disconnected) = oneshot::channel();
+            let mut pending = Some(pending);
+            let mut disconnect_worker = Some(disconnect_worker);
+            let mut fired = false;
+            let mut display = ConsoleDisplay {
+                bytes: Vec::new(),
+                on_flush: |bytes: &[u8]| {
+                    if String::from_utf8_lossy(bytes).contains("Prompt waiting")
+                        && let Some(pending) = pending.take()
+                    {
+                        pending.send(()).unwrap();
+                    } else if pending.is_none() && bytes == b"\n" && !fired {
+                        // Completion renders a newline before the owner
+                        // polls any of its inputs again.
+                        fired = true;
+                        if disconnect {
+                            disconnect_worker.take().unwrap().send(()).unwrap();
+                        } else {
+                            terminal
+                                .try_send(console_key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+                                .unwrap();
+                            terminal
+                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                                .unwrap();
+                        }
+                    }
+                },
+            };
+            let race = async {
+                tokio::join!(
+                    interact_with_console(
+                        &mut connection,
+                        THREAD,
+                        &mut display,
+                        ConsoleInput::Typing(console),
+                        async {
+                            let _ = disconnected.await;
+                        },
+                        None,
+                        || None,
+                    ),
+                    async {
+                        terminal
+                            .send(Ok(Event::Paste("first".into())))
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                            .await
+                            .unwrap();
+                        let start = provider_frame(&mut frames).await;
+                        assert_eq!(start["method"], "turn/start");
+                        let response =
+                            json!({"id": start["id"], "result": {"turn": {"id": "first-turn"}}});
+                        provider
+                            .write_all(format!("{response}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(Ok(Event::Paste("cancel this".into())))
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                            .await
+                            .unwrap();
+                        timeout(Duration::from_secs(1), waiting)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first-turn"}}});
+                        provider
+                            .write_all(format!("{completed}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    },
+                )
+            };
+            let (result, ()) = timeout(Duration::from_secs(3), race)
+                .await
+                .expect("console must exit after cancellation or disconnect");
+            assert!(fired, "the race is triggered during completion rendering");
+            drop(connection);
+            let next = frames.next_line().await.unwrap();
+            assert_eq!(
+                next, None,
+                "unexpected provider frame (disconnect={disconnect})"
+            );
+            if disconnect {
+                assert!(matches!(result, Err(Error::OwnedWorker)));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_d_keeps_the_draft_during_a_partial_delivery_write() {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (mut read, mut provider) = split(provider);
+        let released = std::cell::Cell::new(false);
+        let mut connection = Connection {
+            input: BlockedInput {
+                provider: input,
+                bytes_left: 6,
+                released: Some(&released),
+                polled: None,
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+        let (kept, draft_kept) = oneshot::channel();
+        let mut kept = Some(kept);
+        let mut display = ConsoleDisplay {
+            bytes: Vec::new(),
+            on_flush: |bytes: &[u8]| {
+                if String::from_utf8_lossy(bytes).contains("Draft kept.")
+                    && let Some(kept) = kept.take()
+                {
+                    kept.send(()).unwrap();
+                }
+            },
+        };
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_console(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Typing(console),
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let mut prefix = [0; 6];
+                timeout(Duration::from_secs(1), read.read_exact(&mut prefix))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(&prefix, b"{\"id\":");
+                terminal
+                    .send(Ok(Event::Paste("keep this draft".into())))
+                    .await
+                    .unwrap();
+                terminal
+                    .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(1), draft_kept)
+                    .await
+                    .expect("Ctrl+D must keep an open draft")
+                    .unwrap();
+                released.set(true);
+                provider.write_all(b"{}\n").await.unwrap();
+                let mut frames = BufReader::new(read).lines();
+                let suffix = timeout(Duration::from_secs(1), frames.next_line())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let automatic: Value =
+                    serde_json::from_str(&format!("{}{suffix}", str::from_utf8(&prefix).unwrap()))
+                        .unwrap();
+                assert_eq!(automatic["method"], "turn/start");
+                let response = json!({"id": automatic["id"], "result": {"turn": {"id": "auto"}}});
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                provider
+                    .write_all(format!("{response}\n{started}\n{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    outcome.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("auto".into())
+                );
+                terminal
+                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                    .await
+                    .unwrap();
+                let manual = provider_frame(&mut frames).await;
+                assert_eq!(manual["method"], "turn/start");
+                assert_eq!(manual["params"]["input"][0]["text"], "keep this draft");
+                terminal
+                    .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                    .await
+                    .unwrap();
+            },
+        );
+        result.unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn typing_terminal_stop_beats_readiness_after_a_partial_provider_write() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-        for stop in ["eof", "/exit", "ctrl-c"] {
+        for stop in ["eof", "/exit", "ctrl-c", "idle-ctrl-d"] {
             let (client, mut provider) = duplex(4096);
             let (output, input) = split(client);
             let released = std::cell::Cell::new(false);
@@ -2688,10 +2947,14 @@ mod tests {
                                 ))))
                                 .unwrap();
                         }
-                        "eof" => {}
+                        "idle-ctrl-d" => {
+                            terminal
+                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                                .unwrap();
+                        }
+                        "eof" => drop(terminal),
                         _ => unreachable!(),
                     }
-                    drop(terminal);
                     provider.write_all(b"x").await.unwrap();
                     assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
                 },

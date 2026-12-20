@@ -175,6 +175,10 @@ impl Console {
         self.typing
     }
 
+    pub(super) fn has_pending_prompt(&self) -> bool {
+        self.pending_prompt.is_some()
+    }
+
     pub(super) fn take_prompt(&mut self) -> Option<String> {
         self.pending_prompt.take()
     }
