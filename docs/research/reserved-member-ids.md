@@ -31,7 +31,7 @@
   release capture (34 JSONL rows) and ledger-v1 sample (8 lines), including
   nested transition JSON. Neither had an exact case-insensitive match in the
   Member, actor, or handover ID fields checked
-  (the [archived release capture](https://github.com/Miraius-LLC/azami/tree/353a25d23414d9a6a43e3819158dc013bc735171/packages/storage/tests/fixtures/v0.0.2) and
+  (the [archived release capture](https://github.com/Miraius-LLC/azami/tree/730186a601228a74e57d21f193d3967e8f202ca0/packages/storage/tests/fixtures/v0.0.2) and
   packages/storage/tests/fixtures/ledger-v1.jsonl). The release capture is a
   selected sample, as its README explains. No database was opened, and
   the roundtrip and smoke tests were read without executing them.

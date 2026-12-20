@@ -180,7 +180,7 @@ before restarting the Server. Workers that have not advertised coordinator
 guide support still receive ordinary Deliveries. The Picker shows the
 manual skill command when the guide is unavailable.
 
-The [migration verification record](https://github.com/Miraius-LLC/azami/blob/77e45d7dbdaa5d049b5de35cdb2e7162a142b999/docs/operations/server.md#rehearse-coordinator-guide-migrations)
+The [migration verification record](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
 covers one run on each backend. Both preserved existing Events, command
 results, and notices; SQLite also passed integrity and foreign-key checks.
 An older server that rejects the migrated Ledger needs a verified
