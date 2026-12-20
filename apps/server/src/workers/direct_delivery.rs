@@ -153,8 +153,12 @@ impl DirectDeliveryService for WorkerTransport {
             .as_deref()
             .filter(|window| !window.is_empty() && window.len() <= 256)
             .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
-        self.connections
-            .require_direct_offer(&node, generation, delivery, window)?;
+        if !self
+            .connections
+            .is_current_direct_offer(&node, generation, delivery, window)?
+        {
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
         let pending = self
             .storage
             .record_direct_message_outcome(delivery, &node, window, (origin, &digest), failure)
