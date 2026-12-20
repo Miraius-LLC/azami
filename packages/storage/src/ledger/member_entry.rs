@@ -950,7 +950,10 @@ impl Storage {
 
 /// A committed command whose author has a current eligible seat.
 pub enum RecordedMemberCommand {
-    Create(azami_formation::Task),
+    Create {
+        task: azami_formation::Task,
+        role_alias: Option<RoleId>,
+    },
     Rebind {
         member: MemberId,
         previous_placement: String,
@@ -978,6 +981,7 @@ impl Storage {
         query: MemberEntryQuery<'_>,
         (origin, digest): (&str, &[u8; 32]),
         command: &str,
+        task_recipient: Option<&str>,
         confirm: impl FnOnce(Option<(MemberPlacement, RecordedMemberCommand)>) -> Result<T, LedgerError>
         + Send,
     ) -> Result<T, LedgerError> {
@@ -991,9 +995,10 @@ impl Storage {
             )
             .await?;
             // The lookup can encounter unreadable history before checking the seat.
-            let recorded = committed_member_command(&mut transaction, query, command)
-                .await
-                .map_err(|_| LedgerError::CommitUnknown)?;
+            let recorded =
+                committed_member_command(&mut transaction, query, command, task_recipient)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
             confirm(recorded)
         }
         .await;
@@ -1005,6 +1010,7 @@ async fn committed_member_command(
     transaction: &mut LedgerWriteTx,
     query: MemberEntryQuery<'_>,
     command: &str,
+    task_recipient: Option<&str>,
 ) -> Result<Option<(MemberPlacement, RecordedMemberCommand)>, LedgerError> {
     let Some(range) = recorded_range(transaction.connection(), command).await? else {
         return Ok(None);
@@ -1067,7 +1073,25 @@ async fn committed_member_command(
             if !registered {
                 return Ok(None);
             }
-            RecordedMemberCommand::Create(task.clone())
+            let role_alias = if let Some(selector) =
+                task_recipient.filter(|selector| *selector != task.member.0)
+            {
+                let original = Run::replay(
+                    &rows[..index]
+                        .iter()
+                        .map(|row| row.entry.event.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(|_| LedgerError::InvalidEvent)?;
+                (original.select_seated_member(selector) == Some(&task.member))
+                    .then(|| RoleId(selector.to_owned()))
+            } else {
+                None
+            };
+            RecordedMemberCommand::Create {
+                task: task.clone(),
+                role_alias,
+            }
         }
         RunTransition::RecordReport { task, report }
             if report.by == placement.seat.member

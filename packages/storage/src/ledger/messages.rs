@@ -550,16 +550,19 @@ async fn member_selector(
     if let Some(seat) = current_member_seat(tx, team, selector).await? {
         return Ok(seat);
     }
-    let mut matching = None;
+    let mut seats = Vec::new();
     for seat in current_team_seats(tx, team).await? {
-        if seat.role(tx).await?.0 == selector.0 {
-            if matching.is_some() {
-                return Err(MessageError::DestinationUnavailable);
-            }
-            matching = Some(seat);
-        }
+        seats.push((seat.role(tx).await?, seat));
     }
-    matching.ok_or(MessageError::DestinationUnavailable)
+    let index = azami_formation::select_member(
+        &selector.0,
+        seats
+            .iter()
+            .enumerate()
+            .map(|(index, (role, seat))| (seat.member_id.as_str(), role.0.as_str(), index)),
+    )
+    .ok_or(MessageError::DestinationUnavailable)?;
+    Ok(seats.swap_remove(index).1)
 }
 
 async fn named_message_team(

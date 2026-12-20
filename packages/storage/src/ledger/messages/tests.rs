@@ -448,7 +448,18 @@ async fn seed_team(
 
 #[tokio::test]
 async fn exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    check_role_selector("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_STORAGE_URL").unwrap();
+    check_role_selector(&url).await;
+}
+
+async fn check_role_selector(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "role-node", 7).await;
@@ -4421,6 +4432,7 @@ async fn rebind_writer_order(storage: &Storage) {
                     query,
                     (ORIGIN, &lead.digest),
                     "delayed-rebind",
+                    None,
                     |record| {
                         assert!(matches!(
                             record,

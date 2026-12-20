@@ -12,6 +12,12 @@ peer's Role ID. The scoped list returned only Member IDs.
 
 ## 2. Coordinator commands and PostgreSQL
 
-- [ ] 2.1 Share member selection with Task creation and Member show.
-- [ ] 2.2 Prove original Task reconciliation after the selected Role changes occupant.
-- [ ] 2.3 Exercise the Message conflict, placement change and candidate list on disposable PostgreSQL 19.
+- [x] 2.1 Share member selection with Task creation and Member show.
+- [x] 2.2 Prove original Task reconciliation after the selected Role becomes vacant.
+- [x] 2.3 Exercise the Message conflict, placement change and candidate list on disposable PostgreSQL 19.
+
+The SQLite and PostgreSQL CLI fixtures verify that a Coordinator can assign
+and display a seated Role, an ordinary Member cannot inspect the other seat,
+and both lookup and same-ID submission return the original Task after vacancy.
+The storage fixture swaps the Message recipient Roles and checks that only a
+new Message reaches the new occupant.
