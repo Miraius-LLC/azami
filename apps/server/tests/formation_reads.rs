@@ -30,6 +30,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let role = RoleId("lead".into());
     let member = MemberId("member".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -82,6 +83,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         member: member.clone(),
         role,
         binding: SeatBinding {
+            window_id: None,
             session_id: "stale-session".into(),
             ..binding.clone()
         },

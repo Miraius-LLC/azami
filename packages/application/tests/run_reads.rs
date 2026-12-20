@@ -23,6 +23,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let member = MemberId("member".into());
     let member_role = RoleId("member".into());
     let binding = |pane: &str| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),

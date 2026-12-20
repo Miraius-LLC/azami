@@ -81,6 +81,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
         delivery: DeliveryId(facts.delivery),
         member: MemberId(facts.member),
         destination: SeatBinding {
+            window_id: None,
             node_id: facts.node,
             pane_id: facts.pane,
             session_id: facts.session,

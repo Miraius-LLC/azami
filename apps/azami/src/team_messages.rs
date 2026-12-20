@@ -534,6 +534,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
 fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
+        "awaiting_first_turn" => "awaiting-first-turn",
         "binding_changed" => "binding-changed",
         "observation_unavailable" => "observation-unavailable",
         "retrying" => "retrying",
@@ -563,7 +564,7 @@ fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
 fn notice_status(state: &str) -> &'static str {
     match state {
         "received" | "turn_started" => "delivered",
-        "pending" => "pending",
+        "pending" | "awaiting_first_turn" => "pending",
         "binding_changed" | "observation_unavailable" | "retrying" => "held",
         "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
             "not_delivered"

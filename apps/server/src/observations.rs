@@ -348,6 +348,7 @@ impl ObservationProjection {
             {
                 let entry = (
                     SeatBinding {
+                        window_id: None,
                         node_id: self.node_id.clone(),
                         pane_id: pane.pane_id.clone(),
                         session_id: session.into(),
@@ -452,6 +453,7 @@ mod tests {
     fn continuation_anchor_requires_a_foreground_observation_of_the_exact_launch() {
         let mut projection = current_projection();
         let mut anchor = SeatBinding {
+            window_id: None,
             node_id: NODE.into(),
             pane_id: PANE.into(),
             session_id: SESSION.into(),

@@ -237,6 +237,7 @@ impl WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let binding = SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: request.pane_id,
             session_id: request.binding_session_id,
@@ -460,16 +461,19 @@ mod tests {
         let coordinator = MemberId("leader".into());
         let member = MemberId("member".into());
         let leader = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "lead".into(),
             session_id: "lead-session".into(),
         };
         let old = SeatBinding {
+            window_id: None,
             pane_id: "member".into(),
             session_id: "old-session".into(),
             ..leader.clone()
         };
         let replacement = SeatBinding {
+            window_id: None,
             session_id: "replacement-session".into(),
             ..old.clone()
         };

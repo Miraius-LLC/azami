@@ -33,11 +33,35 @@ pub struct SeatBinding {
     pub node_id: String,
     pub pane_id: String,
     pub session_id: String,
+    /// Verified window used to place a seat before its session is known.
+    pub window_id: Option<String>,
 }
 
 impl SeatBinding {
-    fn session(&self) -> (&str, &str) {
-        (&self.node_id, &self.session_id)
+    fn session(&self) -> Option<(&str, &str)> {
+        (!self.session_id.is_empty()).then_some((&self.node_id, &self.session_id))
+    }
+
+    pub fn awaiting_session(&self) -> bool {
+        self.session_id.is_empty() && self.window_id.as_ref().is_some_and(|id| !id.is_empty())
+    }
+
+    fn overlaps_seating(&self, other: &Self) -> bool {
+        self.session()
+            .is_some_and(|session| Some(session) == other.session())
+            || ((self.awaiting_session() || other.awaiting_session()) && self.overlaps(other))
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && (self.pane_id == other.pane_id
+                || self
+                    .session()
+                    .is_some_and(|session| Some(session) == other.session())
+                || self
+                    .window_id
+                    .as_ref()
+                    .is_some_and(|window| Some(window) == other.window_id.as_ref()))
     }
 }
 
@@ -95,7 +119,7 @@ impl SeatingChange {
         }
     }
 
-    fn placement(&self) -> Option<(&RoleId, &MemberId, &SeatBinding)> {
+    pub fn placement(&self) -> Option<(&RoleId, &MemberId, &SeatBinding)> {
         match self {
             Self::Add {
                 role,
@@ -195,7 +219,8 @@ impl Run {
                 role,
                 session_id,
             } => {
-                role == &self.start.definition.coordinator
+                !session_id.is_empty()
+                    && role == &self.start.definition.coordinator
                     && self.occupant(role) == Some(member)
                     && self
                         .seat_binding(member)
@@ -295,14 +320,49 @@ impl Run {
         Ok(())
     }
 
+    pub(super) fn attach_member_session(
+        &mut self,
+        member: &MemberId,
+        window: &str,
+        session: &str,
+    ) -> Result<(), TransitionError> {
+        let old = self
+            .seat_binding(member)
+            .ok_or(TransitionError::MemberNotSeated)?;
+        if self.is_ended()
+            || !old.awaiting_session()
+            || old.window_id.as_deref() != Some(window)
+            || session.is_empty()
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        let destination = SeatBinding {
+            node_id: old.node_id.clone(),
+            pane_id: old.pane_id.clone(),
+            session_id: session.to_owned(),
+            window_id: None,
+        };
+        if !self.rebind_target_is_vacant(member, &destination) {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        let old = old.clone();
+        for delivery in self
+            .deliveries
+            .values_mut()
+            .filter(|delivery| delivery.destination == old && !delivery.retired)
+        {
+            delivery.destination = destination.clone();
+        }
+        self.seat_bindings.insert(member.clone(), destination);
+        Ok(())
+    }
+
     /// A replacement can reuse its old target, or a target free in this Team.
     pub fn rebind_target_is_vacant(&self, member: &MemberId, destination: &SeatBinding) -> bool {
-        !self.seat_bindings.iter().any(|(occupant, binding)| {
-            occupant != member
-                && (binding.session() == destination.session()
-                    || (binding.node_id == destination.node_id
-                        && binding.pane_id == destination.pane_id))
-        })
+        !self
+            .seat_bindings
+            .iter()
+            .any(|(occupant, binding)| occupant != member && binding.overlaps(destination))
     }
 
     /// Validate against one base and apply the final seating atomically.
@@ -344,7 +404,7 @@ impl Run {
         let mut withdrawn = HashSet::new();
         let mut placed = HashSet::new();
         let mut members = HashSet::new();
-        let mut sessions = HashSet::new();
+        let mut targets = Vec::<&SeatBinding>::new();
 
         for (index, change) in changes.iter().enumerate() {
             let reject = |role: &RoleId, reason, task| SeatingPlanError {
@@ -410,9 +470,15 @@ impl Run {
                 }
                 if !placed.insert(role)
                     || !members.insert(member)
-                    || !sessions.insert(binding.session())
+                    || targets
+                        .iter()
+                        .any(|target| target.overlaps_seating(binding))
                 {
                     return Err(reject(role, SeatingError::Conflict, None));
+                }
+                targets.push(binding);
+                if binding.session_id.is_empty() && !binding.awaiting_session() {
+                    return Err(reject(role, SeatingError::IneligibleSession, None));
                 }
                 let base_binding = self.seat_binding(member);
                 if let SeatingChange::Reseat { source, .. } = change {
@@ -426,7 +492,7 @@ impl Run {
                     if self
                         .seat_bindings
                         .values()
-                        .any(|seat| seat.session() == binding.session())
+                        .any(|seat| seat.overlaps_seating(binding))
                     {
                         return Err(reject(role, SeatingError::IneligibleSession, None));
                     }
@@ -578,6 +644,7 @@ mod tests {
     fn a_confirmed_revision_uses_only_unique_withdrawn_members_in_id_order() {
         let role = RoleId("reviewer".into());
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),

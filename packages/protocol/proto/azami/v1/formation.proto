@@ -859,6 +859,7 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5;
   DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6;
   DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7;
+  DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8;
 }
 
 // Additional context for an existing reason. Unknown details do not change
@@ -1150,6 +1151,7 @@ message SeatTarget {
 
   // Opaque precondition from the server's Worker observation.
   string binding_revision = 4;
+  optional string window_id = 5;
 }
 
 message SeatAdd {
@@ -1518,6 +1520,7 @@ message PickerSeat {
   string node_id = 3;
   string pane_id = 4;
   string session_id = 5;
+  optional string window_id = 6;
 }
 
 // Node identity is derived exclusively from the Worker credential.

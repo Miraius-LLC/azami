@@ -770,6 +770,7 @@ pub enum DeliveryDeferralReason {
     DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5i32,
     DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6i32,
     DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7i32,
+    DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8i32,
 }
 impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -796,6 +797,9 @@ impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const WorkerCancellationUnsupported: Self = Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED;
+    ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const AwaitingFirstTurn: Self = Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN;
 }
 impl ::core::default::Default for DeliveryDeferralReason {
     fn default() -> Self {
@@ -843,6 +847,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
                 )
             }
+            8i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -874,6 +883,9 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             }
             Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED => {
                 "DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED"
+            }
+            Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN => {
+                "DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN"
             }
         }
     }
@@ -917,6 +929,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
                 )
             }
+            "DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -930,6 +947,7 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
             Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
             Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
+            Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
         ]
     }
 }
@@ -17341,6 +17359,8 @@ pub struct SeatTarget {
     ///
     /// Field 4: `binding_revision`
     pub binding_revision: ::buffa::alloc::string::String,
+    /// Field 5: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -17351,6 +17371,7 @@ impl ::core::fmt::Debug for SeatTarget {
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
             .field("binding_revision", &self.binding_revision)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -17360,6 +17381,18 @@ impl SeatTarget {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatTarget";
+}
+impl SeatTarget {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(SeatTarget);
 impl ::buffa::MessageName for SeatTarget {
@@ -17395,6 +17428,9 @@ impl ::buffa::Message for SeatTarget {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.binding_revision) as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -17416,6 +17452,9 @@ impl ::buffa::Message for SeatTarget {
         }
         if !self.binding_revision.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.binding_revision, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -17458,6 +17497,18 @@ impl ::buffa::Message for SeatTarget {
                 )?;
                 ::buffa::types::merge_string(&mut self.binding_revision, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -17470,6 +17521,7 @@ impl ::buffa::Message for SeatTarget {
         self.pane_id.clear();
         self.session_id.clear();
         self.binding_revision.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23848,6 +23900,8 @@ pub struct PickerSeat {
     pub pane_id: ::buffa::alloc::string::String,
     /// Field 5: `session_id`
     pub session_id: ::buffa::alloc::string::String,
+    /// Field 6: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -23859,6 +23913,7 @@ impl ::core::fmt::Debug for PickerSeat {
             .field("node_id", &self.node_id)
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -23868,6 +23923,18 @@ impl PickerSeat {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PickerSeat";
+}
+impl PickerSeat {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(PickerSeat);
 impl ::buffa::MessageName for PickerSeat {
@@ -23904,6 +23971,9 @@ impl ::buffa::Message for PickerSeat {
         if !self.session_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23928,6 +23998,9 @@ impl ::buffa::Message for PickerSeat {
         }
         if !self.session_id.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.session_id, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -23977,6 +24050,18 @@ impl ::buffa::Message for PickerSeat {
                 )?;
                 ::buffa::types::merge_string(&mut self.session_id, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -23990,6 +24075,7 @@ impl ::buffa::Message for PickerSeat {
         self.node_id.clear();
         self.pane_id.clear();
         self.session_id.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -63123,6 +63209,8 @@ pub mod __buffa {
             ///
             /// Field 4: `binding_revision`
             pub binding_revision: &'a str,
+            /// Field 5: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for SeatTargetView<'a> {
@@ -63189,6 +63277,13 @@ pub mod __buffa {
                         )?;
                         view.binding_revision = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -63216,6 +63311,7 @@ pub mod __buffa {
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
                     binding_revision: self.binding_revision.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -63252,6 +63348,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.binding_revision)
                                 as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -63274,6 +63373,9 @@ pub mod __buffa {
                 }
                 if !self.binding_revision.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.binding_revision, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -63389,6 +63491,11 @@ pub mod __buffa {
             #[must_use]
             pub fn binding_revision(&self) -> &'_ str {
                 self.0.reborrow().binding_revision
+            }
+            /// Field 5: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<SeatTargetView<'static>>>
@@ -75524,6 +75631,8 @@ pub mod __buffa {
             pub pane_id: &'a str,
             /// Field 5: `session_id`
             pub session_id: &'a str,
+            /// Field 6: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PickerSeatView<'a> {
@@ -75597,6 +75706,13 @@ pub mod __buffa {
                         )?;
                         view.session_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -75625,6 +75741,7 @@ pub mod __buffa {
                     node_id: self.node_id.to_string(),
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -75665,6 +75782,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.session_id)
                                 as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -75690,6 +75810,9 @@ pub mod __buffa {
                 }
                 if !self.session_id.is_empty() {
                     ::buffa::types::put_string_field(5u32, &self.session_id, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -75808,6 +75931,11 @@ pub mod __buffa {
             #[must_use]
             pub fn session_id(&self) -> &'_ str {
                 self.0.reborrow().session_id
+            }
+            /// Field 6: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<PickerSeatView<'static>>>

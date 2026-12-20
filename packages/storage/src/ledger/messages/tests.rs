@@ -380,6 +380,7 @@ async fn seed_team_with_roles<const N: usize>(
             inferred_task: None,
         },
         binding: SeatBinding {
+            window_id: None,
             node_id: node.into(),
             pane_id: format!("{id}-{role}"),
             session_id: format!("session-{id}-{role}"),
@@ -803,6 +804,7 @@ async fn short_message_references(storage: &Storage) {
     ));
     let original_binding = recipient.binding.clone();
     let moved = SeatBinding {
+        window_id: None,
         session_id: "short-destination-other-session".into(),
         ..original_binding.clone()
     };
@@ -1671,6 +1673,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
             ..lead.placement.clone()
         },
         binding: SeatBinding {
+            window_id: None,
             pane_id: pane.unwrap_or(&lead.binding.pane_id).into(),
             session_id: session.unwrap_or(&lead.binding.session_id).into(),
             ..lead.binding.clone()
@@ -1817,6 +1820,7 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
             ..first.placement.clone()
         },
         binding: SeatBinding {
+            window_id: None,
             pane_id: if suffix == "d" {
                 "another-pane".into()
             } else {
@@ -3475,6 +3479,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
 
     let recipient = &lead.placement.seat.member;
     let destination = SeatBinding {
+        window_id: None,
         session_id: "replacement".into(),
         ..lead.binding.clone()
     };
@@ -3695,6 +3700,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         .await
         .unwrap();
     let final_destination = SeatBinding {
+        window_id: None,
         session_id: "final-session".into(),
         ..destination.clone()
     };
@@ -3897,6 +3903,7 @@ async fn rebind_writer_order(storage: &Storage) {
             record_outcome: &|_| {},
         };
         let changed = SeatBinding {
+            window_id: None,
             session_id: "replacement".into(),
             ..member.binding.clone()
         };
@@ -4154,6 +4161,7 @@ async fn continuation_contract(storage: Storage) {
     let digest = [65; 32];
     let credential = (ORIGIN, &digest);
     let branch = |id: &str| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{id}"),
         session_id: format!("session-{id}"),
@@ -4796,6 +4804,7 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
             inferred_task: None,
         },
         binding: SeatBinding {
+            window_id: None,
             node_id: "replay-node".into(),
             pane_id: format!("{}-{role}", team.0),
             session_id: format!("session-{}-{role}", team.0),

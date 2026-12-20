@@ -53,11 +53,13 @@ async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
     let lead_role = RoleId("lead".into());
     let worker_role = RoleId("worker".into());
     let lead_binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "lead-pane".into(),
         session_id: "lead-session".into(),
     };
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session-a".into(),
@@ -455,6 +457,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
             .map(|pane| {
                 (
                     SeatBinding {
+                        window_id: None,
                         node_id: pane.node_id,
                         pane_id: pane.pane.pane_id.clone(),
                         session_id: pane.pane.session.session_id.clone(),
@@ -932,6 +935,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -961,6 +965,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                     role: RoleId("reviewer".into()),
                     member: MemberId("other-member".into()),
                     binding: SeatBinding {
+                        window_id: None,
                         node_id: "node".into(),
                         pane_id: "other-pane".into(),
                         session_id: "other-session".into(),
@@ -2520,6 +2525,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -3039,6 +3045,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -3445,6 +3452,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     assert!(matches!(
         transport.connections.reserve_task_offer(
             &SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "pane".into(),
                 session_id: "session".into(),
@@ -3826,6 +3834,7 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
         .with_server_phase(view.clone()),
     );
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -4005,6 +4014,7 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
         },
     ));
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -4159,6 +4169,7 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
         .unwrap();
     let lifecycle = RunLifecycle::new(storage);
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -4320,6 +4331,7 @@ async fn deferred_capacity_burst(
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -4984,6 +4996,7 @@ async fn cancellation_notice_worker(supported: bool) {
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -5269,6 +5282,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         },
     ));
     let binding = SeatBinding {
+        window_id: None,
         node_id: "fixture-node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),

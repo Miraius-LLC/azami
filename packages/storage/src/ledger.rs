@@ -2454,6 +2454,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
         RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
+        RunTransition::MemberSessionAttached { .. } => {
+            (GatedEventKind::MemberSessionAttached.name(), None)
+        }
         RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
         RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
@@ -2936,10 +2939,45 @@ async fn append(
         }};
     }
 
-    match connection {
-        LedgerConnection::Sqlite(connection) => insert!(connection),
-        LedgerConnection::Postgres(connection) => insert!(connection),
+    let mut connection = connection;
+    if let RunTransition::ChangeSeat(change) = transition
+        && change
+            .target_binding()
+            .is_some_and(SeatBinding::awaiting_session)
+    {
+        let kind = GatedEventKind::MemberSessionAttached.name();
+        let active = match &mut connection {
+            LedgerConnection::Sqlite(conn) => {
+                ledger_event_is_active(LedgerConnection::Sqlite(conn), kind, SCHEMA_VERSION).await?
+            }
+            LedgerConnection::Postgres(conn) => {
+                ledger_event_is_active(LedgerConnection::Postgres(conn), kind, SCHEMA_VERSION)
+                    .await?
+            }
+        };
+        if !active {
+            return Err(LedgerError::EventKindUnavailable);
+        }
     }
+    let sequence = match &mut connection {
+        LedgerConnection::Sqlite(connection) => insert!(&mut **connection),
+        LedgerConnection::Postgres(connection) => insert!(&mut **connection),
+    }?;
+    if let RunTransition::ChangeSeat(change) = transition
+        && let Some((_, member, binding)) = change.placement()
+        && binding.awaiting_session()
+        && let Some(window) = &binding.window_id
+    {
+        enrolled_seats::record_window(
+            connection,
+            &entry.event.run,
+            member,
+            &entry.event_id,
+            window,
+        )
+        .await?;
+    }
+    Ok(sequence)
 }
 
 /// Append a validated Worker event while retaining the caller's writer lock.
@@ -3097,7 +3135,8 @@ fn require_member_binding(
     let Some((member, role)) = member.zip(role) else {
         return Err(LedgerError::SeatBindingChanged);
     };
-    if run.occupant(role) != Some(member)
+    if expected.session_id.is_empty()
+        || run.occupant(role) != Some(member)
         || run.seat_binding(member) != Some(expected)
         || session != Some(expected.session_id.as_str())
     {
@@ -3712,6 +3751,15 @@ async fn append_in_transaction(
                     }
                     Err(error) => return Err(error),
                 }
+            }
+            Err(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                require_active(
+                    transaction,
+                    GatedEventKind::MemberSessionAttached.name(),
+                    SCHEMA_VERSION,
+                )
+                .await?;
+                defer(DeliveryDeferralReason::AwaitingFirstTurn)
             }
             Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
         };
@@ -5246,6 +5294,7 @@ mod core_contract {
             role: RoleId("lead".into()),
             member: MemberId("coordinator".into()),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "coordinator-pane".into(),
                 session_id: "coordinator-session".into(),
@@ -5255,6 +5304,7 @@ mod core_contract {
             role: role.clone(),
             member: member.clone(),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "pane".into(),
                 session_id: "session".into(),
@@ -5475,6 +5525,7 @@ mod core_contract {
             session_id: "coordinator-session".into(),
         };
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "coordinator-pane".into(),
             session_id: "coordinator-session".into(),
@@ -5498,6 +5549,7 @@ mod core_contract {
                         format!("member-{id}-{i}")
                     }),
                     binding: SeatBinding {
+                        window_id: None,
                         node_id: "node".into(),
                         pane_id: format!("pane-{id}-{i}"),
                         session_id: format!("session-{id}-{i}"),
@@ -5816,6 +5868,7 @@ mod core_contract {
         let after_race = winner.unwrap().projection;
 
         let successor_binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "successor-pane".into(),
             session_id: "successor-session".into(),
@@ -6041,6 +6094,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let member = MemberId("lead-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "worker-fence-node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -6604,6 +6658,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         let member = MemberId("lead-member".into());
         let role = RoleId("lead".into());
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),

@@ -88,6 +88,7 @@ async fn contract(storage: Storage) {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -99,6 +100,7 @@ async fn contract(storage: Storage) {
     seed(&storage, "second", &binding, false).await;
     seed(&storage, "ended", &binding, true).await;
     let other = SeatBinding {
+        window_id: None,
         node_id: "other-node".into(),
         ..binding.clone()
     };
@@ -444,6 +446,7 @@ async fn team_directory_contract(storage: Storage) {
             id,
             owner,
             &SeatBinding {
+                window_id: None,
                 node_id: node.into(),
                 pane_id: id.into(),
                 session_id: id.into(),
@@ -488,6 +491,7 @@ async fn team_directory_contract(storage: Storage) {
     let origin = "https://directory.example.test";
     let digest = [72; 32];
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node-a".into(),
         pane_id: "a".into(),
         session_id: "a".into(),
@@ -605,6 +609,7 @@ async fn enrolled_occupancy_contract(storage: Storage) {
         .await
         .unwrap();
     let binding = |node: &str, pane: &str| SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: pane.into(),
         session_id: "old-session".into(),
@@ -750,11 +755,13 @@ async fn discovery_exchange_contract(storage: Storage) {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
     let other_binding = SeatBinding {
+        window_id: None,
         pane_id: "other-pane".into(),
         ..binding.clone()
     };
@@ -828,11 +835,13 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     let coordinator = MemberId("coordinator-member".into());
     let lead = RoleId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "placement-pane".into(),
         session_id: "placement-session".into(),
     };
     let coordinator_binding = SeatBinding {
+        window_id: None,
         pane_id: "coordinator-pane".into(),
         session_id: "coordinator-session".into(),
         ..binding.clone()
@@ -981,11 +990,13 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     }
 
     let replacement = SeatBinding {
+        window_id: None,
         pane_id: "replacement-pane".into(),
         session_id: "replacement-session".into(),
         ..binding.clone()
     };
     let added = SeatBinding {
+        window_id: None,
         pane_id: "added-pane".into(),
         session_id: "added-session".into(),
         ..binding.clone()
@@ -1239,11 +1250,13 @@ async fn discovery_rows_trial(storage: Storage, backend: &str) {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "trial-node".into(),
         pane_id: "trial-pane".into(),
         session_id: "trial-session".into(),
     };
     let other = SeatBinding {
+        window_id: None,
         pane_id: "trial-other-pane".into(),
         ..binding.clone()
     };

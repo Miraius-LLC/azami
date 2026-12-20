@@ -35,7 +35,8 @@ pub struct DirectMessage {
 const LEGACY_WAITING: &str = "SELECT m.command_id, d.team_id, d.member_id
      FROM azami_delivery_seats s JOIN azami_direct_deliveries d USING (team_id, member_id)
      JOIN azami_messages m ON m.sequence = d.message_sequence
-     WHERE s.node_id = $1 AND d.kind = 'message' AND d.state = 'waiting' AND m.expires_ms > $2
+     WHERE s.node_id = $1 AND s.session_id <> '' AND d.kind = 'message'
+       AND d.state = 'waiting' AND m.expires_ms > $2
        AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
        AND NOT EXISTS (SELECT 1 FROM azami_message_notices n WHERE n.command_id = m.command_id)
      ORDER BY d.message_sequence";
@@ -58,7 +59,9 @@ pub(super) async fn register(
         .bind(sequence)
         .execute(conn)
     })?;
-    Ok(MessageNotice::State("pending"))
+    state(&mut tx.0, command)
+        .await?
+        .ok_or(MessageError::Storage)
 }
 
 pub(super) async fn has_window(
@@ -82,8 +85,10 @@ pub(in crate::ledger) async fn state(
 ) -> Result<Option<MessageNotice>, MessageError> {
     let state = query!(tx, |conn| {
         sqlx::query_as::<_, (String, bool, bool, bool)>(
-            "SELECT d.state, m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0
+            "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
+                    m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
+             LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
                AND (d.state = 'handed_off' OR d.offer_route = 'direct' OR NOT EXISTS (
                    SELECT 1 FROM azami_message_notices n WHERE n.delivery_id = d.delivery_id
@@ -96,6 +101,7 @@ pub(in crate::ledger) async fn state(
         let compatibility = match (state.as_str(), expired) {
             ("handed_off", _) => "received",
             (_, true) => "expired",
+            ("awaiting_first_turn", _) => "awaiting_first_turn",
             _ => "pending",
         };
         let stage = match (started, state.as_str(), unknown, expired) {
@@ -231,7 +237,7 @@ impl Storage {
                              WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                             AND s.node_id = $2 AND s.window_id = $3)
+                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
                        AND EXISTS (SELECT 1 FROM azami_messages m
                            WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)",
                 )
@@ -486,7 +492,7 @@ impl Storage {
                  JOIN azami_messages m ON m.sequence = d.message_sequence
                  JOIN azami_message_bodies b ON b.sequence = m.sequence
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
-                   AND d.state = 'waiting' AND m.expires_ms > $3
+                   AND d.state = 'waiting' AND s.session_id <> '' AND m.expires_ms > $3
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n

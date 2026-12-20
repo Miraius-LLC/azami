@@ -273,6 +273,12 @@ enum Payload {
         member: String,
         binding: Binding,
     },
+    #[serde(rename = "member_session_attached")]
+    MemberSessionAttached {
+        member: String,
+        window_id: String,
+        session_id: String,
+    },
     #[serde(rename = "member_rebound")]
     MemberRebound {
         member: String,
@@ -366,6 +372,8 @@ pub(super) struct Binding {
     node_id: String,
     pane_id: String,
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_id: Option<String>,
 }
 
 impl From<&SeatBinding> for Binding {
@@ -374,6 +382,7 @@ impl From<&SeatBinding> for Binding {
             node_id: binding.node_id.clone(),
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
+            window_id: binding.window_id.clone(),
         }
     }
 }
@@ -384,6 +393,7 @@ impl From<Binding> for SeatBinding {
             node_id: binding.node_id,
             pane_id: binding.pane_id,
             session_id: binding.session_id,
+            window_id: binding.window_id,
         }
     }
 }
@@ -598,6 +608,15 @@ impl TryFrom<&RunTransition> for Payload {
                     member: member.0.clone(),
                     binding: binding.into(),
                 },
+            },
+            RunTransition::MemberSessionAttached {
+                member,
+                window_id,
+                session_id,
+            } => Self::MemberSessionAttached {
+                member: member.0.clone(),
+                window_id: window_id.clone(),
+                session_id: session_id.clone(),
             },
             RunTransition::MemberRebound {
                 member,
@@ -864,6 +883,15 @@ impl Payload {
                 member: MemberId(member),
                 binding: binding.into(),
             }),
+            Payload::MemberSessionAttached {
+                member,
+                window_id,
+                session_id,
+            } => MemberSessionAttached {
+                member: MemberId(member),
+                window_id,
+                session_id,
+            },
             Payload::MemberRebound {
                 member,
                 previous_placement,

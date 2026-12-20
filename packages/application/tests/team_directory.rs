@@ -9,6 +9,7 @@ use azami_storage::{MigrationMode, Storage};
 
 fn binding(node: &str, pane: &str) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),
