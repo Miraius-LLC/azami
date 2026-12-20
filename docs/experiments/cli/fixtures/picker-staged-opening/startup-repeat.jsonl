@@ -1,0 +1,4 @@
+{"cohort": "candidate", "target": "coordinator", "sample": 1, "first_ms": 241.1, "complete_ms": 538.6, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "candidate", "target": "coordinator", "sample": 2, "first_ms": 10.8, "complete_ms": 414.7, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "candidate", "target": "large-team", "sample": 1, "first_ms": 12.9, "complete_ms": 506.6, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "candidate", "target": "large-team", "sample": 2, "first_ms": 116.6, "complete_ms": 596.8, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}

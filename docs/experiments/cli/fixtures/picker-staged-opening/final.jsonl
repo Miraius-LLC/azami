@@ -1,0 +1,4 @@
+{"cohort": "final", "target": "coordinator", "sample": 1, "first_ms": 237.2, "complete_ms": 713.2, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "final", "target": "coordinator", "sample": 2, "first_ms": 118.6, "complete_ms": 322.2, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "final", "target": "large-team", "sample": 1, "first_ms": 11.0, "complete_ms": 904.3, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
+{"cohort": "final", "target": "large-team", "sample": 2, "first_ms": 11.7, "complete_ms": 265.5, "timeout_ms": null, "frames": 8, "exit": 0, "phases": []}
