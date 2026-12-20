@@ -1,0 +1,6 @@
+Postgres, 32 Teams, task create: 9 / 64 / 9 (BEGIN / other SQL / COMMIT)
+Postgres, 32 Teams, task write: 9 / 59 / 9 (BEGIN / other SQL / COMMIT)
+Postgres, 32 Teams, task read: 9 / 52 / 9 (BEGIN / other SQL / COMMIT)
+Postgres, 32 Teams, task list: 8 / 51 / 8 (BEGIN / other SQL / COMMIT)
+Postgres, 32 Teams, member show: 8 / 51 / 8 (BEGIN / other SQL / COMMIT)
+Postgres, 32 Teams, team show: 8 / 51 / 8 (BEGIN / other SQL / COMMIT)

@@ -1,0 +1,7 @@
+task create: BEGIN/statement/COMMIT = [4, 27, 4]
+task write: BEGIN/statement/COMMIT = [4, 26, 4]
+task read: BEGIN/statement/COMMIT = [4, 19, 4]
+task list: BEGIN/statement/COMMIT = [3, 18, 3]
+member show: BEGIN/statement/COMMIT = [3, 18, 3]
+team show: BEGIN/statement/COMMIT = [3, 18, 3]
+team show --operator: BEGIN/statement/COMMIT = [0, 1, 0]

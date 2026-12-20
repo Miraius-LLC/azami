@@ -1,0 +1,14 @@
+Darwin arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+bc3a7d692666caf4a1210791bcd89e2ff4892f03baa67fa95efaafcfc449ce03
+8fb54b224f205af6f7f7eb924c5dcef87907b6bebf11a0c4253cb061eda9c3b1
+18
+68719476736
+WATCH_CASE swap warm_swap load=28.10 30.17 34.75
+WATCH_POLL swap 19845125
+WATCH_SWAP 18870833
+WATCH_WIRE PermissionDenied other original_issuer=true response_issuer=false
+WATCH_EARLY_EXIT swap 6 team_actor_required
+WATCH_FRESH_READ swap retained
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.44s
+WATCH_EXIT swap warm_swap 101

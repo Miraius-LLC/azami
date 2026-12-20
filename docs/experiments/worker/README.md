@@ -18,6 +18,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | CPU | Measure native Claude terminal discovery with 30 windows | Adopted | A single-window recheck used 53 microseconds of CPU and 30-window polling stayed below the preregistered threshold. | [Record](../worker/ordinary-claude-terminal-discovery-cpu.md) |
 | 2026-12-18 | Latency | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | Latency | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
@@ -27,11 +28,13 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-20 | Diagnosis | Attribute stock Codex first-delivery timeouts | On hold | A Begin writer wait, reobservation, and App Server setup each reproduced confirmed non-submission. Operational attribution remains open. | [Record](../worker/stock-codex-first-delivery-timeout.md#preregistration) |
 | 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
 | 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-16 | Latency | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
 | 2026-12-16 | Latency | Measure one Codex App Server per Herdr pane | On hold | Dedicated owners preserve the pane environment and direct queue pickup, with an extra process, higher RSS, and launch and cleanup responsibilities per pane. | [Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration) |
+| 2026-12-15 | Diagnosis | Attribute managed Worker PATH lookups during native delivery | On hold | The Codex route searches the saved PATH once per attempt and may search again inside launcher scripts. Herdr and the Claude socket route do not use executable lookup. | [Record](../worker/managed-worker-path-lookup.md) |
 | 2026-12-14 | Latency | Verify cancellation notice attention during native provider waits | On hold | Both private provider authentication checks report unauthenticated; no attention samples have run. | [Record](../worker/cancellation-notice-attention.md) |
 | 2026-12-14 | Diagnosis | Diagnose stderr pipe backpressure | On hold | The mechanism was observed in a small probe. It gives no production frequency or measured effect of the shipped change. | [Record](../worker/diagnostic-pipe-backpressure.md#preregistration) |
 | 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record) |
@@ -41,16 +44,20 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Establish the active-turn observation fixture | Stopped | Early runs stopped on process discovery, a failed trace assertion, or missing TUI observer notifications. | [Record](../worker/codex-active-turn-attention.md#preliminary-attempts) |
 | 2026-12-17 | Latency | Attempt a raw stdio proxy probe against the Codex control socket | Stopped | No response arrived before the harness deadline because the control socket expects WebSocket framing. | [Record](../worker/codex-store-route-probe.md#stopped-attempt) |
 
 ## Revisit conditions
 
+- **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
+- **Establish the active-turn observation fixture** — Repeat the same gated tool and response fixture with confirmed thread history before measuring input visibility. ([Record](../worker/codex-active-turn-attention.md#preliminary-attempts))
 - **Attribute stock Codex first-delivery timeouts** — Correlate the original Delivery with bounded stage diagnostics before changing the permit or route. ([Record](../worker/stock-codex-first-delivery-timeout.md#preregistration))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Measure Codex native queue pickup in an idle standalone session** — Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
 - **Measure one Codex App Server per Herdr pane** — Compare a supervised launcher with native Codex queue polling improvements, including real Worker Receipt validation and terminal recovery. ([Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration))
+- **Attribute managed Worker PATH lookups during native delivery** — On a disposable macOS Worker compare the same native binary and interpreter launcher with and without the suspect PATH entries, counting misses and timing offer-to-native input and visible turn start separately. ([Record](../worker/managed-worker-path-lookup.md))
 - **Verify cancellation notice attention during native provider waits** — Use private authenticated Codex and Claude Code sessions on the pinned baseline to run the registered idle, active, question-wait and permission-wait matrix without touching existing sessions. ([Record](../worker/cancellation-notice-attention.md))
 - **Diagnose stderr pipe backpressure** — Repeat with a pinned Worker, a synthetic saturated sink and matching A/A and A/B conditions to measure transport impact. ([Record](../worker/diagnostic-pipe-backpressure.md#preregistration))
 - **Measure the installed Codex Receipt hook deadline margin** — Measure startup through exit for the installed hook with a missing or unresponsive Worker before changing the deadline. ([Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record))
