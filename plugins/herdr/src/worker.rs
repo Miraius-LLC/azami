@@ -528,6 +528,13 @@ impl WorkerHost for HerdrWorkerHost {
                 .await
                 .unwrap_or(Err(SeatingNoticeWait::ScreenUnavailable))
             {
+                if reason == SeatingNoticeWait::WindowOrConversationChanged {
+                    // A conversation can appear after the Server selected the
+                    // empty window. Let the observation stream reconcile it
+                    // now rather than waiting for the quiet refresh.
+                    self.launches.refresh();
+                }
+
                 use std::io::Write as _;
 
                 let _ = writeln!(
