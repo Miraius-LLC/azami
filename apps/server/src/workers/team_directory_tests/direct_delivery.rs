@@ -1517,32 +1517,64 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         lookup(&message).await.delivery_stage.as_deref(),
         Some("unknown")
     );
-    let authority = azami_storage::RebindAuthority::Owner("owner");
-    let (_, previous_placement) = storage
-        .read_rebind_placement(&team, &authority, &member)
-        .await
-        .unwrap();
-    storage
-        .rebind_member(
-            azami_storage::MemberRebind {
-                run: &team,
-                member: &member,
-                previous_placement: &previous_placement,
-                destination: &SeatBinding {
-                    node_id: "node".into(),
-                    pane_id: "run:move".into(),
-                    session_id: "new-conversation".into(),
-                    window_id: Some("new-window".into()),
+    for (session, window, command) in [
+        (
+            "cleared-in-place",
+            "previous-window",
+            "rebind-in-the-same-window",
+        ),
+        (
+            "new-conversation",
+            "new-window",
+            "move-seat-with-an-offer-in-flight",
+        ),
+    ] {
+        let authority = azami_storage::RebindAuthority::Owner("owner");
+        let (_, previous_placement) = storage
+            .read_rebind_placement(&team, &authority, &member)
+            .await
+            .unwrap();
+        storage
+            .rebind_member_with_reference(
+                azami_storage::MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &previous_placement,
+                    destination: &SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: "run:move".into(),
+                        session_id: session.into(),
+                        window_id: None,
+                    },
+                    binding_revision: "fixture-revision",
+                    command_id: command,
+                    occurred_at: 2,
                 },
-                binding_revision: "fixture-revision",
-                command_id: "move-seat-with-an-offer-in-flight",
-                occurred_at: 2,
-            },
-            authority,
-            async |_| Ok(((), Ok(()))),
-        )
-        .await
-        .unwrap();
+                authority,
+                None,
+                async |_| Ok(((), Ok(Some(window.into())))),
+            )
+            .await
+            .unwrap();
+        if window == "previous-window" {
+            assert!(
+                storage
+                    .pending_moved_message_senders(&team)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let waiting = storage
+                .waiting_direct_messages("node", Some("a"))
+                .await
+                .unwrap();
+            assert!(!waiting.iter().any(|notice| {
+                [&previous, &unnotified].iter().any(|offer| {
+                    notice.delivery_id == format!("non-delivery:{}", offer.delivery_id)
+                })
+            }));
+        }
+    }
 
     // The rebind committed both notices even though transport has not processed it yet.
     let waiting = fixture
@@ -1770,6 +1802,57 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         lookup(&unconfirmed).await.delivery_stage.as_deref(),
         Some("handed_off")
     );
+
+    let message = send(
+        "run:c",
+        "The recipient Team closes while this offer is outstanding",
+    )
+    .await;
+    let offered = next_for(&mut final_worker, &format!("delivery:{message}")).await;
+    assert_eq!(offered.message.message_id, message);
+    let closed = RunId("run:c".into());
+    let command = azami_application::RunCommand {
+        run: &closed,
+        command_id: "close-team-with-a-direct-offer",
+        occurred_at: 3,
+    };
+    fixture
+        .transport
+        .lifecycle
+        .end(
+            &command,
+            &RunPrincipal::Operator {
+                operator_id: "owner".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let notice_id = format!("non-delivery:{}", offered.delivery_id);
+    assert!(
+        storage
+            .direct_seats_for_team(&closed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let waiting = storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|notice| notice.delivery_id == notice_id)
+            .count(),
+        1
+    );
+    fixture
+        .transport
+        .withdraw_moved_direct_offers(&closed)
+        .await;
+    let notice = next_for(&mut final_worker, &notice_id).await;
+    assert_eq!(notice.pane_id, "a");
 }
 
 async fn next_for(stream: &mut ServiceStream<Delivery>, delivery_id: &str) -> Delivery {

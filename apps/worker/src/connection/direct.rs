@@ -34,10 +34,11 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const CODEX_THREAD_MISSING: &str = "The recipient's Codex conversation could not be verified.";
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Complete,
     Retry,
+    RetryReceiptCheck,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
     Uncertain,
@@ -91,9 +92,13 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
             DirectWindowError::Unavailable | DirectWindowError::CodexUnavailable,
         )) => AttemptOutcome::Retry,
         #[cfg(unix)]
-        Err(DirectFailure::Window(
-            DirectWindowError::SavedStartReceipt | DirectWindowError::ReceiptCheckUnavailable,
-        )) => AttemptOutcome::RecheckOnReconnect,
+        Err(DirectFailure::Window(DirectWindowError::SavedStartReceipt)) => {
+            AttemptOutcome::RecheckOnReconnect
+        }
+        #[cfg(unix)]
+        Err(DirectFailure::Window(DirectWindowError::ReceiptCheckUnavailable)) => {
+            AttemptOutcome::RetryReceiptCheck
+        }
         Err(
             DirectFailure::WindowUnavailable
             | DirectFailure::AgentUnavailable
@@ -165,6 +170,11 @@ pub(super) async fn submit(
         return Ok(AttemptOutcome::Complete);
     }
     let disposition = disposition(&outcome);
+    if disposition == AttemptOutcome::RetryReceiptCheck {
+        // This attempt wrote nothing. An earlier attempt can still have a
+        // saved Receipt, so keep the same offer and retry the check locally.
+        return Ok(disposition);
+    }
     let awaiting_endpoint = match disposition {
         #[cfg(unix)]
         AttemptOutcome::AwaitCodexEndpoint => {
@@ -456,36 +466,34 @@ async fn submit_body(
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
-            return SubmissionOutcome::Unavailable;
+            return Ok(SubmissionOutcome::Unavailable);
         }
         let Some(window_id) = offer
             .window_id
             .as_deref()
             .filter(|id| !id.is_empty() && id.len() <= 256)
         else {
-            return SubmissionOutcome::Unavailable;
+            return Ok(SubmissionOutcome::Unavailable);
         };
         let deadline = Instant::now() + budget;
         #[cfg(unix)]
-        if check_saved_receipt(tracking.receipt.as_ref(), deadline)
+        check_saved_receipt(tracking.receipt.as_ref(), deadline)
             .await
-            .is_err()
-        {
-            return SubmissionOutcome::Uncertain;
-        }
+            .map_err(DirectFailure::Window)?;
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
-            return SubmissionOutcome::Unavailable;
+            return Ok(SubmissionOutcome::Unavailable);
         }
-        host.submit_to_window(
-            Submission {
-                target: &target,
-                expected_session: &SessionId(String::new()),
-                text: &text,
-                deadline,
-            },
-            window_id,
-        )
-        .await
+        Ok(host
+            .submit_to_window(
+                Submission {
+                    target: &target,
+                    expected_session: &SessionId(String::new()),
+                    text: &text,
+                    deadline,
+                },
+                window_id,
+            )
+            .await)
     })
     .await
 }
@@ -549,7 +557,7 @@ async fn check_saved_receipt(
 
 async fn submit_current(
     native: impl Future<Output = DirectInput>,
-    terminal: impl Future<Output = SubmissionOutcome>,
+    terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
     #[cfg(not(unix))]
     let _ = terminal;
@@ -603,13 +611,13 @@ async fn submit_current(
         }
         #[cfg(unix)]
         DirectInput::Terminal => {
-            let outcome = match terminal.await {
+            let outcome = terminal.await.and_then(|outcome| match outcome {
                 SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
                 SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_) => {
                     Err(DirectFailure::WindowUnavailable)
                 }
                 _ => Err(DirectFailure::Uncertain),
-            };
+            });
             (DirectDeliveryRoute::Terminal, outcome)
         }
     }
@@ -877,15 +885,21 @@ impl DirectDeliveries {
                 if self.is_current(&attempt) {
                     match outcome {
                         AttemptOutcome::Retry
+                        | AttemptOutcome::RetryReceiptCheck
                         | AttemptOutcome::RetryUnconfirmed
                         | AttemptOutcome::CodexRetryUnconfirmed => {
+                            let unconfirmed = matches!(
+                                outcome,
+                                AttemptOutcome::RetryUnconfirmed
+                                    | AttemptOutcome::CodexRetryUnconfirmed
+                            );
                             attempt.codex_unconfirmed |=
-                                matches!(outcome, AttemptOutcome::CodexRetryUnconfirmed);
-                            attempt.retransmission |= !matches!(outcome, AttemptOutcome::Retry);
+                                outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                            attempt.retransmission |= unconfirmed;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
                             });
-                            let delay = if !matches!(outcome, AttemptOutcome::Retry) {
+                            let delay = if unconfirmed {
                                 delay.max(REPLY_LOST_RETRY)
                             } else {
                                 delay
@@ -1476,9 +1490,9 @@ mod tests {
         let attempts = std::cell::Cell::new(0);
         let (route, result) = submit_current(std::future::ready(DirectInput::Terminal), async {
             attempts.set(attempts.get() + 1);
-            SubmissionOutcome::DefinitiveNonSubmission(
+            Ok(SubmissionOutcome::DefinitiveNonSubmission(
                 azami_plugin::NonSubmissionReason::AgentBlocked,
-            )
+            ))
         })
         .await;
         assert_eq!(route, DirectDeliveryRoute::Terminal);
@@ -2021,23 +2035,33 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_receipt_probe_releases_the_pane_and_allows_reconciliation() {
+    async fn a_stalled_receipt_probe_releases_the_pane_and_retries_the_same_offer() {
         let mut deliveries = DirectDeliveries::default();
         let start = tokio::time::Instant::now();
         let (attempted, mut attempts) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, _, tracking: DirectTracking| {
             let attempted = attempted.clone();
             async move {
-                let result = check_saved_receipt(
-                    tracking.receipt.as_ref(),
-                    Instant::now() + Duration::from_secs(30),
-                )
-                .await;
-                if let Err(error) = result {
-                    return Ok(disposition(&Err(DirectFailure::Window(error))));
-                }
-                attempted.send(offer.delivery_id).unwrap();
-                Ok(AttemptOutcome::Complete)
+                let (_, result) =
+                    submit_current(std::future::ready(DirectInput::Terminal), async {
+                        check_saved_receipt(
+                            tracking.receipt.as_ref(),
+                            Instant::now() + Duration::from_secs(30),
+                        )
+                        .await
+                        .map_err(DirectFailure::Window)?;
+                        attempted
+                            .send((offer.delivery_id, offer.short_reference))
+                            .unwrap();
+                        Ok(SubmissionOutcome::ConfirmedHandoff(
+                            azami_plugin::HandoffEvidence {
+                                receipt_id: None,
+                                observed_at: None,
+                            },
+                        ))
+                    })
+                    .await;
+                Ok(disposition(&result))
             }
         };
         let original = Delivery {
@@ -2047,42 +2071,38 @@ mod tests {
             short_reference: "1234abcd".into(),
             ..Default::default()
         };
-        deliveries.push_with_receipt(
-            original.clone(),
-            &submit,
-            Some(ReceiptProbe::new(std::future::pending)),
-        );
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let receipt = ReceiptProbe::new({
+            let ready = ready.clone();
+            move || {
+                let ready = ready.load(std::sync::atomic::Ordering::Relaxed);
+                async move { if ready { Some(false) } else { pending().await } }
+            }
+        });
+        deliveries.push_with_receipt(original.clone(), &submit, Some(receipt));
         deliveries.push(
             Delivery {
                 delivery_id: "following".into(),
-                ..original.clone()
+                ..original
             },
             &submit,
         );
         deliveries.advance(&submit).await.unwrap();
-        assert!(!deliveries.offers.contains_key("original"));
+        assert!(deliveries.offers.contains_key("original"));
         deliveries.advance(&submit).await.unwrap();
-        assert_eq!(attempts.try_recv().unwrap(), "following");
+        assert_eq!(attempts.try_recv().unwrap().0, "following");
         assert_eq!(start.elapsed(), INPUT_RECEIPT_CHECK_BUDGET);
         assert!(attempts.try_recv().is_err());
 
-        // The Server can still reoffer the original identity for reconciliation.
-        let reconciliation = |offer: Delivery, _, _: DirectTracking| {
-            assert!(offer.retransmission);
-            assert_eq!(offer.delivery_id, original.delivery_id);
-            assert_eq!(offer.short_reference, original.short_reference);
-            async { Ok(AttemptOutcome::Complete) }
-        };
-        deliveries.push(
-            Delivery {
-                retransmission: true,
-                ..original.clone()
-            },
-            &reconciliation,
+        ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(
+            attempts.try_recv().unwrap(),
+            ("original".into(), "1234abcd".into())
         );
-        deliveries.advance(&reconciliation).await.unwrap();
-        deliveries.advance(&reconciliation).await.unwrap();
         assert!(deliveries.offers.is_empty());
+        assert!(attempts.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]

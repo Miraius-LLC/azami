@@ -26,6 +26,29 @@ pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
 
+/// Reason shared by the sender notice and the sent list while direct delivery is still possible.
+pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
+pub(super) const LEGACY_EXPIRED_UNCONFIRMED: &str =
+    "The previous delivery route timed out before confirming input.";
+
+// Older builds could reserve the legacy offer without setting offer_route.
+pub(super) fn direct_waiting_after_legacy_expiry(postgres: bool, delivery: &str) -> String {
+    // The Event ID range is defined by bytes, regardless of the database locale.
+    let event_id = if postgres {
+        r#"event_id COLLATE "C""#
+    } else {
+        "event_id"
+    };
+    format!(
+        "{delivery}.state = 'waiting' AND {delivery}.offer_route IS NULL AND {delivery}.started_ms IS NULL
+         AND {delivery}.input_unknown = 0
+         AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
+             WHERE run_id = {delivery}.team_id AND causation_id = {delivery}.delivery_id
+               AND {event_id} >= 'message-notice-offer:' || {delivery}.delivery_id || ':'
+               AND {event_id} < 'message-notice-offer:' || {delivery}.delivery_id || ';')"
+    )
+}
+
 macro_rules! db {
     ($tx:expr, |$connection:ident| $query:expr, $error:expr) => {
         match $tx.connection() {
@@ -694,7 +717,7 @@ pub(super) async fn expire(
         if let Some(sender) = messages::direct::register_legacy_failure(
             tx,
             &DeliveryId(delivery),
-            "The previous delivery route timed out before confirming input.",
+            LEGACY_EXPIRED_UNCONFIRMED,
         )
         .await
         .map_err(|_| LedgerError::Write)?
