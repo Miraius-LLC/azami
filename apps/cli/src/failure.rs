@@ -496,6 +496,7 @@ pub enum Failure {
     },
     RunEnd {
         error: ClientError,
+        unconfirmed_correction_roles: Vec<String>,
         inspect_command: String,
         retry_command: String,
     },
@@ -521,6 +522,8 @@ pub struct FailureReport<'a> {
     pub next_cursor: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_task_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_correction_roles: Option<&'a [String]>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -1474,8 +1477,30 @@ impl Failure {
             } => None,
             _ => input_lease_deadline,
         };
+        let corrections = match self {
+            Self::RunEnd {
+                unconfirmed_correction_roles,
+                ..
+            } if !unconfirmed_correction_roles.is_empty() => {
+                Some(unconfirmed_correction_roles.as_slice())
+            }
+            _ => None,
+        };
         let next_note = input_lease_deadline
             .and_then(|deadline| input_lease_retry_note(deadline, SystemTime::now(), language));
+        let next_note = next_note.or_else(|| {
+            let roles = corrections?;
+            let title = crate::formation::render_run_message(
+                language,
+                "herdr-picker-close-correction-unconfirmed",
+                &[],
+            )?;
+            let roles = roles
+                .iter()
+                .map(|role| role.escape_debug().to_string())
+                .collect::<Vec<_>>();
+            Some(format!("{title} {}", roles.join(", ")))
+        });
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -1486,6 +1511,7 @@ impl Failure {
             observed_progress: None,
             next_cursor: None,
             failed_task_id: None,
+            unconfirmed_correction_roles: corrections,
             code,
             log_code,
             message: self.message(code, language),

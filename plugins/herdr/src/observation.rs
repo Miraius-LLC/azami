@@ -979,6 +979,10 @@ pub(crate) struct AgentSession {
 }
 
 impl AgentSession {
+    pub(crate) fn agent(&self) -> &str {
+        &self.agent
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn is_claude(&self) -> bool {
         self.agent == "claude"

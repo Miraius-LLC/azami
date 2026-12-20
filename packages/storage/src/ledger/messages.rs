@@ -1730,6 +1730,58 @@ fn formation_notice_command(seating_command: &str, member: &MemberId) -> String 
     format!("formation-notice:{}", hex::encode(digest.finalize()))
 }
 
+/// The direct delivery identifier of the Message for this notice recipient.
+pub fn formation_notice_delivery_id(command: &str, member: &MemberId) -> String {
+    format!(
+        "delivery:{}",
+        message_id(&formation_notice_command(command, member))
+    )
+}
+
+pub(super) async fn retract_formation_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    member: &MemberId,
+) -> Result<bool, LedgerError> {
+    let command = formation_notice_command(command, member);
+    let delivery = format!("delivery:{}", message_id(&command));
+    let status = message_notices::state(&mut tx.0, &command).await?;
+    let handed_off = matches!(
+        status,
+        MessageNotice::State("received" | "turn_started")
+            | MessageNotice::Direct {
+                compatibility: "received",
+                ..
+            }
+    );
+    if handed_off {
+        return Ok(true);
+    }
+    let claimed: bool = query!(tx, |conn| sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
+         WHERE delivery_id = $1 AND direct_reference IS NOT NULL)"
+    )
+    .bind(&delivery)
+    .fetch_one(conn))
+    .map_err(|_| LedgerError::Read)?;
+    let now = database_time_ms(tx).await?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = $2 WHERE command_id = $1 AND expires_ms > $2"
+    )
+    .bind(&command)
+    .bind(now)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_notices SET state = 'suppressed'
+         WHERE command_id = $1 AND state = 'pending'"
+    )
+    .bind(&command)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    Ok(claimed || matches!(status, MessageNotice::State("input_unknown")))
+}
+
 pub(super) async fn try_formation_notices(
     tx: &mut LedgerWriteTx,
     seating_command: &str,

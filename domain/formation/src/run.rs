@@ -691,6 +691,18 @@ impl Run {
         self.tasks.values().any(|state| !state.is_closed())
     }
 
+    /// Check the work that would prevent the Team from closing.
+    ///
+    /// # Errors
+    /// Returns an unresolved input or unfinished Task.
+    pub fn close_readiness(&self) -> Result<(), TransitionError> {
+        self.require_no_unresolved_input(None)?;
+        if self.has_open_tasks() {
+            return Err(TransitionError::RunHasOpenTasks);
+        }
+        Ok(())
+    }
+
     pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
         self.tasks.get(task)
     }
@@ -847,7 +859,10 @@ impl Run {
                 self.last_open_work_change.insert(member, self.event_count);
             }
         }
-        if matches!(event.transition, RunTransition::SeatMember { .. }) {
+        if matches!(
+            event.transition,
+            RunTransition::SeatMember { .. } | RunTransition::MemberRebound { .. }
+        ) {
             self.last_seating_change = self.event_count;
         }
         self.event_count += 1;
@@ -879,10 +894,7 @@ impl Run {
                 Ok(())
             }
             RunTransition::End => {
-                self.require_no_unresolved_input(None)?;
-                if self.has_open_tasks() {
-                    return Err(TransitionError::RunHasOpenTasks);
-                }
+                self.close_readiness()?;
                 self.ended = true;
                 Ok(())
             }

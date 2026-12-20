@@ -78,6 +78,48 @@ impl Team {
         self.revision.is_some()
     }
 
+    pub(super) fn is_coordinator(&self) -> bool {
+        self.status
+            .member_overview
+            .as_option()
+            .is_some_and(|overview| {
+                overview.members.iter().any(|member| {
+                    member.member_id == self.actor.as_member && member.is_coordinator == Some(true)
+                })
+            })
+    }
+
+    pub(super) async fn review_closure(&self, enrolled: &Enrolled) -> Option<ClosureReview> {
+        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone()).ok()?;
+        let client = enrolled
+            .member_client(&configuration.resolve().ok()?, &self.actor, &self.origin)
+            .await
+            .ok()?;
+        let status = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: self.actor.run.clone(),
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        ClosureReview::from_status(status, &self.actor)
+    }
+
+    pub(super) async fn close(
+        &self,
+        review: &ClosureReview,
+        language: azami_cli::Language,
+    ) -> Result<azami_client::EndRunResponse, Failure> {
+        crate::formation_entry::close_from_picker(
+            &self.actor,
+            &self.origin,
+            &review.command,
+            review.status.closure_seating_revision,
+            language,
+        )
+        .await
+    }
+
     pub(super) fn selected_bindings(&self) -> impl Iterator<Item = &Binding> {
         self.choices.iter().map(|(binding, _)| binding)
     }
@@ -253,6 +295,45 @@ impl Team {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }
         Ok(result.formation_notice_status)
+    }
+}
+
+pub(super) struct ClosureReview {
+    pub(super) status: ReadRunStatusResponse,
+    pub(super) command: String,
+    pub(super) previous_correction: Option<Vec<String>>,
+}
+
+impl ClosureReview {
+    pub(super) fn from_status(status: ReadRunStatusResponse, actor: &MemberArgs) -> Option<Self> {
+        let overview = status.member_overview.as_option()?;
+        let tasks = overview
+            .members
+            .iter()
+            .flat_map(|member| &member.open_tasks);
+        if status.run_id != actor.run
+            || status.ended
+            || status.open_assignments != u64::try_from(tasks.clone().count()).ok()?
+            || tasks
+                .into_iter()
+                .any(|task| task.summary.as_deref().is_none_or(str::is_empty))
+            || !overview.members.iter().any(|member| {
+                member.member_id == actor.as_member && member.is_coordinator == Some(true)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            status,
+            command: azami_cli::team_close_command_id(None),
+            previous_correction: None,
+        })
+    }
+
+    pub(super) fn can_close(&self) -> bool {
+        self.previous_correction.is_none()
+            && self.status.close_ready != Some(false)
+            && self.status.open_assignments == 0
     }
 }
 

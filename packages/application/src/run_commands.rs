@@ -7,7 +7,8 @@ use azami_formation::{
     Task, TaskId,
 };
 use azami_storage::{
-    LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
+    ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
+    NewLedgerEvent,
 };
 use thiserror::Error;
 
@@ -791,7 +792,40 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.end_with_entry(command, principal, None).await
+        self.end_with_entry(command, principal, None, None).await
+    }
+
+    /// Register the announcement before closing.
+    ///
+    /// # Errors
+    /// Returns a typed failure from the existing Close authorization or writer checks.
+    pub async fn register_end_notices(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        confirmed_seating_revision: Option<u64>,
+        render: impl FnMut(&Run) -> Option<String> + Send,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<Option<Vec<ClosureRecipient>>, RunCommandError> {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::End)
+            .await?;
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
+        let entry = command.event(RunTransition::End, &actor, expected);
+        Ok(self
+            .storage
+            .register_run_end_notices(
+                &entry,
+                &actor,
+                expected,
+                confirmed_seating_revision,
+                render,
+                admission,
+            )
+            .await?)
     }
 
     /// Close a Team with optional prepared Member admission.
@@ -803,6 +837,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         admission: Option<MemberWriteAdmission<'_>>,
+        announced: Option<&[ClosureRecipient]>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
@@ -815,7 +850,7 @@ impl RunLifecycle {
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_run_end_with_admission(&entry, &actor, expected, admission)
+            .append_run_end_with_admission(&entry, &actor, expected, admission, announced)
             .await?)
     }
 
