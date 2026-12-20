@@ -2,7 +2,7 @@
 
 ## 1. Verify local caller and exit evidence
 
-- [ ] 1.1 Capture the canonical pane and foreground with the Herdr kernel peer stamp from the same connection. Store the original stamp in the bounded history. Reject a Herdr swap between reads even when the pane ID matches.
+- [x] 1.1 Capture the canonical pane and foreground with the Herdr kernel peer stamp from the same connection. Store the original stamp in the bounded history. Reject a Herdr swap between reads even when the pane ID matches. macOS Herdr checks passed, 4 tests, exit 0.
 - [ ] 1.2 Verify local CLI ancestry and the current registration, including a markerless call with one match. Recheck the peer, pane, Claude generation and binding before sending. Refuse a same-process binding switch that could transfer the seat to another conversation.
 - [ ] 1.3 Distinguish alive, ended and unknown on macOS and Linux. Require exit for all matching recorded launches. Cover a live older match, an ambiguous OS lookup and eviction of a live match while an ended match remains.
 
@@ -16,3 +16,5 @@
 
 - [ ] 3.1 In a disposable Herdr session and Ledger, recover a coordinator and a Member after plain Claude restarts, including an abrupt exit. Verify that ambiguous Team selection causes no move.
 - [ ] 3.2 Update seated command help and guidance for same-pane reuse, limits and fallback. Run the workspace and strict OpenSpec checks.
+
+[Verification record](verification.md).
