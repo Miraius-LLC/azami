@@ -1,5 +1,6 @@
 //! Public contracts for azami's plugin hooks and Worker host services.
 
+pub mod picker;
 pub mod worker;
 pub use worker::{
     ContinuityLost, HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason,
