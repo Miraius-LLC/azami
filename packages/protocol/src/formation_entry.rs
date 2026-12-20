@@ -354,7 +354,8 @@ mod tests {
         assert_eq!(Route::from_code(18), Some(Route::MemberRebindPreview));
         assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
         assert_eq!(Route::from_code(20), Some(Route::MemberRestart));
-        assert_eq!(Route::from_code(21), None);
+        assert_eq!(Route::from_code(21), Some(Route::MessageSent));
+        assert_eq!(Route::from_code(22), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -391,6 +392,7 @@ mod tests {
             (18, FormationEntryRoute::MemberRebindPreview),
             (19, FormationEntryRoute::MemberRebind),
             (20, FormationEntryRoute::MemberRestart),
+            (21, FormationEntryRoute::MessageSent),
         ] {
             assert_eq!(route as i32, number);
         }
