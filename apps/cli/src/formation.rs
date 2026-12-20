@@ -1260,6 +1260,24 @@ impl CreateTaskArgs {
         Ok(())
     }
 
+    /// Render the original Task input with its immutable Team and Command IDs.
+    pub fn retry_command(request: &CreateAssignmentRequest) -> String {
+        let mut command = format!(
+            "azami task create --member={} --team={} --command-id={} --summary={}",
+            quote_shell_word(&request.member_id),
+            quote_shell_word(&request.run_id),
+            quote_shell_word(&request.command_id),
+            quote_shell_word(&request.summary),
+        );
+        for path in &request.editable_paths {
+            command.push_str(&format!(" --touching={}", quote_shell_word(path)));
+        }
+        for criterion in &request.acceptance_criteria {
+            command.push_str(&format!(" --acceptance={}", quote_shell_word(criterion)));
+        }
+        command
+    }
+
     pub async fn execute(
         self,
         client: &Client,
@@ -1549,7 +1567,8 @@ impl ReportArgs {
                 } else {
                     self.actor.status_command()
                 }),
-            },
+            }
+            .with_same_command_retry(retry_command(), true),
             failure => failure,
         })?;
         write_task_report_result(
@@ -2515,6 +2534,27 @@ impl MemberAddArgs {
         Ok(intent)
     }
 
+    fn retry_command(&self, id: &str) -> String {
+        let mut command = format!(
+            "azami member add --team={} --command-id={}",
+            quote_shell_word(&self.actor.run),
+            quote_shell_word(id),
+        );
+        if self.operator {
+            command.push_str(" --operator");
+        }
+        for item in &self.additions {
+            let flag = if item.creates_role {
+                "--new-role"
+            } else {
+                "--add"
+            };
+            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
+            command.push_str(&format!(" {flag}={pair}"));
+        }
+        command
+    }
+
     /// Execute one add-only batch, looking up historical intent before labels.
     pub async fn execute(
         mut self,
@@ -2632,7 +2672,7 @@ impl MemberAddArgs {
                 });
             }
             let result = client
-                .apply_seating_plan(ApplySeatingPlanRequest {
+                .add_members(ApplySeatingPlanRequest {
                     command_id: id.clone(),
                     run_id: self.actor.run.clone(),
                     changes,
@@ -2641,7 +2681,10 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .await
-                .map_err(|error| failure(error, &self.actor.run))?;
+                .map_err(|error| {
+                    failure(error, &self.actor.run)
+                        .with_same_command_retry(self.retry_command(&id), false)
+                })?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }

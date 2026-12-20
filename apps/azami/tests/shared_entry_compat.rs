@@ -1129,7 +1129,7 @@ fn start_fake_herdr_with_reviewer_and_process(
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
                             {"pane_id":PANE,"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
                             {"pane_id":REVIEW_PANE,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
-                            {"pane_id":SUCCESSOR_PANE,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
+                            {"pane_id":SUCCESSOR_PANE,"label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     Some("pane.process_info")
@@ -2365,6 +2365,175 @@ async fn check_message_send(database: Option<&str>) {
 }
 
 #[tokio::test]
+async fn member_add_settles_a_lost_response_and_records_once() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    let add = [
+        "member",
+        "add",
+        "--team",
+        TEAM,
+        "--new-role",
+        "docs@successor",
+        "--command-id",
+        "add-docs-once",
+    ];
+    trace.take_all();
+    trace.refuse_after(APPLY_SEATING_PLAN, RpcFault::LostCommittedReply, false, 0);
+    let result = successful_member(&fixture, binary, PANE, &add, None).await;
+    assert_eq!(result["result"]["command_id"], "add-docs-once");
+    assert_eq!(result["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
+    assert_eq!(
+        trace
+            .take_all()
+            .iter()
+            .filter(|&&path| path == APPLY_SEATING_PLAN)
+            .count(),
+        2,
+    );
+    let events = history(&storage).await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some("add-docs-once")
+                    && matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::RolesAdded { .. }
+                    )
+            })
+            .count(),
+        1,
+    );
+
+    // The caller can also repeat the same committed intent in a later invocation.
+    let same = successful_member(&fixture, binary, PANE, &add, None).await;
+    assert_eq!(same, result);
+    assert_eq!(history(&storage).await, events);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", "reviewer", "--team", TEAM],
+        None,
+    )
+    .await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    trace.refuse_after(APPLY_SEATING_PLAN, RpcFault::LostCommittedReply, false, 0);
+    trace.refuse(APPLY_SEATING_PLAN, PERMISSION_DENIED, false);
+    let args = [
+        "member",
+        "add",
+        "--team",
+        TEAM,
+        "--add",
+        "review@successor",
+        "--command-id",
+        "add-review-once",
+    ];
+    let (status, error) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+    assert_eq!(status.code(), Some(9), "{error}");
+    assert_eq!(error["code"], "client_outcome_unknown");
+    assert_eq!(error["retry_safe"], false);
+    assert_eq!(
+        error["retry_same_command"],
+        format!(
+            "azami member add --team='{TEAM}' --command-id='add-review-once' --add='review@successor'"
+        ),
+    );
+    assert_ne!(error["next_commands"][0], error["retry_same_command"]);
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let before = history(&storage).await;
+    assert_eq!(
+        before
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some("add-review-once")
+                    && matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::ChangeSeat(_)
+                    )
+            })
+            .count(),
+        1,
+    );
+    let recorded = successful_member(&fixture, binary, PANE, &args, None).await;
+    assert_eq!(recorded["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
+    assert_eq!(history(&storage).await, before);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn task_close_settles_a_lost_response_and_records_once() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let result = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "close",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--command-id",
+            "close-once",
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(result["result"]["command_id"], "close-once");
+    assert_eq!(
+        trace.take_all(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+    );
+    assert_eq!(
+        history(&storage)
+            .await
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some("close-once")
+                    && matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::CloseTask { .. }
+                    )
+            })
+            .count(),
+        1,
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -2391,7 +2560,7 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             RpcFault::Refuse(READER_UNAVAILABLE),
             0,
         ),
-        ("execute-pending", EXECUTE_ENTRY, RpcFault::Interrupted, 9),
+        ("execute-pending", EXECUTE_ENTRY, RpcFault::Interrupted, 0),
         (
             "execute-committed",
             EXECUTE_ENTRY,

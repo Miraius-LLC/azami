@@ -150,7 +150,11 @@ write outcomes and report page-token recovery retain their existing guidance.
 Use `code` and `exit_code` to classify a failure. The `retry_safe` field
 reports whether the same operation is eligible for retry after that
 failure. A command in `next_commands` can provide help, diagnosis, or
-manual recovery. During a call, recoverable unary operations back off
+manual recovery. An unresolved write can include `retry_same_command`
+while keeping `retry_safe: false`. Run that command using the original
+actor, Server and inputs, including stdin where required. The same
+Command ID prevents duplicate records. A fresh Command ID starts a new
+write. During a call, recoverable unary operations back off
 on temporary unavailability within the
 [configured unary deadline](../configuration.md#set-the-client-unary-deadline).
 
@@ -366,8 +370,9 @@ ordinary positional or `--add ROLE@LABEL` form for existing vacant Roles in a
 separate batch. A verified coordinator or the explicit owning Operator can add
 Roles. The Team's existing Tasks and Deliveries keep their identities.
 
-On an uncertain response, repeat the same command ID, Team and ordered inputs
-with the original actor while that actor still has authority. `azami team show`
+After a lost response, the CLI resubmits the resolved seating request within
+its unary deadline. If the outcome remains unknown, repeat the supplied
+command with the same Command ID, Team, ordered inputs and original actor. `azami team show`
 labels added Roles separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
@@ -393,25 +398,18 @@ before confirming new intent. An invalid Team RPC argument uses
 
 ### Report recovery
 
-A Report is sent with one command ID and an invocation deadline shared
-by preparation, submission, and recovery. The CLI can submit the same
-Report again after confirming the first request stopped before dispatch.
-If the reply may have been lost after dispatch, it checks the Ledger
-using the same command ID, original input, and verified Member placement.
-A matching recorded Report returns its original report ID. If the
-lookup is unavailable, times out, or finds no matching record, the CLI
-returns `client_outcome_unknown` and supplies an inspection command.
-Use `azami task read TASK --team TEAM --history` to check the recorded outcome.
-When a failure supplies a retry command, pass the original Report body
-on standard input. The diagnostic leaves the body private.
+A Report is sent with one Command ID and an invocation deadline shared
+by preparation, submission, and recovery. If the reply is lost, the CLI
+checks for the recorded result under the same Member placement. If that
+does not settle the result, it can submit the same command with a fresh
+proof before the deadline. A matching recorded Report returns its
+original Report ID.
+
+If the outcome remains unknown, use the supplied exact retry command and
+pass the original Report body on standard input. The diagnostic leaves
+the body private. The inspection command shows the Task's report history.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
 for the time available for recovery.
-
-If the command ends without a confirmed result, follow the supplied
-status command and inspect the Task's report history. If you can
-continue with the original request, use the same origin, Team, Member,
-Task, report kind, command ID, and standard-input body. Use
-`azami task write --help` for the `--command-id` option.
 
 ### Reading Task Reports
 

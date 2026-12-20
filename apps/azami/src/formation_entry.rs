@@ -2,8 +2,8 @@ use std::io::Write as _;
 
 use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
-    FormationEntryActor, PrepareFormationEntryRequest, PreparedFormationEntry,
-    execute_formation_entry_request::Command as WireCommand,
+    FormationEntryActor, PrepareFormationEntryRequest, PrepareFormationEntryResponse,
+    PreparedFormationEntry, execute_formation_entry_request::Command as WireCommand,
     execute_formation_entry_response::Result as WireResult,
 };
 use azami_client::team_messages::{
@@ -384,7 +384,11 @@ impl MessageSender<'_> {
 }
 
 pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Failure> {
-    let [seat] = prepared.scope.actors.as_slice() else {
+    scope_actor(&prepared.scope)
+}
+
+fn scope_actor(scope: &PrepareFormationEntryResponse) -> Result<MemberArgs, Failure> {
+    let [seat] = scope.actors.as_slice() else {
         return Err(incompatible());
     };
     Ok(MemberArgs {
@@ -428,8 +432,7 @@ async fn execute_write(
     deadline: Instant,
 ) -> Result<WireResult, ClientError> {
     let selector = actor(&prepared).map_err(|_| ClientError::ProtocolIncompatible)?;
-    let actors = prepared.scope.actors.clone();
-    let targets = prepared.scope.target_ids.clone();
+    let original = prepared.scope.clone();
     loop {
         match prepared.execute(command.clone()).await {
             Err(ClientError::FormationIssuerChanged) if !reconcile_only => {
@@ -452,8 +455,8 @@ async fn execute_write(
                 })?;
                 prepared = fresh
                     .filter(|proof| {
-                        same_seats(&proof.scope.actors, &actors)
-                            && proof.scope.target_ids == targets
+                        same_seats(&proof.scope.actors, &original.actors)
+                            && proof.scope.target_ids == original.target_ids
                     })
                     .ok_or(ClientError::MemberCredentialRejected)?;
             }
@@ -467,27 +470,66 @@ async fn execute_write(
 
     // This endpoint can only look up an already recorded command. A miss
     // leaves the outcome unknown even if the original write later commits.
-    let lookup = tokio::time::timeout_at(
+    match tokio::time::timeout_at(
         deadline,
         prepare(&selector, intent, Some(command_id), true, binding, deadline),
     )
-    .await;
-    let proof = match lookup {
+    .await
+    {
         Ok(Ok(Some(proof)))
-            if same_seats(&proof.scope.actors, &actors) && proof.scope.target_ids == targets =>
+            if same_seats(&proof.scope.actors, &original.actors)
+                && proof.scope.target_ids == original.target_ids =>
         {
-            proof
+            match proof.execute(command.clone()).await {
+                Ok(response) => return Ok(response),
+                Err(error) if error.code() == "ledger_command_conflict" => return Err(error),
+                Err(_) => {}
+            }
         }
         Ok(Err(Failure::MemberConnection(error))) if error.code() == "ledger_command_conflict" => {
             return Err(error);
         }
-        _ => return Err(ClientError::OutcomeUnknown),
-    };
-    match proof.execute(command).await {
-        Ok(response) => Ok(response),
-        Err(error) if error.code() == "ledger_command_conflict" => Err(error),
-        Err(_) => Err(ClientError::OutcomeUnknown),
+        _ => {}
     }
+
+    repeat_prepared_write(&original, command, intent, command_id, binding, deadline).await
+}
+
+/// Prepare a new one-shot proof for the same placement and input. A refusal
+/// of this attempt cannot settle the outcome of the first write.
+async fn repeat_prepared_write(
+    original: &PrepareFormationEntryResponse,
+    command: WireCommand,
+    intent: Intent<'_>,
+    command_id: &str,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
+) -> Result<WireResult, ClientError> {
+    let selector = scope_actor(original).map_err(|_| ClientError::OutcomeUnknown)?;
+    let fresh = tokio::time::timeout_at(
+        deadline,
+        prepare(
+            &selector,
+            intent,
+            Some(command_id),
+            false,
+            binding,
+            deadline,
+        ),
+    )
+    .await;
+    let Ok(Ok(Some(proof))) = fresh else {
+        return Err(ClientError::OutcomeUnknown);
+    };
+    if !same_seats(&proof.scope.actors, &original.actors)
+        || proof.scope.target_ids != original.target_ids
+    {
+        return Err(ClientError::OutcomeUnknown);
+    }
+    proof
+        .execute(command)
+        .await
+        .map_err(|_| ClientError::OutcomeUnknown)
 }
 
 pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
@@ -586,7 +628,8 @@ async fn complete_task(
     request: impl FnOnce(&MemberArgs) -> WireCommand,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
-    let prepared = prepare(selector, intent, Some(id), false, binding, deadline()?)
+    let deadline = deadline()?;
+    let prepared = prepare(selector, intent, Some(id), false, binding, deadline)
         .await
         .map_err(|error| Failure::SelectedActor {
             mode: "member",
@@ -594,24 +637,47 @@ async fn complete_task(
         })?
         .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
-    let result = prepared
-        .execute_task_completion(request(&selected))
-        .await
-        .map_err(|error| {
-            if let azami_client::TaskCompletionError::Client(
-                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
-            ) = error
-            {
-                return Failure::MemberConnection(error).for_member(&selected);
-            }
-            azami_cli::task_completion_failure(
-                error,
-                subcommand,
-                id,
-                azami_cli::team_inspection_command(&selected.run, false),
-            )
-            .for_member(&selected)
-        })?;
+    let command = request(&selected);
+    let original = prepared.scope.clone();
+    let result = match prepared.execute_task_completion(command.clone()).await {
+        Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown)) => {
+            repeat_prepared_write(&original, command.clone(), intent, id, binding, deadline)
+                .await
+                .map_err(azami_client::TaskCompletionError::Client)
+        }
+        result => result,
+    }
+    .map_err(|error| {
+        if let azami_client::TaskCompletionError::Client(
+            error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+        ) = error
+        {
+            return Failure::MemberConnection(error).for_member(&selected);
+        }
+        let failure = azami_cli::task_completion_failure(
+            error,
+            subcommand,
+            id,
+            azami_cli::team_inspection_command(&selected.run, false),
+        )
+        .for_member(&selected);
+        let (task, reason) = match &command {
+            WireCommand::CloseTask(request) => (&request.assignment_id, None),
+            WireCommand::CancelTask(request) => (&request.assignment_id, Some(&request.reason)),
+            _ => return failure,
+        };
+        let word = azami_cli::quote_shell_word;
+        let mut retry = format!(
+            "azami task {subcommand} --task={} --team={} --command-id={}",
+            word(task),
+            word(&selected.run),
+            word(id),
+        );
+        if let Some(reason) = reason {
+            retry.push_str(&format!(" --reason={}", word(reason)));
+        }
+        failure.with_same_command_retry(retry, false)
+    })?;
     Ok((selected, id.to_owned(), result))
 }
 
@@ -848,7 +914,16 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|error| {
                 if error == ClientError::OutcomeUnknown {
-                    return create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
+                    let failure =
+                        create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
+                    return if reconcile_only {
+                        failure
+                    } else {
+                        failure.with_same_command_retry(
+                            azami_cli::CreateTaskArgs::retry_command(&request),
+                            false,
+                        )
+                    };
                 }
                 if matches!(
                     error,
@@ -978,6 +1053,11 @@ pub(super) async fn dispatch_single_task(
                         error,
                         retry_command: retry,
                     },
+                    ClientError::OutcomeUnknown if !reconcile_only => {
+                        return report_outcome_unknown(&id, &selected.run)
+                            .for_member(&selected)
+                            .with_same_command_retry(retry, true);
+                    }
                     _ => Failure::RunWrite {
                         error,
                         subcommand: "report",
