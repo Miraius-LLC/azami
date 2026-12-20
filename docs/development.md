@@ -229,6 +229,10 @@ Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the smoke test that adds Roles
 from a coordinator seat and retries the same command. Use
 `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads and lookup. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
+Use separate empty databases for the full-Ledger row-count trials through
+`AZAMI_TEST_POSTGRES_DISCOVERY_ROWS_URL` and `AZAMI_TEST_POSTGRES_DIRECTORY_TRIAL_URL`.
+Use `AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL` and
+`AZAMI_TEST_POSTGRES_NOTICE_REPLAY_URL` for the write and notice replay trials.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
 close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`

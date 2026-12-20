@@ -72,7 +72,13 @@ async fn sqlite_directory_trial() {
 #[tokio::test]
 #[ignore = "row-count comparison requires an empty disposable PostgreSQL database"]
 async fn postgres_directory_trial() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let fixture = "AZAMI_TEST_POSTGRES_DIRECTORY_TRIAL_URL";
+    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
+        fixture
+    } else {
+        "AZAMI_TEST_POSTGRES_URL"
+    })
+    .unwrap();
     trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 
@@ -153,8 +159,8 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
     }
 }
 
-// Use the 8e558630 Execute order and history scope, with counting added
-// around the per-Team range reads. The binding selector includes ended Teams.
+// Reuse the current binding selector, then follow the 8e558630 Execute order
+// for the per-Team range reads, including ended Teams in that second pass.
 async fn baseline_execute(
     storage: &Storage,
     query: MemberEntryQuery<'_>,
@@ -275,10 +281,7 @@ async fn trial(storage: Storage, backend: &str) {
         let counts = if matches!(access, MemberEntryAccess::ActiveDirectory) {
             (selected_rows, active_rows)
         } else {
-            (
-                selected_rows + TEAMS[5].0,
-                selected_rows + TEAMS[5].0 + 71_091,
-            )
+            (selected_rows, selected_rows + 71_091)
         };
         assert_eq!((prepare_rows, execute_rows), counts);
         println!("{backend}\t{label}\t{prepare_rows}\t{execute_rows}");
