@@ -553,7 +553,8 @@ async fn write(
         {
             return Err(MessageError::DestinationChanged);
         }
-        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1));
+        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1))
+            || !direct::has_window(tx, &pinned.endpoint).await?;
         seats.push((seat.0, seat.1, legacy_route));
     }
     let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _)| seat)).await?;

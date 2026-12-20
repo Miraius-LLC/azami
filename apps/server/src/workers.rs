@@ -1240,8 +1240,16 @@ impl WorkerService for WorkerTransport {
         let after = self.connections.direct_windows(&node);
         drop(_observations);
         drop(_admission);
-        for (pane, observation) in &after {
-            if before.get(pane) != Some(observation) {
+        if let Some(after) = &after {
+            for pane in after.keys().chain(
+                before
+                    .iter()
+                    .flat_map(|panes| panes.keys())
+                    .filter(|pane| !after.contains_key(*pane)),
+            ) {
+                if before.as_ref().and_then(|panes| panes.get(pane)) == after.get(pane) {
+                    continue;
+                }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
                 self.push_direct_node(&node, Some(pane)).await;

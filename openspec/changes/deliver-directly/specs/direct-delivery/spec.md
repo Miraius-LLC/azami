@@ -41,6 +41,13 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 - **WHEN** the recipient's window now runs another conversation
 - **THEN** that conversation receives the item
 
+#### Scenario: The pane number was reused by another window
+
+- **WHEN** the recipient's window closes and its pane number identifies a different window
+- **THEN** the unrelated window receives no input
+- **AND** the Message stays waiting and the sender receives one reason
+- **AND** a later confirmed placement can redirect the Message to the new window
+
 ### Requirement: Tell the sender about non-delivery
 
 An item that was not handed off SHALL stay waiting, and the sender SHALL be

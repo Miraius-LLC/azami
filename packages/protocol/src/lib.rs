@@ -77,7 +77,7 @@ pub const WORKER_LATE_RECEIPTS_CAPABILITY: &str = "worker.late-receipts";
 /// Ability to receive verified Assignment offers and report a pre-input deferral.
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 /// Ability to submit a whole Message to a pane and return one direct outcome.
-pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery";
+pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-window";
 /// Worker and server can consume an expiring, one-time native input admission.
 pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
 /// A Worker can bind a new token after a fenced offer changes generation.

@@ -27,7 +27,7 @@ async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes()
 
 async fn direct_delivery(url: &str) {
     let fixture = Fixture::with_database(url).await;
-    for team in ["a", "run:b", "run:c"] {
+    for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
     }
     let connect = |generation: &str| {
@@ -47,15 +47,21 @@ async fn direct_delivery(url: &str) {
             .subscribe("node", generation)
             .unwrap()
     };
-    let observe = async |generation: &str| {
+    let observe = async |generation: &str,
+                         sequence: u64,
+                         receiver_pane: &str,
+                         session: &str,
+                         window: &str| {
         let panes = [
-            ("a", "a"),
-            ("run:b", "new-conversation"),
-            ("run:c", "run:c"),
+            ("a", "a", "sender-window"),
+            (receiver_pane, session, window),
+            ("run:c", "run:c", "independent-window"),
+            ("run:legacy", "run:legacy", ""),
         ]
         .into_iter()
-        .map(|(pane, session)| ObservedPane {
+        .map(|(pane, session, window)| ObservedPane {
             pane_id: pane.into(),
+            window_id: Some(window.into()),
             session: ObservedSession {
                 session_id: session.into(),
                 ..Default::default()
@@ -69,7 +75,7 @@ async fn direct_delivery(url: &str) {
             .body(
                 encode_proto(&ReportObservationsRequest {
                     connection_generation: generation.into(),
-                    sequence: 1,
+                    sequence,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         ObservationSnapshot {
                             panes,
@@ -152,30 +158,42 @@ async fn direct_delivery(url: &str) {
         assert_eq!(receipt.notice_state, "pending");
         receipt.message_id
     };
-    let report =
-        async |generation: &str, id: &str, outcome: DirectDeliveryOutcome, reason: &str| {
-            fixture
-                .rpc(
-                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                    "directory-worker",
-                )
-                .body(
-                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                        delivery_id: id.into(),
-                        connection_generation: generation.into(),
-                        outcome: outcome.into(),
-                        reason: reason.into(),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-        };
+    let report = async |generation: &str,
+                        id: &str,
+                        window: &str,
+                        outcome: DirectDeliveryOutcome,
+                        reason: &str| {
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    window_id: Some(window.into()),
+                    delivery_id: id.into(),
+                    connection_generation: generation.into(),
+                    outcome: outcome.into(),
+                    reason: reason.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
 
     let mut first = connect("generation");
-    observe("generation").await;
+    observe("generation", 1, "run:b", "run:b", "recipient-window").await;
+    observe(
+        "generation",
+        2,
+        "run:b",
+        "new-conversation",
+        "recipient-window",
+    )
+    .await;
     let message = send("run:b", "全文が届きます。\nSecond line.").await;
     let original = next(&mut first).await;
     assert_eq!(
@@ -183,6 +201,7 @@ async fn direct_delivery(url: &str) {
         Some(DeliveryAction::DirectHandOff)
     );
     assert_eq!(original.pane_id, "run:b");
+    assert_eq!(original.window_id.as_deref(), Some("recipient-window"));
     assert!(original.expected_session_id.is_empty());
     assert_eq!(original.message.message_id, message);
     assert_eq!(original.message.body, "全文が届きます。\nSecond line.");
@@ -195,6 +214,7 @@ async fn direct_delivery(url: &str) {
     report(
         "generation",
         &independent.delivery_id,
+        "independent-window",
         DirectDeliveryOutcome::HandedOff,
         "",
     )
@@ -206,7 +226,14 @@ async fn direct_delivery(url: &str) {
     drop(first);
 
     let mut replacement = connect("replacement");
-    observe("replacement").await;
+    observe(
+        "replacement",
+        1,
+        "run:b",
+        "new-conversation",
+        "recipient-window",
+    )
+    .await;
     let retry = next(&mut replacement).await;
     assert_eq!(retry.delivery_id, original.delivery_id);
     assert_eq!(retry.short_reference, original.short_reference);
@@ -214,8 +241,21 @@ async fn direct_delivery(url: &str) {
     assert_eq!(next(&mut replacement).await.message.message_id, later);
     assert!(
         !report(
+            "replacement",
+            &retry.delivery_id,
+            "unrelated-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    assert!(
+        !report(
             "generation",
             &original.delivery_id,
+            "recipient-window",
             DirectDeliveryOutcome::HandedOff,
             ""
         )
@@ -229,6 +269,7 @@ async fn direct_delivery(url: &str) {
         report(
             "replacement",
             &retry.delivery_id,
+            "recipient-window",
             DirectDeliveryOutcome::NotHandedOff,
             reason,
         )
@@ -262,6 +303,7 @@ async fn direct_delivery(url: &str) {
     report(
         "replacement",
         &failure.delivery_id,
+        "sender-window",
         DirectDeliveryOutcome::NotHandedOff,
         "Sender pane is unavailable.",
     )
@@ -326,6 +368,73 @@ async fn direct_delivery(url: &str) {
         !legacy
             .iter()
             .any(|offer| offer.delivery.0 == independent.delivery_id)
+    );
+
+    // An unrelated named session has reused the recipient's pane number.
+    // Its conversation can even report the seat's original session identifier.
+    drop(replacement);
+    let mut unrelated = connect("unrelated");
+    observe("unrelated", 1, "run:b", "run:b", "unrelated-window").await;
+    let notices = [next(&mut unrelated).await, next(&mut unrelated).await];
+    assert!(notices.iter().all(|notice| {
+        notice.pane_id == "a" && notice.window_id.as_deref() == Some("sender-window")
+    }));
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.message.body.contains("no longer available"))
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
+    );
+    let still_waiting = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("run:b"))
+        .await
+        .unwrap();
+    assert_eq!(still_waiting.len(), 2);
+    assert!(
+        still_waiting
+            .iter()
+            .all(|message| message.window_id.as_deref() == Some("recipient-window"))
+    );
+    observe(
+        "unrelated",
+        2,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    let returned = next(&mut unrelated).await;
+    assert_eq!(returned.pane_id, "moved-pane");
+    assert_eq!(returned.delivery_id, original.delivery_id);
+    assert_eq!(next(&mut unrelated).await.message.message_id, later);
+
+    let legacy_message = send(
+        "run:legacy",
+        "Use legacy delivery until the window is known",
+    )
+    .await;
+    let candidates = fixture
+        .transport
+        .storage
+        .scan_message_notice_candidates(
+            "node",
+            "unrelated",
+            true,
+            true,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.message_id == legacy_message)
     );
 }
 

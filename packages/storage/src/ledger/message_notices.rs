@@ -909,9 +909,10 @@ impl Storage {
                      FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
                      LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
                      LEFT JOIN azami_direct_deliveries d ON d.delivery_id = n.delivery_id
+                     LEFT JOIN azami_delivery_seats s ON s.team_id = n.team_id AND s.member_id = n.member_id
                      WHERE n.node_id = $1 AND n.state = 'pending'
                        AND ($2 OR n.guide_team_name IS NULL)
-                       AND (d.delivery_id IS NULL OR (NOT $3 AND d.state = 'waiting'))
+                       AND (d.delivery_id IS NULL OR (d.state = 'waiting' AND (NOT $3 OR s.window_id IS NULL)))
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
                             affected_member, moved, deadline_ms FROM azami_continuation_notices

@@ -1165,6 +1165,7 @@ impl WorkerConnections {
 
 fn projectable_pane(pane: ObservedPane) -> PaneObservation {
     PaneObservation {
+        window_id: pane.window_id.filter(|id| !id.is_empty()),
         pane_id: pane.pane_id,
         label: pane.label,
         session: pane
@@ -1632,6 +1633,7 @@ mod tests {
                     sequence,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
+                        window_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
@@ -1700,6 +1702,7 @@ mod tests {
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
+            window_id: None,
             label: None,
             session: Some(SessionObservation {
                 continuity_only: false,
@@ -1761,6 +1764,7 @@ mod tests {
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
+                        window_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
@@ -1794,6 +1798,7 @@ mod tests {
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
                     pane_id: old.pane_id.clone(),
+                    window_id: None,
                     label: None,
                     session: None,
                 }),
@@ -1893,6 +1898,7 @@ mod tests {
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: destination.pane_id.clone(),
+                    window_id: None,
                     label: None,
                     session: Some(SessionObservation {
                         continuity_only: false,
@@ -2233,6 +2239,7 @@ mod member_status_tests {
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
+                    window_id: None,
                     label: Some("Review".into()),
                     session: Some(SessionObservation {
                         continuity_only: false,

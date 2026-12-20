@@ -21,8 +21,30 @@ impl WorkerTransport {
         let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
             return;
         };
+        let Some(windows) = self.connections.direct_windows(node) else {
+            return;
+        };
         let _dispatch = dispatch.lock().await;
-        let messages = match self.storage.waiting_direct_messages(node, pane).await {
+        for (target, observation) in &windows {
+            if pane.is_none_or(|pane| pane == target)
+                && let (Some(session), Some(window)) =
+                    (&observation.session, &observation.window_id)
+                && let Err(error) = self
+                    .storage
+                    .remember_direct_window(node, target, session, window)
+                    .await
+            {
+                tracing::debug!(%error, "Could not bind the direct delivery window");
+            }
+        }
+        let observed_window = pane
+            .and_then(|pane| windows.get(pane))
+            .and_then(|window| window.window_id.as_deref());
+        let messages = match self
+            .storage
+            .waiting_direct_messages_for_window(node, pane, observed_window)
+            .await
+        {
             Ok(messages) => messages,
             Err(error) => {
                 tracing::debug!(%error, "Could not read waiting direct deliveries");
@@ -35,9 +57,42 @@ impl WorkerTransport {
             .collect();
         self.connections
             .forget_completed_direct(node, &generation, pane, &waiting);
-        for message in messages {
-            self.connections
-                .send_direct(node, &generation, wire_offer(message));
+        let mut notices = Vec::new();
+        for mut message in messages {
+            let Some(window) = message.window_id.as_deref() else {
+                continue;
+            };
+            let mut matching = windows
+                .iter()
+                .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
+            if let Some((pane, _)) = matching.next()
+                && matching.next().is_none()
+            {
+                message.pane_id.clone_from(pane);
+                self.connections
+                    .send_direct(node, &generation, wire_offer(message));
+            } else {
+                match self
+                    .storage
+                    .record_direct_window_unavailable(
+                        &message.delivery_id,
+                        node,
+                        &message.pane_id,
+                        window,
+                    )
+                    .await
+                {
+                    Ok(Some(recipient)) => notices.push(recipient),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "Could not record a missing delivery window")
+                    }
+                }
+            }
+        }
+        drop(_dispatch);
+        for recipient in notices {
+            Box::pin(self.push_direct_to(&recipient)).await;
         }
     }
 }
@@ -53,6 +108,7 @@ fn wire_offer(item: DirectMessage) -> Delivery {
         run_id: item.recipient.team.0,
         member_id: item.recipient.member.0,
         pane_id: item.pane_id,
+        window_id: item.window_id,
         purpose: DeliveryPurpose::TeamMessage.into(),
         action: DeliveryAction::DirectHandOff.into(),
         short_reference,
@@ -92,15 +148,25 @@ impl DirectDeliveryService for WorkerTransport {
         };
         let generation = &request.connection_generation;
         let delivery = &request.delivery_id;
+        let window = request
+            .window_id
+            .as_deref()
+            .filter(|window| !window.is_empty() && window.len() <= 256)
+            .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
         self.connections
-            .require_direct_offer(&node, generation, delivery)?;
+            .require_direct_offer(&node, generation, delivery, window)?;
         let pending = self
             .storage
-            .record_direct_message_outcome(delivery, &node, (origin, &digest), failure)
+            .record_direct_message_outcome(delivery, &node, window, (origin, &digest), failure)
             .await
             .map_err(team_messages::message_error)?;
-        self.connections
-            .finish_direct_offer(&node, generation, delivery, failure.is_some());
+        self.connections.finish_direct_offer(
+            &node,
+            generation,
+            delivery,
+            window,
+            failure.is_some(),
+        );
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
         }

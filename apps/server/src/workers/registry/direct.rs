@@ -11,12 +11,14 @@ pub(super) struct DirectSubscription {
 
 struct DirectOffer {
     pane: String,
+    window_id: Option<String>,
     handed_off: Option<bool>,
 }
 
 #[derive(Eq, PartialEq)]
 pub(in crate::workers) struct DirectWindow {
-    session: Option<String>,
+    pub(in crate::workers) window_id: Option<String>,
+    pub(in crate::workers) session: Option<String>,
     foreground_launch: Option<String>,
 }
 
@@ -54,37 +56,38 @@ impl WorkerConnections {
     pub(in crate::workers) fn direct_windows(
         &self,
         node_id: &str,
-    ) -> HashMap<String, DirectWindow> {
+    ) -> Option<HashMap<String, DirectWindow>> {
         let nodes = self.nodes();
-        let Some(node) = nodes.get(node_id) else {
-            return HashMap::new();
-        };
+        let node = nodes.get(node_id)?;
         if !node
             .connection
             .as_ref()
             .is_some_and(Connection::supports_direct)
             || !node.projection.is_current()
         {
-            return HashMap::new();
+            return None;
         }
-        node.projection
-            .panes()
-            .map(|pane| {
-                let observation = &pane.observation;
-                let session = observation
-                    .session
-                    .as_ref()
-                    .filter(|session| !session.continuity_only);
-                (
-                    observation.pane_id.clone(),
-                    DirectWindow {
-                        session: session.map(|session| session.session_id.clone()),
-                        foreground_launch: session
-                            .and_then(|session| session.foreground_launch.clone()),
-                    },
-                )
-            })
-            .collect()
+        Some(
+            node.projection
+                .panes()
+                .map(|pane| {
+                    let observation = &pane.observation;
+                    let session = observation
+                        .session
+                        .as_ref()
+                        .filter(|session| !session.continuity_only);
+                    (
+                        observation.pane_id.clone(),
+                        DirectWindow {
+                            window_id: observation.window_id.clone(),
+                            session: session.map(|session| session.session_id.clone()),
+                            foreground_launch: session
+                                .and_then(|session| session.foreground_launch.clone()),
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub(in crate::workers) fn direct_gate(
@@ -111,18 +114,20 @@ impl WorkerConnections {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && let Some(direct) = &mut connection.direct
-            && direct
-                .offered
-                .get(&offer.delivery_id)
-                .is_none_or(|prior| prior.pane != offer.pane_id && prior.handed_off != Some(true))
+            && direct.offered.get(&offer.delivery_id).is_none_or(|prior| {
+                (prior.pane != offer.pane_id || prior.window_id != offer.window_id)
+                    && prior.handed_off != Some(true)
+            })
         {
             let delivery_id = offer.delivery_id.clone();
             let pane = offer.pane_id.clone();
+            let window_id = offer.window_id.clone();
             if direct.sender.send(offer).is_ok() {
                 direct.offered.insert(
                     delivery_id,
                     DirectOffer {
                         pane,
+                        window_id,
                         handed_off: None,
                     },
                 );
@@ -135,11 +140,13 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         delivery: &str,
+        window: &str,
     ) -> Result<(), ConnectError> {
         current(&mut self.nodes(), node, generation)?
             .direct
             .as_ref()
-            .filter(|direct| direct.offered.contains_key(delivery))
+            .and_then(|direct| direct.offered.get(delivery))
+            .filter(|offer| offer.window_id.as_deref() == Some(window))
             .map(|_| ())
             .ok_or_else(|| ConnectError::failed_precondition("direct_delivery_offer_unavailable"))
     }
@@ -149,11 +156,13 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         delivery: &str,
+        window: &str,
         failed: bool,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
             && let Some(offer) = direct.offered.get_mut(delivery)
+            && offer.window_id.as_deref() == Some(window)
             && offer.handed_off != Some(true)
         {
             offer.handed_off = Some(!failed);

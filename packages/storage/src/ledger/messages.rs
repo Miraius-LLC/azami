@@ -1024,7 +1024,8 @@ impl Storage {
                     return Err(MessageError::DestinationChanged);
                 }
                 validate_message_body(body)?;
-                let legacy_route = legacy.is_none_or(|legacy| legacy(&binding));
+                let legacy_route = legacy.is_none_or(|legacy| legacy(&binding))
+                    || !direct::has_window(&mut tx, &recipient.endpoint).await?;
                 if legacy_route {
                     check_rate(&mut tx, &intent, now).await?;
                 }

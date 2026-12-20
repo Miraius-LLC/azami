@@ -7,6 +7,7 @@ struct WaitingRow {
     team_id: String,
     member_id: String,
     pane_id: String,
+    window_id: Option<String>,
     kind: String,
     command_id: String,
     source_team: String,
@@ -21,6 +22,7 @@ pub struct DirectMessage {
     pub delivery_id: String,
     pub recipient: MessageEndpoint,
     pub pane_id: String,
+    pub window_id: Option<String>,
     pub message_id: String,
     pub source_team: String,
     pub source_member: String,
@@ -56,6 +58,21 @@ pub(super) async fn register(
     Ok(MessageNotice::State("pending"))
 }
 
+pub(super) async fn has_window(
+    tx: &mut LedgerWriteTx,
+    recipient: &MessageEndpoint,
+) -> Result<bool, MessageError> {
+    query!(tx, |conn| {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats
+            WHERE team_id = $1 AND member_id = $2 AND window_id IS NOT NULL)",
+        )
+        .bind(&recipient.team.0)
+        .bind(&recipient.member.0)
+        .fetch_one(conn)
+    })
+}
+
 pub(in crate::ledger) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
@@ -79,6 +96,48 @@ pub(in crate::ledger) async fn state(
 }
 
 impl Storage {
+    /// Bind unmarked seats only to a window reporting their recorded conversation.
+    ///
+    /// # Errors
+    /// Returns a Storage error when the seat projection cannot be updated.
+    pub async fn remember_direct_window(
+        &self,
+        node: &str,
+        pane: &str,
+        session: &str,
+        window: &str,
+    ) -> Result<(), MessageError> {
+        const UNMARKED: &str =
+            "node_id = $1 AND pane_id = $2 AND session_id = $3 AND window_id IS NULL";
+        let mut read = self.begin_ledger_read().await?;
+        let unmarked: bool = query!(&mut read, |conn| {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats WHERE {UNMARKED})"
+            )))
+            .bind(node)
+            .bind(pane)
+            .bind(session)
+            .fetch_one(conn)
+        })?;
+        read.finish(Ok(())).await?;
+        if !unmarked {
+            return Ok(());
+        }
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = execute!(&mut tx, |conn| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE azami_delivery_seats SET window_id = $4 WHERE {UNMARKED}"
+            )))
+            .bind(node)
+            .bind(pane)
+            .bind(session)
+            .bind(window)
+            .execute(conn)
+        })
+        .map(|_| ());
+        finish(tx, result, true).await
+    }
+
     /// Restore the legacy path for Messages recorded while this older Worker
     /// was disconnected. The original Message stays in its existing row.
     ///
@@ -180,17 +239,31 @@ impl Storage {
         node: &str,
         pane: Option<&str>,
     ) -> Result<Vec<DirectMessage>, MessageError> {
+        self.waiting_direct_messages_for_window(node, pane, None)
+            .await
+    }
+
+    /// Read waiting items for a pane or the same window at a new pane address.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the waiting rows or bodies cannot be read.
+    pub async fn waiting_direct_messages_for_window(
+        &self,
+        node: &str,
+        pane: Option<&str>,
+        window: Option<&str>,
+    ) -> Result<Vec<DirectMessage>, MessageError> {
         let mut tx = self.begin_ledger_read().await?;
         let now = transaction_time_ms(&mut tx.0).await?;
         let result: Vec<WaitingRow> = query!(&mut tx, |conn| {
             sqlx::query_as(
-                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, d.kind, m.command_id,
+                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, d.kind, m.command_id,
                         m.source_team, m.source_member, m.announcement, b.body, d.notice_body
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
                  JOIN azami_messages m ON m.sequence = d.message_sequence
                  JOIN azami_message_bodies b ON b.sequence = m.sequence
-                 WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2)
+                 WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND m.expires_ms > $3
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n
@@ -201,6 +274,7 @@ impl Storage {
             .bind(node)
             .bind(pane)
             .bind(now)
+            .bind(window)
             .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -224,6 +298,7 @@ impl Storage {
                         member: MemberId(row.member_id),
                     },
                     pane_id: row.pane_id,
+                    window_id: row.window_id,
                     source_team: if notice {
                         String::new()
                     } else {
@@ -241,6 +316,48 @@ impl Storage {
             .collect()
     }
 
+    /// Record a missing window while leaving its Message waiting for reseating.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the outcome or sender notice cannot be recorded.
+    pub async fn record_direct_window_unavailable(
+        &self,
+        delivery: &str,
+        node: &str,
+        pane: &str,
+        window: &str,
+    ) -> Result<Option<MessageEndpoint>, MessageError> {
+        const REASON: &str = "The recipient's seated window is no longer available.";
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let now = database_time_ms(&mut tx).await?;
+            let sequence = query!(&mut tx, |conn| {
+                sqlx::query_scalar(
+                    "UPDATE azami_direct_deliveries AS d SET outcome_ms = $5, reason = $6
+                     WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind = 'message'
+                       AND d.reason IS DISTINCT FROM $6
+                       AND EXISTS (SELECT 1 FROM azami_delivery_seats s
+                           WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                           AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)
+                     RETURNING message_sequence",
+                )
+                .bind(delivery)
+                .bind(node)
+                .bind(pane)
+                .bind(window)
+                .bind(now)
+                .bind(REASON)
+                .fetch_optional(conn)
+            })?;
+            let Some(sequence) = sequence else {
+                return Ok(None);
+            };
+            register_non_delivery(&mut tx, delivery, sequence, REASON).await
+        }
+        .await;
+        finish(tx, result, true).await
+    }
+
     /// Apply the reported outcome and create at most one waiting sender notice.
     ///
     /// # Errors
@@ -249,6 +366,7 @@ impl Storage {
         &self,
         delivery: &str,
         node: &str,
+        window: &str,
         credential: (&str, &[u8; 32]),
         failure: Option<&str>,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
@@ -273,10 +391,15 @@ impl Storage {
             let row =
                 query!(&mut tx, |conn| {
                     sqlx::query_as::<_, (i64, String)>(
-                    "UPDATE azami_direct_deliveries SET state = $2, outcome_ms = $3, reason = $4
-                     WHERE delivery_id = $1 AND state = 'waiting' RETURNING message_sequence, kind",
+                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4
+                     WHERE delivery_id = $1 AND state = 'waiting'
+                       AND EXISTS (SELECT 1 FROM azami_delivery_seats s
+                           WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                           AND s.node_id = $5 AND s.window_id = $6)
+                     RETURNING message_sequence, kind",
                 )
-                .bind(delivery).bind(state).bind(now).bind(failure).fetch_optional(conn)
+                .bind(delivery).bind(state).bind(now).bind(failure)
+                .bind(node).bind(window).fetch_optional(conn)
                 })?;
             let (Some((sequence, kind)), Some(reason)) = (row, failure) else {
                 return Ok(None);
@@ -284,28 +407,37 @@ impl Storage {
             if kind != "message" {
                 return Ok(None);
             }
-            let body = format!(
-                "Message {delivery} is waiting. It could not reach the recipient's window: {reason}"
-            );
-            let endpoint = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, String)>(
-                    "INSERT INTO azami_direct_deliveries
-                        (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
-                     SELECT $1, 'non_delivery', source_team, source_member, sequence, $2
-                     FROM azami_messages WHERE sequence = $3 AND source_operator IS NULL
-                     ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
-                )
-                .bind(format!("non-delivery:{delivery}"))
-                .bind(body)
-                .bind(sequence)
-                .fetch_optional(conn)
-            })?;
-            Ok(endpoint.map(|(team, member)| MessageEndpoint {
-                team: RunId(team),
-                member: MemberId(member),
-            }))
+            register_non_delivery(&mut tx, delivery, sequence, reason).await
         }
         .await;
         finish(tx, result, true).await
     }
+}
+
+async fn register_non_delivery(
+    tx: &mut LedgerWriteTx,
+    delivery: &str,
+    sequence: i64,
+    reason: &str,
+) -> Result<Option<MessageEndpoint>, MessageError> {
+    let body = format!(
+        "Message {delivery} is waiting. It could not reach the recipient's window: {reason}"
+    );
+    let endpoint = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
+             SELECT $1, 'non_delivery', source_team, source_member, sequence, $2
+             FROM azami_messages WHERE sequence = $3 AND source_operator IS NULL
+             ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
+        )
+        .bind(format!("non-delivery:{delivery}"))
+        .bind(body)
+        .bind(sequence)
+        .fetch_optional(conn)
+    })?;
+    Ok(endpoint.map(|(team, member)| MessageEndpoint {
+        team: RunId(team),
+        member: MemberId(member),
+    }))
 }

@@ -547,6 +547,15 @@ mod tests {
                 .into(),
             ..Migrator::DEFAULT
         };
+        let through_seats = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version <= 16)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
         let sample = std::env::var_os("AZAMI_DIRECT_MIGRATION_SAMPLE").is_some();
         let trials = if sample { 3 } else { 1 };
         let schemas = [
@@ -631,7 +640,7 @@ mod tests {
             );
             assert_eq!(history().await.unwrap(), prefix);
             let started = Instant::now();
-            migrate(&pool, None).await.unwrap();
+            migrate_with(&pool, &through_seats, None).await.unwrap();
             let elapsed = started.elapsed();
             let applied = history().await.unwrap();
             assert_eq!(applied.len(), prefix.len() + 1);
@@ -865,6 +874,12 @@ mod tests {
             .find(|migration| migration.version == 16)
             .unwrap();
         expected.push((16, seats.checksum.to_vec()));
+        expected.extend(
+            MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version > 16)
+                .map(|entry| (entry.version, entry.checksum.to_vec())),
+        );
         assert_eq!(history().await.unwrap(), expected);
         assert_eq!(
             migrate_with(&upgrade, &through_enrollment, startup()).await,

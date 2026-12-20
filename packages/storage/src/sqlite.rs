@@ -900,6 +900,12 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .find(|migration| migration.version == 20)
         .unwrap();
     expected.push((20, seats.checksum.to_vec()));
+    expected.extend(
+        MIGRATIONS
+            .iter()
+            .filter(|entry| entry.version > 20)
+            .map(|entry| (entry.version, entry.checksum.to_vec())),
+    );
     assert_eq!(history().await.unwrap(), expected);
     assert_eq!(
         migrate_with(&pool, &through_enrollment, startup_deadline()).await,
