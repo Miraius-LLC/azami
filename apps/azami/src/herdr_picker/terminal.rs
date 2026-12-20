@@ -987,7 +987,7 @@ fn picker(
                 _ => None,
             })
     });
-    let note = warning.map(|key| t(key));
+    let note = warning.map(t);
     let note_rows = note.as_ref().map_or(0, |note| {
         wrap(note, p.w - 4).len().min(usize::from(p.h - 2)).min(2)
     });
@@ -1446,10 +1446,11 @@ fn teams(
             Panel { h: 5, ..p }
         }
     });
-    let count = teams
-        .loaded
-        .then(|| count_label(catalog, "herdr-picker-count", teams.rows.len(), 0))
-        .unwrap_or_default();
+    let count = if teams.loaded {
+        count_label(catalog, "herdr-picker-count", teams.rows.len(), 0)
+    } else {
+        String::new()
+    };
     canvas.panel(list, &t("herdr-picker-active-teams"), &count)?;
     let warning: Vec<_> = popup
         .message
