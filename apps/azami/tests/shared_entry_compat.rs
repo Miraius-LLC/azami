@@ -8459,14 +8459,14 @@ case "$*" in
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
       # Replace the fixture process so parent EOF also ends the withheld reply.
-      exec /usr/bin/python3 -c '
+      HOME=/var/empty exec /usr/bin/python3 -c '
 import os
 import select
 import sys
 from pathlib import Path
 
 home = Path(sys.argv[1])
-while home.is_dir() and not (home / "drop-native-reply").exists():
+while (home / "lose-native-reply").is_file() and not (home / "drop-native-reply").exists():
     readable, _, _ = select.select([0], [], [], 0.01)
     if readable and not os.read(0, 4096):
         break
