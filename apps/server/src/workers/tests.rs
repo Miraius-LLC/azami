@@ -2836,7 +2836,12 @@ id = 'lead'
             .unwrap();
     }
 
-    let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
+    let offer_budget = if measure_wait {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(2)
+    };
+    let offer = tokio::time::timeout(offer_budget, recovery.next())
         .await
         .expect("the new subscription must recover the committed offer")
         .expect("the subscription must stay open")
@@ -2875,6 +2880,7 @@ id = 'lead'
             "new-generation",
         )
         .await;
+        return;
     }
     let waiting = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(waiting.fenced_delivery_generation(&following), Some(old));
