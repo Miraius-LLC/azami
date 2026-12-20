@@ -651,6 +651,7 @@ struct CachedNotice {
 struct NoticeFacts {
     current_destination: bool,
     outcome_recorded: bool,
+    deferral: Option<DeliveryDeferralReason>,
     scan: Option<NoticeScan>,
 }
 
@@ -669,10 +670,11 @@ struct NoticeTarget {
 
 impl NoticeFacts {
     fn read(run: &Run, delivery: &DeliveryId) -> Self {
+        let deferral = run.delivery_deferral_reason(delivery);
         Self {
             current_destination: run.message_notice_destination(delivery).is_some(),
-            outcome_recorded: run.delivery_deferral_reason(delivery).is_some()
-                || !run.delivery_receipts(delivery).is_empty(),
+            outcome_recorded: deferral.is_some() || !run.delivery_receipts(delivery).is_empty(),
+            deferral,
             scan: None,
         }
     }
@@ -740,17 +742,30 @@ pub(super) async fn sweep(
     tx: &mut LedgerWriteTx,
     now: i64,
     history: &NoticeHistory,
-) -> Result<(), LedgerError> {
-    write!(
+) -> Result<Vec<MessageEndpoint>, LedgerError> {
+    let expired = db!(
         tx,
-        |c| sqlx::query(
+        |c| sqlx::query_scalar::<_, String>(
             "UPDATE azami_message_notices SET state = 'expired'
-         WHERE state = 'pending' AND deadline_ms <= $1"
+         WHERE state = 'pending' AND deadline_ms <= $1 RETURNING delivery_id"
         )
         .bind(now)
-        .execute(c),
+        .fetch_all(c),
         LedgerError::Write
     )?;
+    let mut senders = Vec::new();
+    for delivery in expired {
+        if let Some(sender) = messages::direct::register_legacy_failure(
+            tx,
+            &DeliveryId(delivery),
+            "The previous delivery route timed out before confirming input.",
+        )
+        .await
+        .map_err(|_| LedgerError::Write)?
+        {
+            senders.push(sender);
+        }
+    }
     write!(
         tx,
         |db| {
@@ -798,11 +813,34 @@ pub(super) async fn sweep(
         };
         if !facts.current_destination || !node_available(&mut tx.0, &node).await? {
             set_disposition(tx, &delivery, "suppressed").await?;
+            if let Some(sender) = messages::direct::register_legacy_failure(
+                tx,
+                &delivery,
+                "The previous delivery route could no longer verify the recipient's seat.",
+            )
+            .await
+            .map_err(|_| LedgerError::Write)?
+            {
+                senders.push(sender);
+            }
         } else if facts.outcome_recorded {
+            if let Some(explanation) = facts
+                .deferral
+                .and_then(messages::direct::legacy_deferral_explanation)
+            {
+                let (suppressed, sender) =
+                    messages::direct::suppress_failed_legacy_notice(tx, &delivery, explanation)
+                        .await
+                        .map_err(|_| LedgerError::Write)?;
+                senders.extend(sender);
+                if suppressed {
+                    continue;
+                }
+            }
             set_disposition(tx, &delivery, "admitted").await?;
         }
     }
-    Ok(())
+    Ok(senders)
 }
 
 async fn set_disposition(

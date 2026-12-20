@@ -1684,10 +1684,22 @@ impl Storage {
     /// # Errors
     /// Returns a storage error, leaving the batch available for a later sweep.
     pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
+        self.sweep_messages_with_notices()
+            .await
+            .map(|(counts, _)| counts)
+    }
+
+    /// Sweep expired Messages and return the senders with newly queued notices.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the sweep cannot commit.
+    pub async fn sweep_messages_with_notices(
+        &self,
+    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            message_notices::sweep(&mut tx, now, &self.notice_history).await?;
+            let senders = message_notices::sweep(&mut tx, now, &self.notice_history).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN
@@ -1747,7 +1759,7 @@ impl Storage {
                     .bind(CLEANUP_BATCH)
                     .execute(conn)
             })?;
-            Ok((sealed, expired))
+            Ok(((sealed, expired), senders))
         }
         .await;
         finish(tx, result, false).await

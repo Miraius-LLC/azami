@@ -1,5 +1,6 @@
 //! Waiting Messages joined to their recipient's current pane.
 use super::*;
+use azami_formation::{DeliveryDeferralReason, DeliveryId};
 
 #[derive(sqlx::FromRow)]
 struct WaitingRow {
@@ -96,6 +97,25 @@ pub(in crate::ledger) async fn state(
 }
 
 impl Storage {
+    /// Queue a sender notice after the authenticated legacy route records a deferral.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the sender notice cannot be queued.
+    pub async fn record_legacy_delivery_failure(
+        &self,
+        delivery: &DeliveryId,
+        reason: DeliveryDeferralReason,
+    ) -> Result<Option<MessageEndpoint>, MessageError> {
+        let Some(explanation) = legacy_deferral_explanation(reason) else {
+            return Ok(None);
+        };
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = suppress_failed_legacy_notice(&mut tx, delivery, explanation)
+            .await
+            .map(|(_, sender)| sender);
+        finish(tx, result, true).await
+    }
+
     /// Bind unmarked seats only to a window reporting their recorded conversation.
     ///
     /// # Errors
@@ -412,6 +432,81 @@ impl Storage {
         .await;
         finish(tx, result, true).await
     }
+}
+
+pub(in crate::ledger) fn legacy_deferral_explanation(
+    reason: DeliveryDeferralReason,
+) -> Option<&'static str> {
+    Some(match reason {
+        DeliveryDeferralReason::BindingChanged => {
+            "The previous delivery route found a different conversation."
+        }
+        DeliveryDeferralReason::ObservationUnavailable => {
+            "The previous delivery route could not verify the recipient's conversation."
+        }
+        DeliveryDeferralReason::PayloadTooLarge => {
+            "The previous delivery route could not accept the Message size."
+        }
+        DeliveryDeferralReason::NativeExecutableMissing => {
+            "The recipient's native delivery executable is unavailable."
+        }
+        DeliveryDeferralReason::NativeAgentUnsupported => {
+            "The recipient's agent has no supported native delivery route."
+        }
+        DeliveryDeferralReason::NativeSocketMissing => {
+            "The recipient's native delivery socket is unavailable."
+        }
+        DeliveryDeferralReason::CodexThreadMissing => {
+            "The recipient's Codex conversation could not be verified."
+        }
+        DeliveryDeferralReason::NoEligibleNativeRoute => {
+            "The previous delivery route could not submit input."
+        }
+        _ => return None,
+    })
+}
+
+pub(in crate::ledger) async fn suppress_failed_legacy_notice(
+    tx: &mut LedgerWriteTx,
+    delivery: &DeliveryId,
+    reason: &str,
+) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+    let changed = execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_message_notices AS n SET state = 'suppressed'
+             WHERE n.delivery_id = $1 AND n.state = 'pending'
+             AND EXISTS (SELECT 1 FROM azami_direct_deliveries d
+                         WHERE d.delivery_id = n.delivery_id AND d.state = 'waiting')",
+        )
+        .bind(&delivery.0)
+        .execute(conn)
+    })? != 0;
+    Ok((
+        changed,
+        register_legacy_failure(tx, delivery, reason).await?,
+    ))
+}
+
+pub(in crate::ledger) async fn register_legacy_failure(
+    tx: &mut LedgerWriteTx,
+    delivery: &DeliveryId,
+    reason: &str,
+) -> Result<Option<MessageEndpoint>, MessageError> {
+    let sequence = query!(tx, |conn| {
+        sqlx::query_scalar(
+            "SELECT d.message_sequence FROM azami_direct_deliveries d
+             JOIN azami_message_notices n ON n.delivery_id = d.delivery_id
+             JOIN azami_messages m ON m.sequence = d.message_sequence
+             WHERE d.delivery_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+               AND m.body_swept = 0",
+        )
+        .bind(&delivery.0)
+        .fetch_optional(conn)
+    })?;
+    let Some(sequence) = sequence else {
+        return Ok(None);
+    };
+    register_non_delivery(tx, &delivery.0, sequence, reason).await
 }
 
 async fn register_non_delivery(

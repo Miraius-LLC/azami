@@ -9,7 +9,7 @@ use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 
 impl WorkerTransport {
-    pub(super) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
+    pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
         match self.storage.direct_message_seat(recipient).await {
             Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,
             Ok(None) => {}
