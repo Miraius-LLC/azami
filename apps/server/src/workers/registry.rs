@@ -1191,6 +1191,98 @@ struct InFlightReoffer {
     delivery: DeliveryId,
     deadline: Instant,
     retry: Duration,
+    waiting_at_sequence: Option<i64>,
+}
+
+impl InFlightReoffer {
+    async fn waiting(
+        &mut self,
+        storage: &Storage,
+        lifecycle: &RunLifecycle,
+        generation: &str,
+    ) -> Result<bool, ConnectError> {
+        // A sequence is kept only for a positive decision from the same committed history.
+        if let Some(sequence) = self.waiting_at_sequence
+            && storage
+                .read_run_latest_sequence(&self.run)
+                .await
+                .map_err(recovery_error)?
+                == Some(sequence)
+        {
+            return Ok(true);
+        }
+
+        let snapshot = lifecycle
+            .load_run_snapshot(&self.run)
+            .await
+            .map_err(|_| ConnectError::unavailable("Could not read pending Delivery"))?;
+        let waiting_at = snapshot.and_then(|(run, sequence)| {
+            run.delivery_reoffer_target(&self.delivery)
+                .is_some_and(|(_, offered)| offered == generation)
+                .then_some(sequence)
+        });
+        if self.waiting_at_sequence.is_some() {
+            self.waiting_at_sequence = waiting_at;
+        }
+        Ok(waiting_at.is_some())
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn measure_reoffer_wait(
+    storage: &Storage,
+    lifecycle: &RunLifecycle,
+    run: &RunId,
+    delivery: &DeliveryId,
+    generation: &str,
+) {
+    let sequence = storage
+        .read_run_latest_sequence(run)
+        .await
+        .unwrap()
+        .unwrap();
+    let event_rows = storage.read_run_events(run).await.unwrap().len();
+    let duration = Duration::from_secs(60);
+    for (phase, arms) in [
+        ("warm", [false, true]),
+        ("AA", [false, false]),
+        ("AB-1", [false, true]),
+        ("AB-2", [true, false]),
+    ] {
+        for (position, candidate) in arms.into_iter().enumerate() {
+            let mut prior = InFlightReoffer {
+                run: run.clone(),
+                delivery: delivery.clone(),
+                deadline: Instant::now() + duration,
+                retry: RECOVERY_RETRY_INITIAL,
+                waiting_at_sequence: candidate.then_some(sequence),
+            };
+            let (polls, (reads, rows)) =
+                azami_storage::test_fixtures::count_run_event_reads(async {
+                    let mut elapsed = Duration::ZERO;
+                    let mut polls = 0;
+                    while elapsed < duration {
+                        assert!(prior.waiting(storage, lifecycle, generation).await.unwrap());
+                        polls += 1;
+                        elapsed += prior.retry;
+                        prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
+                    }
+                    polls
+                })
+                .await;
+            assert_eq!(polls, 63);
+            assert_eq!(
+                (reads, rows),
+                if candidate {
+                    (0, 0)
+                } else {
+                    (polls, polls * event_rows)
+                }
+            );
+            let arm = if candidate { "B" } else { "A" };
+            println!("reoffer_wait {phase} {position} {arm} {polls} {reads} {rows} {event_rows}");
+        }
+    }
 }
 
 struct DeliveryRecovery {
@@ -1262,24 +1354,18 @@ impl DeliveryRecovery {
             // Bound how long that Delivery can hold up others on this stream.
             if let Some(prior) = &mut self.in_flight
                 && self.connections.recovery_now() < prior.deadline
+                && prior
+                    .waiting(&self.storage, &self.lifecycle, &self.generation)
+                    .await?
             {
-                let run =
-                    self.lifecycle.load_run(&prior.run).await.map_err(|_| {
-                        ConnectError::unavailable("Could not read pending Delivery")
-                    })?;
-                if run.as_ref().is_some_and(|run| {
-                    run.delivery_reoffer_target(&prior.delivery)
-                        .is_some_and(|(_, generation)| generation == self.generation)
-                }) {
-                    #[cfg(test)]
-                    self.connections.recovery_waiting_for_admission.notify_one();
-                    let remaining = prior
-                        .deadline
-                        .saturating_duration_since(self.connections.recovery_now());
-                    sleep(prior.retry.min(remaining)).await;
-                    prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
-                    continue;
-                }
+                #[cfg(test)]
+                self.connections.recovery_waiting_for_admission.notify_one();
+                let remaining = prior
+                    .deadline
+                    .saturating_duration_since(self.connections.recovery_now());
+                sleep(prior.retry.min(remaining)).await;
+                prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
+                continue;
             }
             self.in_flight = None;
             if let Some(offer) = self.next_cancellation_offer().await? {
@@ -1389,11 +1475,21 @@ impl DeliveryRecovery {
                             task.summary,
                         );
                         offer.short_reference = short_reference;
-                        if let Some(run) =
-                            self.lifecycle.load_run(&candidate.run).await.map_err(|_| {
+                        let mut waiting_at_sequence = None;
+                        if let Some((run, sequence)) = self
+                            .lifecycle
+                            .load_run_snapshot(&candidate.run)
+                            .await
+                            .map_err(|_| {
                                 ConnectError::unavailable("Could not read original Message")
                             })?
                         {
+                            if run
+                                .delivery_reoffer_target(&candidate.delivery)
+                                .is_some_and(|(_, generation)| generation == self.generation)
+                            {
+                                waiting_at_sequence = Some(sequence);
+                            }
                             offer.destination_team_name = run
                                 .name()
                                 .map_or_else(String::new, |name| name.as_str().to_owned());
@@ -1409,6 +1505,7 @@ impl DeliveryRecovery {
                             delivery: candidate.delivery.clone(),
                             deadline: self.connections.recovery_now() + self.admission_wait,
                             retry: RECOVERY_RETRY_INITIAL,
+                            waiting_at_sequence,
                         });
                         return Ok(Some(offer));
                     }

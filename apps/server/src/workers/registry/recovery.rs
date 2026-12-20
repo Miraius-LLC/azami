@@ -204,6 +204,7 @@ impl DeliveryRecovery {
                                 delivery: DeliveryId(offer.delivery_id.clone()),
                                 deadline: now + self.admission_wait,
                                 retry: RECOVERY_RETRY_INITIAL,
+                                waiting_at_sequence: None,
                             });
                             return Ok(Some(offer));
                         }

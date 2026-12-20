@@ -2715,7 +2715,19 @@ id = 'lead'
         )
         .unwrap();
 
-    let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
+    let measure_wait = std::env::var_os("AZAMI_REOFFER_WAIT_TRIAL").is_some();
+    if measure_wait {
+        azami_storage::test_fixtures::seed_reoffer_trial_history(&storage, &run)
+            .await
+            .unwrap();
+    }
+
+    let offer_budget = if measure_wait {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(2)
+    };
+    let offer = tokio::time::timeout(offer_budget, recovery.next())
         .await
         .expect("the new subscription must recover the committed offer")
         .expect("the subscription must stay open")
@@ -2736,7 +2748,26 @@ id = 'lead'
         projection.fenced_delivery_generation(&already_admitted),
         Some(old)
     );
-    wait_for_recovery_admission(&after.connections, &mut recovery).await;
+    let ((), counts) = azami_storage::test_fixtures::count_run_event_reads(
+        wait_for_recovery_admission(&after.connections, &mut recovery),
+    )
+    .await;
+    assert_eq!(
+        counts,
+        (0, 0),
+        "an unchanged reoffer must not reload its Team"
+    );
+    if measure_wait {
+        super::registry::measure_reoffer_wait(
+            &storage,
+            &after.lifecycle,
+            &run,
+            &delivery_id,
+            "new-generation",
+        )
+        .await;
+        return;
+    }
     let waiting = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(waiting.fenced_delivery_generation(&following), Some(old));
     let command = DeliveryCommand {
