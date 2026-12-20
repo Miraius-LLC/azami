@@ -1613,23 +1613,7 @@ impl Storage {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             crate::workers::require_worker(&mut transaction, node, origin, worker_digest).await?;
-            const CURRENT_SEQUENCE: &str =
-                "SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = $1";
-            let current: Option<i64> = match transaction.connection() {
-                LedgerConnection::Sqlite(connection) => {
-                    sqlx::query_scalar(CURRENT_SEQUENCE)
-                        .bind(&run.0)
-                        .fetch_one(connection)
-                        .await
-                }
-                LedgerConnection::Postgres(connection) => {
-                    sqlx::query_scalar(CURRENT_SEQUENCE)
-                        .bind(&run.0)
-                        .fetch_one(connection)
-                        .await
-                }
-            }
-            .map_err(|_| LedgerError::Read)?;
+            let current = latest_run_sequence(transaction.connection(), &run).await?;
             let Some(current) = current.filter(|current| *current >= sequence) else {
                 return Err(LedgerError::SeatBindingChanged);
             };
@@ -2068,6 +2052,16 @@ impl Storage {
         transaction.finish(result).await
     }
 
+    /// Reads the last committed sequence for this Run without loading its Events.
+    ///
+    /// # Errors
+    /// Returns an error if the Ledger cannot be read.
+    pub async fn read_run_latest_sequence(&self, run: &RunId) -> Result<Option<i64>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = latest_run_sequence(transaction.connection(), run).await;
+        transaction.finish(result).await
+    }
+
     /// Loads the events of one Run in ascending ledger sequence.
     ///
     /// # Errors
@@ -2075,7 +2069,7 @@ impl Storage {
     /// Returns an error if reading is unsupported or fails, or if a stored
     /// event has unsupported or invalid lifecycle data.
     pub async fn read_run_events(&self, run: &RunId) -> Result<Vec<LedgerEvent>, LedgerError> {
-        match &self.pool {
+        let result = match &self.pool {
             Pool::Sqlite(pool) => read(pool, run, i64::MIN, i64::MAX).await,
             Pool::Postgres(_) => {
                 let mut transaction = self.begin_ledger_read().await?;
@@ -2083,8 +2077,35 @@ impl Storage {
                     read_run_events_through(transaction.connection(), run, i64::MAX).await;
                 transaction.finish(outcome).await
             }
+        };
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if let Ok(events) = &result {
+            crate::test_fixtures::record_run_event_read(events.len());
+        }
+        result
+    }
+}
+
+async fn latest_run_sequence(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+) -> Result<Option<i64>, LedgerError> {
+    const SQL: &str = "SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = $1";
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar(SQL)
+                .bind(&run.0)
+                .fetch_one(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar(SQL)
+                .bind(&run.0)
+                .fetch_one(connection)
+                .await
         }
     }
+    .map_err(|_| LedgerError::Read)
 }
 
 /// A durable input admission with a lease capped by any notice deadline.

@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | check | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
+| 2026-12-20 | server | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
 | 2026-12-20 | storage | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
 | 2026-12-20 | storage | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-20 | storage | Reuse one Team replay within a Member write transaction | Adopted | Both backends replayed one 20,000-Event history for each of the five prepared write cases. | [Record](../storage/one-replay-per-member-write.md) |

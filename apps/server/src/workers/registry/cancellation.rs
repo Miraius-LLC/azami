@@ -73,6 +73,7 @@ impl DeliveryRecovery {
                 delivery: candidate.delivery.clone(),
                 deadline: self.connections.recovery_now() + self.admission_wait,
                 retry: RECOVERY_RETRY_INITIAL,
+                waiting_at_sequence: None,
             });
             return Ok(Some(Delivery {
                 delivery_id: candidate.delivery.0.clone(),
