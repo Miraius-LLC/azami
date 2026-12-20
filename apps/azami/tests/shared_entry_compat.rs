@@ -3334,6 +3334,139 @@ async fn postgres_team_mutations_use_shared_entry() {
 }
 
 #[tokio::test]
+async fn result_seat_binding_refusal_guides_history_check_and_exact_retry() {
+    let binary = Path::new(CURRENT);
+    let parent = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let database = tempfile::tempdir_in(parent).unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        database.path().join("ledger.sqlite").display()
+    );
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, Some(&url), None).await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let storage = azami_storage::Storage::connect(&url).await.unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    let refusal = Refusal {
+        status: 412,
+        message: "seat_binding_changed",
+    };
+    trace.refuse(EXECUTE_ENTRY, refusal, false);
+    let (status, error) = fixture
+        .invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false)
+        .await;
+    let inspect = format!("azami task read 'task:matrix-task' --team='{TEAM}' --history");
+    let retry =
+        format!("azami task write 'task:matrix-task' --team='{TEAM}' -k result -c 'matrix-report'");
+    assert_eq!(status.code(), Some(5), "{error}");
+    assert_eq!(error["code"], "seat_binding_changed");
+    assert_eq!(error["retry_safe"], false);
+    assert_eq!(error["next_commands"], serde_json::json!([&inspect]));
+    assert_eq!(error["actor"]["member_id"], "reviewer");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("report:matrix-report"), "{message}");
+    assert!(message.contains(&retry), "{message}");
+    assert!(
+        message.contains("original Result body on standard input"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ask the coordinator to check Command ID matrix-report"),
+        "{message}"
+    );
+    assert!(!message.contains(REPORT), "{message}");
+
+    trace.refuse(EXECUTE_ENTRY, refusal, false);
+    let mut child = fixture_command(fixture.directory.path(), binary)
+        .env("HERDR_PANE_ID", REVIEW_PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--lang", "ja"])
+        .args(WRITE)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(REPORT.as_bytes())
+        .await
+        .unwrap();
+    let localized = timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(localized.status.code(), Some(5), "{localized:?}");
+    let message = String::from_utf8(localized.stderr).unwrap();
+    assert!(message.contains(&inspect), "{message}");
+    assert!(message.contains(&retry), "{message}");
+    assert!(
+        message.contains("元と同じ Result 本文を標準入力"),
+        "{message}"
+    );
+    assert!(
+        message.contains("司令塔へ Command ID matrix-report の確認"),
+        "{message}"
+    );
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("matrix-report"))
+    );
+
+    let read = [
+        "task",
+        "read",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--history",
+    ];
+    let empty = successful_member(&fixture, binary, REVIEW_PANE, &read, None).await;
+    assert_eq!(empty["result"]["reports"], serde_json::json!([]));
+    assert!(empty["result"]["next_page_token"].is_null());
+
+    let retry_args = [
+        "task",
+        "write",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "-k",
+        "result",
+        "-c",
+        "matrix-report",
+    ];
+    for _ in 0..2 {
+        let result =
+            successful_member(&fixture, binary, REVIEW_PANE, &retry_args, Some(REPORT)).await;
+        assert_eq!(result["result"]["report_id"], "report:matrix-report");
+    }
+    let recorded = successful_member(&fixture, binary, REVIEW_PANE, &read, None).await;
+    let [report] = recorded["result"]["reports"].as_array().unwrap().as_slice() else {
+        panic!("expected one Result: {recorded}");
+    };
+    assert_eq!(report["report_id"], "report:matrix-report");
+    assert_eq!(report["body"], REPORT);
+    assert_eq!(
+        history(&storage)
+            .await
+            .iter()
+            .filter(|row| row.entry.command_id.as_deref() == Some("matrix-report"))
+            .count(),
+        1
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    drop(storage);
+    database.close().unwrap();
+}
+
+#[tokio::test]
 async fn team_mutations_render_member_context_on_the_terminal() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let expected = format!("Member: leader | Team: {TEAM}\n");

@@ -967,7 +967,26 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|error| {
+                let inspect_command = || {
+                    format!(
+                        "azami task read {} --team={} --history",
+                        azami_cli::quote_shell_word(&target),
+                        azami_cli::quote_shell_word(&selected.run)
+                    )
+                };
                 let failure = match error {
+                    error
+                        if !reconcile_only
+                            && kind == azami_client::ReportKind::Result
+                            && error.code() == "seat_binding_changed" =>
+                    {
+                        Failure::ResultSeatBindingChanged {
+                            error,
+                            command_id: id.clone(),
+                            inspect_command: inspect_command(),
+                            retry_command: retry,
+                        }
+                    }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,
                         retry_command: retry,
@@ -983,11 +1002,7 @@ pub(super) async fn dispatch_single_task(
                         error,
                         subcommand: "report",
                         command_id: Some(id.clone()),
-                        inspect_command: Some(format!(
-                            "azami task read {} --team={} --history",
-                            azami_cli::quote_shell_word(&target),
-                            azami_cli::quote_shell_word(&selected.run)
-                        )),
+                        inspect_command: Some(inspect_command()),
                     },
                 };
                 failure.for_member(&selected)
