@@ -585,6 +585,9 @@ message ObservedPane {
 
   // Absent when the Worker has no session observation for this pane.
   ObservedSession session = 3;
+
+  // Opaque provider identity for this window's lifetime across conversations.
+  optional string window_id = 4;
 }
 
 message ObservedSession {
@@ -681,6 +684,9 @@ message Delivery {
 
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
+
+  // Required for direct handoff. The Worker checks the live window before input.
+  optional string window_id = 14;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

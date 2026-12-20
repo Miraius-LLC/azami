@@ -10570,6 +10570,10 @@ pub struct ObservedPane {
         ObservedSession,
         ::buffa::Inline<ObservedSession>,
     >,
+    /// Opaque provider identity for this window's lifetime across conversations.
+    ///
+    /// Field 4: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10579,6 +10583,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("pane_id", &self.pane_id)
             .field("label", &self.label)
             .field("session", &self.session)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -10598,6 +10603,16 @@ impl ObservedPane {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.label = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
         self
     }
 }
@@ -10635,6 +10650,9 @@ impl ::buffa::Message for ObservedPane {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10658,6 +10676,9 @@ impl ::buffa::Message for ObservedPane {
                 buf,
             );
             self.session.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10700,6 +10721,18 @@ impl ::buffa::Message for ObservedPane {
                     ctx,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10711,6 +10744,7 @@ impl ::buffa::Message for ObservedPane {
         self.pane_id.clear();
         self.label = ::core::option::Option::None;
         self.session = ::buffa::MessageField::none();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11349,6 +11383,10 @@ pub struct Delivery {
     ///
     /// Field 13: `destination_team_name`
     pub destination_team_name: ::buffa::alloc::string::String,
+    /// Required for direct handoff. The Worker checks the live window before input.
+    ///
+    /// Field 14: `window_id`
+    pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11368,6 +11406,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("notice_attempt", &self.notice_attempt)
             .field("short_reference", &self.short_reference)
             .field("destination_team_name", &self.destination_team_name)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -11377,6 +11416,18 @@ impl Delivery {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.Delivery";
+}
+impl Delivery {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.window_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(Delivery);
 impl ::buffa::MessageName for Delivery {
@@ -11460,6 +11511,9 @@ impl ::buffa::Message for Delivery {
                     + ::buffa::types::string_encoded_len(&self.destination_team_name)
                         as u64;
         }
+        if let Some(ref v) = self.window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11519,6 +11573,9 @@ impl ::buffa::Message for Delivery {
         }
         if !self.destination_team_name.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.destination_team_name, buf);
+        }
+        if let Some(ref v) = self.window_id {
+            ::buffa::types::put_string_field(14u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11632,6 +11689,18 @@ impl ::buffa::Message for Delivery {
                 )?;
                 ::buffa::types::merge_string(&mut self.destination_team_name, buf)?;
             }
+            14u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11653,6 +11722,7 @@ impl ::buffa::Message for Delivery {
         self.notice_attempt = 0u32;
         self.short_reference.clear();
         self.destination_team_name.clear();
+        self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -49708,6 +49778,10 @@ pub mod __buffa {
             pub session: ::buffa::MessageFieldView<
                 super::super::__buffa::view::ObservedSessionView<'a>,
             >,
+            /// Opaque provider identity for this window's lifetime across conversations.
+            ///
+            /// Field 4: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -49785,6 +49859,13 @@ pub mod __buffa {
                             }
                         }
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -49825,6 +49906,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -49855,6 +49937,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -49879,6 +49964,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.session.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49995,6 +50083,13 @@ pub mod __buffa {
                 super::super::__buffa::view::ObservedSessionView<'_>,
             > {
                 &self.0.reborrow().session
+            }
+            /// Opaque provider identity for this window's lifetime across conversations.
+            ///
+            /// Field 4: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>
@@ -51236,6 +51331,10 @@ pub mod __buffa {
             ///
             /// Field 13: `destination_team_name`
             pub destination_team_name: &'a str,
+            /// Required for direct handoff. The Worker checks the live window before input.
+            ///
+            /// Field 14: `window_id`
+            pub window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -51389,6 +51488,13 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    14u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -51433,6 +51539,7 @@ pub mod __buffa {
                     notice_attempt: self.notice_attempt,
                     short_reference: self.short_reference.to_string(),
                     destination_team_name: self.destination_team_name.to_string(),
+                    window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -51526,6 +51633,9 @@ pub mod __buffa {
                                 &self.destination_team_name,
                             ) as u64;
                 }
+                if let Some(ref v) = self.window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -51594,6 +51704,9 @@ pub mod __buffa {
                         &self.destination_team_name,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.window_id {
+                    ::buffa::types::put_string_field(14u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -51778,6 +51891,13 @@ pub mod __buffa {
             #[must_use]
             pub fn destination_team_name(&self) -> &'_ str {
                 self.0.reborrow().destination_team_name
+            }
+            /// Required for direct handoff. The Worker checks the live window before input.
+            ///
+            /// Field 14: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
