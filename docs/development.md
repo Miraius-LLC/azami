@@ -233,6 +233,8 @@ Use separate empty databases for the full-Ledger row-count trials through
 `AZAMI_TEST_POSTGRES_DISCOVERY_ROWS_URL` and `AZAMI_TEST_POSTGRES_DIRECTORY_TRIAL_URL`.
 Use `AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL` and
 `AZAMI_TEST_POSTGRES_NOTICE_REPLAY_URL` for the write and notice replay trials.
+Use `AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL` for the window seating fixture.
+It uses the same Worker ID as the direct delivery fixture, so give it a separate database.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
 close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`

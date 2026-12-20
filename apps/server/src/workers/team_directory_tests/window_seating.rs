@@ -23,7 +23,7 @@ async fn sqlite_window_seating_waits_and_attaches_once() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_window_seating_waits_and_attaches_once() {
     exercise(
-        &azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap(),
+        &azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL").unwrap(),
         Arrival::Immediate,
     )
     .await;

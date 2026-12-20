@@ -127,6 +127,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL",
             "AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL",
             "AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL",
+            "AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL",
         ];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
