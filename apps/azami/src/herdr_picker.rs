@@ -296,7 +296,13 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 } else {
                     Activity::Unknown
                 },
-                agent: None,
+                agent: pane.session.as_option().and_then(|session| {
+                    match session.agent_runtime_id.as_deref() {
+                        Some("claude-code") => Some(PickerAgent::Claude),
+                        Some("codex") => Some(PickerAgent::Codex),
+                        _ => None,
+                    }
+                }),
                 group: None,
                 place: Place::Nearby,
                 source: false,

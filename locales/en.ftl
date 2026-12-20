@@ -1396,3 +1396,4 @@ herdr-picker-repo-badge = Repo unverified
 herdr-picker-close-ready = Ready to close
 herdr-picker-close-blocked = Cannot close yet
 herdr-picker-own-team = Your Team
+herdr-picker-current-seat = Current seat

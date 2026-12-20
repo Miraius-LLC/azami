@@ -323,16 +323,19 @@ fn header(
             Attribute::Reset,
         )?;
     }
-    if width >= 60 {
-        let context = t(match popup.tab {
-            Tab::Picker => popup.place.key(),
-            Tab::Teams => "herdr-picker-active-teams",
-            Tab::Settings => "herdr-picker-settings-connection",
-        });
+    if width >= 60
+        && let Some(seat) = popup.seats.get(popup.team_index)
+    {
+        let context = format!(
+            "{}  {} · {}",
+            t("herdr-picker-current-seat"),
+            seat.team_name.as_deref().unwrap_or("—"),
+            seat.role
+        );
         canvas.text(
             17,
             1,
-            &shorten(&context, width / 2 - 14),
+            &shorten(&context, width / 2 - 10),
             Ink::Muted,
             Attribute::Reset,
         )?;

@@ -1396,3 +1396,4 @@ herdr-picker-repo-badge = リポジトリ未確認
 herdr-picker-close-ready = 解散できます
 herdr-picker-close-blocked = まだ解散できません
 herdr-picker-own-team = 自分のチーム
+herdr-picker-current-seat = 現在の席
