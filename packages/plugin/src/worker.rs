@@ -79,6 +79,14 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Read the current identity of the window, independent of its conversation.
+    fn window_id_at<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Observe one target for ordinary Member authorization.
     fn member_binding_at<'a>(
         &'a self,
