@@ -108,10 +108,33 @@ mod tests {
         };
         let japanese = for_server("ja-JP", copy()).unwrap();
         let english = for_server("unsupported", copy()).unwrap();
-        assert!(japanese.starts_with("azami: チーム「example」"));
-        assert!(english.starts_with("azami: You joined Team example."));
+        assert_eq!(
+            japanese,
+            "azami: チーム「example」に入りました。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。"
+        );
+        assert_eq!(
+            english,
+            "azami: You joined Team example. Wait for work from the coordinator. No reply needed."
+        );
         for body in [japanese, english] {
             assert!(!body.contains(['\n', '\r', '\u{2028}', '$', '\'', '"']));
         }
+        let valid_role = "A".repeat(63);
+        let invalid_coordinator = "B".repeat(64);
+        let partial = for_server(
+            "en",
+            FormationNoticeCopy::Member {
+                team: "invalid name",
+                role: &valid_role,
+                coordinator: &invalid_coordinator,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            partial,
+            format!(
+                "azami: You joined a team. Your role is {valid_role}. Wait for work from the coordinator. No reply needed."
+            ),
+        );
     }
 }

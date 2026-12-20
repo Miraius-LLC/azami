@@ -85,6 +85,7 @@ pub fn render(
 }
 
 /// Render the one-line welcome for either a new or an existing conversation.
+/// Omit a label and its clause when the label cannot be used as terminal text.
 #[must_use]
 pub fn render_member(
     text: impl Fn(&str, &[(&str, &str)]) -> Option<String>,
@@ -92,30 +93,34 @@ pub fn render_member(
     role: &str,
     coordinator: &str,
 ) -> Option<String> {
-    let team = field(team);
-    let role = field(role);
-    let coordinator = field(coordinator);
-    text(
-        "formation-notice-member",
-        &[
-            ("team", &team),
-            ("role", &role),
-            ("coordinator", &coordinator),
-        ],
-    )
-    .map(|message| {
-        let message: String = message
-            .chars()
-            .map(|character| {
-                if shell_special(character) {
-                    '�'
-                } else {
-                    character
-                }
-            })
-            .collect();
-        format!("azami: {message}")
-    })
+    let mut message = match terminal_label(team) {
+        Some(team) => text("formation-notice-member-joined-team", &[("team", team)])?,
+        None => text("formation-notice-member-joined", &[])?,
+    };
+    let separator = text("formation-notice-member-separator", &[])?;
+    if let Some(role) = terminal_label(role) {
+        message.push_str(&separator);
+        message.push_str(&text("formation-notice-member-role", &[("role", role)])?);
+    }
+    if let Some(coordinator) = terminal_label(coordinator) {
+        message.push_str(&separator);
+        message.push_str(&text(
+            "formation-notice-member-coordinator",
+            &[("coordinator", coordinator)],
+        )?);
+    }
+    message.push_str(&separator);
+    message.push_str(&text("formation-notice-member-wait", &[])?);
+    (!message.chars().any(shell_special)).then(|| format!("azami: {message}"))
+}
+
+fn terminal_label(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 63
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some(value)
 }
 
 fn shell_special(character: char) -> bool {

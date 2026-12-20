@@ -152,6 +152,12 @@ use that tag. Picker controls SHALL use the current display language.
 - **WHEN** a newly seated Member has no verified conversation
 - **THEN** the seating transaction registers no welcome Message for that seat
 
+#### Scenario: Render a Member welcome for terminal input
+
+- **WHEN** a Team, Role, or coordinator label is empty, exceeds 63 bytes, or contains a character other than an ASCII letter, digit, or hyphen
+- **THEN** the Member welcome omits that label and its clause, using the generic welcome if the Team label is omitted
+- **AND** the welcome starts with `azami: ` and uses one line without shell metacharacters or contractions
+
 #### Scenario: Coordinator adds a seat from the CLI
 
 - **WHEN** the coordinator uses the CLI to add a seat
