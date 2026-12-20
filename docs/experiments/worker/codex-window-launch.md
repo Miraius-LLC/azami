@@ -80,6 +80,41 @@ for live delivery with Worker receipts, and
 `0c0e3c60e0c65a53807d00226478d694b489590189b13b3af66d7601793563b1`
 for lifecycle and memory. The fixture processes were stopped.
 
+### Review follow-up
+
+On the same platform, use the real dedicated TUI and its public
+`thread/loaded/list` endpoint to sample three `/new` transitions on
+`a783b2e3`. Check the thread Herdr reports from the first sample in which
+the replacement thread is loaded. Vary when the first prompt is typed
+in the new thread. The previous and replacement threads were both
+loaded in every trial.
+
+| First prompt after the replacement appeared | Last sample reporting the previous thread | First sample reporting the replacement |
+| ---: | ---: | ---: |
+| 7.079 ms | 50.927 ms | 88.891 ms |
+| 306.652 ms | 349.530 ms | 386.158 ms |
+| 602.056 ms | 646.087 ms | 680.252 ms |
+
+These intervals are sampled bounds for these trials. They do not bound
+transitions generally. The public loaded-thread list supplies
+[thread IDs](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs).
+The App Server tracks
+[subscriber connections](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/thread_state.rs)
+internally. The delivery connection has no public field identifying the
+other connection's displayed thread. Keep Herdr as the source of the
+observed conversation and use the existing checks, with no additional
+sampling or delay in delivery. Machine dependence is undetermined.
+The switch trial journal SHA-256 is
+`9ed44c078c3487d3350ed6b6d617a6cbc35aef85419e360a5f21ea3750122392`.
+
+The review candidate also repeated the isolated Server-to-Worker
+delivery fixture. Cold idle, warm idle, busy, and interruption after
+input each left exactly one item. The busy input appeared in the
+existing turn. Closing the TUI removed its listener. Timings are
+descriptive and retained with the original samples. The review run
+journal SHA-256 is
+`e286cad879255aefdcb39eaf49474581e97163708eff16dfd4292552956775be`.
+
 ## Decision
 
 Use the four-process launcher for opt-in use. A single launcher relying

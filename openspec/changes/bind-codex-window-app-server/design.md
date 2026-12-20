@@ -12,15 +12,14 @@ the verified window, and preserve the current seat authority.
 
 ## Decisions
 
-- Herdr resolves the foreground Codex client, then reads its live process
-  arguments for the dedicated launch convention. The socket is a hint
-  within an owned, mode-0700 launch directory named `azami-codex-*`
-  with the listener name `app.sock`. The Worker verifies the Unix
-  peer and the live shared parent and process generations before talking
-  to it. It checks the destination thread on that connection and
-  reuses the existing pre-write window and session checks. Heartbeats wake
-  read-only reconciliation for a window once its dedicated socket returns,
-  independently of the default profile listener.
+- For an opt-in launch, Herdr derives the private listener directory
+  from the window identity. Without that directory, the Worker keeps the
+  existing route without requesting foreground process information. With
+  it, Herdr verifies the foreground Codex client and sibling App Server.
+  The Worker verifies the connected Unix peer, checks the destination
+  thread, and reuses the existing pre-write window and session checks.
+  Heartbeats schedule read-only reconciliation through the existing
+  per-window work.
 - No dedicated launch convention means existing delivery. A recognized
   dedicated launch with a missing or mismatched peer or thread reports
   non-submission through the existing outcome path. After possible input,
@@ -34,8 +33,11 @@ the verified window, and preserve the current seat authority.
 
 - The dedicated process overhead was about 403–422 MiB for 28 idle
   windows in the local fixture. Keep one App Server per opted-in window.
-- Only the live foreground pane can identify a dedicated launch.
-  During observation transitions, use existing deferral handling.
+- Codex can keep the previous and current threads loaded at the same
+  time after `/new`. The public App Server response does not identify the
+  thread displayed by the TUI. Until Herdr publishes the new thread, a
+  lookup of the old thread can still succeed. Keep the existing
+  observation checks and record that window of ambiguity.
 
 ## Foreground launch command
 

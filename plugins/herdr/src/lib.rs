@@ -42,3 +42,6 @@ fn report_latency(name: &str, mut samples: Vec<u128>) {
         quantile(99) as f64 / 1_000.0,
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use worker::codex_launch_directory_at;

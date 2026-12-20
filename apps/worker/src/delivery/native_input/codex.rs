@@ -66,7 +66,7 @@ pub(super) async fn resolve_protected_alias(
 }
 
 pub(super) async fn verify_window_socket_path(
-    window: &azami_plugin::worker::CodexWindowSocket,
+    window: &azami_plugin::worker::NativeSocket,
 ) -> std::io::Result<std::path::PathBuf> {
     use std::{
         io::ErrorKind,
@@ -96,26 +96,16 @@ pub(super) async fn verify_window_socket_path(
 
 pub(super) fn verify_window_peer(
     stream: &UnixStream,
-    window: &azami_plugin::worker::CodexWindowSocket,
+    window: &azami_plugin::worker::NativeSocket,
 ) -> std::io::Result<()> {
     use std::io::ErrorKind;
-    #[cfg(target_os = "macos")]
-    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)?;
-    #[cfg(target_os = "linux")]
-    let pid = stream
-        .peer_cred()?
-        .pid()
-        .ok_or(ErrorKind::PermissionDenied)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        use azami_plugin::claude_process::process_stamp;
+        use azami_plugin::claude_process::{process_stamp, verify_claude_peer};
         let uid = nix::unistd::geteuid().as_raw();
-        let peer = u32::try_from(pid).map_err(|_| ErrorKind::PermissionDenied)?;
-        let (launcher, launcher_start) = window.launcher;
-        if peer != window.client.0
-            && process_stamp(window.client.0, uid) == Some((window.client.1, launcher))
-            && process_stamp(launcher, uid).is_some_and(|(start, _)| start == launcher_start)
-            && process_stamp(peer, uid).is_some_and(|(_, parent)| parent == launcher)
+        if verify_claude_peer(stream, window.process_id, uid).is_ok()
+            && process_stamp(window.process_id, uid)
+                .is_some_and(|(stamp, _)| stamp == window.process_generation)
         {
             return Ok(());
         }
@@ -502,7 +492,8 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueR
 #[cfg(test)]
 #[tokio::test]
 async fn a_dedicated_alias_does_not_redirect_to_another_owned_socket() {
-    use azami_plugin::worker::CodexWindowSocket;
+    use azami_plugin::worker::NativeSocket;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::num::NonZeroU64;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
@@ -512,13 +503,325 @@ async fn a_dedicated_alias_does_not_redirect_to_another_owned_socket() {
     let other = directory.path().join("other.sock");
     let _unused = std::os::unix::net::UnixListener::bind(&other).unwrap();
     symlink(other, &path).unwrap();
-    let hint = CodexWindowSocket {
+    let hint = NativeSocket {
         path,
-        client: (1, NonZeroU64::MIN),
-        launcher: (1, NonZeroU64::MIN),
+        process_id: 1,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        process_generation: NonZeroU64::MIN,
+        #[cfg(target_os = "macos")]
+        identity: tests::identity(),
     };
     assert_eq!(
         verify_window_socket_path(&hint).await.unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied,
     );
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::super::{
+        AgentCatalog, CodexQueue, CodexReconciliation, Command, Delivery, DeliveryAction,
+        DeliveryPurpose, DirectInput, DirectWindowError, HostFuture, NativeSessionIdentity,
+        NativeSocket, NonSubmissionReason, SessionId, Submission, SubmissionOutcome, TargetId,
+        WorkerHost, submit_codex, try_direct_input_with,
+    };
+    use super::*;
+    use azami_plugin::worker::{HostUnavailable, ObservationSubscription};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
+    const BINDING: &str = "opaque-binding";
+    const WINDOW: &str = "window";
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn identity() -> NativeSessionIdentity {
+        NativeSessionIdentity {
+            target: TargetId("pane".into()),
+            binding: SessionId(BINDING.into()),
+            agent_label: "codex".into(),
+            id: SESSION.into(),
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct DedicatedCodexHost {
+        socket: azami_plugin::worker::NativeSocket,
+        change_session: bool,
+        observations: AtomicUsize,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl WorkerHost for DedicatedCodexHost {
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("the fixture must not submit through the terminal");
+        }
+
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            panic!("dedicated Codex uses the live target lookup")
+        }
+
+        fn native_sessions_at<'a>(
+            &'a self,
+            target: &'a TargetId,
+        ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+            let observed = self.observations.fetch_add(1, Ordering::Relaxed);
+            let id = if self.change_session && observed > 0 {
+                "replacement"
+            } else {
+                SESSION
+            };
+            Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+                target: target.clone(),
+                binding: SessionId(BINDING.into()),
+                agent_label: "codex".into(),
+                id: id.into(),
+            }])))
+        }
+
+        fn window_id_at<'a>(
+            &'a self,
+            _target: &'a TargetId,
+        ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(Some(WINDOW.into()))))
+        }
+
+        fn native_socket_for_window<'a>(
+            &'a self,
+            _identity: &'a NativeSessionIdentity,
+            _window_id: &'a str,
+        ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+            Box::pin(std::future::ready(Ok(Some(self.socket.clone()))))
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_codex_checks_the_peer_and_loaded_thread_before_input() {
+        use azami_plugin::claude_process::process_stamp;
+        use serde_json::Value;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let uid = nix::unistd::geteuid().as_raw();
+
+        for (case, requests) in [
+            (
+                "active",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/turns/list",
+                    "turn/steer",
+                ],
+            ),
+            (
+                "changed",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/turns/list",
+                ],
+            ),
+            (
+                "other-thread",
+                vec!["initialize", "initialized", "thread/read"],
+            ),
+            ("unloaded", vec!["initialize", "initialized", "thread/read"]),
+            ("other-launcher", vec![]),
+            ("missing", vec![]),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let path = directory.path().join("app.sock");
+            let mut listener = (case != "missing").then(|| {
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "delivery::native_input::codex::tests::dedicated_codex_listener_fixture",
+                    ])
+                    .env("AZAMI_CODEX_FIXTURE_DIRECTORY", directory.path())
+                    .env("AZAMI_CODEX_FIXTURE_CASE", case)
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap()
+            });
+            let budget = Instant::now() + Duration::from_secs(5);
+            if listener.is_some() {
+                while !path.exists() && Instant::now() < budget {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(path.exists(), "listener did not start for {case}");
+            }
+            let process_id = if case == "other-launcher" {
+                std::process::id()
+            } else {
+                listener
+                    .as_ref()
+                    .and_then(tokio::process::Child::id)
+                    .unwrap_or(std::process::id())
+            };
+            let (process_generation, _) = process_stamp(process_id, uid).unwrap();
+            let fallback = directory.path().join("fallback");
+            std::fs::write(
+                &fallback,
+                "#!/bin/sh\n: > \"$(dirname \"$0\")/stdio-started\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let endpoint = CodexQueue {
+                executable: fallback,
+                socket: Some(path.clone()),
+                window: Some(NativeSocket {
+                    path,
+                    process_id,
+                    process_generation,
+                    #[cfg(target_os = "macos")]
+                    identity: identity(),
+                }),
+            };
+            let session = SessionId(SESSION.into());
+            if matches!(case, "active" | "changed") {
+                let offer = Delivery {
+                    action: DeliveryAction::DirectHandOff.into(),
+                    purpose: DeliveryPurpose::TeamMessage.into(),
+                    delivery_id: "delivery:dedicated".into(),
+                    window_id: Some(WINDOW.into()),
+                    pane_id: "pane".into(),
+                    expected_session_id: BINDING.into(),
+                    ..Delivery::default()
+                };
+                let host = DedicatedCodexHost {
+                    socket: endpoint.window.clone().unwrap(),
+                    change_session: case == "changed",
+                    observations: AtomicUsize::new(0),
+                };
+                let result = try_direct_input_with(
+                    &host,
+                    &AgentCatalog::bundled().unwrap(),
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    "Dedicated input",
+                    (budget, CodexReconciliation::None, false),
+                    (
+                        async |_: &str, _: Instant| panic!("must not select the shared route"),
+                        |_: &str, _| true,
+                    ),
+                )
+                .await;
+                match (case, result) {
+                    ("active", Ok(DirectInput::Native(_, SubmissionOutcome::Uncertain)))
+                    | ("changed", Err(DirectWindowError::Unavailable)) => {}
+                    _ => panic!("unexpected dedicated outcome for {case}"),
+                }
+            } else {
+                let result = submit_codex::<NonSubmissionReason, _>(
+                    &endpoint,
+                    SESSION,
+                    "delivery:dedicated",
+                    Some("delivery:dedicated"),
+                    true,
+                    Submission {
+                        target: &TargetId("pane".into()),
+                        expected_session: &session,
+                        text: "Dedicated input",
+                        deadline: budget,
+                    },
+                    (|| false, async || Ok(()), None),
+                )
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(NonSubmissionReason::RejectedBeforeInput)
+                ));
+            }
+            if let Some(listener) = &mut listener {
+                assert!(
+                    until(budget, listener.wait())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .success(),
+                    "{case}"
+                );
+            }
+            assert!(!directory.path().join("stdio-started").exists(), "{case}");
+            let observed = std::fs::read_to_string(directory.path().join("socket-requests"))
+                .unwrap_or_default();
+            assert_eq!(
+                observed
+                    .lines()
+                    .map(
+                        |line| serde_json::from_str::<Value>(line).unwrap()["method"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned()
+                    )
+                    .collect::<Vec<_>>(),
+                requests,
+                "{case}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_codex_listener_fixture() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use serde_json::{Value, json};
+        use std::io::Write as _;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let Some(directory) = std::env::var_os("AZAMI_CODEX_FIXTURE_DIRECTORY").map(PathBuf::from)
+        else {
+            return;
+        };
+        let case = std::env::var("AZAMI_CODEX_FIXTURE_CASE").unwrap();
+        let listener = tokio::net::UnixListener::bind(directory.join("app.sock")).unwrap();
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(4), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        if case == "other-launcher" {
+            use tokio::io::AsyncReadExt as _;
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            return;
+        }
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut log = std::fs::File::create(directory.join("socket-requests")).unwrap();
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            writeln!(log, "{text}").unwrap();
+            let request: Value = serde_json::from_str(&text).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/read" => json!({"thread": {
+                    "id": if case == "other-thread" { "other" } else { SESSION },
+                    "status": {"type": if case == "unloaded" { "notLoaded" } else { "active" }}
+                }}),
+                "thread/turns/list" => {
+                    json!({"data": [{"id": "turn", "status": "inProgress"}]})
+                }
+                "turn/steer" => {
+                    assert_eq!(
+                        request["params"]["clientUserMessageId"],
+                        "delivery:dedicated"
+                    );
+                    assert_eq!(request["params"]["input"][0]["text"], "Dedicated input");
+                    json!({"turnId": "turn"})
+                }
+                method => panic!("unexpected request {method}"),
+            };
+            socket
+                .send(Message::Text(
+                    json!({"id": request["id"], "result": result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
 }

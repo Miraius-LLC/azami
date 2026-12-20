@@ -11,8 +11,8 @@ use azami_plugin::{
     TargetId, WorkerHost,
     claude_process::claude_hook_matches,
     worker::{
-        ClaudeHookCaller, CodexWindowSocket, ForegroundClaudePrompt, NativeRouteRejection,
-        NativeSessionIdentity, NativeSocket, ReceiptSessionMatch,
+        ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSessionIdentity,
+        NativeSocket, ReceiptSessionMatch,
     },
 };
 
@@ -202,13 +202,14 @@ impl WorkerHost for ClaudeHost {
         })
     }
 
-    fn codex_window_socket<'a>(
+    fn native_socket_for_window<'a>(
         &'a self,
-        target: &'a TargetId,
-    ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>> {
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
         Box::pin(async move {
-            match self.plugin_target(target) {
-                Some(terminal) => terminal.codex_window_socket(target).await,
+            match self.plugin_target(&identity.target) {
+                Some(terminal) => terminal.native_socket_for_window(identity, window_id).await,
                 None => Ok(None),
             }
         })

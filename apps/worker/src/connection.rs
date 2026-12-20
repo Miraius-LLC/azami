@@ -713,10 +713,6 @@ async fn serve_connection(
     };
     let mut direct_deliveries =
         DirectDeliveries::with_heartbeat(direct_windows.clone(), renewed_rx.clone());
-    #[cfg(unix)]
-    if let Some((host, _)) = &direct_input {
-        direct_deliveries.set_codex_host(host.clone());
-    }
     let report = async {
         match reports {
             Some(reports) => {

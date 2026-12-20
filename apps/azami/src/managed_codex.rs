@@ -27,7 +27,7 @@ use crate::managed_claude::{LaunchError, Terminal};
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 
-pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
+pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
     if arguments.iter().any(|argument| {
         let argument = argument.to_string_lossy();
         argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
@@ -38,26 +38,41 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
         )
         .into());
     }
-    launch(arguments)
+    let directory = match (
+        std::env::var_os("HERDR_SOCKET_PATH"),
+        std::env::var("HERDR_PANE_ID").ok(),
+    ) {
+        (Some(socket), Some(pane)) => tokio::time::timeout(
+            Duration::from_secs(1),
+            azami_plugin_herdr::codex_launch_directory_at(Path::new(&socket), &pane),
+        )
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?,
+        _ => Path::new("/tmp").join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())),
+    };
+    launch(arguments, &directory)
 }
 
-fn launch(arguments: Vec<OsString>) -> Result<(), LaunchError> {
+fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError> {
     let terminal = Terminal::foreground()?;
     let input = rustix::termios::ttyname(io::stdin(), Vec::new())?;
-    let directory = Path::new("/tmp").join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple()));
     let (mut owner, guardian_control) = UnixStream::pair()?;
     let mut guardian = std::process::Command::new(std::env::current_exe()?)
         .process_group(0)
         .stdin(Stdio::from(OwnedFd::from(guardian_control)))
         .arg(GUARDIAN)
-        .arg(&directory)
+        .arg(directory)
         .arg(OsStr::from_bytes(input.to_bytes()))
         .args(arguments)
         .spawn()?;
     let group = Pid::from_raw(i32::try_from(guardian.id()).map_err(io::Error::other)?)
         .ok_or_else(|| io::Error::other("The Codex guardian has no process group"))?;
+    let mut owns_directory = false;
     let result = (|| {
         terminal.give_foreground_to(group)?;
+        DirBuilder::new().mode(0o700).create(directory)?;
+        owns_directory = true;
         owner.write_all(&[1])?;
         // Keep the group leader waitable so its process group ID cannot be
         // reused before we stop any children left by an abruptly killed guardian.
@@ -77,7 +92,9 @@ fn launch(arguments: Vec<OsString>) -> Result<(), LaunchError> {
     })();
     let _ = kill_process_group(group, Signal::KILL);
     let status = guardian.wait();
-    remove_listener(&directory);
+    if owns_directory {
+        remove_listener(directory);
+    }
     let restored = terminal.restore();
     result?;
     restored?;
@@ -130,8 +147,19 @@ async fn guard(
     let control = UnixStream::from(rustix::io::dup(io::stdin())?);
     control.set_nonblocking(true)?;
     let mut owner = tokio::net::UnixStream::from_std(control)?;
-    if owner.read_u8().await? != 1 {
-        return Err(io::ErrorKind::InvalidData.into());
+    match owner.read_u8().await {
+        Ok(1) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            // The owner can die after creating the directory and before
+            // granting the start. Only this foreground group can clean up
+            // an empty directory. No listener has been started.
+            if File::open(input).is_ok_and(|tty| rustix::termios::tcgetpgrp(&tty) == Ok(getpgrp()))
+            {
+                let _ = std::fs::remove_dir(directory);
+            }
+            return Ok(());
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
     }
     let terminal = Terminal::foreground().map_err(io::Error::other)?;
     // On macOS the PTY slave supports the event reader's kqueue notes.
@@ -140,8 +168,6 @@ async fn guard(
     if rustix::termios::tcgetpgrp(&tty)? != getpgrp() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    DirBuilder::new().mode(0o700).create(directory)?;
-
     let socket = directory.join("app.sock");
     let address = format!("unix://{}", socket.display());
     let mut server = None;
@@ -224,7 +250,7 @@ fn remove_listener(directory: &Path) {
     {
         let uid = nix::unistd::geteuid().as_raw();
         if metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o777 == 0o700 {
-            // This digest belongs to the launcher-generated, one-use directory.
+            // This digest belongs to the launcher-generated, private directory.
             // Only remove it after stopping the private process group or reaping
             // the App Server. Older listeners may bind the alias directly.
             let lock = socket.with_extension("lock");

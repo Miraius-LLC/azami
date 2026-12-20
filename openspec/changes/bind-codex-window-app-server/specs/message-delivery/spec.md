@@ -15,7 +15,7 @@ thread agree. The existing Member authority and input checks SHALL apply.
 #### Scenario: A window uses existing delivery
 
 - **WHEN** the verified window uses no dedicated launcher
-- **THEN** the Worker keeps its existing native route
+- **THEN** the Worker keeps its existing native route without requesting foreground process information for dedicated discovery
 
 #### Scenario: The dedicated listener cannot be confirmed
 

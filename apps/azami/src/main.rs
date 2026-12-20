@@ -1427,9 +1427,11 @@ async fn run_command(
                 }),
             azami_cli::ManagedAgentRuntime::Claude => Err(Failure::InvalidArguments),
             azami_cli::ManagedAgentRuntime::Codex => {
-                managed_codex::run(arguments).map_err(|error| Failure::AgentLaunch {
-                    diagnostic: error.to_string(),
-                })
+                managed_codex::run(arguments)
+                    .await
+                    .map_err(|error| Failure::AgentLaunch {
+                        diagnostic: error.to_string(),
+                    })
             }
         },
         Command::Help { .. } => Err(Failure::InvalidArguments),

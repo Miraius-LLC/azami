@@ -16,7 +16,7 @@ use std::{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    ClaudeHookCaller, CodexWindowSocket, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
+    ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -295,39 +295,68 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn codex_window_socket<'a>(
+    fn native_socket_for_window<'a>(
         &'a self,
-        target: &'a azami_plugin::TargetId,
-    ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>> {
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
         Box::pin(async move {
             use NativeRouteRejection as Rejection;
+            let Some(directory) = codex_launch_directory(window_id) else {
+                return Ok(None);
+            };
+            match tokio::fs::symlink_metadata(&directory).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Ok(metadata) if metadata.is_dir() => {}
+                _ => return Err(Rejection::SocketPermissions),
+            }
+            let path = directory.join("app.sock");
             let processes =
-                crate::observation::foreground_processes(&self.socket_path(), target).await?;
+                crate::observation::foreground_processes(&self.socket_path(), &identity.target)
+                    .await?;
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let mut candidate = None;
+            let expected_address = format!("unix://{}", path.display());
+            let mut client = None;
+            let mut listener = None;
             for process in processes.iter().filter(|process| process.name == "codex") {
-                let (generation, launcher) =
+                let (stamp, parent) =
                     process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-                let arguments =
-                    process_arguments(process.pid).ok_or(Rejection::ProcessUnavailable)?;
-                let Some(path) = dedicated_codex_socket(&arguments) else {
+                let args = process_arguments(process.pid).ok_or(Rejection::ProcessUnavailable)?;
+                let candidate = (process.pid, stamp, parent);
+                let matched = if dedicated_codex_socket(&args).as_deref() == Some(path.as_path()) {
+                    &mut client
+                } else if args.get(1).is_some_and(|arg| arg == "app-server")
+                    && args.get(2).is_some_and(|arg| arg == "--listen")
+                    && args
+                        .get(3)
+                        .is_some_and(|arg| arg == expected_address.as_str())
+                {
+                    &mut listener
+                } else {
                     continue;
                 };
-                let (launcher_generation, _) =
-                    process_stamp(launcher, uid).ok_or(Rejection::ProcessUnavailable)?;
-                if process_stamp(process.pid, uid) != Some((generation, launcher)) {
-                    return Err(Rejection::ProcessGenerationMismatch);
-                }
-                if candidate.is_some() {
+                if matched.replace(candidate).is_some() {
                     return Err(Rejection::ForegroundMultiple);
                 }
-                candidate = Some(CodexWindowSocket {
-                    path,
-                    client: (process.pid, generation),
-                    launcher: (launcher, launcher_generation),
-                });
+                if process_stamp(process.pid, uid) != Some((stamp, parent)) {
+                    return Err(Rejection::ProcessGenerationMismatch);
+                }
             }
-            Ok(candidate)
+            let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
+                (client, listener)
+            else {
+                return Err(Rejection::ForegroundMismatch);
+            };
+            if parent != listener_parent || process_stamp(parent, uid).is_none() {
+                return Err(Rejection::ForegroundMismatch);
+            }
+            Ok(Some(NativeSocket {
+                path,
+                process_id,
+                process_generation,
+                #[cfg(target_os = "macos")]
+                identity: identity.clone(),
+            }))
         })
     }
 
@@ -897,6 +926,25 @@ pub(crate) fn observed_claude_transcript(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
+    let prefix = window_id.get(..32)?;
+    (window_id.len() == 64 && window_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| Path::new("/tmp").join(format!("azami-codex-{prefix}")))
+}
+
+/// Resolve the opt-in launch directory from the current pane before starting Codex.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn codex_launch_directory_at(
+    socket: &Path,
+    pane: &str,
+) -> Result<PathBuf, HostUnavailable> {
+    let window = crate::observation::window_id_at(socket, &azami_plugin::TargetId(pane.into()))
+        .await?
+        .ok_or(HostUnavailable)?;
+    codex_launch_directory(&window).ok_or(HostUnavailable)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
     let args = arguments.get(1..)?;
     let args = args.split(|arg| arg == "--").next()?;
@@ -916,6 +964,47 @@ fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
             .to_str()?
             .starts_with("azami-codex-"))
     .then(|| path.to_owned())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn an_ordinary_codex_window_does_not_ask_for_foreground_processes() {
+    use sha2::{Digest, Sha256};
+
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = fixture.path().join("herdr.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let host = HerdrWorkerHost {
+        socket: Mutex::new(Arc::new(socket)),
+        default_socket: None,
+        launches: Arc::default(),
+    };
+    let target = azami_plugin::TargetId("pane".into());
+    let identity = NativeSessionIdentity {
+        target,
+        binding: azami_plugin::SessionId("binding".into()),
+        agent_label: "codex".into(),
+        id: "session".into(),
+    };
+    let window = hex::encode(Sha256::digest(
+        fixture.path().as_os_str().as_encoded_bytes(),
+    ));
+    assert!(!codex_launch_directory(&window).unwrap().exists());
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            host.native_socket_for_window(&identity, &window)
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
