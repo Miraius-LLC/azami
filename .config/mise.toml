@@ -12,7 +12,7 @@ description = "Regenerate the release archives' third-party notices"
 run = "bash .config/third-party-notices/generate.sh"
 
 [tool_alias.sccache.versions]
-azami = "0.21.0"
+azami = "0.22.0"
 
 [tool_alias.cargo-semver-checks]
 backend = "github:obi1kenobi/cargo-semver-checks"
@@ -41,9 +41,9 @@ exec cargo xtask check
 
 [tasks."check:cached"]
 description = "Run the workspace checks with sccache"
+tools = { sccache = "azami" }
 run = '''
 sccache_tool=sccache@azami
-mise install --quiet "$sccache_tool" || exit $?
 RUSTC_WRAPPER="$(mise which --tool "$sccache_tool" sccache)" || exit $?
 export RUSTC_WRAPPER
 exec mise run check:shared
