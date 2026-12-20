@@ -130,7 +130,7 @@ and destination. Neither the old launch history nor the original Worker
 connection generation is required for lookup. The ID gives no access
 to another caller's outcome or another intent. Lookup creates no
 placement or notice.
-[Command record and lookup](../../../packages/storage/src/ledger/continuation.rs).
+[Command record and lookup](../../../packages/storage/src/ledger/reconnect.rs).
 
 ### Return the reason and the next action
 
