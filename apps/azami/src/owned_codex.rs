@@ -2,6 +2,7 @@
 use std::{
     collections::BTreeMap,
     io::{self, BufRead as _, Write},
+    pin::Pin,
     process::Stdio,
     time::Duration,
 };
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::Command,
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -18,6 +19,7 @@ use tokio::io::AsyncReadExt as _;
 
 const STARTUP: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(2);
+const TURN_START_CORRELATION: Duration = Duration::from_secs(5);
 const MAX_FRAME: usize = 1024 * 1024;
 
 #[cfg(unix)]
@@ -48,11 +50,7 @@ struct Connection<I, O> {
 
 impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
     async fn send(&mut self, value: Value) -> Result<(), Error> {
-        let mut bytes = serde_json::to_vec(&value).map_err(|_| Error::Connection)?;
-        if bytes.len() >= MAX_FRAME {
-            return Err(Error::Connection);
-        }
-        bytes.push(b'\n');
+        let bytes = encode_frame(&value)?;
         timeout(SHUTDOWN, self.input.write_all(&bytes))
             .await
             .map_err(|_| Error::Connection)?
@@ -68,27 +66,7 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
     }
 
     async fn receive(&mut self) -> Result<Value, Error> {
-        loop {
-            let bytes = self
-                .output
-                .fill_buf()
-                .await
-                .map_err(|_| Error::Connection)?;
-            if bytes.is_empty() {
-                return Err(Error::Connection);
-            }
-            let end = bytes.iter().position(|byte| *byte == b'\n');
-            let consumed = end.map_or(bytes.len(), |index| index + 1);
-            if self.frame.len() + consumed > MAX_FRAME {
-                return Err(Error::Connection);
-            }
-            self.frame.extend_from_slice(&bytes[..consumed]);
-            self.output.consume(consumed);
-            if end.is_some() {
-                return serde_json::from_slice(&std::mem::take(&mut self.frame))
-                    .map_err(|_| Error::Connection);
-            }
-        }
+        receive_frame(&mut self.output, &mut self.frame).await
     }
 
     async fn response(&mut self, id: u64) -> Result<Value, Error> {
@@ -155,6 +133,37 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
             .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
             .map(str::to_owned)
             .ok_or(Error::Startup)
+    }
+}
+
+fn encode_frame(value: &Value) -> Result<Vec<u8>, Error> {
+    let mut bytes = serde_json::to_vec(value).map_err(|_| Error::Connection)?;
+    if bytes.len() >= MAX_FRAME {
+        return Err(Error::Connection);
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+async fn receive_frame(
+    output: &mut (impl AsyncBufRead + Unpin),
+    frame: &mut Vec<u8>,
+) -> Result<Value, Error> {
+    loop {
+        let bytes = output.fill_buf().await.map_err(|_| Error::Connection)?;
+        if bytes.is_empty() {
+            return Err(Error::Connection);
+        }
+        let end = bytes.iter().position(|byte| *byte == b'\n');
+        let consumed = end.map_or(bytes.len(), |index| index + 1);
+        if frame.len() + consumed > MAX_FRAME {
+            return Err(Error::Connection);
+        }
+        frame.extend_from_slice(&bytes[..consumed]);
+        output.consume(consumed);
+        if end.is_some() {
+            return serde_json::from_slice(&std::mem::take(frame)).map_err(|_| Error::Connection);
+        }
     }
 }
 
@@ -698,16 +707,179 @@ async fn interact_with_input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
     display: &mut impl Write,
+    input: mpsc::Receiver<io::Result<String>>,
+    disconnected: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    interact_with_deliveries(
+        connection,
+        thread,
+        display,
+        input,
+        disconnected,
+        None,
+        azami_client::suspend_aware_now,
+    )
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DeliveryOutcome {
+    NotSubmitted,
+    // A dropped or repeated permit is not evidence of non-submission.
+    Ignored,
+    Unknown,
+    TurnStarted(String),
+}
+
+struct AdmittedDelivery {
+    id: String,
+    task_id: String,
+    // The original deadline on the host suspend-aware clock.
+    expires: Duration,
+    outcome: oneshot::Sender<DeliveryOutcome>,
+}
+
+struct DeliveryWrite {
+    admitted: AdmittedDelivery,
+    request: u64,
+    frame: Vec<u8>,
+    offset: usize,
+    deadline: Instant,
+}
+
+impl DeliveryWrite {
+    fn finish(self, outcome: DeliveryOutcome) {
+        let _ = self.admitted.outcome.send(outcome);
+    }
+
+    fn abandoned(self) {
+        let outcome = if self.offset == 0 {
+            DeliveryOutcome::NotSubmitted
+        } else {
+            DeliveryOutcome::Unknown
+        };
+        self.finish(outcome);
+    }
+}
+
+struct StartEvidence {
+    admitted: AdmittedDelivery,
+    request: u64,
+    deadline: Instant,
+    response: Option<String>,
+    notification: Option<String>,
+    early_approval: Option<Value>,
+}
+
+impl StartEvidence {
+    fn finish(self, outcome: DeliveryOutcome) {
+        let _ = self.admitted.outcome.send(outcome);
+    }
+
+    fn observe(&mut self, thread: &str, message: &Value) -> Option<DeliveryOutcome> {
+        if Instant::now() >= self.deadline {
+            return Some(DeliveryOutcome::Unknown);
+        }
+        let turn = if message["method"].is_null() && message["id"].as_u64() == Some(self.request) {
+            let response = &message["result"];
+            if !response["threadId"].is_null() && response["threadId"].as_str() != Some(thread) {
+                return Some(DeliveryOutcome::Unknown);
+            }
+            response["turn"]["id"]
+                .as_str()
+                .map(|id| (&mut self.response, id))
+        } else if message["method"] == "turn/started" && message["params"]["threadId"] == thread {
+            message["params"]["turn"]["id"]
+                .as_str()
+                .map(|id| (&mut self.notification, id))
+        } else {
+            return None;
+        };
+        let Some((slot, id)) = turn.filter(|(_, id)| !id.is_empty()) else {
+            return Some(DeliveryOutcome::Unknown);
+        };
+        if slot.as_deref().is_some_and(|previous| previous != id) {
+            return Some(DeliveryOutcome::Unknown);
+        }
+        *slot = Some(id.to_owned());
+        let (response, notification) = (self.response.as_ref()?, self.notification.as_ref()?);
+        Some(if response == notification {
+            DeliveryOutcome::TurnStarted(response.clone())
+        } else {
+            DeliveryOutcome::Unknown
+        })
+    }
+}
+
+async fn delivery_offer(
+    deliveries: &mut Option<mpsc::Receiver<AdmittedDelivery>>,
+) -> AdmittedDelivery {
+    if let Some(receiver) = deliveries
+        && let Some(admitted) = receiver.recv().await
+    {
+        return admitted;
+    }
+    *deliveries = None;
+    std::future::pending().await
+}
+
+async fn write_delivery(
+    input: &mut (impl AsyncWrite + Unpin),
+    write: Option<&DeliveryWrite>,
+    suspend_now: &impl Fn() -> Option<Duration>,
+) -> Option<io::Result<usize>> {
+    let Some(write) = write else {
+        return std::future::pending().await;
+    };
+    timeout_at(
+        write.deadline,
+        std::future::poll_fn(|context| {
+            if Instant::now() >= write.deadline
+                || suspend_now().is_none_or(|now| now >= write.admitted.expires)
+            {
+                return std::task::Poll::Ready(None);
+            }
+            Pin::new(&mut *input)
+                .poll_write(context, &write.frame[write.offset..])
+                .map(Some)
+        }),
+    )
+    .await
+    .unwrap_or(None)
+}
+
+async fn evidence_deadline(evidence: Option<&StartEvidence>) {
+    match evidence {
+        Some(evidence) => tokio::time::sleep_until(evidence.deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
     mut input: mpsc::Receiver<io::Result<String>>,
     disconnected: impl Future<Output = ()>,
+    mut deliveries: Option<mpsc::Receiver<AdmittedDelivery>>,
+    suspend_now: impl Fn() -> Option<Duration>,
 ) -> Result<(), Error> {
     tokio::pin!(disconnected);
     let mut state = Interaction::default();
+    let mut admissions = BTreeMap::<String, Duration>::new();
+    let mut write: Option<DeliveryWrite> = None;
+    let mut evidence: Option<StartEvidence> = None;
     let result = loop {
+        // A partial JSON line owns stdin until it is finished or the
+        // connection closes. Interactive writes must never enter that line.
+        let partial = write.as_ref().is_some_and(|write| write.offset != 0);
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
-            line = input.recv() => {
+            line = input.recv(), if !partial => {
+                if let Some(write) = write.take() {
+                    write.abandoned();
+                }
                 if let Some(line) = line
                     && state.input(connection, thread, &line.map_err(Error::Console)?, display).await?
                 {
@@ -715,19 +887,179 @@ async fn interact_with_input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 break Ok(());
             }
-            signal = tokio::signal::ctrl_c() => {
+            signal = tokio::signal::ctrl_c(), if !partial => {
+                if let Some(write) = write.take() {
+                    write.abandoned();
+                }
                 signal.map_err(Error::Console)?;
                 if state.starting.is_none() && state.turn.is_none() {
+                    if let Some(evidence) = evidence.take() {
+                        evidence.finish(DeliveryOutcome::Unknown);
+                    }
                     return Ok(());
                 }
                 state.interrupt(connection, thread).await?;
             }
-            message = connection.receive() => {
-                state.frame(connection, thread, message?, display).await?;
+            () = evidence_deadline(evidence.as_ref()) => {
+                let mut expired = evidence.take().expect("only a live correlation has a deadline");
+                if let Some(approval) = expired.early_approval.take() {
+                    connection.reject_request(&approval["id"]).await?;
+                }
+                expired.finish(DeliveryOutcome::Unknown);
+            }
+            message = async {
+                if partial {
+                    // Check for an EOF while waiting to finish stdin. Leave
+                    // any incoming frame buffered until the write is over.
+                    return match connection.output.fill_buf().await {
+                        Ok(bytes) if !bytes.is_empty() => std::future::pending().await,
+                        _ => Err(Error::Connection),
+                    };
+                }
+                receive_frame(&mut connection.output, &mut connection.frame).await
+            } => {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        if let Some(write) = write.take() {
+                            write.abandoned();
+                        }
+                        if let Some(evidence) = evidence.take() {
+                            evidence.finish(DeliveryOutcome::Unknown);
+                        }
+                        return Err(error);
+                    }
+                };
+                let provider_request = message["method"].is_string() && !message["id"].is_null();
+                if provider_request && let Some(write) = write.take() {
+                    write.abandoned();
+                }
+                let prior_start = evidence.as_ref().is_some_and(|evidence| {
+                    state.starting.is_some_and(|request| request != evidence.request)
+                        && message["method"] == "turn/started"
+                        && message["params"]["threadId"] == thread
+                        && evidence.response.as_deref().is_some_and(|turn| {
+                            message["params"]["turn"]["id"].as_str() == Some(turn)
+                        })
+                });
+                let outcome = evidence.as_mut().and_then(|evidence| evidence.observe(thread, &message));
+                if let Some(evidence) = evidence.as_mut()
+                    && provider_request
+                    && state.turn.is_none()
+                    && state.starting == Some(evidence.request)
+                    && message["params"]["threadId"] == thread
+                    && evidence.early_approval.is_none()
+                {
+                    evidence.early_approval = Some(message);
+                    continue;
+                }
+                // A late notification can finish the old Receipt while
+                // a new human turn is starting on the same thread.
+                if !prior_start {
+                    state.frame(connection, thread, message, display).await?;
+                }
+                if state.turn.is_some()
+                    && let Some(approval) = evidence.as_mut().and_then(|evidence| evidence.early_approval.take())
+                {
+                    state.frame(connection, thread, approval, display).await?;
+                }
+                if let Some(outcome) = outcome
+                    && let Some(mut confirmed) = evidence.take()
+                {
+                    if let Some(approval) = confirmed.early_approval.take() {
+                        connection.reject_request(&approval["id"]).await?;
+                    }
+                    confirmed.finish(outcome);
+                }
+            }
+            admitted = delivery_offer(&mut deliveries), if !partial => {
+                // Sample the local timer first so a pause between clock
+                // readings can only shorten the writing budget.
+                let now = Instant::now();
+                let Some(clock) = suspend_now() else {
+                    let _ = admitted.outcome.send(DeliveryOutcome::Ignored);
+                    continue;
+                };
+                admissions.retain(|_, expires| *expires > clock);
+                let Some(deadline) = now.checked_add(admitted.expires.saturating_sub(clock)) else {
+                    let _ = admitted.outcome.send(DeliveryOutcome::Ignored);
+                    continue;
+                };
+                if admitted.expires <= clock || admissions.contains_key(&admitted.id) {
+                    // Ignoring an expired/repeated offer makes no statement
+                    // about an earlier submission under this admission.
+                    let _ = admitted.outcome.send(DeliveryOutcome::Ignored);
+                    continue;
+                }
+                admissions.insert(admitted.id.clone(), admitted.expires);
+                if write.is_some() || evidence.is_some() || state.starting.is_some()
+                    || state.turn.is_some() || state.approval.is_some()
+                {
+                    let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                    continue;
+                }
+                connection.next_id += 1;
+                let request = connection.next_id;
+                let Ok(frame) = encode_frame(&json!({
+                    "id": request, "method": "turn/start",
+                    "params": {
+                        "threadId": thread,
+                        "input": [{"type": "text", "text": format!(
+                            "Read your assigned Task {} with task_list and submit its Result with task_result.",
+                            admitted.task_id
+                        )}]
+                    }
+                })) else {
+                    let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                    continue;
+                };
+                write = Some(DeliveryWrite { admitted, request, frame, offset: 0, deadline });
+            }
+            progress = write_delivery(&mut connection.input, write.as_ref(), &suspend_now) => {
+                let mut writing = write.take().expect("only a pending delivery can write");
+                match progress {
+                    Some(Ok(count)) if count != 0 => {
+                        writing.offset += count;
+                        if Instant::now() >= writing.deadline
+                            || suspend_now().is_none_or(|now| now >= writing.admitted.expires)
+                        {
+                            writing.finish(DeliveryOutcome::Unknown);
+                            return Err(Error::Connection);
+                        }
+                        if writing.offset == writing.frame.len() {
+                            state.starting = Some(writing.request);
+                            evidence = Some(StartEvidence {
+                                admitted: writing.admitted,
+                                request: writing.request,
+                                deadline: Instant::now() + TURN_START_CORRELATION,
+                                response: None,
+                                notification: None,
+                                early_approval: None,
+                            });
+                        } else {
+                            write = Some(writing);
+                        }
+                    }
+                    None if writing.offset == 0 => writing.abandoned(),
+                    _ => {
+                        writing.finish(DeliveryOutcome::Unknown);
+                        return Err(Error::Connection);
+                    }
+                }
             }
         }
     };
     input.close();
+    if let Some(write) = write {
+        let partial = write.offset != 0;
+        write.abandoned();
+        if partial {
+            return result;
+        }
+    }
+    if let Some(evidence) = evidence {
+        evidence.finish(DeliveryOutcome::Unknown);
+    }
     let _ = timeout(SHUTDOWN, state.interrupt(connection, thread)).await;
     result
 }
@@ -737,33 +1069,475 @@ mod tests {
     use super::*;
     use tokio::io::{BufReader, duplex, split};
 
+    struct ApprovalDisplay {
+        bytes: Vec<u8>,
+        ready: Option<oneshot::Sender<()>>,
+    }
+
+    impl Write for ApprovalDisplay {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if String::from_utf8_lossy(&self.bytes).contains("/approve once")
+                && let Some(ready) = self.ready.take()
+            {
+                let _ = ready.send(());
+            }
+            Ok(())
+        }
+    }
+
+    const THREAD: &str = "fixture-thread";
+
+    async fn provider_frame(
+        frames: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    ) -> Value {
+        let line = timeout(Duration::from_secs(1), frames.next_line())
+            .await
+            .expect("owner should write a frame before the fixture deadline")
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn offer(
+        id: &str,
+        expires: Duration,
+    ) -> (
+        AdmittedDelivery,
+        tokio::sync::oneshot::Receiver<DeliveryOutcome>,
+    ) {
+        let (outcome, receive) = tokio::sync::oneshot::channel();
+        (
+            AdmittedDelivery {
+                id: id.into(),
+                task_id: "task:fixture".into(),
+                expires,
+                outcome,
+            },
+            receive,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn automatic_start_correlates_in_both_orders_after_permit_expiry() {
+        for response_first in [true, false] {
+            let (client, provider) = duplex(4096);
+            let (output, input) = split(client);
+            let (read, mut write) = split(provider);
+            let mut connection = Connection {
+                input,
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let mut frames = BufReader::new(read).lines();
+            let (displayed, approval_displayed) = oneshot::channel();
+            let mut display = ApprovalDisplay {
+                bytes: Vec::new(),
+                ready: Some(displayed),
+            };
+            let (terminal, input) = mpsc::channel(1);
+            let (offers, deliveries) = mpsc::channel(1);
+            let clock = Instant::now();
+            let (owner, ()) = tokio::join!(
+                async {
+                    let thread = connection.start().await.unwrap();
+                    assert_eq!(thread, THREAD);
+                    interact_with_deliveries(
+                        &mut connection,
+                        &thread,
+                        &mut display,
+                        input,
+                        std::future::pending(),
+                        Some(deliveries),
+                        || Some(clock.elapsed()),
+                    )
+                    .await
+                },
+                async {
+                    for (method, result) in [
+                        ("initialize", json!({})),
+                        ("initialized", Value::Null),
+                        ("thread/start", json!({"thread": {"id": THREAD}})),
+                    ] {
+                        let setup = provider_frame(&mut frames).await;
+                        assert_eq!(setup["method"], method);
+                        if !result.is_null() {
+                            let response = json!({"id": setup["id"], "result": result});
+                            write
+                                .write_all(format!("{response}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    let expires = Duration::from_secs(2);
+                    let (admitted, mut outcome) = offer("one-permit", expires);
+                    offers.send(admitted).await.unwrap();
+                    let start = provider_frame(&mut frames).await;
+                    assert_eq!(start["method"], "turn/start");
+                    assert_eq!(start["params"]["threadId"], THREAD);
+                    assert!(
+                        start["params"]["input"][0]["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("task:fixture")
+                    );
+                    let response =
+                        json!({"id": start["id"], "result": {"turn": {"id": "one-turn"}}});
+                    let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "one-turn"}}});
+                    let (first, second) = if response_first {
+                        (response, started)
+                    } else {
+                        (started, response)
+                    };
+                    // The same attempt cannot be written twice while it is still live.
+                    let (duplicate, refused) = offer("one-permit", expires);
+                    offers.send(duplicate).await.unwrap();
+                    assert_eq!(refused.await.unwrap(), DeliveryOutcome::Ignored);
+
+                    let approval = json!({
+                        "id": "approval", "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": THREAD, "turnId": "one-turn", "command": "fixture", "cwd": "fixture"}
+                    });
+                    write
+                        .write_all(format!("{approval}\n{first}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    timeout(Duration::from_secs(1), approval_displayed)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    terminal.send(Ok("/deny".into())).await.unwrap();
+                    let answer = provider_frame(&mut frames).await;
+                    assert_eq!(
+                        answer,
+                        json!({"id": "approval", "result": {"decision": "decline"}})
+                    );
+                    let complete = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "one-turn"}}});
+                    write
+                        .write_all(format!("{complete}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    tokio::time::advance(expires).await;
+                    assert!(matches!(
+                        outcome.try_recv(),
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                    ));
+                    write
+                        .write_all(format!("{second}\n{second}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        outcome.await.unwrap(),
+                        DeliveryOutcome::TurnStarted("one-turn".into())
+                    );
+
+                    let (duplicate, refused) = offer("one-permit", expires);
+                    offers.send(duplicate).await.unwrap();
+                    assert_eq!(refused.await.unwrap(), DeliveryOutcome::Ignored);
+                    terminal.send(Ok("/exit".into())).await.unwrap();
+                },
+            );
+            owner.unwrap();
+            drop(connection);
+            assert!(frames.next_line().await.unwrap().is_none());
+        }
+    }
+
+    /// Lets a fixture observe the first attempt to write without granting
+    /// delivery readiness. Any allowed bytes still go to the provider.
+    struct BlockedInput<'a, W> {
+        provider: W,
+        bytes_left: usize,
+        released: Option<&'a std::cell::Cell<bool>>,
+        polled: Option<oneshot::Sender<()>>,
+    }
+
+    impl<W: AsyncWrite + Unpin> AsyncWrite for BlockedInput<'_, W> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            if let Some(polled) = self.polled.take() {
+                let _ = polled.send(());
+            }
+            let released = self.released.is_some_and(std::cell::Cell::get);
+            let len = if released {
+                bytes.len()
+            } else {
+                self.bytes_left.min(bytes.len())
+            };
+            if len == 0 {
+                return std::task::Poll::Pending;
+            }
+            let count =
+                std::task::ready!(Pin::new(&mut self.provider).poll_write(context, &bytes[..len]))?;
+            if !released {
+                self.bytes_left -= count;
+            }
+            std::task::Poll::Ready(Ok(count))
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            Pin::new(&mut self.provider).poll_flush(context)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            Pin::new(&mut self.provider).poll_shutdown(context)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_terminal_activity_eof_disconnect_and_expiry_block_the_first_write() {
+        for event in [
+            "terminal",
+            "eof",
+            "disconnect",
+            "provider-eof",
+            "expiry",
+            "suspend",
+        ] {
+            let (client, mut provider) = duplex(4096);
+            let (output, input) = split(client);
+            let (polled, pending_write) = oneshot::channel();
+            let released = std::cell::Cell::new(false);
+            let mut connection = Connection {
+                input: BlockedInput {
+                    provider: input,
+                    bytes_left: 0,
+                    released: Some(&released),
+                    polled: Some(polled),
+                },
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let mut display = Vec::new();
+            let (terminal, input) = mpsc::channel(1);
+            let (offers, deliveries) = mpsc::channel(1);
+            let (disconnect, disconnected) = oneshot::channel::<()>();
+            let clock = Instant::now();
+            let suspended = std::cell::Cell::new(Duration::ZERO);
+            let (result, ()) = tokio::join!(
+                interact_with_deliveries(
+                    &mut connection,
+                    THREAD,
+                    &mut display,
+                    input,
+                    async {
+                        let _ = disconnected.await;
+                    },
+                    Some(deliveries),
+                    || Some(clock.elapsed() + suspended.get()),
+                ),
+                async {
+                    let expires = Duration::from_secs(2);
+                    let (admitted, outcome) = offer("one-permit", expires);
+                    offers.send(admitted).await.unwrap();
+                    timeout(Duration::from_secs(1), pending_write)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    // Grant provider readiness in the same poll as the
+                    // event that must win over writing the first byte.
+                    released.set(true);
+                    match event {
+                        "terminal" => {
+                            terminal.send(Ok("/interrupt".into())).await.unwrap();
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                            // A late copy is still consumed even though nothing was written.
+                            let (duplicate, ignored) = offer("one-permit", expires);
+                            offers.send(duplicate).await.unwrap();
+                            assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                        }
+                        "eof" => {
+                            drop(terminal);
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                            return;
+                        }
+                        "disconnect" => {
+                            disconnect.send(()).unwrap();
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                            return;
+                        }
+                        "provider-eof" => {
+                            provider.shutdown().await.unwrap();
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                            return;
+                        }
+                        "expiry" => {
+                            tokio::time::advance(expires).await;
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                        }
+                        "suspend" => {
+                            suspended.set(expires);
+                            // Wake the owner with a repeat. Its provider writer
+                            // is still pending and the Tokio clock has not moved.
+                            let (duplicate, ignored) = offer("one-permit", expires);
+                            offers.send(duplicate).await.unwrap();
+                            assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                            assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                            assert!(clock.elapsed() < expires);
+                        }
+                        _ => unreachable!(),
+                    }
+                    terminal.send(Ok("/exit".into())).await.unwrap();
+                    // Keep the Worker side up while the owner exits normally.
+                    terminal.closed().await;
+                    drop(disconnect);
+                },
+            );
+            match event {
+                "disconnect" => assert!(matches!(result, Err(Error::OwnedWorker))),
+                "provider-eof" => assert!(matches!(result, Err(Error::Connection))),
+                _ => result.unwrap(),
+            }
+            drop(connection);
+            let mut bytes = Vec::new();
+            provider.read_to_end(&mut bytes).await.unwrap();
+            assert!(bytes.is_empty(), "{event}: provider got input");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unresolved_approval_keeps_automatic_input_out_of_the_provider() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut write) = split(provider);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (ready, displayed) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(ready),
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                terminal.send(Ok("manual prompt".into())).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                let response =
+                    json!({"id": start["id"], "result": {"turn": {"id": "manual-turn"}}});
+                let approval = json!({
+                    "id": "approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "manual-turn", "command": "fixture", "cwd": "fixture"}
+                });
+                write
+                    .write_all(format!("{response}\n{approval}\n").as_bytes())
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(1), displayed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (admitted, outcome) = offer("one-permit", Duration::from_secs(2));
+                offers.send(admitted).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                terminal.send(Ok("/deny".into())).await.unwrap();
+                assert_eq!(
+                    provider_frame(&mut frames).await,
+                    json!({"id": "approval", "result": {"decision": "decline"}})
+                );
+                let complete = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "manual-turn"}}});
+                write
+                    .write_all(format!("{complete}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let (duplicate, ignored) = offer("one-permit", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_provider_frame_closes_the_connection_with_an_unknown_outcome() {
+        let (client, mut provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (polled, pending_write) = oneshot::channel();
+        let mut connection = Connection {
+            input: BlockedInput {
+                provider: input,
+                bytes_left: 6,
+                released: None,
+                polled: Some(polled),
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut display = Vec::new();
+        let (_terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let expires = Duration::from_secs(2);
+                let (admitted, outcome) = offer("one-permit", expires);
+                offers.send(admitted).await.unwrap();
+                timeout(Duration::from_secs(1), pending_write)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::advance(expires).await;
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
+            },
+        );
+        assert!(matches!(result, Err(Error::Connection)));
+        // The same owner shutdown path drops the stdio connection on error.
+        drop(connection);
+        let mut bytes = Vec::new();
+        provider.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"{\"id\":");
+        assert!(!bytes.contains(&b'\n'));
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
         use azami_plugin_herdr::windows_owned::{Process, connect, image, listen, rendezvous};
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         use tokio::sync::oneshot;
-
-        struct ApprovalDisplay {
-            bytes: Vec<u8>,
-            ready: Option<oneshot::Sender<()>>,
-        }
-
-        impl Write for ApprovalDisplay {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.bytes.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                if String::from_utf8_lossy(&self.bytes).contains("/approve once")
-                    && let Some(ready) = self.ready.take()
-                {
-                    let _ = ready.send(());
-                }
-                Ok(())
-            }
-        }
 
         let dir = tempfile::tempdir().unwrap();
         let descendant_id = dir.path().join("descendant");
