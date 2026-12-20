@@ -1,12 +1,24 @@
 ## ADDED Requirements
 
-### Requirement: Authorize Codex Members only through an owned launch
+### Requirement: Require owned Codex authority for roles in the activated retirement scope
 
-Azami SHALL authorize Codex Members only with positive owned-launch
-evidence from an enrolled Worker that negotiated ownership. The Server
-SHALL verify the current Worker generation, pane, launch identity,
-provider kind, revision and placement. This applies to legacy as well
-as current Member entry points.
+Azami SHALL preserve eligible stock Codex authority through Stages A and
+B. Once both stages and the approved coordinator workflow qualify,
+Azami SHALL apply stock rejection only to the approved roles. For those
+roles, legacy and current entry points SHALL require positive owned
+evidence for the current Worker generation, pane, launch, provider,
+revision and placement.
+
+#### Scenario: Use a stock seat during qualification
+
+- **WHEN** Stage A or B is in qualification
+- **THEN** existing eligible stock Codex discovery, seating, recovery, credential issuance and use, Prepare, Execute, and direct operations remain available
+
+#### Scenario: Retain the authorized stock coordinator role
+
+- **GIVEN** the approved scope retains stock coordinators
+- **WHEN** a caller proves the authorized current coordinator role or a qualified vacant coordinator entry at the applicable boundary
+- **THEN** the approved coordinator path remains available and grants no ordinary Member access
 
 #### Scenario: An older Worker is still active
 
@@ -16,7 +28,7 @@ as current Member entry points.
 
 #### Scenario: A stock Codex seat still exists at activation
 
-- **WHEN** an old CLI, an issued legacy credential, a saved placement, or a late observation or hook presents an independently launched Codex session
+- **WHEN** an old CLI, an issued legacy credential, a saved placement, or a late observation or hook presents an independently launched Codex session for a retired role
 - **THEN** the Server refuses explicit seating or recovery to that target, credential issuance and use, Prepare, Execute and direct Member operations
 - **AND** the user can continue ordinary work in the provider TUI
 

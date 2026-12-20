@@ -243,14 +243,28 @@ and the Claude attachment cases remain open in their respective work.
 
 ## 3. Retire the stock Codex path and qualify the release
 
+Land and enable stock rejection last, after both stages of
+[owned Codex Delivery](../deliver-tasks-to-owned-codex/tasks.md) and the
+coordinator migration have passed. Apply only the approved role scope.
+Typed ownership checks and late-Receipt tests can land earlier.
+
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks
   activation while it can present legacy terminal observations. Retire
   its generation and prove it cannot reconnect into the enabled mode.
   Exercise new and old CLIs, old credential issuance and use of an issued
   credential, saved placements and explicit rebind or recovery, stale
   observations, late hooks, and a different launch with the same native
-  ID. Require current owned evidence at picker, seating, placement
-  recovery, Prepare, Execute, Delivery and Receipt. Qualify on all
+  ID. Within the approved retirement scope, require current owned
+  evidence at picker, seating, placement recovery, Prepare, Execute,
+  and new Delivery admission. Verify Receipt reconciliation under 3.2.
+  If stock coordinators are retained, use the same candidate to prove
+  vacancy-to-coordinator selection, seating and recovery, credential
+  issuance and use, Prepare and Execute, and eligible notifications
+  and Receipts for the verified coordinator. Exercise Team creation,
+  Task creation, Messages, cancellation, Result read and close. Prove
+  an ordinary stock Member cannot use the same entry points, including
+  with a stale coordinator binding or a requested role that disagrees
+  with the current placement. Qualify on all
   supported Codex platforms while preserving ordinary terminal work.
 - [ ] 3.2 Verify Windows deferral before offer reservation. On a mixed Node
   exercise eligible Claude Code Task and Message traffic alongside manual
@@ -259,15 +273,16 @@ and the Claude attachment cases remain open in their respective work.
   Verify valid late evidence for an already admitted old attempt is recorded
   once on its original Ledger without reviving input or authority. Verify
   capacity release and eligible Delivery and Receipts. Qualify normal Worker
-  replacement with owner continuity and no intervention. A separate
+  replacement with owner continuity and no intervention, including a Task
+  Delivery in flight. This is the shared Worker acceptance for both
+  changes. A separate
   lost-continuity test requires withdrawal and explicit reseating. It
   cannot pass the normal replacement release check.
 - [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
-  status. State that the owned pane is Member-only, Tasks and
-  notifications do not arrive automatically, and the user asks for
-  Task list and Result in the owned pane. Use a separate supported
-  coordinator seat for read and close. Confirm the release decision on
-  automatic owned Delivery and document the chosen flow. Follow
+  status. State that the owned pane is Member-only. Explain automatic
+  Task Delivery on qualified Codex panes and the manual Task list and
+  Result flow for manual panes. Use a separate supported coordinator
+  seat for read and close. Follow
   [the Windows tasks](../support-native-windows-worker/tasks.md#3-publish-the-manual-workflow-through-winget)
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
