@@ -2482,6 +2482,33 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
 }
 
 #[tokio::test]
+async fn unknown_report_keeps_the_task_history_command() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, true, 0);
+    let (status, error) = fixture
+        .invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false)
+        .await;
+    assert_eq!(status.code(), Some(9), "{error}");
+    assert_eq!(error["code"], "client_outcome_unknown");
+    assert_eq!(
+        error["next_commands"],
+        serde_json::json!([format!(
+            "azami task read 'task:matrix-task' --team='{TEAM}' --history"
+        )]),
+    );
+    assert_eq!(
+        error["retry_same_command"],
+        format!("azami task write 'task:matrix-task' --team='{TEAM}' -k result -c 'matrix-report'"),
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn task_close_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;

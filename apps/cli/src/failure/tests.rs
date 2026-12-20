@@ -1437,18 +1437,40 @@ fn unknown_write_exact_retry_preserves_the_exit_and_json_contract() {
     assert!(original.get("retry_same_command").is_none());
     let command = "azami task write 'task:fixture' --team='run:fixture' -k result -c 'report-once'";
     let retry = failure().with_same_command_retry(command.into(), true);
-    for (language, duplicate, stdin) in [
+    for (language, uncertain, history, duplicate, stdin) in [
         (
             Language::English,
-            "not record the operation twice",
+            "may have recorded",
+            "Task history",
+            "not be recorded twice",
             "standard input",
         ),
-        (Language::Japanese, "二重には記録されません", "標準入力"),
+        (
+            Language::Japanese,
+            "可能性があります",
+            "Task の履歴",
+            "二重には記録されません",
+            "標準入力",
+        ),
     ] {
         let report = retry.terminal_report(language);
         assert!(report.message.contains(duplicate), "{}", report.message);
         assert!(report.message.contains(stdin), "{}", report.message);
-        assert!(report.to_string().contains(command));
+        let uncertainty = report.message.find(uncertain).unwrap();
+        let inspect = report.message.find(history).unwrap();
+        let repeat = report.message.find(stdin).unwrap();
+        assert!(
+            uncertainty < inspect && inspect < repeat,
+            "{}",
+            report.message
+        );
+        let terminal = report.to_string();
+        assert!(
+            terminal.contains(&format!(
+                "next: azami task read task:fixture --history\nretry: {command}",
+            )),
+            "{terminal}"
+        );
         let json = serde_json::to_value(report).unwrap();
         for field in ["code", "exit_code", "retry_safe"] {
             assert_eq!(json[field], original[field]);

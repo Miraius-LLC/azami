@@ -1101,22 +1101,7 @@ async fn apply_seating_plan(
         other => command_error(other),
     })?;
     let added_seats = if let Some(intent) = role_add {
-        let seats = picker_seating(&outcome.projection).seats;
-        let added = intent
-            .pairs
-            .iter()
-            .map(|pair| {
-                let mut seat = seats
-                    .iter()
-                    .find(|seat| seat.role_id == pair.role)
-                    .cloned()
-                    .ok_or_else(|| ConnectError::internal("Missing committed Role allocation"))?;
-                seat.session_id.clear();
-                Ok(seat)
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
-        confirm_actor().map_err(ledger_error)?;
-        added
+        committed_role_add_seats(&outcome.projection, &intent.pairs, confirm_actor)?
     } else {
         Vec::new()
     };
@@ -1125,6 +1110,29 @@ async fn apply_seating_plan(
         added_seats,
         ..Default::default()
     }))
+}
+
+fn committed_role_add_seats(
+    run: &Run,
+    roles: &[RolePane],
+    confirm_actor: impl FnOnce() -> Result<(), LedgerError>,
+) -> Result<Vec<PickerSeat>, ConnectError> {
+    // This check gates the receipt after the Ledger command has completed.
+    confirm_actor().map_err(|_| ledger_error(LedgerError::CommitUnknown))?;
+    let seats = picker_seating(run).seats;
+    let added = roles
+        .iter()
+        .map(|pair| {
+            let mut seat = seats
+                .iter()
+                .find(|seat| seat.role_id == pair.role)
+                .cloned()
+                .ok_or_else(|| ledger_error(LedgerError::CommitUnknown))?;
+            seat.session_id.clear();
+            Ok(seat)
+        })
+        .collect::<Result<Vec<_>, ConnectError>>()?;
+    Ok(added)
 }
 
 fn confirm_role_add_actor(
@@ -1904,6 +1912,20 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
+        let roles = [RolePane {
+            role: "reviewer".into(),
+            label: "reviewer".into(),
+        }];
+        let lost_actor = committed_role_add_seats(&start.projection, &roles, || {
+            Err(LedgerError::RunActorRequired)
+        })
+        .unwrap_err();
+        assert_eq!(lost_actor.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(
+            lost_actor.message.as_deref(),
+            Some("formation_outcome_unknown")
+        );
+        assert!(lost_actor.details.is_empty());
         let hashes = TokenHashes {
             client: Some(Sha256::digest("fixture-operator").into()),
             worker: Some(Sha256::digest("fixture-worker").into()),
