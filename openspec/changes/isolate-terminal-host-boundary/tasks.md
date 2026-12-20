@@ -101,13 +101,17 @@ without waiting for A2 or changing what existing installations do.
 - [ ] **2.3 Move Windows owned launch verification.** Move the local
   named pipe and process/logon verification out of the adapter and
   keep the existing bundled Windows capabilities.
-  - **Files** `plugins/herdr/src/windows_owned.rs`,
-    `apps/azami/src/owned_worker.rs`, `apps/azami/src/owned_mcp.rs`,
-    `apps/azami/src/main.rs`, `apps/azami/tests/owned_codex_lifetime.rs`.
+  - **Files** `apps/azami/src/owned_worker/windows.rs`,
+    `apps/azami/src/owned_worker.rs`, `apps/azami/src/owned_codex.rs`,
+    `apps/azami/src/owned_mcp.rs`, `apps/azami/src/main.rs`,
+    `plugins/herdr/src/windows_foreground.rs`, `packages/plugin/src/worker.rs`.
   - **Needs** 2.2 for common owned entry and relay changes.
   - **Verify** Standard-user interactive Windows with same-account
     different logon, wrong user or process, close during approval and
     generation replacement. Exercise the existing owned route.
+    The Windows fixtures verify named-pipe image checks, reply correlation,
+    loss during approval, and terminal generation replacement. Separate
+    interactive logons and a distinct user still need qualification.
   - **Shared edits** 2.2 changes the common owned files first. 3.2 may
     later qualify a terminal-independent Windows source separately.
 
