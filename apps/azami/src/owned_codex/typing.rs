@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use azami_i18n::Language;
+use azami_i18n::{Catalog, Language};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
@@ -46,7 +46,7 @@ pub(super) struct Console {
     events: mpsc::Receiver<io::Result<Event>>,
     reader: Option<thread::JoinHandle<()>>,
     original: Option<Termios>,
-    language: Language,
+    catalog: Box<Catalog>,
     typing: bool,
     draft_bytes: usize,
     waiting_task: bool,
@@ -108,6 +108,7 @@ impl Console {
     }
 
     fn editor(language: Language, events: mpsc::Receiver<io::Result<Event>>) -> io::Result<Self> {
+        let catalog = azami_cli::product_catalog(language).map_err(io::Error::other)?;
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
         fcntl_setfd(&master, FdFlags::CLOEXEC)?;
         fcntl_setfl(&master, OFlags::RDWR | OFlags::NONBLOCK)?;
@@ -149,7 +150,7 @@ impl Console {
             events,
             reader: None,
             original: None,
-            language,
+            catalog: Box::new(catalog),
             typing: false,
             draft_bytes: 0,
             waiting_task: false,
@@ -187,42 +188,23 @@ impl Console {
         self.pending_prompt = Some(prompt);
     }
 
-    fn text(&self, en: &'static str, ja: &'static str) -> &'static str {
-        match self.language {
-            Language::English => en,
-            Language::Japanese => ja,
-        }
+    fn text(&self, key: &str) -> io::Result<String> {
+        self.catalog.render(key, &[]).map_err(io::Error::other)
     }
 
     pub(super) fn status(&self, display: &mut impl Write) -> io::Result<()> {
         let status = if self.typing && self.has_pending_prompt() {
-            self.text(
-                "Typing command | Enter to run | Ctrl+C to cancel draft",
-                "コマンド入力中 | Enter で実行 | Ctrl+C で下書きを取消",
-            )
+            "cli-owned-console-typing-command"
         } else if self.typing {
-            self.text(
-                "Typing | Enter to send | Ctrl+C to cancel",
-                "入力中 | Enter で送信 | Ctrl+C で取消",
-            )
+            "cli-owned-console-typing"
         } else if self.pending_prompt.is_some() {
-            self.text(
-                "Prompt waiting | Enter to type a command | Ctrl+C to cancel prompt",
-                "送信待ち | Enter でコマンド入力 | Ctrl+C で送信待ちを取消",
-            )
+            "cli-owned-console-prompt-waiting"
         } else {
-            self.text(
-                "Waiting | Enter to type | Ctrl+D to exit",
-                "待機中 | Enter で入力 | Ctrl+D で終了",
-            )
+            "cli-owned-console-waiting"
         };
-        writeln!(display, "{status}")?;
+        writeln!(display, "{}", self.text(status)?)?;
         if self.waiting_task {
-            writeln!(
-                display,
-                "{}",
-                self.text("Task waiting", "待機中の Task あり")
-            )?;
+            writeln!(display, "{}", self.text("cli-owned-console-task-waiting")?)?;
         }
         display.flush()
     }
@@ -236,6 +218,10 @@ impl Console {
             self.write(&[REPRINT]).await?;
         }
         Ok(())
+    }
+
+    async fn localized_notice(&self, display: &mut impl Write, key: &str) -> io::Result<()> {
+        self.notice(display, self.text(key)?.as_bytes()).await
     }
 
     pub(super) async fn task_waiting(&mut self, display: &mut impl Write) -> io::Result<()> {
@@ -301,11 +287,9 @@ impl Console {
                 .chars()
                 .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
         {
-            let notice = self.text(
-                "Input is too long or contains a control key.",
-                "入力が長すぎるか、制御文字を含んでいます。",
-            );
-            return self.notice(display, notice.as_bytes()).await;
+            return self
+                .localized_notice(display, "cli-owned-console-invalid-draft")
+                .await;
         }
         let mut quoted = Vec::with_capacity(normalized.len());
         for byte in normalized.bytes() {
@@ -336,11 +320,8 @@ impl Console {
         {
             self.typing = true;
             self.insert(&line, display).await?;
-            let message = self.text(
-                "Another prompt is waiting. This draft is still open.",
-                "送信待ちの文があります。この下書きは入力欄に残っています。",
-            );
-            self.notice(display, message.as_bytes()).await?;
+            self.localized_notice(display, "cli-owned-console-draft-waiting")
+                .await?;
             return Ok(ConsoleAction::Continue);
         }
         Ok(ConsoleAction::Line(line))
@@ -374,8 +355,8 @@ impl Console {
             }
             Some(KeyCode::Char('c')) => return Ok(ConsoleAction::Interrupt),
             Some(KeyCode::Char('d')) if self.busy() => {
-                let message = self.text("Draft kept.", "入力を保持しました。");
-                self.notice(display, message.as_bytes()).await?;
+                self.localized_notice(display, "cli-owned-console-draft-kept")
+                    .await?;
                 return Ok(ConsoleAction::Continue);
             }
             Some(KeyCode::Char('d')) => return Ok(ConsoleAction::Closed),

@@ -919,7 +919,8 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
     );
     server.insert("required".into(), toml::Value::Boolean(true));
     command.arg("-c").arg(format!(
-        "mcp_servers.azami_member={}",
+        "mcp_servers.{}={}",
+        azami_mcp::MEMBER_SERVER_NAME,
         toml::Value::Table(server)
     ));
     Ok(())
