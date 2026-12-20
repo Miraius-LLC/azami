@@ -5,6 +5,7 @@ Members know one another by Role. Sending a private Message currently requires l
 ## What Changes
 
 - Accept the exact Role ID in the existing same-Team Message recipient field.
+- Accept the same selector in Coordinator Task creation and Member show.
 - Show the Role and verified window label alongside recipient Member IDs.
 
 ## Capabilities

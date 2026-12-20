@@ -9,3 +9,9 @@ The isolated baseline CLI, Server, and Worker used commit `b500d6c5`. Both
 seats could send by Member ID. Only the Coordinator could show the other Member
 or create a Task for them by Member ID. None of those operations accepted the
 peer's Role ID. The scoped list returned only Member IDs.
+
+## 2. Coordinator commands and PostgreSQL
+
+- [ ] 2.1 Share member selection with Task creation and Member show.
+- [ ] 2.2 Prove original Task reconciliation after the selected Role changes occupant.
+- [ ] 2.3 Exercise the Message conflict, placement change and candidate list on disposable PostgreSQL 19.

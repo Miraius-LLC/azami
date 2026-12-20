@@ -22,3 +22,18 @@ The scoped Member recipient list SHALL show each recipient's Member ID, Role ID,
 
 - **WHEN** a seated recipient has no verified current window label
 - **THEN** the list still shows the Member ID and Role ID
+
+### Requirement: Select a Member by Role for supported Coordinator commands
+
+The CLI SHALL accept the same exact Member ID or unique seated Role ID in `task create` and `member show`. It SHALL select within the authorized Team and preserve the existing visibility rules and reserved selectors.
+
+#### Scenario: A Coordinator creates a Task by Role
+
+- **WHEN** the Coordinator uses a Role ID to create a Task for its seated Member
+- **THEN** the Ledger records the resolved Member ID and delivers the Task to that Member
+- **AND** replaying the same Command ID and inputs after a seating change returns the original Task
+
+#### Scenario: A Member tries to show an unauthorized seat
+
+- **WHEN** a Member names another seat by Role outside their authorized Member overview
+- **THEN** the command does not expose that seat
