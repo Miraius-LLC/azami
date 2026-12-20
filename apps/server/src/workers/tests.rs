@@ -5295,8 +5295,18 @@ async fn prepared_write_and_revocation(storage: Storage) {
         &binding.node_id,
         "generation",
         WorkerResources::default(),
-        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+        ],
     );
+    let mut deliveries = transport
+        .connections
+        .subscribe(&binding.node_id, "generation")
+        .unwrap();
     transport
         .connections
         .report_observations(
@@ -5308,6 +5318,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                     ObservationSnapshot {
                         panes: vec![ObservedPane {
                             pane_id: binding.pane_id.clone(),
+                            window_id: Some("commit-recovery-window".into()),
                             session: ObservedSession {
                                 session_id: binding.session_id.clone(),
                                 ..Default::default()
@@ -5386,6 +5397,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         &binding,
         &run,
         &task,
+        &mut deliveries,
     )
     .await;
     server.abort();
@@ -5515,12 +5527,13 @@ async fn verify_shared_commit_recovery(
     binding: &SeatBinding,
     run: &RunId,
     task: &azami_formation::TaskId,
+    deliveries: &mut ServiceStream<Delivery>,
 ) {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
         azami::v1::{
-            ExecuteFormationEntryRequest, PrepareFormationEntryRequest, ReportKind,
-            SubmitReportRequest, execute_formation_entry_request::Command,
+            CreateAssignmentRequest, ExecuteFormationEntryRequest, PrepareFormationEntryRequest,
+            ReportKind, SubmitReportRequest, execute_formation_entry_request::Command,
         },
         formation_entry::Intent,
     };
@@ -5603,6 +5616,13 @@ async fn verify_shared_commit_recovery(
         LedgerError::CommitUnknown.code(),
         "{diagnostic}"
     );
+    let offered = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+        .await
+        .expect("the committed Report must wake the same subscription")
+        .unwrap()
+        .unwrap();
+    assert_eq!(offered.delivery_id, format!("delivery:report:{command_id}"));
+    assert!(offered.message.body.ends_with(report_body));
     let committed = storage.read_run_events(run).await.unwrap();
     let report = committed
         .iter()
@@ -5635,6 +5655,70 @@ async fn verify_shared_commit_recovery(
         );
         assert_eq!(storage.read_run_events(run).await.unwrap(), committed);
     }
+
+    let command_id = "fixture-task-commit-was-not-acknowledged";
+    let recipient = "fixture-member";
+    let summary = "A Task committed before the acknowledgement was lost";
+    let acceptance = vec!["Offer the committed Task".into()];
+    let intent = Intent::TaskCreate {
+        recipient,
+        summary,
+        editable_paths: &[],
+        acceptance: &acceptance,
+    };
+    let proof = post("PrepareFormationEntry")
+        .body(
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                command_id: command_id.into(),
+                target_ids: vec![recipient.into()],
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    storage.lose_next_prepared_commit_acknowledgement();
+    let lost = post("ExecuteFormationEntry")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(Command::from(CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: command_id.into(),
+                    member_id: recipient.into(),
+                    summary: summary.into(),
+                    acceptance_criteria: acceptance,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
+    assert_eq!(diagnostic["message"], LedgerError::CommitUnknown.code());
+    let offer = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+        .await
+        .expect("the committed Task must release its reserved offer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.delivery_id, format!("delivery:{command_id}"));
+    assert_eq!(offer.message.body, summary);
 }
 
 #[tokio::test]

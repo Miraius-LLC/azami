@@ -266,7 +266,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             .error_for_status()
             .unwrap();
     };
-    let send = async |team: &str, text: &str| {
+    let submit = async |team: &str, text: &str| {
         let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
         let intent = Intent::MessageWrite(digest);
         let prepared = fixture
@@ -313,9 +313,12 @@ async fn direct_delivery(url: &str, failures: bool) {
             )
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
+        (prepared.message_command_id, executed)
+    };
+    let send = async |team: &str, text: &str| {
+        let (_, executed) = submit(team, text).await;
+        let executed = executed.error_for_status().unwrap();
         let response: ExecuteFormationEntryResponse =
             decode_proto(&executed.bytes().await.unwrap()).unwrap();
         let Some(azami_protocol::azami::v1::execute_formation_entry_response::Result::Message(
@@ -1737,6 +1740,36 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await;
     let notice = next_for(&mut final_worker, &notice_id).await;
     assert_eq!(notice.pane_id, "a");
+
+    fixture
+        .transport
+        .storage
+        .lose_next_prepared_commit_acknowledgement();
+    let body = "The commit acknowledgement is lost before waking delivery";
+    let (command, lost) = submit("run:b", body).await;
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
+    assert_eq!(diagnostic["message"], "message_commit_unknown");
+    let delivery = format!("delivery:message:{command}");
+    let offered = next_for(&mut final_worker, &delivery).await;
+    assert_eq!(offered.delivery_id, delivery);
+    assert_eq!(offered.message.body, body);
+    lookup(&format!("message:{command}")).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), final_worker.next())
+            .await
+            .is_err()
+    );
+    report(
+        "final-worker",
+        &delivery,
+        "recipient-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
 }
 
 async fn next_for(stream: &mut ServiceStream<Delivery>, delivery_id: &str) -> Delivery {

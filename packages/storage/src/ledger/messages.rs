@@ -1126,7 +1126,24 @@ impl Storage {
             }
         }
         .await;
-        finish(tx, result, true).await?
+        self.finish_message_submission(tx, result).await
+    }
+
+    async fn finish_message_submission<T>(
+        &self,
+        tx: LedgerWriteTx,
+        result: Result<Result<T, MessageError>, MessageError>,
+    ) -> Result<T, MessageError> {
+        let result = finish(tx, result, true).await?;
+        #[cfg(feature = "test-fixtures")]
+        if result.is_ok()
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(MessageError::CommitUnknown);
+        }
+        result
     }
 
     /// Inspect the current outcome without submitting a Message.
@@ -1158,6 +1175,37 @@ impl Storage {
             (scope.confirm_live)(&actor)?;
         }
         Ok(outcome)
+    }
+
+    /// Read the exact committed Message or announcement for internal dispatch.
+    ///
+    /// # Errors
+    /// Returns a storage or decoding error. This does not settle a preparation
+    /// or authorize a caller to read the Message.
+    pub async fn committed_message_for_dispatch(
+        &self,
+        command: &str,
+    ) -> Result<Option<MessageOutcome>, MessageError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let Some(row) = recorded(&mut tx.0, command).await? else {
+                return Ok(None);
+            };
+            if row.announcement != 0 {
+                return announcements::committed_announcement(&mut tx.0, row).await;
+            }
+            let intent = decode_intent(&row.intent)?;
+            let notice = message_notices::state(&mut tx.0, command).await?;
+            Ok(Some(MessageOutcome::Recorded(receipt(
+                command,
+                row.accepted_ms,
+                intent,
+                notice,
+            ))))
+        }
+        .await;
+        tx.0.complete(result.is_ok()).await?;
+        result
     }
 
     /// Seal a definitively rejected preparation after checking its original source.

@@ -110,8 +110,7 @@ impl WorkerTransport {
                         .uses_legacy_message_notice(&binding.node_id)
                 };
                 let receipt = if proof.request.announcement {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_announcement(
                             AnnouncementScope::Member(scope),
                             &request.command_id,
@@ -120,13 +119,9 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => Ok(self.push_announcement(receipt).await),
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Announcement)
                 } else {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_message(
                             scope,
                             &request.command_id,
@@ -135,21 +130,14 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => {
-                            self.push_direct_to(&receipt.receipt.recipient).await;
-                            Ok(WireResult::Recorded(Box::new(
-                                self.wire_write_receipt(receipt),
-                            )))
-                        }
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Recorded)
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                receipt.map_err(message_error)?
+                self.finish_message_delivery(&request.command_id, receipt)
+                    .await?
             }
             _ => return Err(invalid_input()),
         };
@@ -206,8 +194,9 @@ impl WorkerTransport {
                         &legacy,
                     )
                     .await
-                    .map_err(message_error)?;
-                self.push_announcement(receipt).await
+                    .map(MessageOutcome::Announcement);
+                self.finish_message_delivery(&request.command_id, receipt)
+                    .await?
             }
             _ => return Err(invalid_input()),
         };
@@ -330,6 +319,31 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
+    async fn finish_message_delivery(
+        &self,
+        command: &str,
+        receipt: Result<MessageOutcome, MessageError>,
+    ) -> Result<WireResult, ConnectError> {
+        let (receipt, commit_error) =
+            crate::committed_delivery_write(receipt.map_err(message_error), async || {
+                self.storage
+                    .committed_message_for_dispatch(command)
+                    .await
+                    .ok()
+                    .flatten()
+            })
+            .await?;
+        let response = match receipt {
+            MessageOutcome::Recorded(receipt) => {
+                self.push_direct_to(&receipt.receipt.recipient).await;
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+            }
+            MessageOutcome::Announcement(receipt) => self.push_announcement(receipt).await,
+            other => return self.wire_outcome(other),
+        };
+        commit_error.map_or(Ok(response), Err)
+    }
+
     async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
         futures_util::future::join_all(
             receipt

@@ -320,6 +320,19 @@ pub(super) async fn lookup_recorded(
     Ok(MessageOutcome::Unavailable)
 }
 
+pub(super) async fn committed_announcement(
+    tx: &mut LedgerTransaction,
+    row: super::StoredMessage,
+) -> Result<Option<MessageOutcome>, MessageError> {
+    if row.announcement != ROOT {
+        return Ok(None);
+    }
+    let intent = decode(&row.intent)?;
+    Ok(Some(MessageOutcome::Announcement(
+        receipt(tx, &row.command_id, intent).await?,
+    )))
+}
+
 pub(super) fn matching_digest(
     kind: i32,
     encoded: &str,
@@ -523,7 +536,7 @@ impl Storage {
             Ok(recorded)
         }
         .await;
-        finish(tx, result, true).await?
+        self.finish_message_submission(tx, result).await
     }
 }
 

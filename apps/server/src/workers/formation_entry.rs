@@ -1344,6 +1344,28 @@ impl WorkerTransport {
         request: ServiceRequest<'_, ExecuteFormationEntryRequest>,
     ) -> ServiceResult<impl Encodable<ExecuteFormationEntryResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
+        if matches!(
+            request.command.as_ref(),
+            Some(
+                WireCommand::SubmitMessage(_)
+                    | WireCommand::CreateTask(_)
+                    | WireCommand::WriteTask(_)
+            )
+        ) && let Some(transport) = ctx.extensions().get::<Arc<Self>>().cloned()
+        {
+            return crate::run_delivery_write(async move {
+                transport.execute_entry(ctx, request).await
+            })
+            .await;
+        }
+        self.execute_entry(ctx, request).await
+    }
+
+    async fn execute_entry(
+        &self,
+        ctx: RequestContext,
+        request: ExecuteFormationEntryRequest,
+    ) -> ServiceResult<ExecuteFormationEntryResponse> {
         let command = request.command;
         let (origin, digest) = request_credential(&ctx)?;
         if let Some(reader) = ctx.header(azami_protocol::FORMATION_REPORT_READER_HEADER) {
@@ -1762,17 +1784,15 @@ impl WorkerTransport {
                         .reconcile_prepared_write(pending, admission, &request.command_id)
                         .await;
                 }
-                let (response, recipient) = submit_report_with_authority(
+                let response = submit_report_with_authority(
                     &self.lifecycle,
                     principal,
                     *request,
                     Some(admission),
                     &self.connections,
+                    dispatcher.map(Arc::as_ref),
                 )
                 .await?;
-                if let (Some(recipient), Some(dispatcher)) = (recipient, dispatcher) {
-                    dispatcher.wake_direct(recipient);
-                }
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
             }
             _ => Err(EntryError::InvalidScope.rpc_error()),

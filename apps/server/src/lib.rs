@@ -383,6 +383,64 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
     }
 }
 
+pub(crate) async fn run_delivery_write<T: Send + 'static>(
+    write: impl Future<Output = Result<T, connectrpc::ConnectError>> + Send + 'static,
+) -> Result<T, connectrpc::ConnectError> {
+    use tracing::Instrument as _;
+
+    // Dropping the response future drops only the join handle, not the work.
+    tokio::spawn(write.in_current_span())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Delivery write task did not complete");
+            connectrpc::ConnectError::internal("delivery_write_interrupted")
+        })?
+}
+
+// Recover the wake from durable evidence while preserving the request's
+// original diagnostic. A missing or unreadable record cannot wake anything.
+pub(crate) async fn committed_delivery_write<T>(
+    result: Result<T, connectrpc::ConnectError>,
+    confirm: impl AsyncFnOnce() -> Option<T>,
+) -> Result<(T, Option<connectrpc::ConnectError>), connectrpc::ConnectError> {
+    match result {
+        Ok(value) => Ok((value, None)),
+        Err(error)
+            if error.message.as_deref().is_some_and(|message| {
+                message == azami_storage::LedgerError::CommitUnknown.code()
+                    || message == "message_commit_unknown"
+            }) =>
+        {
+            let Some(value) = confirm().await else {
+                return Err(error);
+            };
+            Ok((value, Some(error)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn disconnect_does_not_cancel_a_delivery_write_between_commit_and_wake() {
+    let (committed, confirmed) = tokio::sync::oneshot::channel();
+    let (release, paused) = tokio::sync::oneshot::channel();
+    let (wake, delivered) = tokio::sync::oneshot::channel();
+    let request = tokio::spawn(run_delivery_write(async move {
+        committed.send(()).unwrap();
+        paused.await.unwrap();
+        wake.send(()).unwrap();
+        Ok(())
+    }));
+    confirmed.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    release
+        .send(())
+        .expect("the committed write still owns its wake");
+    delivered.await.unwrap();
+}
+
 async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

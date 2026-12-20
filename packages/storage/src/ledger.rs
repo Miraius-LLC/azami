@@ -3684,7 +3684,21 @@ async fn append_command_with_admission(
         (admission.record_outcome)(status);
         result
     } else {
-        transaction.finish(outcome.map(|(result, _)| result)).await
+        let confirms_delivery = outcome.is_ok()
+            && matches!(
+                first.event.transition,
+                RunTransition::IssueTask { .. } | RunTransition::RecordReport { .. }
+            );
+        transaction
+            .finish(outcome.map(|(result, _)| result))
+            .await
+            .map_err(|error| {
+                if confirms_delivery {
+                    LedgerError::CommitUnknown
+                } else {
+                    error
+                }
+            })
     }
 }
 
