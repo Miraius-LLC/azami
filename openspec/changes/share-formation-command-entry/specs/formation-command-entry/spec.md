@@ -48,7 +48,7 @@ before preparation and again before submitting proof.
 
 #### Scenario: A verified native caller acts while the Worker refreshes observations
 
-- **WHEN** a native Member locally verifies the calling conversation, and the Server can verify the enrolled Node and current Ledger seat but the Worker observation is temporarily absent
+- **WHEN** a native Member locally verifies the calling conversation, and the Server can verify the enrolled Node and current Ledger seat while the Worker observation is temporarily absent or returns for the same pane and session with a new generation or revision
 - **THEN** Message send, read and lookup, Task creation, Task reads and waits, and report submission can prepare and execute using that seat
 - **AND** the Server still rejects evidence of a different conversation or removed pane, and independently verifies the current credential, placement, operation scope, and single-use proof
 - **AND** this allowance does not authorize a seat change or automatic input

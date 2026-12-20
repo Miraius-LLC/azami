@@ -4720,9 +4720,9 @@ async fn check_wait_replacement(all_open: bool) {
         release_held.send(()).unwrap();
         tokio::select! {
             result = &mut wait => panic!("wait exited after the Worker reconnected: {:?}", result.unwrap()),
-            () = trace.wait_for_calls(EXECUTE_ENTRY, 2) => {}
+            () = trace.wait_for_calls_within(EXECUTE_ENTRY, 1, Duration::from_secs(10)) => {}
         }
-        assert!(trace.take().contains(&PREPARE_ENTRY));
+        assert_eq!(trace.take(), [EXECUTE_ENTRY]);
     } else {
         trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
         trace.take();
@@ -7995,6 +7995,51 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
 }
 
 #[tokio::test]
+async fn prepared_result_finishes_after_the_same_session_returns_in_a_new_worker_generation() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+
+    let previous = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|pane| pane.pane.pane_id == REVIEW_PANE && pane.binding_revision.is_some())
+        .expect("reviewer has a published binding");
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    {
+        let (arrived, resume) = trace.pause_execute();
+        let operation = fixture.invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("Result completed before Execute: {early:?}"),
+            reached = arrived => reached.unwrap(),
+        }
+        stop(&mut worker).await;
+        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
+        resume.send(()).unwrap();
+        let (status, result) = operation.await;
+        assert!(status.success(), "{status}: {result}");
+    }
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    let read = successful_member(&fixture, binary, PANE, READ, None).await;
+    assert_eq!(read["result"]["reports"][0]["body"], REPORT);
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn verified_members_can_correspond_after_server_restart_without_worker_observations() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -8428,7 +8473,7 @@ async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
 }
 
 #[tokio::test]
-async fn same_session_revision_change_requires_a_new_proof_and_directory_requires_a_coordinator() {
+async fn same_session_revision_change_keeps_report_proof_and_directory_requires_a_coordinator() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator = Client::new(
@@ -8505,10 +8550,7 @@ async fn same_session_revision_change_requires_a_new_proof_and_directory_require
         let (status, result) = operation.await;
         assert!(status.success(), "{result}");
         assert_eq!(result["result"]["reports"][0]["body"], REPORT);
-        assert_eq!(
-            trace.take(),
-            [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
-        );
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
     }
     publish(4, Some(REVIEW_PANE)).await;
     let (status, refused) = fixture

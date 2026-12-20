@@ -193,7 +193,8 @@ impl PreparedEntry {
             && self.origin == current.origin
             && self.worker_digest == current.worker_digest
             && self.binding == current.binding
-            && self.observation == current.observation
+            && (permits_observation_gap(self.request.route)
+                || self.observation == current.observation)
             && self.placements.len() == current.placements.len()
             && self
                 .placements
@@ -622,10 +623,10 @@ impl WorkerTransport {
                                 "message_source_seat_required",
                             ));
                         };
-                        let observation = self.entry_observation(scope.route, &binding)?;
-                        Ok((placement.clone(), observation))
+                        self.entry_observation(scope.route, &binding)?;
+                        Ok((placement.clone(), ()))
                     },
-                    |placement, observation, command_id, announcement| {
+                    |placement, (), command_id, announcement| {
                         #[cfg(test)]
                         if let Some(update) = self
                             .before_message_observation_recheck
@@ -635,14 +636,7 @@ impl WorkerTransport {
                         {
                             update(&self.connections);
                         }
-                        let current = self.entry_observation(scope.route, &binding)?;
-                        if let (Some(previous), Some(current)) = (&observation, &current)
-                            && previous != current
-                        {
-                            return Err(ConnectError::unavailable(
-                                azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
-                            ));
-                        }
+                        let observation = self.entry_observation(scope.route, &binding)?;
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
@@ -653,7 +647,7 @@ impl WorkerTransport {
                             origin,
                             digest,
                             &binding,
-                            current.or(observation),
+                            observation,
                         )?;
                         response.body.message_command_id = command_id;
                         Ok(response)
@@ -1784,15 +1778,10 @@ impl WorkerTransport {
     ) -> Result<(), LedgerError> {
         let route = pending.request.route;
         match self.entry_observation(route, &pending.binding) {
+            // These routes pin the Ledger placement and conversation, so
+            // refreshing the independent Worker projection need not replace the proof.
+            Ok(_) if permits_observation_gap(route) => Ok(()),
             Ok(Some(observation)) if pending.observation.as_ref() == Some(&observation) => Ok(()),
-            // A verified native seat can act while its independent Worker
-            // projection is missing, including after a proof was prepared.
-            Ok(observation)
-                if permits_observation_gap(route)
-                    && (observation.is_none() || pending.observation.is_none()) =>
-            {
-                Ok(())
-            }
             Ok(_) => Err(LedgerError::MemberObservationUnavailable),
             Err(_) => Err(LedgerError::SeatBindingChanged),
         }
@@ -3474,7 +3463,8 @@ mod tests {
         let now = Instant::now();
         let mut issuer = FormationPreparations::default();
         let mut other = FormationPreparations::default();
-        let scope = scope();
+        let mut scope = scope();
+        scope.request.route = Route::TaskCancel;
         let token = issuer
             .issue(scope.clone(), now, Duration::from_secs(30))
             .unwrap();
@@ -3502,6 +3492,42 @@ mod tests {
         assert!(other.consume(token.expose_secret(), &scope, now).is_err());
         assert!(issuer.consume(token.expose_secret(), &scope, now).is_ok());
         assert!(issuer.consume(token.expose_secret(), &scope, now).is_err());
+    }
+
+    #[test]
+    fn correspondence_proof_survives_renewed_observation_for_the_same_binding() {
+        let now = Instant::now();
+        let mut issuer = FormationPreparations::default();
+        let original = scope();
+        let proof = issuer
+            .issue(original.clone(), now, Duration::from_secs(30))
+            .unwrap();
+        let renewed = PreparedEntry {
+            observation: Some(("new-generation".into(), "new-revision".into())),
+            ..original
+        };
+        for binding in [
+            SeatBinding {
+                pane_id: "other-pane".into(),
+                ..renewed.binding.clone()
+            },
+            SeatBinding {
+                session_id: "other-session".into(),
+                ..renewed.binding.clone()
+            },
+        ] {
+            let other = PreparedEntry {
+                binding,
+                ..renewed.clone()
+            };
+            assert!(issuer.consume(proof.expose_secret(), &other, now).is_err());
+        }
+        assert!(issuer.consume(proof.expose_secret(), &renewed, now).is_ok());
+        assert!(
+            issuer
+                .consume(proof.expose_secret(), &renewed, now)
+                .is_err()
+        );
     }
 
     #[test]

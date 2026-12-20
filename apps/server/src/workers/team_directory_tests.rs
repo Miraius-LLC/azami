@@ -670,7 +670,7 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() {
     use azami_formation::RunTransition;
     use azami_protocol::{
-        FORMATION_PREPARATION_HEADER, MEMBER_OBSERVATION_UNAVAILABLE,
+        FORMATION_PREPARATION_HEADER,
         azami::v1::{
             ExecuteFormationEntryRequest, PrepareFormationEntryRequest,
             PrepareFormationEntryResponse, PrepareTeamMessage, SubmitTeamMessage,
@@ -748,7 +748,7 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
         (
             "new revision",
             |c| snapshot(c, "generation", 2, Some("a"), Some("1".repeat(64))),
-            503,
+            200,
         ),
         (
             "new generation",
@@ -761,7 +761,7 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 );
                 snapshot(c, "replacement", 1, Some("a"), None);
             },
-            503,
+            200,
         ),
         (
             "different session",
@@ -821,24 +821,17 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
             .before_message_observation_recheck
             .lock()
             .unwrap() = Some(update);
-        let first = prepare("a").await;
-        assert_eq!(first.status().as_u16(), status, "{label}");
-        let ready = if status == 200 {
-            first
-        } else {
+        let ready = prepare("a").await;
+        assert_eq!(ready.status().as_u16(), status, "{label}");
+        if status == 403 {
             assert!(
-                !first.headers().contains_key(FORMATION_PREPARATION_HEADER),
+                !ready.headers().contains_key(FORMATION_PREPARATION_HEADER),
                 "{label}"
             );
             let refusal: serde_json::Value =
-                serde_json::from_str(&first.text().await.unwrap()).unwrap();
+                serde_json::from_str(&ready.text().await.unwrap()).unwrap();
             assert_eq!(
-                refusal["message"],
-                if status == 503 {
-                    MEMBER_OBSERVATION_UNAVAILABLE
-                } else {
-                    "Member binding is no longer current"
-                },
+                refusal["message"], "Member binding is no longer current",
                 "{label}"
             );
             assert_eq!(
@@ -849,11 +842,8 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 "{label}"
             );
             assert_eq!(recorded(&fixture).await, 0, "{label}");
-            if status == 403 {
-                continue;
-            }
-            prepare("a").await.error_for_status().unwrap()
-        };
+            continue;
+        }
         let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
         let reply: PrepareFormationEntryResponse =
             decode_proto(&ready.bytes().await.unwrap()).unwrap();
