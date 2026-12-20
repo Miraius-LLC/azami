@@ -353,7 +353,8 @@ pub struct NewLedgerEvent {
 }
 
 /// A stored event with the sequence assigned by the ledger.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), derive(Clone))]
 pub struct LedgerEvent {
     pub sequence: i64,
     pub schema_version: i64,
@@ -362,6 +363,24 @@ pub struct LedgerEvent {
     pub seating_actor: Option<SeatingActor>,
     report_body_digest: Option<String>,
     seating_intent_digest: Option<[u8; 32]>,
+}
+
+#[cfg(test)]
+impl Clone for LedgerEvent {
+    fn clone(&self) -> Self {
+        let _ = writer_history::TEST_EVENT_COPIES.try_with(|sample| {
+            let (copies, events) = sample.get();
+            sample.set((copies, events + 1));
+        });
+        Self {
+            sequence: self.sequence,
+            schema_version: self.schema_version,
+            entry: self.entry.clone(),
+            seating_actor: self.seating_actor.clone(),
+            report_body_digest: self.report_body_digest.clone(),
+            seating_intent_digest: self.seating_intent_digest,
+        }
+    }
 }
 
 /// Event sequences and Run state at the end of a committed command.

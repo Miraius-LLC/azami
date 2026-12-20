@@ -3,6 +3,21 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::ledger) static TEST_EVENT_COPIES: std::cell::Cell<(u64, u64)>;
+}
+
+#[cfg(test)]
+fn record_shared_copy(history: &Arc<TeamHistory>) {
+    if Arc::strong_count(history) > 1 {
+        let _ = TEST_EVENT_COPIES.try_with(|sample| {
+            let (copies, events) = sample.get();
+            sample.set((copies + 1, events));
+        });
+    }
+}
+
 const MAX_WEIGHT: usize = 256 * 1024 * 1024;
 
 /// Recent committed histories, scoped to a single Storage instance.
@@ -213,6 +228,8 @@ enum CommittedPrefix {
 
 impl PendingHistory {
     fn extend(&mut self, rows: Vec<LedgerEvent>, weight: usize) -> Result<(), LedgerError> {
+        #[cfg(test)]
+        record_shared_copy(&self.history);
         let history = Arc::make_mut(&mut self.history);
         if matches!(self.committed, CommittedPrefix::Unchanged)
             && let Some(run) = &history.run
@@ -255,6 +272,8 @@ impl PendingHistory {
             CommittedPrefix::Empty => return None,
             CommittedPrefix::Unchanged => {}
             CommittedPrefix::Extended { run, rows, weight } => {
+                #[cfg(test)]
+                record_shared_copy(&self.history);
                 let history = Arc::make_mut(&mut self.history);
                 history.run = Some(*run);
                 history.rows.truncate(rows);

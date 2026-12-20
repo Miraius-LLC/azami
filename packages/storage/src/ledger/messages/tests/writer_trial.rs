@@ -315,3 +315,184 @@ async fn trial(url: &str) {
     );
     assert!(rows.iter().any(|row| row.entry.event_id == input.event_id));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "structural trial uses a disposable long-history Ledger"]
+async fn shared_history_overlap_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    shared_history_overlap(
+        &format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("shared.sqlite").display()
+        ),
+        37_700,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "structural trial requires an empty disposable PostgreSQL database"]
+async fn shared_history_overlap_postgres() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    shared_history_overlap(&url, 37_700).await;
+}
+
+async fn shared_history_overlap(url: &str, total: usize) {
+    use crate::ledger::writer_history::TEST_EVENT_COPIES;
+    use crate::{MemberReadScope, writer_diagnostics::TEST_WRITER_HOLD};
+
+    let seed = Storage::connect(url).await.unwrap();
+    if let Pool::Sqlite(pool) = &seed.pool {
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+    seed.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = seed.register_ledger_reader().await.unwrap();
+    worker(&seed, "overlap-node", 34).await;
+    let [lead, member] = seed_team(&seed, "run:history-overlap", "owner", "overlap-node", 34).await;
+    let team = lead.team();
+    let task = TaskId("task:history-overlap".into());
+    let entry = |id: &str, seat: &Seat, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 6,
+        source_at: None,
+        actor: LedgerActor {
+            expected_placement_event: None,
+            member: Some(seat.placement.seat.member.clone()),
+            role: Some(seat.placement.seat.role.clone()),
+            session_id: Some(seat.binding.session_id.clone()),
+        },
+        node_id: None,
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+    let issue = entry(
+        "overlap-task",
+        &lead,
+        RunTransition::IssueTask {
+            by: lead.placement.seat.member.clone(),
+            task: Task {
+                id: task.clone(),
+                member: member.placement.seat.member.clone(),
+                summary: "Record Progress".into(),
+                touching: vec![],
+                acceptance: vec!["A Progress is written".into()],
+            },
+        },
+    );
+    seed.append_bound_member_command(&issue, &lead.binding)
+        .await
+        .unwrap();
+    fill_history(&seed, &team, total, "history-overlap-fill-").await;
+    let storage = Storage::connect(url).await.unwrap();
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    writer.0.current_writer_history(&team).await.unwrap();
+    writer.finish(Ok(())).await.unwrap();
+
+    let report = |id: &str| {
+        entry(
+            id,
+            &member,
+            RunTransition::RecordReport {
+                task: task.clone(),
+                report: Report {
+                    id: ReportId(format!("report:{id}")),
+                    kind: ReportKind::Progress,
+                    by: member.placement.seat.member.clone(),
+                },
+            },
+        )
+    };
+    seed.append_prepared_member_report(
+        &report("overlap-peer"),
+        "Peer progress",
+        admission(&member, &team),
+    )
+    .await
+    .unwrap();
+    let measured = report("overlap-writer");
+    let scope = MemberReadScope {
+        placement: &lead.placement,
+        binding: &lead.binding,
+        credential: (ORIGIN, &lead.digest),
+        confirm_live: &|| Ok(()),
+        proof_access: None,
+    };
+    let (before, metric) = storage
+        .with_member_wait_history(&team, scope, |run, rows| {
+            assert!(run.task(&task).is_some());
+            let address = rows[0][0].entry.event_id.as_ptr() as usize;
+            assert_eq!(rows.into_iter().flatten().count(), total + 1);
+            let metric = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    TEST_EVENT_COPIES
+                        .scope(
+                            std::cell::Cell::new((0_u64, 0_u64)),
+                            TEST_WRITER_HOLD.scope(
+                                std::cell::Cell::new(std::time::Duration::ZERO),
+                                async {
+                                    let (result, statements, history_rows) =
+                                        counted_rows(storage.append_prepared_member_report(
+                                            &measured,
+                                            "Measured progress",
+                                            admission(&member, &team),
+                                        ))
+                                        .await;
+                                    result.unwrap();
+                                    (
+                                        TEST_EVENT_COPIES.with(std::cell::Cell::get),
+                                        statements,
+                                        history_rows,
+                                        TEST_WRITER_HOLD.with(std::cell::Cell::get),
+                                    )
+                                },
+                            ),
+                        )
+                        .await
+                })
+            });
+            assert_eq!(
+                rows.into_iter().flatten().count(),
+                total + 1,
+                "the reader kept its original snapshot"
+            );
+            (address, metric)
+        })
+        .await
+        .unwrap();
+
+    let events = seed.read_run_events(&team).await.unwrap();
+    assert_eq!(events.len(), total + 2);
+    let expected = Run::replay(
+        &events
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let after = storage
+        .with_member_wait_history(&team, scope, |run, rows| {
+            assert_eq!(run, &expected);
+            assert_eq!(
+                rows.into_iter().flatten().collect::<Vec<_>>(),
+                events.iter().collect::<Vec<_>>()
+            );
+            rows[0][0].entry.event_id.as_ptr() as usize
+        })
+        .await
+        .unwrap();
+    let ((copies, copied_events), statements, rows, hold) = metric;
+    println!(
+        "shared_history filled={total} copies={copies} copied_events={copied_events} history_sql={statements} history_rows={rows} hold_us={} shared_prefix={}",
+        hold.as_micros(),
+        before == after
+    );
+    assert_eq!(rows, 1);
+}

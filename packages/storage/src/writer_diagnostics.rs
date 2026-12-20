@@ -76,6 +76,11 @@ impl WriterDiagnostics {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_WRITER_HOLD: std::cell::Cell<Duration>;
+}
+
 pub(super) struct WriterHold(Timer);
 
 impl WriterHold {
@@ -90,7 +95,12 @@ impl WriterHold {
             (true, false) => Outcome::Rollback,
             (false, _) => Outcome::CompletionUnconfirmed,
         };
-        self.0.record(Instant::now(), outcome);
+        let ended = Instant::now();
+        #[cfg(test)]
+        let _ = TEST_WRITER_HOLD.try_with(|sample| {
+            sample.set(sample.get() + ended.duration_since(self.0.started_at));
+        });
+        self.0.record(ended, outcome);
         result
     }
 }
