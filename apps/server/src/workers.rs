@@ -1744,8 +1744,7 @@ impl WorkerService for WorkerTransport {
                 .await
             {
                 Ok(Some(delivery)) => {
-                    self.connections
-                        .withdraw_direct_where(|id, _, _, _, _| id == delivery);
+                    self.withdraw_started_direct_offer(&delivery).await;
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {
                         event_id: format!("direct-started:{delivery}"),

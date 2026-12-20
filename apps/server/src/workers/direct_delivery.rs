@@ -17,10 +17,7 @@ impl WorkerTransport {
         if gates.is_empty() {
             return;
         }
-        let mut guards = Vec::with_capacity(gates.len());
-        for gate in gates {
-            guards.push(gate.lock_owned().await);
-        }
+        let _dispatch = Self::lock_direct_dispatch(gates).await;
         match self.storage.direct_seats_for_team(team).await {
             Ok(seats) => self
                 .connections
@@ -36,6 +33,22 @@ impl WorkerTransport {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }
         }
+    }
+
+    pub(super) async fn withdraw_started_direct_offer(&self, delivery: &str) {
+        let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
+        self.connections
+            .withdraw_direct_where(|id, _, _, _, _| id == delivery);
+    }
+
+    async fn lock_direct_dispatch(
+        gates: Vec<Arc<tokio::sync::Mutex<()>>>,
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut guards = Vec::with_capacity(gates.len());
+        for gate in gates {
+            guards.push(gate.lock_owned().await);
+        }
+        guards
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {

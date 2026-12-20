@@ -587,18 +587,26 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 }
 
 #[cfg(unix)]
-fn message_notice_label(
+fn render_message_notice(
+    language: Language,
     stage: Option<&str>,
     state: &str,
     reason: Option<&str>,
     short: bool,
 ) -> String {
-    match stage {
-        Some("waiting") => "cli-message-delivery-waiting".into(),
-        Some("handed_off") => "cli-message-delivery-handed-off".into(),
-        Some("started") => "cli-message-delivery-started".into(),
-        Some("unknown") => "cli-message-delivery-unknown".into(),
-        _ => notice_label(state, reason, short),
+    let label = match stage {
+        Some("waiting") => "cli-message-delivery-waiting",
+        Some("handed_off") => "cli-message-delivery-handed-off",
+        Some("started") => "cli-message-delivery-started",
+        Some("unknown") => "cli-message-delivery-unknown",
+        _ => return render(language, &notice_label(state, reason, short), &[]),
+    };
+    let stage = render(language, label, &[]);
+    if matches!(state, "pending" | "received" | "turn_started") {
+        stage
+    } else {
+        let detail = render(language, &notice_label(state, reason, short), &[]);
+        format!("{stage} ({detail})")
     }
 }
 
@@ -675,9 +683,10 @@ fn render_announcement(
         )?;
         for recipient in &receipt.recipients {
             let label = if recipient.notice_state == "not_registered" {
-                "cli-message-announcement-no-separate-notice".into()
+                render(language, "cli-message-announcement-no-separate-notice", &[])
             } else {
-                message_notice_label(
+                render_message_notice(
+                    language,
                     recipient.delivery_stage.as_deref(),
                     &recipient.notice_state,
                     recipient.notice_reason.as_deref(),
@@ -689,7 +698,7 @@ fn render_announcement(
                 "{} / {}: {}",
                 recipient.team_id.escape_debug(),
                 recipient.member_id.escape_debug(),
-                render(language, &label, &[])
+                label
             )?;
         }
         if let Some(next) = next {
@@ -748,15 +757,12 @@ fn write_receipt(
                 receipt.recipient_team_id.escape_debug(),
                 receipt.recipient_member_id.escape_debug(),
                 render(language, "cli-message-notice", &[]),
-                render(
+                render_message_notice(
                     language,
-                    &message_notice_label(
-                        receipt.delivery_stage.as_deref(),
-                        &receipt.notice_state,
-                        receipt.notice_reason.as_deref(),
-                        false
-                    ),
-                    &[]
+                    receipt.delivery_stage.as_deref(),
+                    &receipt.notice_state,
+                    receipt.notice_reason.as_deref(),
+                    false
                 ),
             )?;
             if let Some(next) = next {

@@ -428,17 +428,22 @@ impl DirectDeliveries {
         ) {
             previous.store(true, Ordering::Release);
         }
-        self.enqueue(
-            Attempt {
-                offer,
-                window,
-                retry_delay: None,
-                started: Arc::default(),
-                cancelled,
-                retransmission: false,
-            },
-            submit,
-        );
+        let attempt = Attempt {
+            offer,
+            window,
+            retry_delay: None,
+            started: Arc::default(),
+            cancelled,
+            retransmission: false,
+        };
+        if attempt.offer.retransmission {
+            self.events.spawn(async move {
+                sleep(REPLY_LOST_RETRY).await;
+                Event::RetryReady(attempt)
+            });
+        } else {
+            self.enqueue(attempt, submit);
+        }
     }
 
     pub(super) fn withdraw(&mut self, offer: &Delivery) {
@@ -1063,6 +1068,30 @@ mod tests {
         assert!(deliveries.waiting.is_empty());
         assert!(deliveries.offers.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reoffer_allows_the_original_hook_to_withdraw_it_before_input() {
+        let mut deliveries = DirectDeliveries::default();
+        let submit = |_: Delivery, _, _: DirectTracking| async {
+            panic!("the original hook withdrew the reoffer during its grace period");
+        };
+        let offer = Delivery {
+            delivery_id: "delivery".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            retransmission: true,
+            ..Default::default()
+        };
+        deliveries.push(offer.clone(), &submit);
+        assert!(
+            tokio::time::timeout(REPLY_LOST_RETRY / 2, deliveries.advance(&submit))
+                .await
+                .is_err()
+        );
+        deliveries.withdraw(&offer);
+        deliveries.advance(&submit).await.unwrap();
+        assert!(deliveries.offers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
