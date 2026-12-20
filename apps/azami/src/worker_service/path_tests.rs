@@ -364,7 +364,12 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
             let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
             interrupted.write_all(b"{").unwrap();
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                owned(&paths, &manager)
+                    .unwrap()
+                    .0
+                    .unwrap()
+                    .worker_plan()
+                    .environment,
                 plan.environment
             );
 
@@ -376,7 +381,12 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
             assert_eq!(result.plan, Some(plan.clone()));
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                owned(&paths, &manager)
+                    .unwrap()
+                    .0
+                    .unwrap()
+                    .worker_plan()
+                    .environment,
                 plan.environment
             );
 
