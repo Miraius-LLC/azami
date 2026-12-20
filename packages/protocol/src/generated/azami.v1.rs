@@ -84,6 +84,91 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum DirectDeliveryRoute {
+    DIRECT_DELIVERY_ROUTE_UNSPECIFIED = 0i32,
+    DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1i32,
+    DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2i32,
+    DIRECT_DELIVERY_ROUTE_TERMINAL = 3i32,
+}
+impl DirectDeliveryRoute {
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SessionQueue: Self = Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SessionSocket: Self = Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_TERMINAL`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Terminal: Self = Self::DIRECT_DELIVERY_ROUTE_TERMINAL;
+}
+impl ::core::default::Default for DirectDeliveryRoute {
+    fn default() -> Self {
+        Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DirectDeliveryRoute {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED),
+            1i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE)
+            }
+            2i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET)
+            }
+            3i32 => ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL),
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED => {
+                "DIRECT_DELIVERY_ROUTE_UNSPECIFIED"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE => {
+                "DIRECT_DELIVERY_ROUTE_SESSION_QUEUE"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET => {
+                "DIRECT_DELIVERY_ROUTE_SESSION_SOCKET"
+            }
+            Self::DIRECT_DELIVERY_ROUTE_TERMINAL => "DIRECT_DELIVERY_ROUTE_TERMINAL",
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DIRECT_DELIVERY_ROUTE_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED)
+            }
+            "DIRECT_DELIVERY_ROUTE_SESSION_QUEUE" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE)
+            }
+            "DIRECT_DELIVERY_ROUTE_SESSION_SOCKET" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET)
+            }
+            "DIRECT_DELIVERY_ROUTE_TERMINAL" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED,
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE,
+            Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET,
+            Self::DIRECT_DELIVERY_ROUTE_TERMINAL,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum ManagedClaudePhase {
     MANAGED_CLAUDE_PHASE_UNSPECIFIED = 0i32,
     MANAGED_CLAUDE_PHASE_RUNNING = 1i32,
@@ -2419,6 +2504,10 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     ///
     /// Field 4: `reason`
     pub reason: ::buffa::alloc::string::String,
+    /// Route selected by the Worker, when it could identify the agent.
+    ///
+    /// Field 5: `route`
+    pub route: ::buffa::EnumValue<DirectDeliveryRoute>,
     /// Identity from the offer whose outcome this request reports.
     ///
     /// Field 6: `window_id`
@@ -2433,6 +2522,7 @@ impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
             .field("connection_generation", &self.connection_generation)
             .field("outcome", &self.outcome)
             .field("reason", &self.reason)
+            .field("route", &self.route)
             .field("window_id", &self.window_id)
             .finish()
     }
@@ -2494,6 +2584,12 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         if !self.reason.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
         }
+        {
+            let val = self.route.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         if let Some(ref v) = self.window_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
@@ -2521,6 +2617,12 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         }
         if !self.reason.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.reason, buf);
+        }
+        {
+            let val = self.route.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(5u32, val, buf);
+            }
         }
         if let Some(ref v) = self.window_id {
             ::buffa::types::put_string_field(6u32, v, buf);
@@ -2568,6 +2670,15 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.reason, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.route = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             6u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -2592,6 +2703,7 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         self.connection_generation.clear();
         self.outcome = ::buffa::EnumValue::from(0);
         self.reason.clear();
+        self.route = ::buffa::EnumValue::from(0);
         self.window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
@@ -33382,6 +33494,10 @@ pub mod __buffa {
             ///
             /// Field 4: `reason`
             pub reason: &'a str,
+            /// Route selected by the Worker, when it could identify the agent.
+            ///
+            /// Field 5: `route`
+            pub route: ::buffa::EnumValue<super::super::DirectDeliveryRoute>,
             /// Identity from the offer whose outcome this request reports.
             ///
             /// Field 6: `window_id`
@@ -33457,6 +33573,15 @@ pub mod __buffa {
                         )?;
                         view.reason = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.route = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -33497,6 +33622,7 @@ pub mod __buffa {
                     connection_generation: self.connection_generation.to_string(),
                     outcome: self.outcome,
                     reason: self.reason.to_string(),
+                    route: self.route,
                     window_id: self.window_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
@@ -33536,6 +33662,12 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.reason) as u64;
                 }
+                {
+                    let val = self.route.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 if let Some(ref v) = self.window_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
@@ -33568,6 +33700,12 @@ pub mod __buffa {
                 }
                 if !self.reason.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.reason, buf);
+                }
+                {
+                    let val = self.route.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(5u32, val, buf);
+                    }
                 }
                 if let Some(ref v) = self.window_id {
                     ::buffa::types::put_string_field(6u32, v, buf);
@@ -33696,6 +33834,15 @@ pub mod __buffa {
             #[must_use]
             pub fn reason(&self) -> &'_ str {
                 self.0.reborrow().reason
+            }
+            /// Route selected by the Worker, when it could identify the agent.
+            ///
+            /// Field 5: `route`
+            #[must_use]
+            pub fn route(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DirectDeliveryRoute> {
+                self.0.reborrow().route
             }
             /// Identity from the offer whose outcome this request reports.
             ///

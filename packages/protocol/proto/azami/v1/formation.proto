@@ -106,6 +106,8 @@ message ReportDirectDeliveryOutcomeRequest {
   DirectDeliveryOutcome outcome = 3;
   // A user-facing explanation for non-delivery. Omit on success.
   string reason = 4;
+  // Route selected by the Worker, when it could identify the agent.
+  DirectDeliveryRoute route = 5;
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
 }
@@ -116,6 +118,13 @@ enum DirectDeliveryOutcome {
   DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
+}
+
+enum DirectDeliveryRoute {
+  DIRECT_DELIVERY_ROUTE_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1;
+  DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2;
+  DIRECT_DELIVERY_ROUTE_TERMINAL = 3;
 }
 
 message RequestManagedRestartRequest {

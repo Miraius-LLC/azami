@@ -43,6 +43,14 @@ impl AgentCatalog {
         Self::validate(definitions)
     }
 
+    /// Resolve either a runtime ID or a label supplied by an adapter.
+    pub fn resolve(&self, label: &str) -> Option<&AgentDefinition> {
+        self.definitions
+            .iter()
+            .find(|definition| definition.id.as_str() == label)
+            .or_else(|| self.resolve_herdr_alias(label))
+    }
+
     /// Find the runtime for an exact Herdr alias. The caller verifies the live session.
     pub fn resolve_herdr_alias(&self, alias: &str) -> Option<&AgentDefinition> {
         self.definitions.iter().find(|definition| {

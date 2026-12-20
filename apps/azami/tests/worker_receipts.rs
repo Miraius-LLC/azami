@@ -1071,14 +1071,16 @@ impl azami_plugin::WorkerHost for CodexPayloadFixtureHost {
 #[cfg(unix)]
 async fn verify_running_worker_replacement(database_url: Option<&str>, interrupted: bool) {
     use azami_client::{
-        CloseAssignmentRequest, CreateAssignmentRequest, EndRunRequest, MemberCredentialBinding,
-        ReportKind, SubmitReportRequest,
+        CloseAssignmentRequest, CreateAssignmentRequest, DeliveryAction, DeliveryPurpose,
+        EndRunRequest, MemberCredentialBinding, ReportKind, SubmitReportRequest,
         formation_entry::{
             Intent, PrepareFormationEntryRequest,
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
     };
+    use sha2::{Digest, Sha256};
 
     // Run the same fixture in a test child to capture its real stderr
     // without changing the process-wide stderr of other tests.
@@ -1117,7 +1119,11 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         &listeners,
     );
     drop(listeners);
-    let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
+    let pre_direct_binary = std::env::var_os("AZAMI_TEST_PRE_DIRECT_SERVER_BIN").map(PathBuf::from);
+    let server_binary = pre_direct_binary
+        .as_deref()
+        .unwrap_or(receipt_server_binary());
+    let server = ReceiptServerProcess::start(server_binary, &initial).await;
     let operator = Client::new(
         &origin,
         RPC_DEADLINE_MS,
@@ -1156,11 +1162,15 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         },
         move |worker| {
             connected
-                .send((worker.node_id().to_owned(), worker.generation().to_owned()))
+                .send((
+                    worker.node_id().to_owned(),
+                    worker.generation().to_owned(),
+                    worker.supports_direct_delivery(),
+                ))
                 .unwrap();
         },
         async |_, offer| {
-            offered.send(offer.delivery_id).unwrap();
+            offered.send(offer).unwrap();
             Ok(())
         },
     );
@@ -1171,6 +1181,12 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .expect("Worker must subscribe")
             .expect("initial subscription");
         assert_eq!(first.0, node);
+        if pre_direct_binary.is_some() {
+            assert!(
+                !first.2,
+                "the previous Server cannot negotiate direct delivery"
+            );
+        }
         let binding = MemberCredentialBinding {
             run_id: run.0.clone(),
             member_id: "member".into(),
@@ -1206,7 +1222,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
-        let server = ReceiptServerProcess::start(receipt_server_binary(), &replacement).await;
+        let server = ReceiptServerProcess::start(server_binary, &replacement).await;
         let second = tokio::time::timeout(Duration::from_secs(10), connections.recv())
             .await
             .expect("Worker must resubscribe")
@@ -1217,7 +1233,12 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .await
             .unwrap()
             .expect("replacement must rescan the committed offer");
-        assert_eq!(recovered_offer, original_offer);
+        assert_eq!(recovered_offer.delivery_id, original_offer.delivery_id);
+        assert_eq!(
+            recovered_offer.action.as_known(),
+            Some(DeliveryAction::HandOff)
+        );
+
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let report = member
             .submit_report(SubmitReportRequest {
@@ -1273,6 +1294,60 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             panic!("expected Task closure");
         };
         assert_eq!(closed.assignment_id, assignment.assignment_id);
+        // The previous Server waits for pending Task offers before sending Message notices.
+        if pre_direct_binary.is_some() {
+            assert!(
+                !second.2,
+                "reconnect must still use the existing delivery path"
+            );
+            let body = b"Keep delivering Messages to the previous Server";
+            let digest: [u8; 32] = Sha256::digest(body).into();
+            let intent = Intent::MessageWrite(digest);
+            let proof = operator
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    operator_message: true,
+                    message_write: PrepareTeamMessage {
+                        destination: Some(Destination::AllCoordinators(true)),
+                        body_sha256: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            let id = proof.scope.message_command_id.clone();
+            let result = proof
+                .execute(EntryCommand::SubmitMessage(Box::new(SubmitTeamMessage {
+                    command_id: id,
+                    body: body.to_vec(),
+                    ..Default::default()
+                })))
+                .await
+                .unwrap();
+            assert!(matches!(result, EntryResult::Message(_)));
+            let message = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let offer = offers.recv().await.expect("Worker delivery stream");
+                    if offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage) {
+                        break offer;
+                    }
+                }
+            })
+            .await
+            .expect("the previous Server must deliver a legacy Message");
+            assert_eq!(message.action.as_known(), Some(DeliveryAction::HandOff));
+            assert!(
+                message
+                    .message
+                    .as_option()
+                    .is_some_and(|body| !body.message_id.is_empty())
+            );
+        }
         let end_id = command_id("end");
         let ended = execute(
             Intent::TeamClose,
