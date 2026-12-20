@@ -18,6 +18,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Memory | Measure the managed single-process Worker | Adopted | Linux median Worker PSS fell from 33.19 to 13.60 MiB. Bounded hook retry preserved all 240 submitted hooks across the completed Linux and macOS retry cohorts. | [Record](../worker/single-worker-stage1.md) |
 | 2026-12-20 | CPU | Measure native Claude terminal discovery with 30 windows | Adopted | A single-window recheck used 55 microseconds of CPU; 30-window polling stayed below the preregistered threshold. | [Record](../worker/ordinary-claude-terminal-discovery-cpu.md) |
 | 2026-12-18 | Latency | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | Latency | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
@@ -56,7 +57,6 @@ Experiments for the Worker in `apps/worker`.
 
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
-- **Measure the managed single-process Worker** — Qualify stage-two in-place replacement with real delivery and Receipt reconciliation before deploying both stages. ([Record](../worker/single-worker-stage1.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))

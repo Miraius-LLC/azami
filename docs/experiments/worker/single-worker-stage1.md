@@ -3,9 +3,8 @@ date = "2026-12-21"
 topic = "worker"
 trial_kind = "memory"
 title = "Measure the managed single-process Worker"
-status = "On hold"
-reason = "Linux median Worker PSS fell from 33.19 to 13.60 MiB at stage one. Deployment waits for in-place replacement."
-revisit_when = "Qualify stage-two in-place replacement with real delivery and Receipt reconciliation before deploying both stages."
+status = "Adopted"
+reason = "Linux median Worker PSS fell from 33.19 to 13.60 MiB. Bounded hook retry preserved all 240 submitted hooks across the completed Linux and macOS retry cohorts."
 +++
 
 # Single-process Worker under service startup
@@ -95,17 +94,16 @@ checks remain on the supported paths.
 
 ## Decision
 
-Stage-one behavior is ready for review. Hold deployment until stage two
-qualifies live replacement. Initial conversion is a planned stop/start
-after input and accepted Receipts have settled. The stage-one service
-does not claim continuous Receipt intake for that conversion.
+The initial trial held stage-one deployment behind live replacement
+because new hooks could arrive while the socket was absent. The
+[restart intake follow-up](#restart-intake-decision) supersedes that
+decision for stage one.
 
 ## Revisit conditions
 
-Measure real Worker peak memory across exec, same-window recovery and
-Receipt acceptance under load on Linux and macOS before deploying the
-complete change. Repeat with the corrected direct-reconciliation
-contract and include a case in which a prior native reply disappears.
+The [in-place replacement trial](in-place-worker-exec.md) owns
+same-PID exec, peak memory and Receipt reconciliation across a failed
+replacement.
 
 
 ## Restart intake follow-up preregistration
@@ -130,7 +128,7 @@ separate record. A hook connecting after the old process stops tests
 new intake during the gap.
 
 For the delivery comparison, keep the Server and seated CLI at
-`3cfca80d345d2c50b3c42cec85b799571927e`. Compare a fresh launch of the
+`3cfca80d345d2c50b3c42cec85b799571769927e`. Compare a fresh launch of the
 managed Worker at that revision with a fresh launch of the integrated
 single-process Worker. Run the same isolated Linux Codex, Herdr and
 loopback fixture in the shared queue. Assign each arm its own SQLite
@@ -201,3 +199,93 @@ After writing starts, it does not resend on an ambiguous failure.
 Deployment still depends on the product delivery comparison and the
 existing managed Claude reconnect boundary. An outage that exceeds the
 hook deadline can still lose an unaccepted Receipt.
+
+## Delivery follow-up conditions
+
+The comparison used Linux x86-64, a Ryzen 9 9955HX, and Rust 1.100.1
+release builds under the shared queue. SQLite lived in shared memory.
+The proxy used the real Codex app-server and an isolated model response
+fixture. The only executable that varied in a pair was the Worker.
+The baseline was `3cfca80d345d2c50b3c42cec85b799571769927e` and the
+single-process Worker was `865d44df5eea1050245b45416f989094f1892417`.
+The completed branch also merges `cf52b469`, whose notice and observer
+fixes are outside the measured revisions. The integration is verified
+separately.
+
+Keep the tracing cohort separate from wall time. Count all Azami RPC
+requests at Server admission. Count provider and Codex RPCs by method.
+Use Linux `strace` for writes and sync calls across the CLI, Worker and
+Server, including their diagnostics and descendants. The history probe
+counts the Event rows passed to the SQL history decoder. The trace
+window can include background work and completion from the preceding
+warm-up. Auditing the two Codex rollouts distinguishes the Message
+body at the recipient from an existing status notice at the sender.
+
+The first wall run accepted the first appearance of a sample marker,
+which could be in the sender's unconfirmed-delivery notice. It was
+stopped during the second baseline. The corrected same-binary comparison
+waits for the original Message, Task or Report prompt at the model.
+The count window remains valid for its separate syscall and RPC
+comparison. An older history parser looked for a Codex event kind the
+fixture did not emit. The corrected parser checks the native user
+entries and distinguishes their conversation and prompt type.
+
+## Delivery work per Message
+
+| Observed operation | Managed Worker | Single process |
+| --- | ---: | ---: |
+| Server RPCs, including one heartbeat per cohort | 8.3 | 8.1 |
+| Provider RPCs | 10.3 | 10.4 |
+| Codex queue additions | 2.1 | 2.1 |
+| CLI / Worker / Server write syscalls | 12.1 / 86.4 / 324.3 | 12.9 / 81.5 / 328.4 |
+| Total write syscalls | 422.8 | 422.8 |
+| File sync syscalls | 45.5 | 43.5 |
+| SQL Event rows decoded during the cohort | 0 | 0 |
+
+Each arm sent ten counted Messages and received every original in the
+target conversation exactly once. Each also received ten
+unconfirmed-delivery notices in the sender conversation. These are
+existing notices in this fixture. The extra provider RPC and
+extra Worker process invocation occurred once over ten Messages. The
+total write count matched, while the attribution by process shifted.
+These instrumented observations measure operation counts. They do not
+establish a timing advantage or a bound on background work.
+
+## Delivery timing results
+
+Each row contains 100 samples per operation. Values are p50, p95, and
+p99 in milliseconds from CLI invocation to pickup of the original
+prompt by the isolated model. One-minute load at cohort entry was
+6.70–8.49. The shared machine ran other work during the series.
+
+| Cohort | Message | Task | Report |
+| --- | --- | --- | --- |
+| Managed A1 | 149.12 / 665.88 / 1459.84 | 129.81 / 402.57 / 445.82 | 125.96 / 436.15 / 851.31 |
+| Managed A2 | 186.68 / 476.28 / 557.00 | 167.88 / 277.12 / 355.05 | 142.65 / 313.94 / 368.66 |
+| Single B1 | 107.63 / 146.67 / 197.93 | 113.97 / 143.65 / 174.17 | 114.23 / 149.53 / 203.04 |
+| Single B2 | 106.50 / 236.84 / 391.42 | 120.34 / 196.52 / 246.20 | 115.05 / 173.95 / 201.41 |
+| Managed A3 | 197.72 / 705.73 / 1859.04 | 169.09 / 379.26 / 682.61 | 136.59 / 419.69 / 822.39 |
+
+The two single-process cohorts had lower measured latency at all three
+percentiles for each operation. Baseline spread and shared load limit
+attribution to the Worker change. Across all cohorts, native histories
+contained 1,500 original prompts, with zero missing, repeated, or
+misrouted prompts. The sender notices were classified separately. One
+Codex shutdown command stalled after its cohort finished. The isolated
+fixture's daemon and shutdown command were stopped before the next arm.
+
+The [sample and operation records](single-worker-stage1-delivery.jsonl)
+include the excluded first-marker samples and the corrected history
+audit. Their SHA-256 is
+`938d89f5a2adfbca3d9125e348ba6dbb0db074d983caed73a88277ff91541637`.
+Binary SHA-256 values were
+`a090e4b4dc6f3b7808959dc772c7bc2d46cacbcf8485f6d8394f8de2916ddf72`
+for the baseline,
+`db7a05fec62caa54baa310d05f5458903a66fb9bfb68cb0ae191ed9e7563af27`
+for the candidate, and
+`7dfeecff3586cd0a35dfc84b81ddeacb31b1be205be819558e6a13d6941c3c94`
+for the traced Server. The trace probes were at
+`apps/server/src/lib.rs:281` and `packages/storage/src/ledger.rs:5547`.
+The raw trace, model fixture and native histories are available from
+the maintainers on request using archive SHA-256
+`8f6119f4dae2f6f965b87e32238fd5c60628891478b0c8567ced46e7d7a121ec`.
