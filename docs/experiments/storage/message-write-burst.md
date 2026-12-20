@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-20"
 topic = "storage"
 trial_kind = "diagnosis"
@@ -6,6 +7,17 @@ title = "Attribute concurrent Message write deadlines"
 status = "On hold"
 reason = "The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested."
 revisit_when = "Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes."
+anchor = "concurrent-message-write-deadlines"
+
+[[trials]]
+date = "2026-12-20"
+topic = "storage"
+trial_kind = "diagnosis"
+title = "Compare four seated sends to one or four peer Teams"
+status = "Stopped"
+reason = "The second FIFO slot did not open within 600 seconds of the first acquisition. Both tickets were released before any workload ran."
+revisit_when = "Acquire both FIFO slots within the registered limit and compare 12 four-send waves per route distribution on PostgreSQL 19, matching CLI outcomes and writer wait to durable Message Events."
+anchor = "follow-up-on-four-team-sends"
 +++
 
 # Concurrent Message write deadlines
@@ -253,3 +265,82 @@ with durable Events and the proof, recipient and failure contracts
 remain equivalent. Use existing time-correlated production Server and
 PostgreSQL logs to identify the historical blocker if they become
 available.
+
+## Follow-up on four-team sends
+
+### Preregistration
+
+A user reported that four simultaneous seated sends on 2026-12-20 at
+about 13:28 JST went to four different Teams with bodies of approximately
+1.2 KB and returned two successes and two unknown outcomes. At least
+one recipient received
+a Message whose sender saw an unknown outcome. Sequential sends roughly
+10 seconds later succeeded. The retained first line contained the
+unknown-outcome code and the instruction to look up the result. The
+Command ID was missing from that line, so the sender could not perform
+the lookup. This incident report is separate from the fixture results.
+
+Use the same baseline product revision, disposable PostgreSQL 19,
+default deadline and fresh database per wave. Acquire both shared FIFO
+slots, start only when both are held, and release both on every exit.
+Use a fixture-owned loopback cluster inside a private Linux network
+namespace, independent of the shared database lease broker. Record
+host load at start and finish because off-queue work can still run.
+Launch four real CLI processes from the same
+coordinator seat. All test Teams have the same Operator. Each fresh
+database includes four destination Teams, each with its own coordinator
+Member. The recipient seats intentionally share the fixture's reviewer
+pane. The CLI entry is
+`azami --lang en --json message write run:burst-peer-N --team run:entry-compat`.
+Each invocation writes 1,200 ASCII `x` bytes with no newline (SHA-256
+`802df553d545f05a32ffd87575566a89f9c2b2071478d86e71af2e52ac476dbb`).
+
+Run one warm-up wave for each route distribution, then 12 paired
+rounds in alternating order. Each pair compares four messages to the
+same peer Team with four messages to four different peer Teams. Both
+arms use the same cross-Team addressing path. There are 48 measured
+invocations per arm, grouped in 12 waves each. Preserve failures and
+verify successful receipt destinations and each known Command ID
+against durable Message Events. Compare exit codes, matched durable
+results and CLI and PostgreSQL wait percentiles. Treat the 12 waves
+per arm as the repeat count. An absence of timeouts in this fixture
+does not rule out the reported outcome under the production workload.
+
+### Conditions and admission preflight
+
+A lightweight interruption check acquired two consecutive tickets
+outside the container. The payload ran only after both slots were
+active. Sending SIGTERM to the supervisor stopped the payload and
+reaped both wrappers. The first measurement setup then failed before
+PostgreSQL initialization because the queue status command rejected
+the user namespace's root ownership mapping. Both wrappers released
+their slots. For the retry the host supervisor records queue status
+and the container verifies both slot keeper processes. The setup
+failure contributes no product outcomes or timing samples.
+
+### Results
+
+The retry acquired the first FIFO slot after 117 seconds. The second
+ticket remained at the head of the queue while another project used
+the other slot. At 600 seconds after the first acquisition, the
+supervisor released the first slot and canceled the waiting ticket.
+The coordinator exited 75 and reaped both wrappers. Zero warm-ups and
+zero measured waves ran. No measurement start or end load, CLI latency,
+writer wait, durable outcomes, or machine dependence was measured.
+
+The restricted `four-peer-stopped.sha256` manifest SHA-256 is
+`046741cfa542352a44789ceffaf71e9cfaa48ad2a2bf00e95ae07fe7d877b6db`.
+It covers the setup attempt, the interruption check and the FIFO
+timeout evidence. The original restricted files are available by
+record link and manifest checksum from the project maintainers.
+
+### Decision and revisit conditions
+
+**Stopped.** The agreed admission limit ended the attempt before
+sampling. Reopen with both FIFO slots available within the 600-second
+limit. Keep the same baseline build, 1,200-byte body, verified sender
+and paired 12-wave schedule. Compare the frequency of unknown and
+deadline outcomes, including known IDs matched to durable history,
+and compare CLI and writer wait percentiles between the two arms.
+The reported first-line truncation still directly supports placing
+the known Command ID on the first stderr line.
