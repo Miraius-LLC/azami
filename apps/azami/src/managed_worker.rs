@@ -1905,7 +1905,7 @@ async fn child_bridge(
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
     (version, replacing): (u32, bool),
     (provider, active): (
-        Arc<dyn WorkerHost>,
+        Arc<azami_worker::claude::ClaudeHost>,
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
     ),
 ) -> Result<(), Error> {
