@@ -298,7 +298,7 @@ describe non-interactive setup and provider selection.
 ## Herdr Formation picker
 
 The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
-uses a Herdr overlay. Picker prepares initial seating from the server's
+uses a centered Herdr popup. Picker prepares initial seating from the server's
 Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
@@ -307,7 +307,7 @@ Select the Herdr plugin in `azami setup`, or use Herdr's
 
 With the manifest linked in a development Herdr session, use
 `herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
-Escape backs out of editing and review or closes the overlay. An optional
+Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
 The picker is for human operation. Teams can read using the saved

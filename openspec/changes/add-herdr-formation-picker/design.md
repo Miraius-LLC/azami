@@ -2,7 +2,7 @@
 
 ## Entry and initial draft
 
-Reuse the existing Herdr action, overlay, tabs, and keyboard
+Reuse the existing Herdr action, tabs, and keyboard
 navigation. Read `focused_pane_id` from the Herdr launch context. Resolve
 its live agent session with the same local Worker provider used by CLI
 creation. Resolve the Server and Worker credential through the existing
@@ -86,7 +86,7 @@ on a different window are separate work.
 The Herdr plugin uses the invocation context and one local session snapshot
 to order windows by tab and read their activity. It compares canonical Git
 common directories for the invoking workspace. The interface cycles location
-with L and refreshes the snapshot with R. The overlay leaves focus restoration
+with L and refreshes the snapshot with R. The centered popup leaves focus restoration
 to Herdr.
 
 The CLI matches local display rows to the existing authenticated Worker

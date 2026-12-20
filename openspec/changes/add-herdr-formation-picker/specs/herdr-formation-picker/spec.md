@@ -9,7 +9,7 @@ setup information from a single Herdr popup.
 
 ### Requirement: Open one Herdr-managed popup
 
-The plugin SHALL expose one Herdr action that opens a terminal overlay.
+The plugin SHALL expose one Herdr action that opens a centered terminal popup.
 Its internal tabs SHALL be Picker, Teams and Settings. The user SHALL control
 the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
@@ -319,7 +319,7 @@ SHALL leave seating committed.
 
 ### Requirement: Present a compact, readable Picker
 
-The overlay SHALL present the locally selected language in a three-row
+The popup SHALL present the locally selected language in a three-row
 header with the Azami mark, active tab and available connection information.
 It SHALL group windows and the current Team in separate panels, align columns
 by terminal cells, and reserve the last row for the current screen's keys.
@@ -328,7 +328,7 @@ layout. Settings SHALL remain read-only.
 
 #### Scenario: Display the full header and settings
 
-- **WHEN** the overlay has room for the full mark
+- **WHEN** the popup has room for the full mark
 - **THEN** the wordmark and version, context, and tabs start in the same column beside the mark
 - **AND** panel borders are subdued and colored badges have side padding and distinguish adjacent rows
 - **AND** Settings shows the configured launch key and the command for inspecting effective settings
