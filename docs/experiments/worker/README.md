@@ -28,6 +28,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
 | 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
@@ -46,6 +47,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))

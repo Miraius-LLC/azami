@@ -59,6 +59,16 @@ MCP tools and registration are deferred. See the
 [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
 and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
+## Codex Messages during a turn
+
+Azami can steer a working Codex thread when the window and Worker use the
+same local App Server. An ordinary Codex launch can discover the daemon
+for the same Codex home. A window launched with --no-daemon runs its own
+embedded server and receives Messages through the queue after its current
+turn ends. Tasks also use the queue. “Queued in Codex” means that Codex
+accepted a queue entry. The prompt submission hook confirms “Started
+reading.”
+
 ## Delivery receipt hooks
 
 Run `azami hooks install` on the Worker node to register the prompt

@@ -218,7 +218,8 @@ fn write_sent(
                 .unwrap_or_else(|| item.delivery_unix_ms.to_string());
             let label = render(
                 language,
-                delivery_stage_key(stage).unwrap_or("cli-message-delivery-unknown"),
+                delivery_stage_key(stage, receipt.notice_reason.as_deref())
+                    .unwrap_or("cli-message-delivery-unknown"),
                 &[],
             );
             write!(
@@ -232,6 +233,9 @@ fn write_sent(
             )?;
             if let Some(reason) = receipt.notice_reason.as_deref() {
                 let localized = match reason {
+                    "codex_queued" => {
+                        render(language, "cli-message-delivery-codex-queued-reason", &[])
+                    }
                     "expired" => render(language, "cli-message-notice-short-expired", &[]),
                     "awaiting_first_turn" => render(
                         language,
@@ -760,7 +764,10 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 }
 
 #[cfg(any(test, unix))]
-fn delivery_stage_key(stage: &str) -> Option<&'static str> {
+fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
+    if stage == "handed_off" && reason == Some("codex_queued") {
+        return Some("cli-message-delivery-codex-queued");
+    }
     Some(match stage {
         "waiting" => "cli-message-delivery-waiting",
         "handed_off" => "cli-message-delivery-handed-off",
@@ -778,10 +785,14 @@ fn render_message_notice(
     reason: Option<&str>,
     short: bool,
 ) -> String {
-    let Some(label) = stage.and_then(delivery_stage_key) else {
+    let Some(label) = stage.and_then(|stage| delivery_stage_key(stage, reason)) else {
         return render(language, &notice_label(state, reason, short), &[]);
     };
     let stage = render(language, label, &[]);
+    if label == "cli-message-delivery-codex-queued" {
+        let reason = render(language, "cli-message-delivery-codex-queued-reason", &[]);
+        return format!("{stage} ({reason})");
+    }
     let detail = match state {
         "pending" | "received" | "turn_started" => return stage,
         "not_registered" if short => "cli-message-announcement-no-separate-notice".into(),
@@ -1039,6 +1050,32 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_queue_acceptance_is_distinct_from_start() {
+        let queued = render_message_notice(
+            Language::Japanese,
+            Some("handed_off"),
+            "received",
+            Some("codex_queued"),
+            false,
+        );
+        assert_eq!(
+            queued,
+            "Codex の順番待ち (Codex が次の入力を始めるまで待っています)"
+        );
+        assert_eq!(
+            render_message_notice(
+                Language::Japanese,
+                Some("started"),
+                "turn_started",
+                None,
+                false
+            ),
+            render(Language::Japanese, "cli-message-delivery-started", &[])
+        );
+    }
 
     #[test]
     fn sent_output_renders_one_line_per_recipient_and_reports_the_remaining_count() {

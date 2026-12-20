@@ -3835,8 +3835,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &destination.node_id,
                 old_window,
                 (origin, &[6; 32]),
-                Some("unknown"),
-                true,
+                azami_storage::messages::DirectMessageOutcome::InputUnknown("unknown"),
             )
             .await
             .unwrap()

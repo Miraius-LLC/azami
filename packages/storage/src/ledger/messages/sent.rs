@@ -143,6 +143,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     ELSE COALESCE(outcome_ms, accepted_ms)
                 END AS delivery_ms,
                 CASE
+                    WHEN stage = 'handed_off' AND direct_reason = 'codex_queued' THEN direct_reason
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
                     WHEN expires_ms <= $3 THEN 'expired'

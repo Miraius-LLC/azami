@@ -669,13 +669,23 @@ impl DirectDeliveryService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        let (failure, input_unknown) = match request.outcome.as_known() {
-            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => (None, false),
+        use azami_storage::messages::DirectMessageOutcome;
+        let reported_route = request.route.as_known();
+        let outcome = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::HandedOff)
+                if request.reason.is_empty()
+                    && reported_route == Some(DirectDeliveryRoute::CodexQueued) =>
+            {
+                DirectMessageOutcome::CodexQueued
+            }
+            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => {
+                DirectMessageOutcome::HandedOff
+            }
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
-                (Some(request.reason.as_str()), false)
+                DirectMessageOutcome::NotHandedOff(&request.reason)
             }
             Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
-                (Some(request.reason.as_str()), true)
+                DirectMessageOutcome::InputUnknown(&request.reason)
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -683,6 +693,10 @@ impl DirectDeliveryService for WorkerTransport {
                 ));
             }
         };
+        let failed = matches!(
+            outcome,
+            DirectMessageOutcome::InputUnknown(_) | DirectMessageOutcome::NotHandedOff(_)
+        );
         let generation = &request.connection_generation;
         let delivery = &request.delivery_id;
         let window = request
@@ -698,32 +712,22 @@ impl DirectDeliveryService for WorkerTransport {
         }
         let (recorded, pending) = self
             .storage
-            .record_direct_message_outcome(
-                delivery,
-                &node,
-                window,
-                (origin, &digest),
-                failure,
-                input_unknown,
-            )
+            .record_direct_message_outcome(delivery, &node, window, (origin, &digest), outcome)
             .await
             .map_err(team_messages::message_error)?;
         if recorded {
-            let reported_route = request.route.as_known();
             let route = match reported_route {
-                Some(DirectDeliveryRoute::SessionQueue) => "session_queue",
+                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued) => {
+                    "session_queue"
+                }
                 Some(DirectDeliveryRoute::SessionSocket) => "session_socket",
                 Some(DirectDeliveryRoute::Terminal) => "terminal",
                 _ => "unknown",
             };
-            tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
-            self.connections.finish_direct_offer(
-                &node,
-                generation,
-                delivery,
-                window,
-                failure.is_some(),
-            );
+            let codex_queued = !failed && reported_route == Some(DirectDeliveryRoute::CodexQueued);
+            tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = !failed, codex_queued, "Direct delivery outcome recorded");
+            self.connections
+                .finish_direct_offer(&node, generation, delivery, window, failed);
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
