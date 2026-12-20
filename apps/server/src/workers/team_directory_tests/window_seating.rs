@@ -80,6 +80,7 @@ async fn exercise_observed_rebind(url: &str) {
         "unmarked-window",
         "agent-changed",
         "stopped-job",
+        "foreign-child",
     ] {
         fixture.seed_at_session(pane, "owner", &session(pane)).await;
     }
@@ -111,6 +112,7 @@ async fn exercise_observed_rebind(url: &str) {
         "replaced-window",
         "agent-changed",
         "stopped-job",
+        "foreign-child",
     ] {
         store
             .remember_direct_window("node", pane, &session(pane), pane)
@@ -321,6 +323,13 @@ async fn exercise_observed_rebind(url: &str) {
         .unwrap()
         .window_rebind_verified = false;
     next_panes.push(stopped);
+    let mut child_report = observation("foreign-child", &session("child-home"), "foreign-child");
+    child_report
+        .session
+        .as_option_mut()
+        .unwrap()
+        .window_rebind_verified = false;
+    next_panes.push(child_report);
     if url.starts_with("sqlite:") {
         azami_storage::test_fixtures::reject_fixture_observed_rebind(store, true)
             .await
@@ -420,6 +429,7 @@ async fn exercise_observed_rebind(url: &str) {
         "unmarked-window",
         "agent-changed",
         "stopped-job",
+        "foreign-child",
         &collision.0,
     ] {
         let rows = store.read_run_events(&RunId(pane.into())).await.unwrap();

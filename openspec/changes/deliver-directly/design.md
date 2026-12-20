@@ -94,6 +94,9 @@ authority to move the seat. A Codex process can retain several open rollouts
 after an in-process conversation switch. Those files alone do not establish
 which conversation is active, so the placement stays in place until the
 foreground identity can be verified.
+The Claude observation carries the process generation and registered session
+together, for both the native terminal and Herdr paths. The window check
+rereads that same registration before accepting the observation.
 
 A fenced offer without an admission first records the existing v1 deferral
 before it can be linked by the v2 rebind record. Older readers already

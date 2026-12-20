@@ -758,10 +758,10 @@ fn preserve_report_retry(
         Ok::<_, io::Error>(path)
     })();
     let retry_command = match saved {
-        Ok(path) => format!(
-            "{retry} < {}",
-            azami_cli::quote_shell_word(&path.to_string_lossy())
-        ),
+        Ok(path) => {
+            let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
+            format!("{retry} < {quoted} && rm -- {quoted}")
+        }
         Err(_) => retry,
     };
     Failure::ReportRetry {

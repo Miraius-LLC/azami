@@ -7482,10 +7482,14 @@ async fn check_member_rebind(database: Option<&str>) {
         .await;
     assert!(!status.success(), "{refused}");
     let retry = refused["next_commands"][0].as_str().unwrap();
-    let (command, path) = retry
+    let (write, cleanup) = retry
+        .split_once(" && ")
+        .expect("remove the preserved file only when the retry succeeds");
+    let (command, path) = write
         .rsplit_once(" < ")
         .expect("a retry with the saved Result body");
     assert!(command.contains("-c 'matrix-report'"), "{refused}");
+    assert_eq!(cleanup, format!("rm -- {path}"));
     let path = Path::new(path.trim_matches('\''));
     assert!(
         path.file_name()
@@ -7493,11 +7497,31 @@ async fn check_member_rebind(database: Option<&str>) {
             .to_string_lossy()
             .starts_with("azami-report-")
     );
-    let body = std::fs::read_to_string(path).unwrap();
-    assert_eq!(body, REPORT);
-    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(&body)).await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
+    let failed_retry = fixture_command(fixture.directory.path(), Path::new("/bin/sh"))
+        .args(["-c", &format!("azami() {{ return 1; }}; {retry}")])
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed_retry.status.success());
+    assert!(path.exists());
+    let retried = fixture_command(fixture.directory.path(), Path::new("/bin/sh"))
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HERDR_PANE_ID", SUCCESSOR_PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .env("AZAMI_RETRY_FIXTURE_BINARY", binary)
+        .args([
+            "-c",
+            &format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(retried.status.success(), "{retried:?}");
+    let report: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
-    std::fs::remove_file(path).unwrap();
+    assert!(!path.exists());
     assert!(
         successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
             .await

@@ -9,14 +9,14 @@ use std::{
     time::Duration,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::NativeRouteRejection;
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
     ObservationSubscription, ObservationUpdates, PaneObservation, SessionId, SessionObservation,
     TargetId,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::{claude_process::ProcessConversation, worker::NativeRouteRejection};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -77,7 +77,7 @@ impl ClaudeLaunches {
                 let seen = history.iter().position(|seen| {
                     seen.target.0 == *pane
                         && seen.binding == session.id
-                        && seen.process == stamp.process
+                        && seen.process == stamp.process()
                 });
                 let previous = seen.and_then(|index| history.remove(index));
                 let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
@@ -86,7 +86,7 @@ impl ClaudeLaunches {
                     if source != "herdr:claude" || agent != "claude" {
                         return None;
                     }
-                    crate::worker::observed_claude_transcript(stamp.process, &id)
+                    crate::worker::observed_claude_transcript(stamp.process(), &id)
                 });
                 if history.len() == MAX_LAUNCHES {
                     history.pop_front();
@@ -94,7 +94,7 @@ impl ClaudeLaunches {
                 history.push_back(ClaudeLaunch {
                     target: TargetId(pane.clone()),
                     binding: session.id.clone(),
-                    process: stamp.process,
+                    process: stamp.process(),
                     transcript,
                 });
             }
@@ -184,10 +184,17 @@ impl ClaudeLaunches {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Eq, PartialEq)]
 struct ClaudeEvidence {
-    process: (u32, std::num::NonZeroU64),
+    owner: ProcessConversation,
     continuity_only: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ClaudeEvidence {
+    fn process(&self) -> (u32, std::num::NonZeroU64) {
+        (self.owner.pid, self.owner.generation)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -317,12 +324,10 @@ async fn prove_window_session(
     if process.name != agent {
         return None;
     }
-    let (pid, claimed, claude) = (process.pid, session.id.clone(), claude.cloned());
+    let (pid, claude) = (process.pid, claude.cloned());
     tokio::time::timeout_at(
         deadline,
-        tokio::task::spawn_blocking(move || {
-            foreground_conversation(pid, claude.as_ref(), &claimed)
-        }),
+        tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref())),
     )
     .await
     .ok()?
@@ -330,11 +335,7 @@ async fn prove_window_session(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn foreground_conversation(
-    pid: u32,
-    claude: Option<&ClaudeEvidence>,
-    claimed: &SessionId,
-) -> Option<SessionId> {
+fn foreground_conversation(pid: u32, claude: Option<&ClaudeEvidence>) -> Option<SessionId> {
     use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
 
     let uid = worker_effective_uid()?;
@@ -361,7 +362,11 @@ fn foreground_conversation(
         ancestor = next;
     }
     let owner = if let Some(claude) = claude {
-        (!claude.continuity_only && claude.process == (pid, generation)).then(|| claimed.clone())
+        let config = azami_plugin::claude_process::claude_process_config(pid)?;
+        (!claude.continuity_only
+            && claude.process() == (pid, generation)
+            && claude.owner.still_registered(&config, uid))
+        .then(|| session_binding("herdr:claude", "claude", &claude.owner.session_id))
     } else {
         codex_rollout_session(pid).map(|id| session_binding("herdr:codex", "codex", &id))
     }?;
@@ -587,9 +592,7 @@ impl Updates {
             for id in refreshed.keys() {
                 let old = self.reported_claude.get(id);
                 let new = self.claude.evidence.get(id);
-                if old.map(|e| (e.process, e.continuity_only))
-                    == new.map(|e| (e.process, e.continuity_only))
-                {
+                if old == new {
                     continue;
                 }
                 if let Some(pane) = refreshed.get(id)
@@ -630,7 +633,7 @@ impl ObservationUpdates for Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn foreground_claude_launch(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
         let evidence = self.reported_claude.get(&target.0)?;
-        (!evidence.continuity_only).then_some(evidence.process)
+        (!evidence.continuity_only).then_some(evidence.process())
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -649,7 +652,7 @@ impl ObservationUpdates for Updates {
                         };
                         if let Some(id) = id {
                             if let Some(evidence) = self.claude.evidence.get(id) {
-                                self.reported_claude.insert(id.clone(), *evidence);
+                                self.reported_claude.insert(id.clone(), evidence.clone());
                             } else {
                                 self.reported_claude.remove(id);
                             }
@@ -811,7 +814,7 @@ impl ClaudeReconciliation {
                     || cold
                     || (earlier
                         .get(id)
-                        .is_some_and(|old| old.process == evidence.process)
+                        .is_some_and(|old| old.process() == evidence.process())
                         && pane
                             .session
                             .as_ref()
@@ -864,7 +867,7 @@ async fn resolve_claude_pane(
                     .is_some_and(|session| session.id == observed.identity.binding) =>
         {
             process = Some(ClaudeEvidence {
-                process: observed.generation(),
+                owner: observed.conversation,
                 continuity_only: observed.continuity_only,
             });
             Some(SessionObservation {
@@ -2148,22 +2151,27 @@ mod tests {
         let outer_id = "00000000-0000-0000-0000-000000000001";
         let inner_id = "00000000-0000-0000-0000-000000000002";
         let rollout = |profile: &Path, id| {
-            let sessions = profile.join("sessions");
+            let sessions = profile.join(".codex/sessions");
             std::fs::create_dir_all(&sessions).unwrap();
             sessions.join(format!("rollout-2026-12-21T00-00-00-{id}.jsonl"))
         };
         let outer_rollout = rollout(&parent, outer_id);
         let inner_rollout = rollout(&child, inner_id);
         let mut outer = Command::new("/bin/sh")
-            .env("CODEX_HOME", &parent)
+            .env_remove("CODEX_HOME")
+            .env("HOME", &parent)
             .args([
                 "-c",
                 r#"exec 3>>"$1"
-                CODEX_HOME="$2" /bin/sh -c 'exec 3>&-; exec 4>>"$1"; echo "$$"; read -r line' child "$3"
+                HOME="$2" /bin/sh -c 'exec 3>&-; exec 4>>"$1"; echo "$$"; read -r line' child "$3"
                 "#,
                 "outer",
             ])
-            .args([outer_rollout.as_os_str(), child.as_os_str(), inner_rollout.as_os_str()])
+            .args([
+                outer_rollout.as_os_str(),
+                child.as_os_str(),
+                inner_rollout.as_os_str(),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -2593,7 +2601,11 @@ mod tests {
         let mut previous = Panes::new();
         let mut state = ClaudeReconciliation::default();
         let proof = ClaudeEvidence {
-            process: (1, std::num::NonZeroU64::MIN),
+            owner: ProcessConversation {
+                pid: 1,
+                generation: std::num::NonZeroU64::MIN,
+                session_id: "A".into(),
+            },
             continuity_only: false,
         };
 
@@ -2619,6 +2631,7 @@ mod tests {
                             pane.target.0.as_str(),
                             "pane-1" | "pane-3" | "pane-5" | "pane-8"
                         );
+                        let proof = proof.clone();
                         Box::pin(async move {
                             if !fast {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2659,7 +2672,11 @@ mod tests {
                         Box::pin(async move {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
                             Some(ClaudeEvidence {
-                                process: (1, std::num::NonZeroU64::MIN),
+                                owner: ProcessConversation {
+                                    pid: 1,
+                                    generation: std::num::NonZeroU64::MIN,
+                                    session_id: "A".into(),
+                                },
                                 continuity_only: false,
                             })
                         })
@@ -2690,7 +2707,11 @@ mod tests {
                         Box::pin(async move {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
                             Some(ClaudeEvidence {
-                                process: (1, std::num::NonZeroU64::MIN),
+                                owner: ProcessConversation {
+                                    pid: 1,
+                                    generation: std::num::NonZeroU64::MIN,
+                                    session_id: "A".into(),
+                                },
                                 continuity_only: false,
                             })
                         })
@@ -2710,7 +2731,11 @@ mod tests {
         let mut previous = raw.clone();
         let mut state = ClaudeReconciliation::default();
         let proof = ClaudeEvidence {
-            process: (1, std::num::NonZeroU64::MIN),
+            owner: ProcessConversation {
+                pid: 1,
+                generation: std::num::NonZeroU64::MIN,
+                session_id: "A".into(),
+            },
             continuity_only: false,
         };
         state
@@ -2719,7 +2744,7 @@ mod tests {
                 &mut previous,
                 &Panes::new(),
                 Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
-                |_, _, _| Box::pin(std::future::ready(Some(proof))),
+                |_, _, _| Box::pin(std::future::ready(Some(proof.clone()))),
             )
             .await;
         assert_eq!(state.evidence.len(), 9);
@@ -2743,6 +2768,7 @@ mod tests {
                     |_, pane, _| {
                         checked.push(pane.target.clone());
                         let changed = pane.target.0 == "pane-8";
+                        let proof = proof.clone();
                         Box::pin(async move {
                             if changed {
                                 tokio::time::sleep(OBSERVATION_SNAPSHOT_BUDGET).await;
@@ -2776,7 +2802,11 @@ mod tests {
                     assert!(prior.is_none());
                     assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
                     Box::pin(std::future::ready(Some(ClaudeEvidence {
-                        process: (1, std::num::NonZeroU64::MIN),
+                        owner: ProcessConversation {
+                            pid: 1,
+                            generation: std::num::NonZeroU64::MIN,
+                            session_id: "A".into(),
+                        },
                         continuity_only: true,
                     })))
                 },
