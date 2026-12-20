@@ -1335,6 +1335,7 @@ mod tests {
                 panic!("expected an added pane");
             };
             assert_eq!(added.target.0, "second");
+            let window_id = added.window_id.expect("the original pane has a window ID");
 
             send(&mut host, json!({"event": "pane_closed", "data": {}})).await;
             let (change, ()) = tokio::join!(
@@ -1355,7 +1356,7 @@ mod tests {
                 panic!("the new pane must arrive before the old one is removed");
             };
             assert_eq!(added.target.0, "moved");
-            assert_eq!(added.window_id.as_deref(), Some("second"));
+            assert_eq!(added.window_id.as_deref(), Some(window_id.as_str()));
             assert!(!observed.updates.window_layout_changed());
             assert_eq!(
                 observed.updates.next().await.unwrap(),
