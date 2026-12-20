@@ -3644,7 +3644,7 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
             "{missing}"
         );
     }
-    let advertised = advertised.lock().unwrap();
+    let advertised = advertised.lock().unwrap().clone();
     assert!(
         !advertised[0]
             .iter()
