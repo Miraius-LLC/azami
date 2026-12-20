@@ -7997,6 +7997,43 @@ async fn await_fixture_native_input(capture: &Path, body: &str) {
     .expect("native peer received the whole Message body");
 }
 
+#[tokio::test]
+async fn codex_fixture_exits_when_its_home_is_removed_while_withholding_a_reply() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("lose-native-reply"), "").unwrap();
+    install_fixture_codex(directory.path());
+    let mut child = Command::new(directory.path().join("native-bin/codex"))
+        .args(["app-server", "--stdio"])
+        .env("HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(
+            concat!(
+                "{\"method\":\"initialize\"}\n",
+                "{\"method\":\"initialized\"}\n",
+                "{\"method\":\"thread/queue/add\",\"threadId\":\"6e688cde-8d18-440c-9a85-b77809b99a24\",\"text\":\"fixture reply withheld\"}\n",
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    await_fixture_native_input(&home.join("native-input"), "fixture reply withheld").await;
+
+    directory.close().unwrap();
+    let status = timeout(Duration::from_secs(2), child.wait())
+        .await
+        .expect("fake Codex should exit when the fixture is removed")
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
 fn install_fixture_codex(root: &Path) {
     let bin = root.join("native-bin");
     std::fs::create_dir(&bin).unwrap();
@@ -8046,9 +8083,12 @@ case "$*" in
         ;;
     esac
     case "$queue" in *'"method":"thread/queue/add"'*"\"threadId\":\"$thread\""*) ;; *) exit 1 ;; esac
+    lose_reply=no
+    if [ -f "$HOME/lose-native-reply" ]; then lose_reply=yes; fi
     printf '%s\n' "$queue" >> "$HOME/native-input"
-    if [ -f "$HOME/lose-native-reply" ]; then
-      while [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
+    if [ "$lose_reply" = yes ]; then
+      # The test may exit before signaling the lost reply.
+      while [ -d "$HOME" ] && [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
       exit 0
     fi
     printf '%s\n' '{"id":2,"result":{}}'
