@@ -584,7 +584,7 @@ async fn attach(
                     #[cfg(unix)]
                     let dispatch = async move |owner, stream, live, verifier| {
                         let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
-                        let seat = Arc::new(crate::owned_mcp::OwnedSeat::verified(
+                        let seat = Arc::new(crate::owned_mcp::OwnedSeat::checked(
                             worker,
                             pane.0.clone(),
                             session.clone(),
@@ -594,7 +594,11 @@ async fn attach(
                                 member_id: member,
                                 ..Default::default()
                             },
-                            (live, verifier, automatic),
+                            (live, automatic),
+                            move || {
+                                let verifier = verifier.clone();
+                                Box::pin(async move { verifier.verify().await })
+                            },
                         ));
                         let delivery_seat = Arc::clone(&seat);
                         tokio::select! {
@@ -609,8 +613,7 @@ async fn attach(
                     };
                     #[cfg(windows)]
                     let dispatch = async move |stream, live, verifier| {
-                        let _ = crate::owned_mcp::serve_verified(
-                            stream,
+                        let seat = crate::owned_mcp::OwnedSeat::checked(
                             worker,
                             pane.0,
                             azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id)),
@@ -620,9 +623,13 @@ async fn attach(
                                 member_id: member,
                                 ..Default::default()
                             },
-                            (live, verifier),
-                        )
-                        .await;
+                            (live, false),
+                            move || {
+                                let verifier = verifier.clone();
+                                Box::pin(async move { verifier.verify().await })
+                            },
+                        );
+                        let _ = crate::owned_mcp::serve_seat(stream, &seat).await;
                     };
                     dispatch
                 },
