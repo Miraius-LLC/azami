@@ -401,6 +401,26 @@ async fn receipt_store_failure_leaves_first_and_replacement_connections_live() {
 }
 
 #[tokio::test]
+async fn stopping_a_connection_without_receipt_intake_returns() {
+    let (client, server) = fixture(vec![Reply::Session("node")]).await;
+    let stop = Notify::new();
+    let run = run_connection(
+        &client,
+        immediate_timing(),
+        stop.notified(),
+        |_| stop.notify_one(),
+        async |_| panic!("the fixture has no delivery"),
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), run)
+            .await
+            .unwrap(),
+        Ok(()),
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn shutdown_during_initial_retry_has_one_stopping_event() {
     use WorkerLifecycle::*;
     let (client, server) = fixture(vec![Reply::Reject]).await;

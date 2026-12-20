@@ -96,7 +96,10 @@ pub async fn run_connection_with_host(
         async |_, _, offer| deliver(offer).await,
         (
             false,
-            async |_: &Notify| pending().await,
+            async |stop: &Notify| {
+                stop.notified().await;
+                Ok(None)
+            },
             log_shutdown_diagnostic,
             HookReceiptQueue::default(),
         ),
