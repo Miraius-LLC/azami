@@ -388,6 +388,7 @@ impl Storage {
                     intent_digest: None,
                     binding_is_current: Box::new(|_| true),
                 }),
+                None,
             )
             .await?;
             if !matches!(proposed, CommandAppend::Recorded(_, false)) {
@@ -457,6 +458,22 @@ pub(super) enum HoldSubject<'a> {
     Session(&'a str),
 }
 
+macro_rules! hold_filter {
+    ($member:literal, $session:literal) => {
+        concat!(
+            " FROM azami_managed_restarts AS restart
+            JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
+            WHERE restart.run_id = $1
+            AND (restart.member_id = ",
+            $member,
+            " OR restart.exited_session = ",
+            $session,
+            ")
+            AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked"
+        )
+    };
+}
+
 pub(super) async fn history_with_holds(
     tx: &mut LedgerWriteTx,
     run: &RunId,
@@ -464,15 +481,6 @@ pub(super) async fn history_with_holds(
 ) -> Result<(Vec<LedgerEvent>, Vec<RestartHold>), LedgerError> {
     // Routine commands keep the same round trip. Read typed hold rows only
     // when the writer already has a pending restart for this seat.
-    macro_rules! hold_filter {
-        ($member:literal, $session:literal) => {
-            concat!(" FROM azami_managed_restarts AS restart
-                JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
-                WHERE restart.run_id = $1
-                AND (restart.member_id = ", $member, " OR restart.exited_session = ", $session, ")
-                AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked")
-        };
-    }
     const HISTORY: &str =
         super::read_range!(concat!(
         ", CASE WHEN sequence = (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = $1)
@@ -504,23 +512,35 @@ pub(super) async fn history_with_holds(
     })
     .map_err(|_| LedgerError::Read)?;
     let holds = if has_hold {
-        const HOLDS: &str = concat!(
-            "SELECT restart.placement, restart.coordinator_id, restart.coordinator_placement,
-             restart.phase, restart.expires_at",
-            hold_filter!("$2", "$3")
-        );
-        in_ledger!(tx.connection(), |db| {
-            sqlx::query_as(HOLDS)
-                .bind(&run.0)
-                .bind(member)
-                .bind(session)
-                .fetch_all(db)
-        })
-        .map_err(|_| LedgerError::Read)?
+        read_holds(tx, run, subject).await?
     } else {
         Vec::new()
     };
     Ok((decode_history(rows)?, holds))
+}
+
+pub(super) async fn read_holds(
+    tx: &mut LedgerWriteTx,
+    run: &RunId,
+    subject: HoldSubject<'_>,
+) -> Result<Vec<RestartHold>, LedgerError> {
+    const HOLDS: &str = concat!(
+        "SELECT restart.placement, restart.coordinator_id, restart.coordinator_placement,
+         restart.phase, restart.expires_at",
+        hold_filter!("$2", "$3")
+    );
+    let (member, session) = match subject {
+        HoldSubject::Member(member) => (Some(member.0.as_str()), None),
+        HoldSubject::Session(session) => (None, Some(session)),
+    };
+    in_ledger!(tx.connection(), |db| {
+        sqlx::query_as(HOLDS)
+            .bind(&run.0)
+            .bind(member)
+            .bind(session)
+            .fetch_all(db)
+    })
+    .map_err(|_| LedgerError::Read)
 }
 
 pub(super) async fn reject_held_delivery(
