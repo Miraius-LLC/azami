@@ -177,9 +177,23 @@ struct Approval {
     accepts: bool,
 }
 
+#[derive(Clone, Copy)]
+enum PendingStart {
+    Manual(u64),
+    Automatic(u64),
+}
+
+impl PendingStart {
+    fn request(self) -> u64 {
+        match self {
+            Self::Manual(request) | Self::Automatic(request) => request,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Interaction {
-    starting: Option<u64>,
+    starting: Option<PendingStart>,
     turn: Option<String>,
     approval: Option<Approval>,
     file_changes: BTreeMap<String, String>,
@@ -191,7 +205,8 @@ impl Interaction {
         &mut self,
         connection: &mut Connection<I, O>,
         thread: &str,
-        message: Value,
+        message: &Value,
+        signal: TurnSignal<'_>,
         display: &mut impl Write,
     ) -> Result<(), Error> {
         let params = &message["params"];
@@ -202,7 +217,7 @@ impl Interaction {
                 && self.turn.as_deref() == params["turnId"].as_str()
                 && self.turn.is_some()
                 && self.approval.is_none()
-                && let Some(subject) = self.approval_subject(&message)
+                && let Some(subject) = self.approval_subject(message)
             {
                 let accepts = match params["availableDecisions"].as_array() {
                     Some(decisions) => decisions.iter().any(|value| value == "accept"),
@@ -220,18 +235,24 @@ impl Interaction {
             } else {
                 connection.reject_request(&message["id"]).await?;
             }
+        } else if let TurnSignal::Started(Some(turn)) = signal
+            && matches!(self.starting, Some(PendingStart::Manual(_)))
+        {
+            self.starting = None;
+            self.turn = Some(turn.to_owned());
+            if std::mem::take(&mut self.interrupt_on_start) {
+                self.interrupt(connection, thread).await?;
+            }
+        } else if let TurnSignal::Completed(turn) = signal {
+            if self.turn.as_deref() == Some(turn) {
+                self.turn = None;
+                self.approval = None;
+                self.file_changes.clear();
+                writeln!(display).map_err(Error::Console)?;
+            }
         } else if let Some(method) = method {
             if current {
                 match method {
-                    "turn/started" if self.starting.is_some() => {
-                        self.turn = params["turn"]["id"].as_str().map(str::to_owned);
-                        if self.turn.is_some() {
-                            self.starting = None;
-                            if std::mem::take(&mut self.interrupt_on_start) {
-                                self.interrupt(connection, thread).await?;
-                            }
-                        }
-                    }
                     "item/started" if self.turn.as_deref() == params["turnId"].as_str() => {
                         let item = &params["item"];
                         if item["type"] == "fileChange"
@@ -252,12 +273,6 @@ impl Interaction {
                             self.file_changes.remove(id);
                         }
                     }
-                    "turn/completed" if self.turn.as_deref() == params["turn"]["id"].as_str() => {
-                        self.turn = None;
-                        self.approval = None;
-                        self.file_changes.clear();
-                        writeln!(display).map_err(Error::Console)?;
-                    }
                     "item/agentMessage/delta"
                         if self.turn.as_deref() == params["turnId"].as_str() =>
                     {
@@ -276,9 +291,17 @@ impl Interaction {
                     _ => {}
                 }
             }
-        } else if self.starting.is_some() && self.starting == message["id"].as_u64() {
+        } else if let TurnSignal::Response {
+            request,
+            current_thread,
+            turn,
+        } = signal
+            && self
+                .starting
+                .is_some_and(|start| start.request() == request)
+        {
             self.starting = None;
-            self.turn = message["result"]["turn"]["id"].as_str().map(str::to_owned);
+            self.turn = turn.filter(|_| current_thread).map(str::to_owned);
             if self.turn.is_none() {
                 writeln!(display, "Codex did not start the turn.").map_err(Error::Console)?;
             }
@@ -321,17 +344,11 @@ impl Interaction {
                     .map_err(Error::Console)?;
             }
             prompt => {
-                self.starting = Some(
+                self.starting = Some(PendingStart::Manual(
                     connection
-                        .request(
-                            "turn/start",
-                            json!({
-                                "threadId": thread,
-                                "input": [{ "type": "text", "text": prompt }]
-                            }),
-                        )
+                        .request("turn/start", turn_start_params(thread, prompt))
                         .await?,
-                );
+                ));
             }
         }
         display.flush().map_err(Error::Console)?;
@@ -1029,6 +1046,72 @@ impl DeliveryWrite {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TurnSignal<'a> {
+    Response {
+        request: u64,
+        current_thread: bool,
+        turn: Option<&'a str>,
+    },
+    Started(Option<&'a str>),
+    Completed(&'a str),
+    Other,
+}
+
+impl<'a> TurnSignal<'a> {
+    fn parse(thread: &str, message: &'a Value) -> Self {
+        let turn_id = |value: &'a Value| value["turn"]["id"].as_str().filter(|id| !id.is_empty());
+        let params = &message["params"];
+        match message["method"].as_str() {
+            None if message["method"].is_null() => {
+                let Some(request) = message["id"].as_u64() else {
+                    return Self::Other;
+                };
+                let response = &message["result"];
+                let response_thread = &response["threadId"];
+                Self::Response {
+                    request,
+                    current_thread: response_thread.is_null()
+                        || response_thread.as_str() == Some(thread),
+                    turn: turn_id(response),
+                }
+            }
+            Some(method) if message["id"].is_null() && params["threadId"] == thread => match method
+            {
+                "turn/started" => Self::Started(turn_id(params)),
+                "turn/completed" => turn_id(params).map_or(Self::Other, Self::Completed),
+                _ => Self::Other,
+            },
+            _ => Self::Other,
+        }
+    }
+}
+
+struct AutomaticStart {
+    request: u64,
+    notice: Option<String>,
+    completed: bool,
+    approval: Option<Value>,
+}
+
+impl AutomaticStart {
+    fn observe(&mut self, signal: TurnSignal<'_>) {
+        match signal {
+            TurnSignal::Started(Some(turn)) if self.notice.is_none() => {
+                self.notice = Some(turn.to_owned());
+            }
+            TurnSignal::Completed(turn) if self.notice.as_deref() == Some(turn) => {
+                self.completed = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn completed_before_response(&self, turn: Option<&str>) -> bool {
+        self.completed && self.notice.as_deref() == turn
+    }
+}
+
 struct StartEvidence {
     outcome: oneshot::Sender<DeliveryOutcome>,
     request: u64,
@@ -1037,27 +1120,33 @@ struct StartEvidence {
     notification: Option<String>,
 }
 
+fn turn_start_params(thread: &str, prompt: &str) -> Value {
+    json!({
+        "threadId": thread,
+        "input": [{"type": "text", "text": prompt}]
+    })
+}
+
 impl StartEvidence {
-    fn observe(&mut self, thread: &str, message: &Value) -> Option<DeliveryOutcome> {
+    fn observe(&mut self, signal: TurnSignal<'_>) -> Option<DeliveryOutcome> {
         if Instant::now() >= self.deadline {
             return Some(DeliveryOutcome::Unknown);
         }
-        let turn = if message["method"].is_null() && message["id"].as_u64() == Some(self.request) {
-            let response = &message["result"];
-            if !response["threadId"].is_null() && response["threadId"].as_str() != Some(thread) {
-                return Some(DeliveryOutcome::Unknown);
+        let (slot, turn) = match signal {
+            TurnSignal::Response {
+                request,
+                current_thread,
+                turn,
+            } if request == self.request => {
+                if !current_thread {
+                    return Some(DeliveryOutcome::Unknown);
+                }
+                (&mut self.response, turn)
             }
-            response["turn"]["id"]
-                .as_str()
-                .map(|id| (&mut self.response, id))
-        } else if message["method"] == "turn/started" && message["params"]["threadId"] == thread {
-            message["params"]["turn"]["id"]
-                .as_str()
-                .map(|id| (&mut self.notification, id))
-        } else {
-            return None;
+            TurnSignal::Started(turn) => (&mut self.notification, turn),
+            _ => return None,
         };
-        let Some((slot, id)) = turn.filter(|(_, id)| !id.is_empty()) else {
+        let Some(id) = turn else {
             return Some(DeliveryOutcome::Unknown);
         };
         if slot.as_deref().is_some_and(|previous| previous != id) {
@@ -1156,10 +1245,9 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     let mut admissions = BTreeMap::<String, Duration>::new();
     let mut write: Option<DeliveryWrite> = None;
     let mut evidence: Option<StartEvidence> = None;
-    let mut automatic_request = None;
+    let mut automatic: Option<AutomaticStart> = None;
     // Provider IDs can arrive late for as long as this connection is open.
     let mut automatic_turns = BTreeMap::<String, u64>::new();
-    let mut early_approval = None;
     let mut deferred_lines = VecDeque::new();
     let result = loop {
         // A partial JSON line owns stdin until it is finished or the
@@ -1179,14 +1267,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 input.receive().await
             } => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if partial && matches!(&event,
-                    ConsoleEvent::Key(crossterm::event::Event::Key(key))
-                    if key.code == crossterm::event::KeyCode::Char('c')
-                        && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
-                ) {
-                    break Ok(());
-                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let ConsoleEvent::Echo(ref bytes) = event {
                     if let Err(error) = display.write_all(bytes).and_then(|()| display.flush()) {
@@ -1310,39 +1390,39 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if provider_request && let Some(write) = write.take() {
                     write.abandoned();
                 }
-                let verified_auto_response = automatic_request.is_some_and(|request| {
-                    message["method"].is_null() && message["id"].as_u64() == Some(request)
-                });
-                let auto_start_pending = automatic_request.is_some() && automatic_request == state.starting;
-                let result = &message["result"];
-                let response_matches_thread = result["threadId"].is_null() || result["threadId"].as_str() == Some(thread);
-                if let Some(request) = automatic_request
-                    && verified_auto_response && response_matches_thread
-                    && let Some(turn) = result["turn"]["id"].as_str().filter(|id| !id.is_empty())
-                    && !automatic_turns.contains_key(turn)
-                {
-                    automatic_turns.insert(turn.to_owned(), request);
-                }
-
-                let started = if message["method"] == "turn/started"
-                    && message["params"]["threadId"] == thread
-                {
-                    message["params"]["turn"]["id"].as_str().filter(|id| !id.is_empty())
-                } else {
-                    None
+                let signal = TurnSignal::parse(thread, &message);
+                let auto_request = automatic.as_ref().map(|start| start.request);
+                let auto_start_pending = matches!(state.starting, Some(PendingStart::Automatic(request)) if auto_request == Some(request));
+                let auto_response = match signal {
+                    TurnSignal::Response { request, current_thread, turn } if auto_request == Some(request) => {
+                        if current_thread && let Some(turn) = turn && !automatic_turns.contains_key(turn) {
+                            automatic_turns.insert(turn.to_owned(), request);
+                        }
+                        Some((current_thread, turn))
+                    }
+                    _ => None,
+                };
+                let started = match signal {
+                    TurnSignal::Started(turn) => turn,
+                    _ => None,
                 };
                 let start_owner = started.and_then(|turn| automatic_turns.get(turn).copied());
                 let prior_start = start_owner.is_some_and(|request| {
-                    state.starting.is_some_and(|starting| starting != request)
+                    state.starting.is_some_and(|starting| starting.request() != request)
                 });
+                if auto_start_pending && !prior_start
+                    && let Some(automatic) = &mut automatic
+                {
+                    automatic.observe(signal);
+                }
                 let outcome = evidence.as_mut().and_then(|evidence| {
                     if start_owner.is_some_and(|owner| owner != evidence.request)
-                        || (state.starting.is_some_and(|starting| starting != evidence.request)
+                        || (state.starting.is_some_and(|starting| starting.request() != evidence.request)
                             && started.zip(evidence.response.as_deref()).is_some_and(|(start, expected)| start != expected))
                     {
                         return None;
                     }
-                    evidence.observe(thread, &message)
+                    evidence.observe(signal)
                 });
                 if let Some(outcome) = outcome
                     && let Some(confirmed) = evidence.take()
@@ -1350,9 +1430,9 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     let _ = confirmed.outcome.send(outcome);
                 }
                 if auto_start_pending && provider_request && message["params"]["threadId"] == thread
-                    && early_approval.is_none()
+                    && let Some(automatic) = &mut automatic && automatic.approval.is_none()
                 {
-                    early_approval = Some(message);
+                    automatic.approval = Some(message);
                     continue;
                 }
 
@@ -1363,18 +1443,22 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 let typing = false;
                 let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
                 // A notification alone cannot select the target of approvals or interrupts.
-                if !(prior_start || (auto_start_pending && started.is_some())) {
-                    if auto_start_pending && verified_auto_response && !response_matches_thread {
+                if auto_start_pending && let Some((current_thread, turn)) = auto_response
+                    && let Some(automatic) = &mut automatic
+                {
+                    if !current_thread || automatic.completed_before_response(turn) {
+                        // Settling the RPC must not reopen a completed turn
+                        // or release any control queued for that turn.
                         state.starting = None;
                         state.interrupt_on_start = false;
                     } else {
-                        state.frame(connection, thread, message, &mut output).await?;
+                        state.frame(connection, thread, &message, signal, &mut output).await?;
                     }
-                }
-                if auto_start_pending && verified_auto_response
-                    && let Some(approval) = early_approval.take()
-                {
-                    state.frame(connection, thread, approval, &mut output).await?;
+                    if let Some(approval) = automatic.approval.take() {
+                        state.frame(connection, thread, &approval, TurnSignal::Other, &mut output).await?;
+                    }
+                } else if !(prior_start || (auto_start_pending && matches!(signal, TurnSignal::Started(_)))) {
+                    state.frame(connection, thread, &message, signal, &mut output).await?;
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !rendered.is_empty() && let Some(console) = input.terminal() {
@@ -1427,15 +1511,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 connection.next_id += 1;
                 let request = connection.next_id;
+                let prompt = format!(
+                    "Read your assigned Task {} with task_list and submit its Result with task_result.",
+                    admitted.task_id
+                );
                 let Ok(frame) = encode_frame(&json!({
                     "id": request, "method": "turn/start",
-                    "params": {
-                        "threadId": thread,
-                        "input": [{"type": "text", "text": format!(
-                            "Read your assigned Task {} with task_list and submit its Result with task_result.",
-                            admitted.task_id
-                        )}]
-                    }
+                    "params": turn_start_params(thread, &prompt)
                 })) else {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     continue;
@@ -1452,8 +1534,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                             if let Some(console) = input.terminal() {
                                 console.task_started(display).map_err(Error::Console)?;
                             }
-                            state.starting = Some(writing.request);
-                            automatic_request = Some(writing.request);
+                            state.starting = Some(PendingStart::Automatic(writing.request));
+                            automatic = Some(AutomaticStart {
+                                request: writing.request,
+                                notice: None,
+                                completed: false,
+                                approval: None,
+                            });
                             evidence = Some(StartEvidence {
                                 outcome: writing.admitted.outcome,
                                 request: writing.request,
@@ -2780,9 +2867,193 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn automatic_turn_completed_before_response_is_not_reopened() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(Duration::ZERO),
+            ),
+            async {
+                let (permit, receipt) = offer("completed-before-response", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                assert_eq!(start["method"], "turn/start");
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let approval = json!({"id": "old-approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "auto", "command": "fixture", "cwd": "fixture"}});
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "auto"}}});
+                provider
+                    .write_all(
+                        format!("{started}\n{approval}\n{completed}\n{response}\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    receipt.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("auto".into())
+                );
+                let (duplicate, outcome) =
+                    offer("completed-before-response", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/approve".into())).await.unwrap();
+                terminal.send(Ok("/interrupt".into())).await.unwrap();
+                terminal.send(Ok("next prompt".into())).await.unwrap();
+                let rejected = provider_frame(&mut frames).await;
+                assert_eq!(rejected["id"], "old-approval");
+                assert_eq!(rejected["error"]["code"], -32601);
+                let next = provider_frame(&mut frames).await;
+                assert_eq!(next["method"], "turn/start");
+                assert_eq!(next["params"]["input"][0]["text"], "next prompt");
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn pending_prompt_survives_turn_controls_and_is_sent_once() {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+        use tokio::sync::mpsc;
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+        let (pending, waiting) = oneshot::channel();
+        let mut pending = Some(pending);
+        let mut display = ConsoleDisplay {
+            bytes: Vec::new(),
+            on_flush: |bytes: &[u8]| {
+                if String::from_utf8_lossy(bytes).contains("Prompt waiting")
+                    && let Some(pending) = pending.take()
+                {
+                    pending.send(()).unwrap();
+                }
+            },
+        };
+        let (offers, deliveries) = mpsc::channel(1);
+        let type_line = |line: &'static str| {
+            let terminal = terminal.clone();
+            async move {
+                terminal.send(Ok(Event::Paste(line.into()))).await.unwrap();
+                terminal
+                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(
+            interact_with_console(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Typing(console),
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(Duration::ZERO),
+            ),
+            async {
+                type_line("first").await;
+                let start = provider_frame(&mut frames).await;
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "first"}}});
+                provider
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+                type_line("keep this prompt").await;
+                timeout(Duration::from_secs(1), waiting)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (attempt, outcome) = offer("while-prompt-waits", Duration::from_secs(2));
+                offers.send(attempt).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+
+                for (command, decision) in [
+                    ("/deny", "decline"),
+                    ("/approve", "accept"),
+                    ("/interrupt", "cancel"),
+                ] {
+                    let approval = json!({"id": command, "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": THREAD, "turnId": "first", "command": "fixture", "cwd": "fixture"}});
+                    let (probe, seen) = offer(command, Duration::from_secs(2));
+                    provider
+                        .write_all(format!("{approval}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    // The owner polls provider frames before new delivery offers.
+                    offers.send(probe).await.unwrap();
+                    assert_eq!(seen.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                    type_line(command).await;
+                    assert_eq!(
+                        provider_frame(&mut frames).await,
+                        json!({"id": command, "result": {"decision": decision}})
+                    );
+                }
+                let interrupt = provider_frame(&mut frames).await;
+                assert_eq!(interrupt["method"], "turn/interrupt");
+                assert_eq!(interrupt["params"]["turnId"], "first");
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first"}}});
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let next = provider_frame(&mut frames).await;
+                assert_eq!(next["method"], "turn/start");
+                assert_eq!(next["params"]["input"][0]["text"], "keep this prompt");
+                type_line("/exit").await;
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn ctrl_d_keeps_the_draft_during_a_partial_delivery_write() {
+        edit_during_partial_delivery('d', "Draft kept.", "keep this draft").await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_c_cancels_only_the_draft_during_a_partial_delivery_write() {
+        edit_during_partial_delivery('c', "Waiting |", "replacement draft").await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn edit_during_partial_delivery(control: char, status: &str, expected: &str) {
         use crossterm::event::{Event, KeyCode, KeyModifiers};
 
         let (client, provider) = duplex(4096);
@@ -2806,7 +3077,7 @@ mod tests {
         let mut display = ConsoleDisplay {
             bytes: Vec::new(),
             on_flush: |bytes: &[u8]| {
-                if String::from_utf8_lossy(bytes).contains("Draft kept.")
+                if String::from_utf8_lossy(bytes).contains(status)
                     && let Some(kept) = kept.take()
                 {
                     kept.send(()).unwrap();
@@ -2839,12 +3110,12 @@ mod tests {
                     .await
                     .unwrap();
                 terminal
-                    .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                    .send(console_key(KeyCode::Char(control), KeyModifiers::CONTROL))
                     .await
                     .unwrap();
                 timeout(Duration::from_secs(1), draft_kept)
                     .await
-                    .expect("Ctrl+D must keep an open draft")
+                    .expect("editing must leave the conversation open")
                     .unwrap();
                 released.set(true);
                 provider.write_all(b"{}\n").await.unwrap();
@@ -2869,13 +3140,19 @@ mod tests {
                     outcome.await.unwrap(),
                     DeliveryOutcome::TurnStarted("auto".into())
                 );
+                if control == 'c' {
+                    terminal
+                        .send(Ok(Event::Paste(expected.into())))
+                        .await
+                        .unwrap();
+                }
                 terminal
                     .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
                     .await
                     .unwrap();
                 let manual = provider_frame(&mut frames).await;
                 assert_eq!(manual["method"], "turn/start");
-                assert_eq!(manual["params"]["input"][0]["text"], "keep this draft");
+                assert_eq!(manual["params"]["input"][0]["text"], expected);
                 terminal
                     .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
                     .await
@@ -3157,30 +3434,30 @@ Start-Sleep 60
             serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(start["method"], "turn/start");
         assert_eq!(start["params"]["threadId"], "owned-thread");
+        let response = json!({"id": start["id"], "result": {"turn": {"id": "fixture-turn"}}});
         state
             .frame(
                 &mut connection,
                 "owned-thread",
-                json!({
-                    "id": start["id"], "result": {"turn": {"id": "fixture-turn"}}
-                }),
+                &response,
+                TurnSignal::parse("owned-thread", &response),
                 &mut display,
             )
             .await
             .unwrap();
-        state.frame(&mut connection, "owned-thread", json!({
+        state.frame(&mut connection, "owned-thread", &json!({
             "method": "item/agentMessage/delta",
             "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "delta": "fixture response"}
-        }), &mut display).await.unwrap();
+        }), TurnSignal::Other, &mut display).await.unwrap();
         assert!(
             String::from_utf8(display.clone())
                 .unwrap()
                 .contains("fixture response")
         );
-        state.frame(&mut connection, "owned-thread", json!({
+        state.frame(&mut connection, "owned-thread", &json!({
             "id": 23, "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "command": "fixture command", "cwd": "fixture directory"}
-        }), &mut display).await.unwrap();
+        }), TurnSignal::Other, &mut display).await.unwrap();
         assert!(
             !state
                 .input(&mut connection, "owned-thread", "/exit", &mut display)
@@ -3239,7 +3516,8 @@ Start-Sleep 60
                 .frame(
                     &mut connection,
                     "owned-thread",
-                    approval(id, thread),
+                    &approval(id, thread),
+                    TurnSignal::Other,
                     &mut display,
                 )
                 .await

@@ -195,15 +195,20 @@ impl Console {
     }
 
     pub(super) fn status(&self, display: &mut impl Write) -> io::Result<()> {
-        let status = if self.typing {
+        let status = if self.typing && self.has_pending_prompt() {
+            self.text(
+                "Typing command | Enter to run | Ctrl+C to cancel draft",
+                "コマンド入力中 | Enter で実行 | Ctrl+C で下書きを取消",
+            )
+        } else if self.typing {
             self.text(
                 "Typing | Enter to send | Ctrl+C to cancel",
                 "入力中 | Enter で送信 | Ctrl+C で取消",
             )
         } else if self.pending_prompt.is_some() {
             self.text(
-                "Prompt waiting | Ctrl+C to cancel",
-                "送信待ち | Ctrl+C で取消",
+                "Prompt waiting | Enter to type a command | Ctrl+C to cancel prompt",
+                "送信待ち | Enter でコマンド入力 | Ctrl+C で送信待ちを取消",
             )
         } else {
             self.text(
@@ -325,6 +330,19 @@ impl Console {
             .strip_suffix(b"\n")
             .ok_or(io::ErrorKind::InvalidData)?;
         let line = String::from_utf8(line.to_vec()).map_err(io::Error::other)?;
+        if self.has_pending_prompt()
+            && !line.trim().is_empty()
+            && !line.trim_start().starts_with('/')
+        {
+            self.typing = true;
+            self.insert(&line, display).await?;
+            let message = self.text(
+                "Another prompt is waiting. This draft is still open.",
+                "送信待ちの文があります。この下書きは入力欄に残っています。",
+            );
+            self.notice(display, message.as_bytes()).await?;
+            return Ok(ConsoleAction::Continue);
+        }
         Ok(ConsoleAction::Line(line))
     }
 
@@ -342,12 +360,15 @@ impl Console {
             .filter(|key| key.modifiers.contains(KeyModifiers::CONTROL))
             .map(|key| key.code);
         match control {
-            Some(KeyCode::Char('c')) if self.typing || self.pending_prompt.is_some() => {
-                tcflush(&self.slave, QueueSelector::IFlush)?;
-                self.typing = false;
-                self.draft_bytes = 0;
-                self.pending_prompt = None;
-                writeln!(display)?;
+            Some(KeyCode::Char('c')) if self.busy() => {
+                if self.typing {
+                    tcflush(&self.slave, QueueSelector::IFlush)?;
+                    self.typing = false;
+                    self.draft_bytes = 0;
+                    writeln!(display)?;
+                } else {
+                    self.pending_prompt = None;
+                }
                 self.status(display)?;
                 return Ok(ConsoleAction::Continue);
             }
@@ -359,10 +380,6 @@ impl Console {
             }
             Some(KeyCode::Char('d')) => return Ok(ConsoleAction::Closed),
             _ => {}
-        }
-        if self.pending_prompt.is_some() {
-            self.status(display)?;
-            return Ok(ConsoleAction::Continue);
         }
         let enter = key.is_some_and(|key| key.code == KeyCode::Enter);
         if !self.typing {
