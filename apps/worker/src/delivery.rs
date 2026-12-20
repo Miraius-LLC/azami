@@ -8080,8 +8080,9 @@ pub mod hook_receipts {
         ) -> io::Result<Option<RecordDeliveryReceiptRequest>> {
             let reference = azami_formation::ShortReference::parse(reference)
                 .ok_or(io::ErrorKind::InvalidInput)?;
-            let key = directory.join(hashed_path(&format!("hook-turn-started:{reference}")));
             let uid = local_uid();
+            check_private_path(directory, uid, true)?;
+            let key = directory.join(hashed_path(&format!("hook-turn-started:{reference}")));
             let mut unreadable = None;
             for extension in [LATE_RECEIPT_EXTENSION, RECEIPT_EXTENSION] {
                 match Self::read_record(&key.with_extension(extension), uid) {

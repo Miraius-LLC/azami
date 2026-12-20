@@ -70,9 +70,13 @@ async fn stopping_saves_and_acknowledges_an_already_accepted_socket() {
         stopping.notified().await;
         finish_verification.notify_one();
     };
-    let (connection, ack, ()) = tokio::join!(run, hook, shutdown);
+    let (connection, ack, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(run, hook, shutdown)
+    })
+    .await
+    .unwrap();
     assert_eq!(connection, Ok(()));
-    assert_eq!(ack, Ok(()));
+    ack.unwrap();
     let store = ReceiptStore::open(root.path(), origin).unwrap();
     let saved = store.load().unwrap();
     assert_eq!(saved.len(), 1);
@@ -105,7 +109,12 @@ async fn spool_selection_failure_does_not_disconnect_delivery() {
         },
         async || pending().await,
     );
-    assert_eq!(timeout(Duration::from_secs(3), run).await.unwrap(), Ok(()));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), run)
+            .await
+            .unwrap(),
+        Ok(())
+    );
     assert!(sent.get());
     server.await.unwrap();
 }

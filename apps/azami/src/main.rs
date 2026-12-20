@@ -2980,12 +2980,18 @@ async fn run_worker(
                             if let Some(session) = report.observed_session()
                                 && let Some(pid) = hook_listener.receipt_peer_pid(&peer)
                             {
-                                local_host
-                                    .refresh_local_terminal(session.to_owned(), pid)
-                                    .await;
+                                let _ = tokio::time::timeout_at(
+                                    deadline,
+                                    local_host.refresh_local_terminal(session.to_owned(), pid),
+                                )
+                                .await;
                             }
                             if report.observation_only() {
-                                azami_worker::hook_receipts::acknowledge_use(&mut peer).await;
+                                let _ = tokio::time::timeout_at(
+                                    deadline,
+                                    azami_worker::hook_receipts::acknowledge_use(&mut peer),
+                                )
+                                .await;
                                 continue;
                             }
 

@@ -668,15 +668,15 @@ async fn serve_connection(
     let stop_receipts = Notify::new();
     let forward_hook_receipts = subscription.is_some() && worker.supports_delivery_receipts();
     let receipts = async {
-        if forward_hook_receipts {
-            #[cfg(unix)]
-            while !receipt_slot.scoped.load(Ordering::Acquire) {
-                tokio::select! {
-                    () = stop_receipts.notified() => return Ok(()),
-                    () = sleep(timing.reconnect_initial_delay) => {}
-                }
-                let _ = receipt_slot.select_node(worker.node_id());
+        #[cfg(unix)]
+        while !receipt_slot.scoped.load(Ordering::Acquire) {
+            tokio::select! {
+                () = stop_receipts.notified() => return Ok(()),
+                () = sleep(timing.reconnect_initial_delay) => {}
             }
+            let _ = receipt_slot.select_node(worker.node_id());
+        }
+        if forward_hook_receipts {
             forward_receipts(&stop_receipts, receipt_slot, async |request| {
                 worker.record_delivery_receipt(request).await?;
                 observe(WorkerLifecycle::ReceiptRecorded);
