@@ -1204,6 +1204,7 @@ impl Storage {
                     intent_digest: None,
                     binding_is_current: Box::new(|_| true),
                 }),
+                None,
             )
             .await?;
             let (guard, coordinator_guide) = if replay {
@@ -1471,7 +1472,7 @@ impl Storage {
                 query,
                 credential,
                 false,
-                |_, _| {},
+                |_, _, _, _| {},
             )
             .await?;
             confirm(placements)?;
@@ -3221,11 +3222,44 @@ async fn append_command_with_admission(
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
+        let mut admitted_history = None;
         if let Some(admission) = &admission {
-            admit_member_write_in_transaction(&mut transaction, admission).await?;
+            if matches!(write, CommandWrite::BoundMember { .. })
+                && first.actor.expected_placement_event.is_none()
+                && matches!(
+                    first.event.transition,
+                    RunTransition::IssueTask { .. }
+                        | RunTransition::RecordReport { .. }
+                        | RunTransition::CloseTask { .. }
+                )
+            {
+                // Only reuse history inside this writer, before it appends any Events.
+                let placements = Box::pin(member_entry::read_member_placements_inspecting(
+                    &mut transaction.0,
+                    admission.query,
+                    admission.credential,
+                    false,
+                    |team, rows, _, _| {
+                        if team.id() == run {
+                            admitted_history = Some((Box::new(team), std::mem::take(rows)));
+                        }
+                    },
+                ))
+                .await?;
+                (admission.consume)(&placements)?;
+            } else {
+                admit_member_write_in_transaction(&mut transaction, admission).await?;
+            }
         }
-        let result =
-            append_in_transaction(&mut transaction, entries, first, command, write).await?;
+        let result = append_in_transaction(
+            &mut transaction,
+            entries,
+            first,
+            command,
+            write,
+            admitted_history,
+        )
+        .await?;
         if !matches!(
             &result,
             CommandAppend::TaskReplay {
@@ -3315,6 +3349,7 @@ async fn append_in_transaction(
     first: &NewLedgerEvent,
     command: &str,
     mut write: CommandWrite<'_>,
+    admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
 ) -> Result<CommandAppend, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
@@ -3552,6 +3587,7 @@ async fn append_in_transaction(
                 first,
                 write,
                 reserve_delivery.is_some(),
+                admitted_history,
             )
             .await?
         }
@@ -3812,21 +3848,39 @@ async fn project_command(
     first: &NewLedgerEvent,
     write: CommandWrite<'_>,
     task_delivery: bool,
+    admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let (rows, holds) = if let RunTransition::IssueTask { task, .. } = &first.event.transition {
-        managed_restart::history_with_holds(
-            transaction,
-            run,
-            managed_restart::HoldSubject::Member(&task.member),
-        )
-        .await?
-    } else {
-        (
+    let (rows, holds, mut projection) = match (admitted_history, &first.event.transition) {
+        (Some((projection, rows)), RunTransition::IssueTask { task, .. }) => {
+            let holds = managed_restart::read_holds(
+                transaction,
+                run,
+                managed_restart::HoldSubject::Member(&task.member),
+            )
+            .await?;
+            (rows, holds, Some(*projection))
+        }
+        (Some((projection, rows)), _) => (rows, Vec::new(), Some(*projection)),
+        (None, RunTransition::IssueTask { task, .. }) => {
+            let (rows, holds) = managed_restart::history_with_holds(
+                transaction,
+                run,
+                managed_restart::HoldSubject::Member(&task.member),
+            )
+            .await?;
+            (rows, holds, None)
+        }
+        (None, _) => (
             read_run_events_through(transaction.connection(), run, i64::MAX).await?,
             Vec::new(),
-        )
+            None,
+        ),
     };
+    #[cfg(test)]
+    if projection.is_none() {
+        messages::tests::record_replay(rows.len());
+    }
     if matches!(
         first.event.transition,
         RunTransition::RecordDeliveryReceipt { .. }
@@ -3886,21 +3940,29 @@ async fn project_command(
             }),
         _ => None,
     };
-    let (mut history, held_projection) = if !holds.is_empty()
+    if !holds.is_empty()
         && let RunTransition::IssueTask { by, task } = &first.event.transition
     {
-        let history = rows
-            .iter()
-            .map(|row| row.entry.event.clone())
-            .collect::<Vec<_>>();
-        let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
-        if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
-            managed_restart::reject_held_seat(transaction, &projection, &rows, &task.member, holds)
+        let current = match projection.take() {
+            Some(current) => current,
+            None => Run::replay(
+                &rows
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| LedgerError::InvalidEvent)?,
+        };
+        if current.occupant(&current.start_facts().definition.coordinator) == Some(by) {
+            managed_restart::reject_held_seat(transaction, &current, &rows, &task.member, holds)
                 .await?;
         }
-        (history, Some(projection))
+        projection = Some(current);
+    }
+    let mut history = if matches!(write, CommandWrite::BoundMember { .. }) && projection.is_some() {
+        Vec::new()
     } else {
-        (rows.into_iter().map(|row| row.entry.event).collect(), None)
+        rows.into_iter().map(|row| row.entry.event).collect()
     };
     if entries.len() == 1
         && matches!(
@@ -3919,7 +3981,7 @@ async fn project_command(
             close_lease,
             ..
         } => {
-            let mut projection = match held_projection {
+            let mut projection = match projection {
                 Some(projection) => projection,
                 None => Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?,
             };

@@ -140,12 +140,18 @@ impl Storage {
                 query,
                 credential,
                 false,
-                |run, placement| {
+                |run, _, preferred, other| {
                     if !targets.is_empty() {
-                        short_target_run.get_or_insert_with(|| run.clone());
-                    } else if !authorized(run, placement, None) {
-                        unauthorized
-                            .insert((placement.seat.run.clone(), placement.seat.member.clone()));
+                        short_target_run.get_or_insert(run);
+                    } else {
+                        for placement in preferred.iter().chain(other) {
+                            if !authorized(&run, placement, None) {
+                                unauthorized.insert((
+                                    placement.seat.run.clone(),
+                                    placement.seat.member.clone(),
+                                ));
+                            }
+                        }
                     }
                 },
             )
@@ -232,16 +238,14 @@ pub(super) async fn read_member_placements(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(&mut transaction.0, query, credential, false, |_, _| {}).await
-}
-
-pub(super) async fn read_active_member_placements(
-    transaction: &mut LedgerWriteTx,
-    query: MemberEntryQuery<'_>,
-    credential: (&str, &[u8; 32]),
-    inspect: impl FnMut(&Run, &MemberPlacement) + Send,
-) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(&mut transaction.0, query, credential, true, inspect).await
+    read_member_placements_inspecting(
+        &mut transaction.0,
+        query,
+        credential,
+        false,
+        |_, _, _, _| {},
+    )
+    .await
 }
 
 pub(super) async fn read_member_placements_inspecting(
@@ -249,7 +253,7 @@ pub(super) async fn read_member_placements_inspecting(
     query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
-    mut inspect: impl FnMut(&Run, &MemberPlacement) + Send,
+    mut inspect: impl FnMut(Run, &mut Vec<LedgerEvent>, &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
         transaction.connection(),
@@ -268,7 +272,11 @@ pub(super) async fn read_member_placements_inspecting(
         active_only,
         |history| {
             let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+            #[cfg(test)]
+            super::messages::tests::record_replay(history.len());
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            let preferred_start = placements.len();
+            let other_start = unpreferred.len();
             for role in run.effective_roles() {
                 if run.is_ended()
                     && !(query.allow_ended_coordinator
@@ -319,9 +327,13 @@ pub(super) async fn read_member_placements_inspecting(
                             }
                         }),
                     };
-                    inspect(&run, &placement);
                     selected.push(placement);
                 }
+            }
+            let preferred = &placements[preferred_start..];
+            let other = &unpreferred[other_start..];
+            if !preferred.is_empty() || !other.is_empty() {
+                inspect(run, history, preferred, other);
             }
             Ok(())
         },

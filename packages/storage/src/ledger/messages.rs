@@ -11,9 +11,10 @@ pub use super::message_notices::MessageNotice;
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
-    member_entry::placement_event_id, read_run_events_through, record_command_range,
-    recorded_range, require_active, team_names::active_team_by_name, transaction_time_ms,
-    write_secrets,
+    member_entry::placement_event_id,
+    read_run_events_through, record_command_range, recorded_range, require_active,
+    team_names::{active_team_allocation, active_team_by_name},
+    transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, TeamName};
 
@@ -45,7 +46,7 @@ macro_rules! execute {
 
 mod announcements;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
 
 /// Private correspondence failures. None includes submitted text or credentials.
@@ -336,6 +337,8 @@ fn replay_team(
         .iter()
         .map(|row| row.entry.event.clone())
         .collect::<Vec<_>>();
+    #[cfg(test)]
+    tests::record_replay(rows.len());
     let run = Run::replay(&events).map_err(|_| MessageError::Storage)?;
     Ok(Some((run, rows)))
 }
@@ -615,6 +618,25 @@ async fn reserve_message(
             return Err(MessageError::DestinationUnavailable);
         }
         MessageDestination::Route(route) => (route, None, None),
+        MessageDestination::TeamName(name)
+            if team.name() == Some(&name) && team.operator_id().is_some() =>
+        {
+            let operator = team
+                .operator_id()
+                .ok_or(MessageError::DestinationUnavailable)?;
+            let allocation_event_id =
+                active_team_allocation(tx.connection(), operator, &name, team.id())
+                    .await?
+                    .ok_or(MessageError::DestinationUnavailable)?;
+            (
+                MessageRoute::TeamCoordinator(team.id().clone()),
+                Some(PinnedName {
+                    name,
+                    allocation_event_id,
+                }),
+                None,
+            )
+        }
         MessageDestination::TeamName(name) => {
             let (allocation_event_id, target, rows) = named_team(tx, team, &name)
                 .await?
@@ -674,27 +696,32 @@ impl Storage {
     ) -> Result<Result<T, E>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            let mut owners = std::collections::HashMap::new();
-            let placements = if matches!(
+            let announcement = matches!(
                 intent,
                 MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
-            ) {
-                super::member_entry::read_active_member_placements(
-                    &mut tx,
-                    query,
-                    credential,
-                    |team, placement| {
-                        if let Ok(owner) =
-                            announcements::coordinator_owner(team, &placement.seat.role)
-                        {
-                            owners.insert(placement.event_id.clone(), owner.to_owned());
+            );
+            let mut owners = std::collections::HashMap::new();
+            let mut sources = std::collections::HashMap::new();
+            let placements = super::member_entry::read_member_placements_inspecting(
+                &mut tx.0,
+                query,
+                credential,
+                announcement,
+                |team, history, preferred, other| {
+                    if announcement {
+                        for placement in preferred.iter().chain(other) {
+                            if let Ok(owner) =
+                                announcements::coordinator_owner(&team, &placement.seat.role)
+                            {
+                                owners.insert(placement.event_id.clone(), owner.to_owned());
+                            }
                         }
-                    },
-                )
-                .await?
-            } else {
-                super::member_entry::read_member_placements(&mut tx, query, credential).await?
-            };
+                    } else if matches!(intent, MessageEntryIntent::Fresh(_)) {
+                        sources.insert(team.id().clone(), (team, std::mem::take(history)));
+                    }
+                },
+            )
+            .await?;
             let (placement, observation) = match select(placements) {
                 Ok(selected) => selected,
                 Err(error) => return Ok(Err(error)),
@@ -724,8 +751,8 @@ impl Storage {
                     (id, true)
                 }
                 MessageEntryIntent::Fresh(address) => {
-                    let (team, history) = load_team(&mut tx.0, &actor.endpoint.team)
-                        .await?
+                    let (team, history) = sources
+                        .remove(&actor.endpoint.team)
                         .ok_or(MessageError::Source)?;
                     let id =
                         reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
