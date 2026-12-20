@@ -91,6 +91,12 @@ told once with the reason.
 - **AND** the Server SHALL skip the notice if the Task is closed or delivery recovers before the claim
 - **AND** temporary capacity, observation, and connection gaps SHALL remain waiting without a failure notice
 
+#### Scenario: Reseating after a Task was deferred before input
+
+- **WHEN** a placement changes and the Ledger proves that a waiting Task was deferred before input admission
+- **THEN** the existing recovery check SHALL verify the new placement before the successor is offered
+- **AND** an uncertain previous input SHALL remain ineligible for automatic resubmission
+
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail

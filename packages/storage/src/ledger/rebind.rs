@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::MemberPlacement;
-use azami_formation::ShortReference;
+use azami_formation::{DeliveryRecoveryProof, ShortReference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -554,10 +554,26 @@ pub(super) async fn append_rebind(
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
+    let allow_before_admission = ledger_event_is_active(
+        tx.connection(),
+        GatedEventKind::DeliveryReboundRegistered.name(),
+        UNADMITTED_REBIND_VERSION,
+    )
+    .await?;
     let heads: Vec<_> = run
         .rebind_delivery_heads(request.member)
         .into_iter()
-        .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
+        .filter_map(|id| match run.delivery_recovery_proof(&id) {
+            Some(DeliveryRecoveryProof::BeforeAdmission) if allow_before_admission => {
+                Some((id, true))
+            }
+            Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+                if has_exact_non_submission(rows, &id, &old.node_id) =>
+            {
+                Some((id, false))
+            }
+            _ => None,
+        })
         .collect();
     let notices = if handoff_notices {
         message_notices::rebind_candidates(tx, run, request.member, &old).await?
@@ -585,7 +601,7 @@ pub(super) async fn append_rebind(
         .await?;
     }
     let mut continued = Vec::new();
-    for predecessor in heads {
+    for (predecessor, before_admission) in heads {
         let id = format!(
             "delivery:rebind-{}",
             hex::encode(Sha256::digest(predecessor.0.as_bytes()))
@@ -609,6 +625,7 @@ pub(super) async fn append_rebind(
                     delivery: DeliveryId(id.clone()),
                     predecessor,
                     destination: request.destination.clone(),
+                    before_admission,
                 },
             },
         };

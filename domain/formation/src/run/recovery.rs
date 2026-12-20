@@ -98,12 +98,11 @@ impl Run {
         .then_some((state, task))
     }
 
-    fn exact_rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
+    fn rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
         let state = self.deliveries.get(delivery)?;
         if state.successor.is_some()
             || self.is_cancellation_delivery(delivery)
-            || self.delivery_recovery_proof(delivery)
-                != Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+            || self.delivery_recovery_proof(delivery).is_none()
         {
             return None;
         }
@@ -129,7 +128,7 @@ impl Run {
                         .as_ref()
                         .and_then(|task| self.task(task))
                         .is_some_and(|task| &task.task.member == member)
-                    && self.exact_rebind_head(id).is_some()
+                    && self.rebind_head(id).is_some()
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -142,9 +141,18 @@ impl Run {
         delivery: &DeliveryId,
         predecessor: &DeliveryId,
         destination: &SeatBinding,
+        before_admission: bool,
     ) -> Result<(), TransitionError> {
+        let required = if before_admission {
+            DeliveryRecoveryProof::BeforeAdmission
+        } else {
+            DeliveryRecoveryProof::ConfirmedNonSubmission
+        };
+        if self.delivery_recovery_proof(predecessor) != Some(required) {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
         let (prior, task) = self
-            .exact_rebind_head(predecessor)
+            .rebind_head(predecessor)
             .ok_or(TransitionError::InvalidReceiptEvidence)?;
         if !prior.retired || &prior.destination == destination {
             return Err(TransitionError::InvalidDeliveryDestination);
@@ -612,6 +620,67 @@ mod tests {
     }
 
     #[test]
+    fn pre_admission_rebound_waits_for_the_normal_recovery_check() {
+        let (mut run, original) = fixture();
+        let member = MemberId("lead".into());
+        let destination = SeatBinding {
+            session_id: "next-conversation".into(),
+            ..run.seat_binding(&member).unwrap().clone()
+        };
+        apply(
+            &mut run,
+            RunTransition::DeferDelivery {
+                delivery: original.clone(),
+                generation: Some("generation".into()),
+                reason: DeliveryDeferralReason::BindingChanged,
+            },
+        )
+        .unwrap();
+        apply(
+            &mut run,
+            RunTransition::MemberRebound {
+                member,
+                previous_placement: "original".into(),
+                coordinator_placement: "coordinator".into(),
+                destination: destination.clone(),
+                binding_revision: "verified".into(),
+            },
+        )
+        .unwrap();
+        let rebound = DeliveryId("delivery:unadmitted-rebound".into());
+        let registration = |before_admission| RunTransition::RegisterReboundDelivery {
+            delivery: rebound.clone(),
+            predecessor: original.clone(),
+            destination: destination.clone(),
+            before_admission,
+        };
+        assert_eq!(
+            apply(&mut run, registration(false)),
+            Err(TransitionError::InvalidReceiptEvidence),
+        );
+        apply(&mut run, registration(true)).unwrap();
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+        let reserve = || RunTransition::ReserveFencedDeliveryOffer {
+            delivery: rebound.clone(),
+            generation: "replacement".into(),
+            previous_generation: None,
+        };
+        assert_eq!(
+            apply(&mut run, reserve()),
+            Err(TransitionError::InvalidReceiptEvidence)
+        );
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryRecovery {
+                delivery: rebound.clone(),
+                outcome: DeliveryRecoveryOutcome::Ready,
+            },
+        )
+        .unwrap();
+        apply(&mut run, reserve()).unwrap();
+    }
+
+    #[test]
     fn rebound_delivery_uses_only_definitive_head_evidence_and_keeps_late_receipts_separate() {
         for confirmed in [false, true] {
             let (mut run, original) = fixture();
@@ -667,6 +736,7 @@ mod tests {
                         delivery: rebound.clone(),
                         predecessor: original.clone(),
                         destination: destination.clone(),
+                        before_admission: false,
                     }
                 )
                 .is_ok(),

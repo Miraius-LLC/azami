@@ -1,4 +1,4 @@
-//! Version 1 recovery records and atomic successor reservation.
+//! Versioned recovery records and atomic successor reservation.
 
 use super::*;
 use azami_formation::DeliveryRecoveryOutcome;
@@ -14,6 +14,11 @@ enum RecoveryEvent {
         predecessor: String,
     },
     Rebound {
+        delivery: String,
+        predecessor: String,
+        destination: v1::Binding,
+    },
+    ReboundBeforeAdmission {
         delivery: String,
         predecessor: String,
         destination: v1::Binding,
@@ -55,11 +60,25 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
             delivery,
             predecessor,
             destination,
-        } => RecoveryEvent::Rebound {
-            delivery: delivery.0.clone(),
-            predecessor: predecessor.0.clone(),
-            destination: destination.into(),
-        },
+            before_admission,
+        } => {
+            let delivery = delivery.0.clone();
+            let predecessor = predecessor.0.clone();
+            let destination = destination.into();
+            if *before_admission {
+                RecoveryEvent::ReboundBeforeAdmission {
+                    delivery,
+                    predecessor,
+                    destination,
+                }
+            } else {
+                RecoveryEvent::Rebound {
+                    delivery,
+                    predecessor,
+                    destination,
+                }
+            }
+        }
         RunTransition::RecordDeliveryRecovery { delivery, outcome } => RecoveryEvent::Observed {
             delivery: delivery.0.clone(),
             outcome: *outcome,
@@ -86,6 +105,17 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
             destination: destination.into(),
+            before_admission: false,
+        },
+        RecoveryEvent::ReboundBeforeAdmission {
+            delivery,
+            predecessor,
+            destination,
+        } => RunTransition::RegisterReboundDelivery {
+            delivery: DeliveryId(delivery),
+            predecessor: DeliveryId(predecessor),
+            destination: destination.into(),
+            before_admission: true,
         },
         RecoveryEvent::NoticeRebound {
             delivery,

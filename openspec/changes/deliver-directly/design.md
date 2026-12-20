@@ -91,6 +91,12 @@ For a newly recorded placement, the Server can keep the window identity
 from the matching Worker observation. A window mark belongs to the specific
 placement Event. A retried seating command does not mark older placements.
 
+Rebind registers a successor for a Task that was deferred before input
+admission. The existing deferred-delivery scan checks the new placement before
+it offers the successor. Upgrade all Ledger readers to support
+`delivery_rebound_registered` v2 before enabling writes of pre-admission
+successors. The v1 event still requires confirmed non-submission after admission.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. An idle or unverified Codex conversation needs pickup evidence

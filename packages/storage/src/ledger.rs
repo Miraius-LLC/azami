@@ -65,6 +65,7 @@ const SCHEMA_VERSION: i64 = 1;
 const ENROLLED_CREATE_VERSION: i64 = 2;
 const FENCED_OFFER_VERSION: i64 = 2;
 const CONTINUATION_REBIND_VERSION: i64 = 2;
+const UNADMITTED_REBIND_VERSION: i64 = 2;
 const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
@@ -2956,6 +2957,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 
     match transition {
+        RunTransition::RegisterReboundDelivery {
+            before_admission: true,
+            ..
+        } => UNADMITTED_REBIND_VERSION,
         RunTransition::RebindMessageNotice {
             source_pane: Some(_),
             ..
@@ -5011,6 +5016,11 @@ impl EventRow {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
             ENROLLED_CREATE_VERSION
                 if self.event_type == GatedEventKind::RunStartedWithName.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            UNADMITTED_REBIND_VERSION
+                if self.event_type == GatedEventKind::DeliveryReboundRegistered.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
