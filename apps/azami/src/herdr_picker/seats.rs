@@ -54,40 +54,138 @@ impl Team {
         let mut team = Self {
             actor,
             origin,
+            revision: Self::add_revision(&status),
             status,
-            revision: None,
             choices: Vec::new(),
             new_roles: false,
         };
-        if !team.is_coordinator() {
+        if !team.is_coordinator() || team.revision.is_some() {
             return Ok((Some(team), false));
         }
-        let view = timeout_at(
-            deadline,
-            client.read_picker_view(ReadPickerViewRequest {
-                run_id: Some(team.actor.run.clone()),
-                ..Default::default()
-            }),
-        )
-        .await;
-        let timed_out = match view {
-            Ok(Ok(view)) => {
-                team.revision = view
-                    .seating
-                    .into_option()
-                    .filter(|seating| seating.run_id == team.actor.run)
-                    .map(|seating| seating.seating_plan_revision)
-                    .filter(|revision| !revision.is_empty());
+        let timed_out = match Self::revision_from_client(&client, &team.actor.run, deadline).await {
+            Ok(revision) => {
+                team.revision = revision;
                 false
             }
-            Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => true,
-            Ok(Err(_)) => false,
+            Err(_) => true,
         };
         Ok((Some(team), timed_out))
     }
 
+    pub(super) fn from_statuses(
+        statuses: Vec<(MemberArgs, ReadRunStatusResponse)>,
+        origin: &crate::MemberConnectionBinding,
+        team_index: usize,
+    ) -> (Vec<DiscoveredMemberSeat>, Option<Self>) {
+        let mut teams: Vec<_> = statuses
+            .into_iter()
+            .filter_map(|(actor, status)| {
+                if status.ended {
+                    return None;
+                }
+                let member = status
+                    .member_overview
+                    .as_option()?
+                    .members
+                    .iter()
+                    .find(|member| member.member_id == actor.as_member)?;
+                let seat = DiscoveredMemberSeat {
+                    run_id: actor.run.clone(),
+                    member_id: actor.as_member.clone(),
+                    role: member.role_id.clone(),
+                    team_name: status.team_name.clone(),
+                    ..Default::default()
+                };
+                let team = Self {
+                    actor,
+                    origin: origin.clone(),
+                    revision: Self::add_revision(&status),
+                    status,
+                    choices: Vec::new(),
+                    new_roles: false,
+                };
+                Some((seat, team))
+            })
+            .collect();
+        teams.sort_by(|(left, _), (right, _)| {
+            (&left.run_id, &left.member_id).cmp(&(&right.run_id, &right.member_id))
+        });
+        let index = team_index.min(teams.len().saturating_sub(1));
+        let mut selected = None;
+        let seats = teams
+            .into_iter()
+            .enumerate()
+            .map(|(position, (seat, team))| {
+                if index == position {
+                    selected = Some(team);
+                }
+                seat
+            })
+            .collect();
+        (seats, selected)
+    }
+
+    pub(super) fn source(&self) -> (&MemberArgs, &crate::MemberConnectionBinding) {
+        (&self.actor, &self.origin)
+    }
+
+    // The Picker only adds seats. Add-only plans have no outgoing Member
+    // revisions, so the seating change revision in Team status is sufficient.
+    fn add_revision(status: &ReadRunStatusResponse) -> Option<String> {
+        status
+            .closure_seating_revision
+            .map(|revision| revision.to_string())
+    }
+
+    pub(super) fn needs_revision(&self) -> bool {
+        self.is_coordinator() && self.revision.is_none()
+    }
+
+    pub(super) fn set_revision(&mut self, revision: String) {
+        self.revision = Some(revision);
+    }
+
+    pub(super) async fn read_revision(
+        enrolled: &Enrolled,
+        settings: &ResolvedSettings<'_>,
+        actor: &MemberArgs,
+        origin: &crate::MemberConnectionBinding,
+        deadline: Instant,
+    ) -> Result<Option<String>, &'static str> {
+        let client = timeout_at(deadline, enrolled.member_client(settings, actor, origin))
+            .await
+            .map_err(|_| super::READ_TIMEOUT)?
+            .map_err(|error| super::picker_connection_error(&error))?;
+        Self::revision_from_client(&client, &actor.run, deadline).await
+    }
+
+    async fn revision_from_client(
+        client: &azami_client::Client,
+        run: &str,
+        deadline: Instant,
+    ) -> Result<Option<String>, &'static str> {
+        match timeout_at(
+            deadline,
+            client.read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        {
+            Ok(Ok(view)) => Ok(view
+                .seating
+                .into_option()
+                .filter(|seating| seating.run_id == run)
+                .map(|seating| seating.seating_plan_revision)
+                .filter(|revision| !revision.is_empty())),
+            Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::READ_TIMEOUT),
+            Ok(Err(_)) => Ok(None),
+        }
+    }
+
     pub(super) fn can_add(&self) -> bool {
-        self.revision.is_some()
+        self.is_coordinator() && self.revision.is_some()
     }
 
     pub(super) fn is_coordinator(&self) -> bool {

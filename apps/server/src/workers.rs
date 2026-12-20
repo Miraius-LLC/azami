@@ -476,7 +476,8 @@ impl WorkerTransport {
     ) -> Result<MemberSeatSnapshot, ConnectError> {
         let member = MemberId(binding.member_id);
         let (run, sequence, placement_event) = self
-            .load_member_placement(&RunId(binding.run_id), &member)
+            .storage
+            .read_member_placement_snapshot(&RunId(binding.run_id), &member)
             .await
             .map_err(|_| registry_unavailable())?
             .ok_or_else(member_binding_rejected)?;
@@ -565,7 +566,8 @@ impl WorkerTransport {
         let run_id = RunId(binding.run_id);
         let member = MemberId(binding.member_id);
         let (run, _, placement_event) = self
-            .load_member_placement(&run_id, &member)
+            .storage
+            .read_member_placement_snapshot(&run_id, &member)
             .await
             .map_err(|_| MemberAuthFailure::Rejected)?
             .ok_or(MemberAuthFailure::Rejected)?;
@@ -595,28 +597,6 @@ impl WorkerTransport {
             binding,
             placement_event: Some(placement_event),
         })
-    }
-
-    async fn load_member_placement(
-        &self,
-        run: &RunId,
-        member: &MemberId,
-    ) -> Result<Option<(Run, i64, String)>, LedgerError> {
-        let history = self.storage.read_run_events(run).await?;
-        let Some((last, placement)) = history
-            .last()
-            .zip(azami_storage::placement_event_id(&history, member))
-        else {
-            return Ok(None);
-        };
-        let sequence = last.sequence;
-        let placement = placement.to_owned();
-        let events = history
-            .into_iter()
-            .map(|row| row.entry.event)
-            .collect::<Vec<_>>();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        Ok(Some((run, sequence, placement)))
     }
 
     pub(crate) fn recheck_member_credential(

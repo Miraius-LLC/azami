@@ -341,6 +341,19 @@ layout. Settings SHALL remain read-only.
 - **AND** the footer starts with tab navigation, shows available window navigation, selection, Role, review, closure, place and refresh keys in order, and ends with the exit or back key
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
+#### Scenario: Windows arrive before the current Team
+
+- **WHEN** the local window list is available while the current Team is still being read
+- **THEN** the Picker displays the windows immediately and updates their roles as the Team becomes available
+- **AND** the roles that still need a Team read are shown as loading
+- **AND** the early window list does not authorize a seating change
+
+#### Scenario: Refresh reaches its deadline with partial information
+
+- **WHEN** some observations or Team details have arrived and another read reaches the deadline
+- **THEN** the Picker shows the information it read and tells the user to press R to refresh
+- **AND** a role that depends on an unfinished Team read is shown as unread
+
 #### Scenario: Display window evidence
 
 - **WHEN** the existing observation identifies an agent, activity or machine label

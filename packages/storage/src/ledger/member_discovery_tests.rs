@@ -925,6 +925,19 @@ async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, 
 tokio::task_local! {
     static HISTORY_STATEMENTS: std::cell::Cell<usize>;
     static HISTORY_ROWS: std::cell::Cell<usize>;
+    static PLACEMENT_EVENTS: std::cell::Cell<usize>;
+}
+
+pub(super) fn count_placement_event() {
+    let _ = PLACEMENT_EVENTS.try_with(|count| count.set(count.get() + 1));
+}
+
+async fn counted_placements<T>(operation: impl Future<Output = T>) -> (T, usize) {
+    PLACEMENT_EVENTS
+        .scope(std::cell::Cell::new(0), async {
+            (operation.await, PLACEMENT_EVENTS.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 pub(super) fn count_history_rows(rows: usize) {
@@ -1154,8 +1167,16 @@ async fn discovery_exchange_contract(storage: Storage) {
 
     let (empty, count) = counted(discover()).await;
     assert!(empty.unwrap().is_empty());
-    assert_eq!(count, 1);
-    seed(&storage, "selected", &binding, false).await;
+    assert_eq!(count, 0);
+    seed_placement(
+        &storage,
+        "selected",
+        "operator",
+        Some(azami_formation::TeamName::parse("selected").unwrap()),
+        &binding,
+        false,
+    )
+    .await;
     let mut actual = Vec::new();
     for teams in [1, 32] {
         if teams > 1 {
@@ -1173,30 +1194,36 @@ async fn discovery_exchange_contract(storage: Storage) {
             }
         }
         let (old, old_history) = counted(prior_discovery_seats(&storage, &binding)).await;
-        let (new, new_history) = counted(discover()).await;
+        let ((new, new_history), placement_reads) = counted_placements(counted(discover())).await;
         let old = old.unwrap();
         assert_eq!(old.len(), 1);
         assert_eq!(old[0].run.0, "selected");
         assert_eq!(new.unwrap(), old);
         assert_eq!(old_history, 1 + teams);
-        assert_eq!(new_history, 1, "seat discovery exceeded its history budget");
-        actual.push((old_history, new_history));
+        assert_eq!(
+            new_history, 0,
+            "seat discovery must not load Team histories"
+        );
+        assert_eq!(placement_reads, 1);
+        actual.push((old_history, 1 + placement_reads));
     }
 
     // Fixed application SQL exchanges (BEGIN + statements + COMMIT),
-    // excluding the history statements actually counted above. Discovery
+    // excluding the discovery queries counted above. Discovery
     // contributes five fixed exchanges: two external Worker checks, BEGIN,
-    // credential recheck and COMMIT. The remaining legacy command
+    // credential recheck and COMMIT. The current path selects seat rows
+    // once and reads the named placement Event once for the occupied seat.
+    // The remaining legacy command
     // exchanges follow the unchanged paths in the database round-trip audit.
     // The CLI applies its explicit Team selector to the same discovery result.
     for (command, fixed, expected) in [
-        ("seat discovery", 5, [(7, 6), (38, 6)]),
-        ("task create", 49, [(51, 50), (82, 50)]),
-        ("task write", 44, [(46, 45), (77, 45)]),
-        ("task read", 37, [(39, 38), (70, 38)]),
-        ("task list", 34, [(36, 35), (67, 35)]),
-        ("member show", 34, [(36, 35), (67, 35)]),
-        ("team show (seated)", 34, [(36, 35), (67, 35)]),
+        ("seat discovery", 5, [(7, 7), (38, 7)]),
+        ("task create", 49, [(51, 51), (82, 51)]),
+        ("task write", 44, [(46, 46), (77, 46)]),
+        ("task read", 37, [(39, 39), (70, 39)]),
+        ("task list", 34, [(36, 36), (67, 36)]),
+        ("member show", 34, [(36, 36), (67, 36)]),
+        ("team show (seated)", 34, [(36, 36), (67, 36)]),
     ] {
         let projected: Vec<_> = actual
             .iter()
@@ -1208,6 +1235,135 @@ async fn discovery_exchange_contract(storage: Storage) {
             projected[0], projected[1]
         );
     }
+    current_seat_discovery_contract(&storage, &binding, (origin, &digest)).await;
+}
+
+async fn current_seat_discovery_contract(
+    storage: &Storage,
+    binding: &SeatBinding,
+    (origin, digest): (&str, &[u8; 32]),
+) {
+    let team = RunId("selected".into());
+    let lead = MemberId("member".into());
+    let reviewer = MemberId("reviewer".into());
+    let role = RoleId("worker".into());
+    let reviewer_binding = SeatBinding {
+        pane_id: "review-pane".into(),
+        session_id: "review-session".into(),
+        ..binding.clone()
+    };
+    let moved = SeatBinding {
+        pane_id: "moved-pane".into(),
+        session_id: "moved-session".into(),
+        ..binding.clone()
+    };
+    let append = |command: &'static str, transitions: Vec<RunTransition>| {
+        let team = &team;
+        async move {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            append_placement_history(&mut writer, team, command, transitions).await;
+            writer.finish(Ok(())).await.unwrap();
+        }
+    };
+    let compare = |binding: SeatBinding, expected_points| async move {
+        let ((current, statements, rows), points) = counted_placements(counted_rows(
+            storage.discover_member_seats(&binding, origin, digest, || Ok(())),
+        ))
+        .await;
+        assert_eq!((statements, rows, points), (0, 0, expected_points));
+        let mut reader = storage.begin_ledger_read().await.unwrap();
+        let replayed = read_discovery_seats(reader.connection(), &binding).await;
+        let replayed = reader.finish(replayed).await.unwrap();
+        let current = current.unwrap();
+        assert_eq!(current, replayed);
+        current
+    };
+    assert_eq!(
+        compare(binding.clone(), 1).await,
+        [ActiveMemberSeat {
+            run: team.clone(),
+            team_name: Some(azami_formation::TeamName::parse("selected").unwrap()),
+            member: lead.clone(),
+            role: RoleId("lead".into()),
+        }]
+    );
+    append(
+        "discovery-history",
+        vec![RunTransition::RecordMessage { by: lead.clone() }; 256],
+    )
+    .await;
+    assert_eq!(compare(binding.clone(), 1).await.len(), 1);
+
+    let original = read_discovery_payload(storage, "selected-1").await;
+    replace_discovery_payload(storage, "selected-1", "{").await;
+    assert_eq!(
+        storage
+            .discover_member_seats(binding, origin, digest, || Ok(()))
+            .await,
+        Err(LedgerError::InvalidEvent),
+    );
+    replace_discovery_payload(storage, "selected-1", &original).await;
+
+    let original = read_discovery_payload(storage, "selected-0").await;
+    replace_discovery_payload(storage, "selected-0", "{").await;
+    assert_eq!(
+        storage
+            .discover_member_seats(binding, origin, digest, || Ok(()))
+            .await
+            .unwrap()
+            .len(),
+        1,
+    );
+    assert!(matches!(
+        storage.read_member_placement_snapshot(&team, &lead).await,
+        Err(LedgerError::InvalidEvent)
+    ));
+    replace_discovery_payload(storage, "selected-0", &original).await;
+
+    assert!(compare(reviewer_binding.clone(), 0).await.is_empty());
+    append(
+        "discovery-seat",
+        vec![
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                member: reviewer.clone(),
+                role: role.clone(),
+                binding: reviewer_binding.clone(),
+            }),
+        ],
+    )
+    .await;
+    assert_eq!(compare(reviewer_binding.clone(), 1).await[0].role, role);
+    append(
+        "discovery-vacate",
+        vec![
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Vacate {
+                member: reviewer,
+                role,
+            }),
+        ],
+    )
+    .await;
+    assert!(compare(reviewer_binding, 0).await.is_empty());
+    append(
+        "discovery-rebind",
+        vec![RunTransition::MemberRebound {
+            member: lead,
+            previous_placement: "selected-1".into(),
+            coordinator_placement: "selected-1".into(),
+            destination: moved.clone(),
+            binding_revision: "moved-revision".into(),
+        }],
+    )
+    .await;
+    assert!(compare(binding.clone(), 0).await.is_empty());
+    assert_eq!(
+        compare(moved.clone(), 2).await[0].role,
+        RoleId("lead".into())
+    );
+    append("discovery-end", vec![RunTransition::End]).await;
+    assert!(compare(moved, 0).await.is_empty());
 }
 
 async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {

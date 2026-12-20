@@ -11867,7 +11867,13 @@ mod worker_connection {
                 let ids: Vec<_> = created.iter().map(|team| team.id()).collect();
                 panic!("expected one new Team, got {ids:?}");
             };
-            let history = source_ledger.read_run_events(team.id()).await.unwrap();
+            // The formation notice is offered to the seated Member in the background.
+            let recorded = async || -> Vec<_> {
+                let mut events = source_ledger.read_run_events(team.id()).await.unwrap();
+                events.retain(|row| !row.entry.event_id.starts_with("message-notice-offer:"));
+                events
+            };
+            let history = recorded().await;
             let commands: Vec<_> = history
                 .iter()
                 .filter_map(|row| match row.entry.event.transition {
@@ -11903,10 +11909,7 @@ mod worker_connection {
             let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(status["result"]["team_id"], team_id);
             assert_eq!(status["result"]["team_name"], "output-failure-team");
-            assert_eq!(
-                source_ledger.read_run_events(team.id()).await.unwrap(),
-                history
-            );
+            assert_eq!(recorded().await, history);
         }
 
         // Reconcile the already-bound native hook after a server outage.

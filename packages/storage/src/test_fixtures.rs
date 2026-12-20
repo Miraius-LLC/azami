@@ -4,6 +4,7 @@ use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition}
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
+    static COLD_SNAPSHOT_REPLAYS: std::cell::Cell<(usize, usize)>;
 }
 
 /// Count complete Run history reads and Event rows returned in this future.
@@ -20,6 +21,25 @@ pub(crate) fn record_run_event_read(rows: usize) {
     let _ = RUN_EVENT_READS.try_with(|count| {
         let (reads, previous_rows) = count.get();
         count.set((reads + 1, previous_rows + rows));
+    });
+}
+
+/// Count complete cold snapshot replays and their Event rows in this future.
+pub async fn count_cold_snapshot_replays<T>(
+    operation: impl Future<Output = T>,
+) -> (T, (usize, usize)) {
+    COLD_SNAPSHOT_REPLAYS
+        .scope(std::cell::Cell::new((0, 0)), async {
+            let result = operation.await;
+            (result, COLD_SNAPSHOT_REPLAYS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+pub(crate) fn record_cold_snapshot_replay(rows: usize) {
+    let _ = COLD_SNAPSHOT_REPLAYS.try_with(|count| {
+        let (replays, previous_rows) = count.get();
+        count.set((replays + 1, previous_rows + rows));
     });
 }
 

@@ -34,6 +34,81 @@ async fn prepare(
     .await
 }
 
+pub(super) async fn picker_statuses(
+    client: Client,
+    host: &dyn azami_plugin::WorkerHost,
+    origin: &MemberConnectionBinding,
+    deadline: Instant,
+) -> Result<Option<Vec<(MemberArgs, azami_client::ReadRunStatusResponse)>>, Failure> {
+    let intent = Intent::TeamShow;
+    // The Picker already verified the opening binding in its local snapshot.
+    let Some(prepared) = client
+        .prepare_formation_entry_until_with_candidates(
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                pane_id: origin.pane.0.clone(),
+                session_id: origin.session.0.clone(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            },
+            deadline,
+            |_| {},
+        )
+        .await
+        .map_err(Failure::MemberConnection)?
+    else {
+        return Ok(None);
+    };
+    let unchanged = tokio::time::timeout_at(
+        deadline,
+        azami_worker::verify_local_binding(host, &origin.pane, &origin.session),
+    )
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
+    .map_err(|_| {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable,
+        ))
+    })?;
+    if !unchanged {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )));
+    }
+
+    let actors = prepared.scope.actors.clone();
+    let result = prepared
+        .execute(azami_client::ReadRunStatusRequest::default().into())
+        .await
+        .map_err(Failure::MemberConnection)?;
+    let WireResult::Statuses(statuses) = result else {
+        return Err(incompatible());
+    };
+    if statuses.contexts.len() != actors.len() {
+        return Err(incompatible());
+    }
+    actors
+        .into_iter()
+        .zip(statuses.contexts)
+        .map(|(actor, status)| {
+            if actor.team_id != status.run_id {
+                return Err(incompatible());
+            }
+            Ok((
+                MemberArgs {
+                    run: actor.team_id,
+                    as_member: actor.member_id,
+                },
+                status,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 struct MessagePreparation<'a> {
     request: PrepareTeamMessage,
     accepted: &'a mut Option<(MemberArgs, String)>,

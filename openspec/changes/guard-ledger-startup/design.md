@@ -7,8 +7,8 @@ Ledger with mismatched or newer history.
 
 Check and apply inside the existing migration transaction and lock.
 Map an insufficient remaining startup budget to the timeout guidance.
-For the SQLite startup exception and its deadline, see the
-[fresh initialization scenario](specs/run-ledger/spec.md#scenario-initialize-a-fresh-sqlite-ledger-within-the-startup-deadline).
+For the deadline on both backends, see the
+[fresh initialization scenario](specs/run-ledger/spec.md#scenario-initialize-a-fresh-ledger-within-the-startup-deadline).
 The existing migration policy still determines when explicit migration is required.
 PostgreSQL uses the current schema from the configured search path.
 SQLite handles normal journal recovery when opening the file.

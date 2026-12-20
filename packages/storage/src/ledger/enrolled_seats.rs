@@ -317,6 +317,28 @@ impl CurrentSeat {
         }
     }
 
+    pub(super) async fn into_member_placement(
+        self,
+        tx: &mut LedgerTransaction,
+    ) -> Result<crate::MemberPlacement, LedgerError> {
+        Ok(crate::MemberPlacement {
+            seat: crate::ActiveMemberSeat {
+                role: self.role(tx).await?,
+                run: RunId(self.team_id),
+                member: MemberId(self.member_id),
+                team_name: self
+                    .team_name
+                    .as_deref()
+                    .map(azami_formation::TeamName::parse)
+                    .transpose()
+                    .map_err(|_| LedgerError::InvalidEvent)?,
+            },
+            event_id: self.placement_event_id,
+            ended: false,
+            inferred_task: None,
+        })
+    }
+
     pub(super) async fn role(&self, tx: &mut LedgerTransaction) -> Result<RoleId, LedgerError> {
         let mut event_id = self.placement_event_id.clone();
         let mut before = None;
@@ -340,7 +362,10 @@ impl CurrentSeat {
             }
             .map_err(|_| LedgerError::Read)?;
             #[cfg(test)]
-            super::messages::tests::record_point_event();
+            {
+                super::messages::tests::record_point_event();
+                super::member_discovery_tests::count_placement_event();
+            }
             if before.is_some_and(|sequence| row.sequence >= sequence) {
                 return Err(LedgerError::InvalidEvent);
             }
