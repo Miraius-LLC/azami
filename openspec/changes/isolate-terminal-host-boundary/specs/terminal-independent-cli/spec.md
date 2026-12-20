@@ -10,10 +10,26 @@ the caller and placement.
 
 #### Scenario: Create a Team and complete a Task through the CLI
 
-- **GIVEN** independent verified CLI-owned targets are observable before either launch has a seat
-- **WHEN** an enrolled Operator creates a Team and seats its coordinator and Member on those targets
-- **THEN** the seated coordinator can assign a Task and the seated Member can list it and submit the Result
-- **AND** the same coordinator can read that Result and close the Task from the verified CLI caller
+- **GIVEN** two verified vacant CLI-owned targets and an enrolled Worker in an environment without a terminal plugin or Operator credential
+- **WHEN** a verified caller from the unseated lead launch lists the available targets and creates a new Team through the enrolled Worker
+- **THEN** the creation seats the invoking launch as coordinator and the other eligible vacant launch as Member without additional approval
+- **AND** the coordinator can assign a Task, the Member can list it and submit the Result, and the coordinator can read that Result and close the Task
+
+#### Scenario: First Team creation lacks a verified unseated caller
+
+- **GIVEN** both target references resolve to eligible vacant targets
+- **WHEN** a process without current caller proof submits a creation request using those references
+- **THEN** creation is refused for missing proof and no Team, seats, Events or Command range are created
+
+#### Scenario: Initial seating differs from the verified source or vacancy
+
+- **WHEN** a verified unseated caller selects another launch as coordinator or an occupied target as an initial Member
+- **THEN** creation is refused without any Ledger effects
+
+#### Scenario: An unseated caller attempts an operation beyond initial seating
+
+- **WHEN** a verified unseated caller uses enrolled creation authority for an existing Team, Worker revocation or Ledger administration
+- **THEN** Azami refuses the operation
 
 #### Scenario: A target or caller cannot act as the CLI-owned coordinator
 

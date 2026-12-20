@@ -174,6 +174,7 @@ starts the Worker and observes an empty picker.
 
 | Operation | Current Herdr-free behavior and stopping point | Desired CLI behavior |
 | --- | --- | --- |
+| Create the first Team and seat its coordinator with `azami team create` | The unseated path uses `create_from_enrolled_pane`, the enrolled Worker and the verified local source. Without a terminal adapter, this path has no source evidence. Server `check_owned_coordinator` also excludes current owned targets from the coordinator role. | A verified foreground CLI-owned caller lists eligible vacant targets and creates a new Team through the same enrolled unseated authority. Its own launch takes the coordinator Role. |
 | Seat a Member with `azami member add` | The CLI normalizes the action to internal `RunSubcommand::Seat`. An Operator invocation does not need a local pane; `formation.rs::seat_run` still resolves a target from the Server's picker observations and applies a revision-bound plan. A remote qualified pane can be seated from a plain shell, but a local Herdr-free Worker contributes no seatable target. The Member-authorized path needs its own local binding as well. | An eligible CLI-owned launch supplies a current selectable target. The authorized seating operation binds that precise launch; selecting a name or process never creates authority. |
 | Read Tasks with `task list` or `task read` | `run_scoped_read` enters `formation_entry::contexts`; the report read uses `dispatch_single_task`. Both reach `prepare_entry`, whose `MemberConfiguration::capture` requires `HERDR_PANE_ID` before RPC. `observe_member_connection` then queries the live Herdr binding. | Read the authorized Member's Tasks and Reports under the CLI-owned placement. |
 | Create a Task with `task create` | `dispatch_single_task` prepares the creation under the same local binding and enrolled Worker. A recipient selector does not supply the caller's proof. | Use the same coordinator authority and recipient checks from a verified CLI-owned seat. |
@@ -631,16 +632,30 @@ capabilities while a Member proof is unavailable.
 Today `check_owned_coordinator` in
 `apps/server/src/run_commands.rs` rejects owned coordinator seating,
 and the [owned session design](../own-member-sessions/design.md#two-member-operations)
-keeps that role outside its two-tool MCP scope. Permit coordinator
-seating only through the verified CLI-owned path. The Worker can
+keeps that role outside its two-tool MCP scope. Among owned targets,
+permit coordinator seating only through the verified CLI-owned path. The Worker can
 advertise an unseated target after the launch and foreground proof
 are current on the enrolled connection, before any Team exists.
-Advertisement has no acting authority. An enrolled Operator selects
-both proven targets using the current revisions and creates the Team
-through the existing seating transaction. For creation and later
-seating, recheck the verified CLI capability and ownership at the
-existing Node gate. Other owned targets remain ineligible for the
-coordinator role.
+Advertisement has no acting authority. Preserve the enrolled unseated
+creation path in the [CLI conventions](../../../docs/conventions/cli.md)
+and the scope of [ADR 0011](../../../docs/adr/0011-seated-run-authority.md).
+The foreground launch sends its local caller proof through the existing
+enrolled Worker path to list eligible vacant targets and create a new
+Team. Use the saved enrollment origin and existing enrolled creation,
+vacancy and Command ID reconciliation paths. The caller supplies no
+Operator credential or additional approval.
+
+The only change to the source evidence is that the Worker verifies the
+owned launch, foreground and calling process instead of verifying an
+adapter-backed terminal target. The invocation's own verified launch
+must take the coordinator Role. Every other initial seat must be vacant
+and pass the existing eligibility and revision checks. Check the
+current launch, Worker generation and seating revisions at the existing
+write boundary and Node gate. The creation actor remains the enrolled
+Worker; the source is scoped to creation and lookup of its original
+Command ID. It grants no access to existing Teams, Worker revocation
+or Ledger administration. Preserve explicit Operator creation as a
+separate existing entry point.
 
 Each subsequent CLI invocation proves its caller through the native
 launch channel and uses the existing Server, Team, role, placement
@@ -657,11 +672,12 @@ Run one real CLI acceptance on each qualified Linux/macOS setup, with
 the plugin excluded, an enrolled Worker, a disposable Server, two
 independent ordinary terminals and a scripted Codex provider. Use a
 Formation with coordinator role `lead` and Member role `reviewer`.
-Keep the Operator login in a separate shell. The scripted provider
-runs the actual CLI commands as verified descendants of the
-appropriate foreground launch, without model calls, inherited
-Operator credentials or direct RPCs. `LEAD_TARGET` and
-`REVIEWER_TARGET` are opaque selections returned for the two verified
+Start with the recorded Worker enrollment and no Operator credential
+or bearer in the fixture's CLI configuration, environment or process
+tree. The scripted provider runs the actual CLI commands as verified
+descendants of the appropriate foreground launch, without model calls
+or direct RPCs. `LEAD_TARGET` and `REVIEWER_TARGET` are opaque
+selections returned for the two verified
 unseated launches; `TASK_ID` is the Task ID returned by creation.
 `target list` is the proposed neutral successor described above.
 
@@ -669,8 +685,8 @@ unseated launches; `TASK_ID` is the Task ID returned by creation.
 | --- | --- |
 | Lead terminal | `azami agent run codex` and keep the verified launch foreground. |
 | Reviewer terminal | `azami agent run codex` and keep the verified launch foreground. |
-| Separate enrolled Operator shell | `azami --json target list --operator` and require both unseated targets at current revisions, before the Team exists. |
-| Same Operator shell | `azami team create first-review --operator --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` seats both through the existing creation transaction. |
+| Verified unseated lead descendant | `azami --json target list` and require both eligible vacant targets at current revisions, before the Team exists. |
+| Same verified unseated lead descendant | `azami team create first-review --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` creates the Team, seats its own launch as coordinator and seats the vacant reviewer through the enrolled creation transaction. |
 | Verified lead descendant | `azami member show --team first-review` and verify the coordinator placement. |
 | Verified reviewer descendant | `azami member show --team first-review` and verify the Member placement. |
 | Verified lead descendant | `azami --json task create --team first-review --member reviewer --summary "Return the sum of 2 and 2" --acceptance "The Result gives the sum"` and retain the Task ID. |
@@ -679,8 +695,14 @@ unseated launches; `TASK_ID` is the Task ID returned by creation.
 | Verified lead descendant | `azami task read "$TASK_ID" --team first-review` and verify the Result body. |
 | Verified lead descendant | `azami task close "$TASK_ID" --team first-review` and verify the Task is closed. |
 
-A separate shell, stale launch, another Team or placement, and an MCP
-attempt to act as coordinator each fail without a new Ledger effect.
+Before successful creation, while both targets are still vacant, submit
+the same creation shape from a separate shell without caller proof.
+Use a fresh Team name and Command ID with the observed target
+references. Require a typed caller-proof refusal with no Team, seats,
+Events or Command range created. Also reject a different coordinator target or
+an occupied participant in initial seating. A stale launch, another
+Team or placement, and an MCP attempt to act as coordinator each fail
+without a new Ledger effect.
 Qualify Windows independently before enabling the same CLI authority
 there. For now, `azami agent run claude` can launch and supervise a
 local interactive conversation on supported Unix. Without the adapter
@@ -769,7 +791,7 @@ Delivery. Complete all rows and verify the end state before release.
 | 2. Move Claude observation and hooks | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
 | 3. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise interactive setup with Herdr available and selected by default, Herdr absent with no plugin stage, and Herdr available but cleared with no registration or skill changes or later plugin guidance. Run `--yes` with Herdr present and absent and compare effects and reported outcomes with the respective interactive defaults. Verify manifest lookup, picker actions, partial registration/skill failures, a previously disabled registration with `--yes`, and targeted enable/disable/remove retries. Check first setup and later changes against saved service settings, explicit configuration and start-time overrides. Check applied versus pending status and the same effective endpoint after migration. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
 | 4. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
-| 5. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the full no-plugin CLI coordinator and Member workflow. On one Worker with both sources, fail the adapter's first connect and disconnect and reconnect it after seating; verify that only adapter-backed observations are withdrawn and both sources revalidate after Worker replacement. Run the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
+| 5. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the full no-plugin CLI coordinator and Member workflow with only Worker enrollment. Require the verified unseated lead to create and seat the Team, and the same creation shape from an unverified process to leave no Team or Ledger effect. On one Worker with both sources, fail the adapter's first connect and disconnect and reconnect it after seating; verify that only adapter-backed observations are withdrawn and both sources revalidate after Worker replacement. Run the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
 Move each data producer with its consumer or keep a one-step private
 conversion at composition during migration. Do not add a second source

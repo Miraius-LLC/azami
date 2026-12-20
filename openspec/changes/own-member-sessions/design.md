@@ -217,8 +217,11 @@ supplies a Member seat only. The coordinator acts from another
 supported coordinator seat. The
 [terminal boundary change](../isolate-terminal-host-boundary/design.md#seat-the-coordinator-through-the-verified-cli)
 qualifies a separate CLI entry for a verified CLI-owned coordinator
-launch using the same placement authority. It preserves this two-tool
-MCP scope and the coordinator restriction for other owned targets.
+launch using the existing enrolled unseated creation and placement
+authority. The verified CLI-owned caller can seat its own launch as
+coordinator of a new Team without an Operator credential. This
+preserves the two-tool MCP scope and the coordinator restriction for
+other owned targets.
 
 Use a launch-scoped stdio MCP adapter as the first integration candidate.
 Give Codex invocation-only MCP configuration. Pass the MCP **server

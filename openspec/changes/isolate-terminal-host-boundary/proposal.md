@@ -22,7 +22,9 @@ The staged work can land incrementally before release qualification.
   Task and Message commands, waiting, Results and `azami agent run codex`
   belong to Azami. A Member workflow without Herdr needs verified
   placement and caller evidence before those commands are available,
-  including the CLI-owned coordinator that assigns the first Task.
+  including an unseated CLI-owned coordinator that creates the first
+  Team through the existing enrolled Worker authorizer without an
+  Operator credential, then assigns the first Task.
 - Move features that require Herdr into its adapter, including pane
   inventory, guarded pane actions, popup presentation, plugin
   registration and Herdr endpoint configuration. Keep shared command
