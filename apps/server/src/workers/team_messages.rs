@@ -75,15 +75,10 @@ impl WorkerTransport {
             && self
                 .connections
                 .with_active_projection(&binding.node_id, |_, projection| {
-                    match projection.pane(&binding.pane_id) {
-                        PaneView::Current(pane) => !pane
-                            .observation
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.session_id == binding.session_id),
-                        PaneView::Unavailable => projection.is_current(),
-                        PaneView::Stale(_) => false,
-                    }
+                    matches!(projection.pane(&binding.pane_id), PaneView::Current(pane)
+                    if pane.observation.session.as_ref().is_some_and(|session| {
+                        !session.continuity_only && session.session_id != binding.session_id
+                    }))
                 })
                 .unwrap_or(false)
     }

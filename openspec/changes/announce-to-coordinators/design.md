@@ -49,13 +49,14 @@ event rows.
 
 Replay only the selected active Teams. Reuse the existing directory and
 Message eligibility rules. Exclude vacant or unbound coordinator roles and
-revoked or missing Worker registrations. A current Worker observation
-can also rule out the previous coordinator session. A disconnected
-registered Worker remains eligible when the current placement is unknown. Exclude the acting coordinator's seat for a
-coordinator send. An Operator includes every eligible seat. Sort by
-immutable Team ID and refuse an empty audience with zero Messages. If a
-coordinator is the only eligible seat, explain that no other coordinator
-is eligible.
+revoked or missing Worker registrations. A current Worker observation of
+a different, verified session also excludes the previous coordinator
+seat. Keep the seat eligible when that evidence is absent, including a
+missing pane, missing session, or continuity-only observation. Exclude
+the acting coordinator's seat for a coordinator send. An Operator
+includes every eligible seat. Sort by immutable Team ID and refuse an
+empty audience with zero Messages. If a coordinator is the only
+eligible seat, explain that no other coordinator is eligible.
 
 Prepare enforces 64 candidate Teams and 32 eligible recipients without
 new settings. The 33rd eligible seat causes a whole-write refusal
