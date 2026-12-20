@@ -1,6 +1,6 @@
 //! Foreground client for one Codex App Server thread.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, Write},
     pin::Pin,
     process::Stdio,
@@ -165,7 +165,9 @@ async fn receive_frame(
         frame.extend_from_slice(&bytes[..consumed]);
         output.consume(consumed);
         if end.is_some() {
-            return serde_json::from_slice(&std::mem::take(frame)).map_err(|_| Error::Connection);
+            let message = serde_json::from_slice(frame).map_err(|_| Error::Connection);
+            frame.clear();
+            return message;
         }
     }
 }
@@ -863,19 +865,14 @@ impl DeliveryWrite {
 }
 
 struct StartEvidence {
-    admitted: AdmittedDelivery,
+    outcome: oneshot::Sender<DeliveryOutcome>,
     request: u64,
     deadline: Instant,
     response: Option<String>,
     notification: Option<String>,
-    early_approval: Option<Value>,
 }
 
 impl StartEvidence {
-    fn finish(self, outcome: DeliveryOutcome) {
-        let _ = self.admitted.outcome.send(outcome);
-    }
-
     fn observe(&mut self, thread: &str, message: &Value) -> Option<DeliveryOutcome> {
         if Instant::now() >= self.deadline {
             return Some(DeliveryOutcome::Unknown);
@@ -991,6 +988,11 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     let mut admissions = BTreeMap::<String, Duration>::new();
     let mut write: Option<DeliveryWrite> = None;
     let mut evidence: Option<StartEvidence> = None;
+    let mut automatic_request = None;
+    // Provider IDs can arrive late for as long as this connection is open.
+    let mut automatic_turns = BTreeMap::<String, u64>::new();
+    let mut early_approval = None;
+    let mut deferred_lines = VecDeque::new();
     let result = loop {
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
@@ -1009,13 +1011,28 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
-            event = input.receive(), if !partial => {
+            event = async {
+                if !partial && let Some(line) = deferred_lines.pop_front() {
+                    return ConsoleEvent::Line(Ok(line));
+                }
+                input.receive().await
+            } => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if partial && matches!(&event,
+                    ConsoleEvent::Key(crossterm::event::Event::Key(key))
+                    if matches!(key.code, crossterm::event::KeyCode::Char('c' | 'd'))
+                        && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+                ) {
+                    break Ok(());
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let ConsoleEvent::Echo(ref bytes) = event {
-                    display.write_all(bytes).and_then(|()| display.flush()).map_err(Error::Console)?;
+                    if let Err(error) = display.write_all(bytes).and_then(|()| display.flush()) {
+                        break Err(Error::Console(error));
+                    }
                     continue;
                 }
-                if let Some(write) = write.take() {
+                if !partial && let Some(write) = write.take() {
                     write.abandoned();
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if let Some(console) = input.terminal() {
@@ -1024,15 +1041,31 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 let action = match event {
                     ConsoleEvent::Closed => ConsoleAction::Closed,
-                    ConsoleEvent::Line(line) => ConsoleAction::Line(line.map_err(Error::Console)?),
+                    ConsoleEvent::Line(Ok(line)) => ConsoleAction::Line(line),
+                    ConsoleEvent::Line(Err(error)) => break Err(Error::Console(error)),
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     ConsoleEvent::Key(event) => match &mut input {
-                        ConsoleInput::Typing(console) => console.key(event, display).await.map_err(Error::Console)?,
+                        ConsoleInput::Typing(console) => match console.key(event, display).await {
+                            Ok(action) => action,
+                            Err(error) => break Err(Error::Console(error)),
+                        },
                         ConsoleInput::Lines(_) => unreachable!("key events come from the terminal"),
                     },
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     ConsoleEvent::Echo(_) => unreachable!("terminal echo was handled above"),
                 };
+                if partial {
+                    match action {
+                        ConsoleAction::Closed => break Ok(()),
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        ConsoleAction::Interrupt => break Ok(()),
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        ConsoleAction::Continue => {}
+                        ConsoleAction::Line(line) if matches!(line.trim(), "/exit" | "/interrupt") => break Ok(()),
+                        ConsoleAction::Line(line) => deferred_lines.push_back(line),
+                    }
+                    continue;
+                }
                 match action {
                     ConsoleAction::Closed => break Ok(()),
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1059,25 +1092,25 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     }
                 }
             }
-            signal = tokio::signal::ctrl_c(), if !partial => {
+            signal = tokio::signal::ctrl_c() => {
+                if partial {
+                    break signal.map_err(Error::Console);
+                }
                 if let Some(write) = write.take() {
                     write.abandoned();
                 }
                 signal.map_err(Error::Console)?;
                 if state.starting.is_none() && state.turn.is_none() {
                     if let Some(evidence) = evidence.take() {
-                        evidence.finish(DeliveryOutcome::Unknown);
+                        let _ = evidence.outcome.send(DeliveryOutcome::Unknown);
                     }
                     return Ok(());
                 }
                 state.interrupt(connection, thread).await?;
             }
             () = evidence_deadline(evidence.as_ref()) => {
-                let mut expired = evidence.take().expect("only a live correlation has a deadline");
-                if let Some(approval) = expired.early_approval.take() {
-                    connection.reject_request(&approval["id"]).await?;
-                }
-                expired.finish(DeliveryOutcome::Unknown);
+                let expired = evidence.take().expect("only a live correlation has a deadline");
+                let _ = expired.outcome.send(DeliveryOutcome::Unknown);
             }
             message = async {
                 if partial {
@@ -1097,7 +1130,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                             write.abandoned();
                         }
                         if let Some(evidence) = evidence.take() {
-                            evidence.finish(DeliveryOutcome::Unknown);
+                            let _ = evidence.outcome.send(DeliveryOutcome::Unknown);
                         }
                         return Err(error);
                     }
@@ -1106,52 +1139,75 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if provider_request && let Some(write) = write.take() {
                     write.abandoned();
                 }
-                let prior_start = evidence.as_ref().is_some_and(|evidence| {
-                    state.starting.is_some_and(|request| request != evidence.request)
-                        && message["method"] == "turn/started"
-                        && message["params"]["threadId"] == thread
-                        && evidence.response.as_deref().is_some_and(|turn| {
-                            message["params"]["turn"]["id"].as_str() == Some(turn)
-                        })
+                let verified_auto_response = automatic_request.is_some_and(|request| {
+                    message["method"].is_null() && message["id"].as_u64() == Some(request)
                 });
-                let outcome = evidence.as_mut().and_then(|evidence| evidence.observe(thread, &message));
-                if let Some(evidence) = evidence.as_mut()
-                    && provider_request
-                    && state.turn.is_none()
-                    && state.starting == Some(evidence.request)
-                    && message["params"]["threadId"] == thread
-                    && evidence.early_approval.is_none()
+                let auto_start_pending = automatic_request.is_some() && automatic_request == state.starting;
+                let result = &message["result"];
+                let response_matches_thread = result["threadId"].is_null() || result["threadId"].as_str() == Some(thread);
+                if let Some(request) = automatic_request
+                    && verified_auto_response && response_matches_thread
+                    && let Some(turn) = result["turn"]["id"].as_str().filter(|id| !id.is_empty())
+                    && !automatic_turns.contains_key(turn)
                 {
-                    evidence.early_approval = Some(message);
+                    automatic_turns.insert(turn.to_owned(), request);
+                }
+
+                let started = if message["method"] == "turn/started"
+                    && message["params"]["threadId"] == thread
+                {
+                    message["params"]["turn"]["id"].as_str().filter(|id| !id.is_empty())
+                } else {
+                    None
+                };
+                let start_owner = started.and_then(|turn| automatic_turns.get(turn).copied());
+                let prior_start = start_owner.is_some_and(|request| {
+                    state.starting.is_some_and(|starting| starting != request)
+                });
+                let outcome = evidence.as_mut().and_then(|evidence| {
+                    if start_owner.is_some_and(|owner| owner != evidence.request)
+                        || (state.starting.is_some_and(|starting| starting != evidence.request)
+                            && started.zip(evidence.response.as_deref()).is_some_and(|(start, expected)| start != expected))
+                    {
+                        return None;
+                    }
+                    evidence.observe(thread, &message)
+                });
+                if let Some(outcome) = outcome
+                    && let Some(confirmed) = evidence.take()
+                {
+                    let _ = confirmed.outcome.send(outcome);
+                }
+                if auto_start_pending && provider_request && message["params"]["threadId"] == thread
+                    && early_approval.is_none()
+                {
+                    early_approval = Some(message);
                     continue;
                 }
-                // A late notification can finish the old Receipt while
-                // a new human turn is starting on the same thread.
+
                 let mut rendered = Vec::new();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let typing = input.terminal().is_some_and(|console| console.typing());
                 #[cfg(windows)]
                 let typing = false;
                 let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
-                if !prior_start {
-                    state.frame(connection, thread, message, &mut output).await?;
+                // A notification alone cannot select the target of approvals or interrupts.
+                if !(prior_start || (auto_start_pending && started.is_some())) {
+                    if auto_start_pending && verified_auto_response && !response_matches_thread {
+                        state.starting = None;
+                        state.interrupt_on_start = false;
+                    } else {
+                        state.frame(connection, thread, message, &mut output).await?;
+                    }
                 }
-                if state.turn.is_some()
-                    && let Some(approval) = evidence.as_mut().and_then(|evidence| evidence.early_approval.take())
+                if auto_start_pending && verified_auto_response
+                    && let Some(approval) = early_approval.take()
                 {
                     state.frame(connection, thread, approval, &mut output).await?;
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !rendered.is_empty() && let Some(console) = input.terminal() {
                     console.notice(display, &rendered).await.map_err(Error::Console)?;
-                }
-                if let Some(outcome) = outcome
-                    && let Some(mut confirmed) = evidence.take()
-                {
-                    if let Some(approval) = confirmed.early_approval.take() {
-                        connection.reject_request(&approval["id"]).await?;
-                    }
-                    confirmed.finish(outcome);
                 }
             }
             admitted = delivery_offer(&mut deliveries), if !partial => {
@@ -1206,26 +1262,25 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 match progress {
                     Some(Ok(count)) if count != 0 => {
                         writing.offset += count;
-                        if Instant::now() >= writing.deadline
-                            || suspend_now().is_none_or(|now| now >= writing.admitted.expires)
-                        {
-                            writing.finish(DeliveryOutcome::Unknown);
-                            return Err(Error::Connection);
-                        }
                         if writing.offset == writing.frame.len() {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             if let Some(console) = input.terminal() {
                                 console.task_started(display).map_err(Error::Console)?;
                             }
                             state.starting = Some(writing.request);
+                            automatic_request = Some(writing.request);
                             evidence = Some(StartEvidence {
-                                admitted: writing.admitted,
+                                outcome: writing.admitted.outcome,
                                 request: writing.request,
                                 deadline: Instant::now() + TURN_START_CORRELATION,
                                 response: None,
                                 notification: None,
-                                early_approval: None,
                             });
+                        } else if Instant::now() >= writing.deadline
+                            || suspend_now().is_none_or(|now| now >= writing.admitted.expires)
+                        {
+                            writing.finish(DeliveryOutcome::Unknown);
+                            return Err(Error::Connection);
                         } else {
                             write = Some(writing);
                         }
@@ -1248,7 +1303,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         }
     }
     if let Some(evidence) = evidence {
-        evidence.finish(DeliveryOutcome::Unknown);
+        let _ = evidence.outcome.send(DeliveryOutcome::Unknown);
     }
     let _ = timeout(SHUTDOWN, state.interrupt(connection, thread)).await;
     result
@@ -1325,7 +1380,7 @@ mod tests {
                 next_id: 0,
             };
             let mut frames = BufReader::new(read).lines();
-            let (displayed, approval_displayed) = oneshot::channel();
+            let (displayed, mut approval_displayed) = oneshot::channel();
             let mut display = ApprovalDisplay {
                 bytes: Vec::new(),
                 ready: Some(displayed),
@@ -1397,6 +1452,21 @@ mod tests {
                         .write_all(format!("{approval}\n{first}\n").as_bytes())
                         .await
                         .unwrap();
+                    if !response_first {
+                        tokio::time::advance(expires).await;
+                        assert!(matches!(
+                            approval_displayed.try_recv(),
+                            Err(oneshot::error::TryRecvError::Empty)
+                        ));
+                        assert!(matches!(
+                            outcome.try_recv(),
+                            Err(oneshot::error::TryRecvError::Empty)
+                        ));
+                        write
+                            .write_all(format!("{second}\n{second}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
                     timeout(Duration::from_secs(1), approval_displayed)
                         .await
                         .unwrap()
@@ -1412,15 +1482,17 @@ mod tests {
                         .write_all(format!("{complete}\n").as_bytes())
                         .await
                         .unwrap();
-                    tokio::time::advance(expires).await;
-                    assert!(matches!(
-                        outcome.try_recv(),
-                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-                    ));
-                    write
-                        .write_all(format!("{second}\n{second}\n").as_bytes())
-                        .await
-                        .unwrap();
+                    if response_first {
+                        tokio::time::advance(expires).await;
+                        assert!(matches!(
+                            outcome.try_recv(),
+                            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                        ));
+                        write
+                            .write_all(format!("{second}\n{second}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
                     assert_eq!(
                         outcome.await.unwrap(),
                         DeliveryOutcome::TurnStarted("one-turn".into())
@@ -1842,6 +1914,493 @@ mod tests {
                 .unwrap()
                 .contains("Input is too long")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_automatic_start_does_not_steal_the_next_manual_turn() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (ready, displayed) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(ready),
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let automatic = provider_frame(&mut frames).await;
+                let response =
+                    json!({"id": automatic["id"], "result": {"turn": {"id": "automatic"}}});
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                provider
+                    .write_all(format!("{response}\n{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                // A second offer is handled after the pending provider frames.
+                let (duplicate, ignored) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("manual prompt".into())).await.unwrap();
+                let manual = provider_frame(&mut frames).await;
+                assert_eq!(manual["params"]["input"][0]["text"], "manual prompt");
+                tokio::time::advance(TURN_START_CORRELATION).await;
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
+                let stale = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                let response = json!({"id": manual["id"], "result": {"turn": {"id": "manual"}}});
+                let message = json!({"method": "item/agentMessage/delta", "params": {"threadId": THREAD, "turnId": "manual", "delta": "manual text"}});
+                let approval = json!({"id": "manual-approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "manual", "command": "fixture", "cwd": "fixture"}});
+                provider
+                    .write_all(format!("{stale}\n{response}\n{message}\n{approval}\n").as_bytes())
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(1), displayed)
+                    .await
+                    .expect("manual approval should be displayed")
+                    .unwrap();
+                terminal.send(Ok("/deny".into())).await.unwrap();
+                assert_eq!(
+                    provider_frame(&mut frames).await,
+                    json!({"id": "manual-approval", "result": {"decision": "decline"}})
+                );
+                terminal.send(Ok("/interrupt".into())).await.unwrap();
+                let interrupt = provider_frame(&mut frames).await;
+                assert_eq!(interrupt["method"], "turn/interrupt");
+                assert_eq!(interrupt["params"]["turnId"], "manual");
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "manual"}}});
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let (duplicate, ignored) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        assert!(
+            String::from_utf8(display.bytes)
+                .unwrap()
+                .contains("manual text")
+        );
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn matched_start_evidence_survives_a_terminal_flush_error() {
+        struct FailSecondFlush(bool);
+
+        impl Write for FailSecondFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if std::mem::replace(&mut self.0, true) {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (_terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let mut display = FailSecondFlush(false);
+        let (result, outcome) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let automatic = provider_frame(&mut frames).await;
+                let response =
+                    json!({"id": automatic["id"], "result": {"turn": {"id": "automatic"}}});
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                provider
+                    .write_all(format!("{response}\n{started}\n").as_bytes())
+                    .await
+                    .unwrap();
+                outcome.await
+            },
+        );
+        assert!(
+            matches!(result, Err(Error::Console(error)) if error.kind() == io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            DeliveryOutcome::TurnStarted("automatic".into())
+        );
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_stop_beats_readiness_after_a_partial_provider_write() {
+        for stop in [None, Some("/exit"), Some("/interrupt")] {
+            let (client, mut provider) = duplex(4096);
+            let (output, input) = split(client);
+            let released = std::cell::Cell::new(false);
+            let mut connection = Connection {
+                input: BlockedInput {
+                    provider: input,
+                    bytes_left: 6,
+                    released: Some(&released),
+                    polled: None,
+                },
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let mut display = Vec::new();
+            let (terminal, input) = mpsc::channel(1);
+            let (offers, deliveries) = mpsc::channel(1);
+            let clock = Instant::now();
+            let (result, ()) = tokio::join!(
+                interact_with_deliveries(
+                    &mut connection,
+                    THREAD,
+                    &mut display,
+                    input,
+                    std::future::pending(),
+                    Some(deliveries),
+                    || Some(clock.elapsed()),
+                ),
+                async {
+                    let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                    offers.send(permit).await.unwrap();
+                    let mut prefix = [0; 6];
+                    timeout(Duration::from_secs(1), provider.read_exact(&mut prefix))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&prefix, b"{\"id\":");
+                    released.set(true);
+                    if let Some(stop) = stop {
+                        terminal.send(Ok(stop.into())).await.unwrap();
+                    }
+                    drop(terminal);
+                    // Wake the owner with provider output when stdin becomes writable.
+                    provider.write_all(b"x").await.unwrap();
+                    assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
+                },
+            );
+            result.unwrap();
+            drop(connection);
+            let mut remaining = Vec::new();
+            provider.read_to_end(&mut remaining).await.unwrap();
+            assert!(
+                remaining.is_empty(),
+                "{stop:?} finished the partial frame: {remaining:?}"
+            );
+        }
+    }
+
+    struct ExpireOnWrite<'a, W> {
+        provider: W,
+        clock: &'a std::cell::Cell<Duration>,
+    }
+
+    impl<W: AsyncWrite + Unpin> AsyncWrite for ExpireOnWrite<'_, W> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let written = std::task::ready!(Pin::new(&mut self.provider).poll_write(cx, bytes))?;
+            if written != 0 {
+                self.clock.set(Duration::from_secs(2));
+            }
+            std::task::Poll::Ready(Ok(written))
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            Pin::new(&mut self.provider).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            Pin::new(&mut self.provider).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_on_the_final_write_keeps_the_turn_and_its_evidence() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut connection = Connection {
+            input: ExpireOnWrite {
+                provider: input,
+                clock: &clock,
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (ready, displayed) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(ready),
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.get())
+            ),
+            async {
+                let (permit, outcome) = offer("final-write", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                assert_eq!(start["method"], "turn/start");
+                assert_eq!(clock.get(), Duration::from_secs(2));
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "automatic"}}});
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                let approval = json!({"id": "auto-approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "automatic", "command": "fixture", "cwd": "fixture"}});
+                provider
+                    .write_all(format!("{response}\n{started}\n{approval}\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    outcome.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("automatic".into())
+                );
+                timeout(Duration::from_secs(1), displayed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                terminal.send(Ok("/deny".into())).await.unwrap();
+                assert_eq!(
+                    provider_frame(&mut frames).await,
+                    json!({"id": "auto-approval", "result": {"decision": "decline"}})
+                );
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let (duplicate, ignored) = offer("final-write", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unconfirmed_start_notification_cannot_receive_turn_controls() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (ready, displayed) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(ready),
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed())
+            ),
+            async {
+                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                let stale = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "stale"}}});
+                provider
+                    .write_all(format!("{stale}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let (duplicate, ignored) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/interrupt".into())).await.unwrap();
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "automatic"}}});
+                let approval = json!({"id": "auto-approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "automatic", "command": "fixture", "cwd": "fixture"}});
+                provider
+                    .write_all(format!("{response}\n{approval}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let interrupt = provider_frame(&mut frames).await;
+                assert_eq!(interrupt["method"], "turn/interrupt");
+                assert_eq!(interrupt["params"]["turnId"], "automatic");
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
+                timeout(Duration::from_secs(1), displayed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                terminal.send(Ok("/deny".into())).await.unwrap();
+                assert_eq!(
+                    provider_frame(&mut frames).await,
+                    json!({"id": "auto-approval", "result": {"decision": "decline"}})
+                );
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "automatic"}}});
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let (duplicate, ignored) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(ignored.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn typing_terminal_stop_beats_readiness_after_a_partial_provider_write() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        for stop in ["eof", "/exit", "ctrl-c"] {
+            let (client, mut provider) = duplex(4096);
+            let (output, input) = split(client);
+            let released = std::cell::Cell::new(false);
+            let mut connection = Connection {
+                input: BlockedInput {
+                    provider: input,
+                    bytes_left: 6,
+                    released: Some(&released),
+                    polled: None,
+                },
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let mut display = Vec::new();
+            let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+            let (offers, deliveries) = mpsc::channel(1);
+            let clock = Instant::now();
+            let (result, ()) = tokio::join!(
+                interact_with_console(
+                    &mut connection,
+                    THREAD,
+                    &mut display,
+                    ConsoleInput::Typing(console),
+                    std::future::pending(),
+                    Some(deliveries),
+                    || Some(clock.elapsed())
+                ),
+                async {
+                    let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                    offers.send(permit).await.unwrap();
+                    let mut prefix = [0; 6];
+                    timeout(Duration::from_secs(1), provider.read_exact(&mut prefix))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&prefix, b"{\"id\":");
+                    released.set(true);
+                    match stop {
+                        "/exit" => {
+                            terminal.try_send(Ok(Event::Paste("/exit".into()))).unwrap();
+                            terminal
+                                .try_send(Ok(Event::Key(KeyEvent::new(
+                                    KeyCode::Enter,
+                                    KeyModifiers::NONE,
+                                ))))
+                                .unwrap();
+                        }
+                        "ctrl-c" => {
+                            terminal
+                                .try_send(Ok(Event::Key(KeyEvent::new(
+                                    KeyCode::Char('c'),
+                                    KeyModifiers::CONTROL,
+                                ))))
+                                .unwrap();
+                        }
+                        "eof" => {}
+                        _ => unreachable!(),
+                    }
+                    drop(terminal);
+                    provider.write_all(b"x").await.unwrap();
+                    assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
+                },
+            );
+            result.unwrap();
+            drop(connection);
+            let mut remaining = Vec::new();
+            provider.read_to_end(&mut remaining).await.unwrap();
+            assert!(remaining.is_empty(), "{stop} finished the partial frame");
+        }
     }
 
     #[cfg(windows)]

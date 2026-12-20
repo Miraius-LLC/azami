@@ -159,7 +159,7 @@ impl Console {
 
     #[cfg(test)]
     pub(super) fn fixture(language: Language) -> (Self, mpsc::Sender<io::Result<Event>>) {
-        let (events, receiver) = mpsc::channel(1);
+        let (events, receiver) = mpsc::channel(2);
         (Self::editor(language, receiver).unwrap(), events)
     }
 
