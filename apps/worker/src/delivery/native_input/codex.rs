@@ -248,15 +248,12 @@ pub(super) fn active_turn_id(reply: &Value) -> Option<String> {
 }
 
 /// Only an explicit refusal proves the steer did not accept the input.
-pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
-    let Some(error) = reply
+pub(super) fn steer_refusal(reply: Option<&Value>, expected: &str) -> Option<&'static str> {
+    let error = reply
         .filter(|reply| reply.get("result").is_none())
-        .and_then(|reply| reply.get("error"))
-    else {
-        return false;
-    };
+        .and_then(|reply| reply.get("error"))?;
     if error["code"].as_i64() != Some(-32600) {
-        return false;
+        return None;
     }
     let message = error["message"].as_str().unwrap_or_default();
     let mismatch = format!("expected active turn id `{expected}` but found `");
@@ -265,12 +262,13 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
         .and_then(|rest| rest.strip_suffix('`'))
         .is_some_and(|actual| !actual.is_empty() && actual != expected && !actual.contains('`'));
     let non_steerable = &error["data"]["codexErrorInfo"]["activeTurnNotSteerable"];
-    message == "no active turn to steer"
-        || wrong_turn
-        || matches!(
-            non_steerable["turnKind"].as_str(),
-            Some("review" | "compact")
-        )
+    match (message, wrong_turn, non_steerable["turnKind"].as_str()) {
+        ("no active turn to steer", _, _) => Some("no_active_turn"),
+        (_, true, _) => Some("turn_id_mismatch"),
+        (_, _, Some("review")) => Some("review"),
+        (_, _, Some("compact")) => Some("compact"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -300,6 +298,14 @@ impl ThreadStatus {
             "active" => Some(Self::Active),
             "notLoaded" => Some(Self::NotLoaded),
             _ => None,
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Active => "active",
+            Self::NotLoaded => "notLoaded",
         }
     }
 

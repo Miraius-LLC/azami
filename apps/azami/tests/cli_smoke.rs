@@ -6200,18 +6200,20 @@ mod worker_connection {
         fn check(&self, keep_active: bool) {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
-                ("task create", 18, 2),
+                // Prepare resolves the named Team's visible sequence before reading its suffix.
+                ("task create", 19, 2),
                 // Recording the Report also inserts its direct delivery in the same transaction.
-                ("task write", 13, 2),
+                ("task write", 14, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
                 ("task list", 7, 2),
-                ("member show", 9, 3),
+                ("member show", 7, 3),
                 ("team show", 5, 2),
                 ("team show --operator", 1, 1),
                 ("task wait", 12, 5),
             ];
             if keep_active {
+                // The three active Teams add six statements and two transactions.
                 budgets[4] = ("member show", 13, 5);
                 budgets.push(("task wait with continuation", 14, 6));
                 budgets.extend([
