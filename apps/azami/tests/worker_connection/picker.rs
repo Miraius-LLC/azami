@@ -35,6 +35,7 @@ pub(super) enum Disband {
     Missing,
     NewTask,
     SeatChange,
+    SeatChangeBeforeConfirmation,
     Cli,
 }
 
@@ -1156,6 +1157,15 @@ async fn picker_requires_fresh_confirmation_when_a_seat_is_added() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_rejects_a_seat_change_before_confirmation_without_announcing() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-disband-before-confirmation"),
+        Some(Scenario::Disband(Disband::SeatChangeBeforeConfirmation)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_fixture_cli_closure_uses_the_same_notice() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-disband-cli"),
@@ -1186,8 +1196,13 @@ pub(super) async fn exercise_disband(
         ("verify-pane", "verify-session", "verify desk"),
     ]
     .into_iter()
-    .chain((case == Disband::SeatChange).then_some(("docs-pane", "docs-session", "docs desk")))
-    {
+    .chain(
+        matches!(
+            case,
+            Disband::SeatChange | Disband::SeatChangeBeforeConfirmation
+        )
+        .then_some(("docs-pane", "docs-session", "docs desk")),
+    ) {
         panes.push(ObservedPane {
             pane_id: pane.into(),
             label: Some(label.into()),
@@ -1317,6 +1332,41 @@ pub(super) async fn exercise_disband(
         assert!(confirmation.contains("demo"), "{confirmation}");
     }
     assert!(!read().await.unwrap().ended);
+    if case == Disband::SeatChangeBeforeConfirmation {
+        let added = invoke(&[
+            "member",
+            "add",
+            "--team",
+            team,
+            "--new-role",
+            "docs@docs desk",
+            "--command-id",
+            "disband-seat-added-before-confirmation",
+        ])
+        .await
+        .unwrap();
+        assert!(added.status.success(), "{added:?}");
+        let popup = popup.as_mut().unwrap();
+        popup.press(b"cc");
+        let frame = tokio::task::block_in_place(|| {
+            popup.frame_for("Review the closure again.", Duration::from_secs(8))
+        });
+        assert!(!frame.contains("C confirm closure"), "{frame}");
+        let status = read().await.unwrap();
+        assert!(!status.ended);
+        assert_eq!(status.seated_roles, 3);
+        while let Ok(Ok(Some(offer))) =
+            tokio::time::timeout(Duration::from_millis(100), deliveries.receive()).await
+        {
+            assert!(
+                !offer.message.as_option().is_some_and(|message| message
+                    .body
+                    .starts_with("azami: チーム「demo」を解散します。")),
+                "a stale confirmation registered an advance notice"
+            );
+        }
+        return;
+    }
     let started = Instant::now();
     let cli = if let Some(popup) = &mut popup {
         popup.press(b"cc");

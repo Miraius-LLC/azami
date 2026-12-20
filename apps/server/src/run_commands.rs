@@ -1646,6 +1646,7 @@ pub(crate) async fn end_run_with_authority(
             .register_end_notices(
                 &command,
                 principal,
+                request.confirmed_seating_revision,
                 |team| render_end_notice(renderer, team, language, false),
                 admission,
             )

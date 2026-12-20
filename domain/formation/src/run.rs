@@ -859,7 +859,10 @@ impl Run {
                 self.last_open_work_change.insert(member, self.event_count);
             }
         }
-        if matches!(event.transition, RunTransition::SeatMember { .. }) {
+        if matches!(
+            event.transition,
+            RunTransition::SeatMember { .. } | RunTransition::MemberRebound { .. }
+        ) {
             self.last_seating_change = self.event_count;
         }
         self.event_count += 1;

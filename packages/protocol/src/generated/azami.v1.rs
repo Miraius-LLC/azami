@@ -18551,6 +18551,10 @@ pub struct EndRunRequest {
     ///
     /// Field 3: `closure_notice_language`
     pub closure_notice_language: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Seating revision shown in the Picker's confirmation, when available.
+    ///
+    /// Field 4: `confirmed_seating_revision`
+    pub confirmed_seating_revision: ::core::option::Option<u64>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18560,6 +18564,7 @@ impl ::core::fmt::Debug for EndRunRequest {
             .field("command_id", &self.command_id)
             .field("run_id", &self.run_id)
             .field("closure_notice_language", &self.closure_notice_language)
+            .field("confirmed_seating_revision", &self.confirmed_seating_revision)
             .finish()
     }
 }
@@ -18579,6 +18584,13 @@ impl EndRunRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.closure_notice_language = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::confirmed_seating_revision`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_confirmed_seating_revision(mut self, value: u64) -> Self {
+        self.confirmed_seating_revision = Some(value);
         self
     }
 }
@@ -18611,6 +18623,9 @@ impl ::buffa::Message for EndRunRequest {
         if let Some(ref v) = self.closure_notice_language {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(v) = self.confirmed_seating_revision {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18629,6 +18644,9 @@ impl ::buffa::Message for EndRunRequest {
         }
         if let Some(ref v) = self.closure_notice_language {
             ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if let Some(v) = self.confirmed_seating_revision {
+            ::buffa::types::put_uint64_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18669,6 +18687,15 @@ impl ::buffa::Message for EndRunRequest {
                     buf,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.confirmed_seating_revision = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18680,6 +18707,7 @@ impl ::buffa::Message for EndRunRequest {
         self.command_id.clear();
         self.run_id.clear();
         self.closure_notice_language = ::core::option::Option::None;
+        self.confirmed_seating_revision = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -19752,6 +19780,10 @@ pub struct ReadRunStatusResponse {
     pub close_ready: ::core::option::Option<bool>,
     /// Field 37: `close_unresolved_input`
     pub close_unresolved_input: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Captured with the Close readiness and seats in this status.
+    ///
+    /// Field 38: `closure_seating_revision`
+    pub closure_seating_revision: ::core::option::Option<u64>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -19790,6 +19822,7 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("communication_tag", &self.communication_tag)
             .field("close_ready", &self.close_ready)
             .field("close_unresolved_input", &self.close_unresolved_input)
+            .field("closure_seating_revision", &self.closure_seating_revision)
             .finish()
     }
 }
@@ -19836,6 +19869,13 @@ impl ReadRunStatusResponse {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.close_unresolved_input = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::closure_seating_revision`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_closure_seating_revision(mut self, value: u64) -> Self {
+        self.closure_seating_revision = Some(value);
         self
     }
 }
@@ -20013,6 +20053,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
         if let Some(ref v) = self.close_unresolved_input {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(v) = self.closure_seating_revision {
+            size += 2u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -20154,6 +20197,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
         }
         if let Some(ref v) = self.close_unresolved_input {
             ::buffa::types::put_string_field(37u32, v, buf);
+        }
+        if let Some(v) = self.closure_seating_revision {
+            ::buffa::types::put_uint64_field(38u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -20435,6 +20481,15 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     buf,
                 )?;
             }
+            38u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.closure_seating_revision = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -20472,6 +20527,7 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.communication_tag = ::core::option::Option::None;
         self.close_ready = ::core::option::Option::None;
         self.close_unresolved_input = ::core::option::Option::None;
+        self.closure_seating_revision = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -66027,6 +66083,10 @@ pub mod __buffa {
             ///
             /// Field 3: `closure_notice_language`
             pub closure_notice_language: ::core::option::Option<&'a str>,
+            /// Seating revision shown in the Picker's confirmation, when available.
+            ///
+            /// Field 4: `confirmed_seating_revision`
+            pub confirmed_seating_revision: ::core::option::Option<u64>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for EndRunRequestView<'a> {
@@ -66088,6 +66148,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.confirmed_seating_revision = Some(
+                            ::buffa::types::decode_uint64(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -66122,6 +66191,7 @@ pub mod __buffa {
                     closure_notice_language: self
                         .closure_notice_language
                         .map(|s| s.to_string()),
+                    confirmed_seating_revision: self.confirmed_seating_revision,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -66150,6 +66220,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.closure_notice_language {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(v) = self.confirmed_seating_revision {
+                    size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -66169,6 +66242,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.closure_notice_language {
                     ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if let Some(v) = self.confirmed_seating_revision {
+                    ::buffa::types::put_uint64_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -66285,6 +66361,13 @@ pub mod __buffa {
             #[must_use]
             pub fn closure_notice_language(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().closure_notice_language
+            }
+            /// Seating revision shown in the Picker's confirmation, when available.
+            ///
+            /// Field 4: `confirmed_seating_revision`
+            #[must_use]
+            pub fn confirmed_seating_revision(&self) -> ::core::option::Option<u64> {
+                self.0.reborrow().confirmed_seating_revision
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<EndRunRequestView<'static>>>
@@ -68563,6 +68646,10 @@ pub mod __buffa {
             pub close_ready: ::core::option::Option<bool>,
             /// Field 37: `close_unresolved_input`
             pub close_unresolved_input: ::core::option::Option<&'a str>,
+            /// Captured with the Close readiness and seats in this status.
+            ///
+            /// Field 38: `closure_seating_revision`
+            pub closure_seating_revision: ::core::option::Option<u64>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -68897,6 +68984,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    38u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.closure_seating_revision = Some(
+                            ::buffa::types::decode_uint64(&mut cur)?,
+                        );
+                    }
                     11u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -69119,6 +69215,7 @@ pub mod __buffa {
                     close_unresolved_input: self
                         .close_unresolved_input
                         .map(|s| s.to_string()),
+                    closure_seating_revision: self.closure_seating_revision,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -69308,6 +69405,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.close_unresolved_input {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(v) = self.closure_seating_revision {
+                    size += 2u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -69478,6 +69578,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.close_unresolved_input {
                     ::buffa::types::put_string_field(37u32, v, buf);
+                }
+                if let Some(v) = self.closure_seating_revision {
+                    ::buffa::types::put_uint64_field(38u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -69761,6 +69864,13 @@ pub mod __buffa {
             #[must_use]
             pub fn close_unresolved_input(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().close_unresolved_input
+            }
+            /// Captured with the Close readiness and seats in this status.
+            ///
+            /// Field 38: `closure_seating_revision`
+            #[must_use]
+            pub fn closure_seating_revision(&self) -> ::core::option::Option<u64> {
+                self.0.reborrow().closure_seating_revision
             }
         }
         impl ::core::convert::From<

@@ -1208,6 +1208,8 @@ message EndRunRequest {
 
   // A client declaring this field receives the announced closure workflow.
   optional string closure_notice_language = 3;
+  // Seating revision shown in the Picker's confirmation, when available.
+  optional uint64 confirmed_seating_revision = 4;
 }
 
 // Confirms that the Run end was durably recorded.
@@ -1293,6 +1295,8 @@ message ReadRunStatusResponse {
   optional string communication_tag = 35;
   optional bool close_ready = 36;
   optional string close_unresolved_input = 37;
+  // Captured with the Close readiness and seats in this status.
+  optional uint64 closure_seating_revision = 38;
 }
 
 // A verified Member's recipient IDs in the selected Team.

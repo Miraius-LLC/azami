@@ -114,6 +114,7 @@ impl Team {
             &self.actor,
             &self.origin,
             &review.command,
+            review.status.closure_seating_revision,
             language,
         )
         .await

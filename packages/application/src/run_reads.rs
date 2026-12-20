@@ -65,6 +65,7 @@ pub struct RunStatus {
     pub team_name: Option<String>,
     pub communication_tag: Option<String>,
     pub close_ready: Option<bool>,
+    pub closure_seating_revision: Option<u64>,
     pub close_unresolved_input: Option<String>,
     pub formation_id: String,
     pub ended: bool,
@@ -463,6 +464,9 @@ impl RunLifecycle {
             run: run.id().clone(),
             team_name: run.name().map(|name| name.as_str().to_owned()),
             communication_tag: run.communication_tag().map(str::to_owned),
+            closure_seating_revision: closure
+                .as_ref()
+                .and_then(|_| u64::try_from(run.seating_revision_snapshot().0).ok()),
             close_ready: closure.map(|result| result.is_ok()),
             close_unresolved_input,
             formation_id: definition.id.0.clone(),

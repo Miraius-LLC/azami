@@ -968,6 +968,7 @@ impl Storage {
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
+        confirmed_seating_revision: Option<u64>,
         mut render: impl FnMut(&Run) -> Option<String> + Send,
         admission: Option<MemberWriteAdmission<'_>>,
     ) -> Result<Option<Vec<ClosureRecipient>>, LedgerError> {
@@ -993,6 +994,11 @@ impl Storage {
             let history = tx.0.current_writer_history(&entry.event.run).await?;
             let run = history.projection()?;
             validate_end_actor(run, actor, expected)?;
+            if let Some(confirmed) = confirmed_seating_revision
+                && u64::try_from(run.seating_revision_snapshot().0).ok() != Some(confirmed)
+            {
+                return Err(LedgerError::ClosureSeatsChanged);
+            }
             apply_single(run.clone(), entry)?;
             let run = run.clone();
             let recipients = closure_recipients(&mut tx, &run).await?;

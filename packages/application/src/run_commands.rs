@@ -803,6 +803,7 @@ impl RunLifecycle {
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
+        confirmed_seating_revision: Option<u64>,
         render: impl FnMut(&Run) -> Option<String> + Send,
         admission: Option<MemberWriteAdmission<'_>>,
     ) -> Result<Option<Vec<ClosureRecipient>>, RunCommandError> {
@@ -816,7 +817,14 @@ impl RunLifecycle {
         let entry = command.event(RunTransition::End, &actor, expected);
         Ok(self
             .storage
-            .register_run_end_notices(&entry, &actor, expected, render, admission)
+            .register_run_end_notices(
+                &entry,
+                &actor,
+                expected,
+                confirmed_seating_revision,
+                render,
+                admission,
+            )
             .await?)
     }
 

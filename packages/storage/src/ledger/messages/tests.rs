@@ -644,6 +644,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
             &end,
             &owner,
             None,
+            None,
             |_| Some("The Team will close".into()),
             None,
         )

@@ -49,6 +49,7 @@ pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,
     command_id: &str,
+    confirmed_seating_revision: Option<u64>,
     language: Language,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
@@ -75,6 +76,7 @@ pub(super) async fn close_from_picker(
         run_id: selected.run.clone(),
         command_id: command_id.into(),
         closure_notice_language: Some(language.tag().into()),
+        confirmed_seating_revision,
         ..Default::default()
     };
     let result = proof

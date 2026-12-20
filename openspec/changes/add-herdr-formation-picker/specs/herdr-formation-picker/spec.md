@@ -188,6 +188,12 @@ the Team keeps the windows and conversations open.
 - **THEN** the Team remains active and the Server records one localized cancellation notice for the same seats
 - **AND** repeating the same confirmation does not record duplicate notices or closure
 
+#### Scenario: Seating changes before a Picker confirmation
+
+- **WHEN** the seating revision captured in the confirmation differs from the writer's current revision
+- **THEN** the Server refuses before recording any notices
+- **AND** the Picker requests a fresh review of the current seats
+
 #### Scenario: Seating changes while the notices are being delivered
 
 - **WHEN** a Member is seated, unseated, or placed again before the Close writer runs
