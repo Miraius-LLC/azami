@@ -34,3 +34,15 @@ correction, the initial scripted native prompt did not start a CLI
 tool call. The successful trial used a startup test prompt and matched
 it across the loopback request's messages before releasing the tool
 call.
+
+## Linux
+
+The targeted run passed 4 Herdr and 10 Worker reconnect tests, both
+with exit 0. The Herdr checks included a live older launch followed by
+an ended launch, eviction of that older live record, and the refusal
+when the Herdr peer changes between reads.
+
+The initial SQLite contract attempt stopped with exit 101 before
+reconnect. Its fixture used a bind Event ID that did not identify the
+reserved delivery generation. The fixture now uses the same Event ID
+format as the existing delivery tests.
