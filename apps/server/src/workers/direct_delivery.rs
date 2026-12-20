@@ -23,21 +23,33 @@ impl WorkerTransport {
             return;
         };
         for window in &windows {
+            let mut unidentified = false;
             let confirm = async {
                 let guard = self.connections.create_observations.read().await;
-                self.connections
-                    .with_active_projection(node, |current_generation, projection| {
-                        generation == current_generation
-                            && projection.window_still_absent(baseline, window)
-                    })
-                    .filter(|absent| *absent)
-                    .map(|_| guard)
+                let absent = self.connections.with_active_projection(
+                    node,
+                    |current_generation, projection| {
+                        if generation == current_generation {
+                            projection.window_still_absent(baseline, window)
+                        } else {
+                            Some(false)
+                        }
+                    },
+                );
+                unidentified = absent == Some(None);
+                (absent == Some(Some(true))).then_some(guard)
             };
-            match self
+            let result = self
                 .storage
                 .record_window_task_notices(node, window, confirm, render)
-                .await
-            {
+                .await;
+            // A newly unidentified pane can postpone confirmation. A completed
+            // decision (including a writer error) requires no retry.
+            if !unidentified || result.is_err() {
+                self.connections
+                    .finish_window_loss(node, generation, baseline, window);
+            }
+            match result {
                 Ok(recipients) => {
                     for recipient in recipients {
                         self.push_direct_to(&recipient).await;

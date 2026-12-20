@@ -1185,6 +1185,21 @@ impl WorkerConnections {
             .then(|| projection.reconcile_window_snapshot())
     }
 
+    pub(super) fn finish_window_loss(
+        &self,
+        node: &str,
+        generation: &str,
+        baseline: u64,
+        window: &str,
+    ) {
+        let mut nodes = self.nodes();
+        if current(&mut nodes, node, generation).is_ok()
+            && let Some(node) = nodes.get_mut(node)
+        {
+            node.projection.finish_window_loss(baseline, window);
+        }
+    }
+
     fn invalidate_subscription(&self, node_id: &str, generation: &str) {
         let mut nodes = self.nodes();
         if let Some(connection) = nodes

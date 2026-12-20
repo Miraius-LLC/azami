@@ -216,19 +216,33 @@ impl ObservationProjection {
             .difference(&present)
             .cloned()
             .collect();
-        self.snapshot_windows = present;
+        self.snapshot_windows.extend(present);
         (self.window_baseline, absent)
     }
 
-    pub(crate) fn window_still_absent(&self, baseline: u64, window: &str) -> bool {
-        self.current
-            && self.window_baseline == baseline
-            && self.panes().all(|pane| {
-                pane.observation
-                    .window_id
-                    .as_deref()
-                    .is_some_and(|observed| observed != window)
-            })
+    /// None means a pane still needs an identity within the same observation view.
+    pub(crate) fn window_still_absent(&self, baseline: u64, window: &str) -> Option<bool> {
+        if !self.current
+            || self.window_baseline != baseline
+            || self
+                .panes()
+                .any(|pane| pane.observation.window_id.as_deref() == Some(window))
+        {
+            return Some(false);
+        }
+        self.panes()
+            .all(|pane| pane.observation.window_id.is_some())
+            .then_some(true)
+    }
+
+    pub(crate) fn finish_window_loss(&mut self, baseline: u64, window: &str) {
+        if self.window_baseline == baseline
+            && self
+                .panes()
+                .all(|pane| pane.observation.window_id.as_deref() != Some(window))
+        {
+            self.snapshot_windows.remove(window);
+        }
     }
 
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
@@ -493,6 +507,60 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn a_window_loss_stays_pending_if_a_pane_becomes_unidentified_before_the_write() {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let mut lost = observed_pane(SESSION);
+        lost.window_id = Some("lost-window".into());
+        let mut other = observed_pane("other-session");
+        other.pane_id = "other-pane".into();
+        other.window_id = Some("other-window".into());
+        let advance = |projection: &mut ObservationProjection, sequence, report| {
+            assert_eq!(
+                projection.report(NODE, GENERATION, sequence, report),
+                ReportOutcome::Accepted
+            );
+        };
+        advance(
+            &mut projection,
+            1,
+            ObservationReport::Snapshot(vec![lost, other.clone()]),
+        );
+        assert!(projection.reconcile_window_snapshot().1.is_empty());
+        advance(
+            &mut projection,
+            2,
+            ObservationReport::Snapshot(vec![other.clone()]),
+        );
+        let (baseline, windows) = projection.reconcile_window_snapshot();
+        assert_eq!(windows, ["lost-window"]);
+
+        let mut unidentified = other.clone();
+        unidentified.window_id = None;
+        advance(
+            &mut projection,
+            3,
+            ObservationReport::PaneUpdated(unidentified),
+        );
+        assert_eq!(
+            projection.window_still_absent(baseline, "lost-window"),
+            None
+        );
+        advance(
+            &mut projection,
+            4,
+            ObservationReport::Snapshot(vec![other.clone()]),
+        );
+        assert_eq!(projection.reconcile_window_snapshot(), (baseline, windows));
+        assert_eq!(
+            projection.window_still_absent(baseline, "lost-window"),
+            Some(true)
+        );
+        projection.finish_window_loss(baseline, "lost-window");
+        advance(&mut projection, 5, ObservationReport::Snapshot(vec![other]));
+        assert!(projection.reconcile_window_snapshot().1.is_empty());
     }
 
     #[test]
