@@ -19,7 +19,6 @@ use std::{
     time::Duration,
 };
 
-pub use azami_protocol::azami::v1::CodexDeliveryCheck;
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ActiveTeam, ApplySeatingPlanRequest,
     ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
@@ -56,6 +55,7 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
 };
+pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{
     DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
@@ -1159,16 +1159,9 @@ impl ConnectedWorker {
 
     /// Renew the lease for this generation.
     pub async fn heartbeat(&self) -> Result<(), ClientError> {
-        self.heartbeat_with_codex_checks().await.map(|_| ())
-    }
-
-    /// Renew the lease and return the Server's read-only Codex checks.
-    pub async fn heartbeat_with_codex_checks(
-        &self,
-    ) -> Result<Vec<CodexDeliveryCheck>, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let options = call_options(&self.bearer, deadline)?;
-        let reply = timeout_at(
+        timeout_at(
             deadline,
             self.client.worker_heartbeat_with_options(
                 WorkerHeartbeatRequest {
@@ -1181,7 +1174,7 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(worker_rpc_error)?;
-        Ok(reply.into_owned().codex_checks)
+        Ok(())
     }
 
     /// Negotiate reservation quiescence on this authenticated generation.

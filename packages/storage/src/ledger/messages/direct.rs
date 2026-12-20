@@ -1173,7 +1173,8 @@ impl Storage {
                  JOIN azami_messages m ON m.sequence = d.message_sequence
                  WHERE s.node_id = $1 AND s.window_id <> '' AND s.session_id <> ''
                    AND d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
-                   AND m.expires_ms > $3 AND m.body_swept = 0",
+                   AND m.expires_ms > $3 AND m.body_swept = 0
+                 ORDER BY m.sequence",
             )
             .bind(node)
             .bind(CODEX_THREAD_MISSING)

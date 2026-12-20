@@ -130,6 +130,42 @@ pub(super) async fn submit(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
+    if crate::delivery::is_codex_delivery_check(&offer) {
+        #[cfg(unix)]
+        if let Some((host, agents)) = input.filter(|_| worker.supports_codex_delivery_checks()) {
+            let window = offer.window_id.as_deref().unwrap_or_default();
+            if let Some(loaded) = crate::delivery::native_input::check_codex_delivery(
+                host,
+                agents,
+                (&offer.pane_id, window, &offer.expected_session_id),
+            )
+            .await
+                && !*tracking.cancelled.borrow()
+            {
+                use azami_client::{CodexDeliveryCheck, codex_delivery_check::State};
+                worker
+                    .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: offer.delivery_id,
+                        route: DirectDeliveryRoute::SessionQueue.into(),
+                        window_id: offer.window_id,
+                        codex_check: CodexDeliveryCheck {
+                            state: (if loaded {
+                                State::Loaded
+                            } else {
+                                State::StillUnloaded
+                            })
+                            .into(),
+                            session_id: offer.expected_session_id,
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+        }
+        return Ok(AttemptOutcome::Complete);
+    }
     if offer.action.as_known() == Some(DeliveryAction::SeatingNotice) {
         if let Some((host, _)) = input {
             let mut cancelled = tracking.cancelled.subscribe();
@@ -163,6 +199,17 @@ pub(super) async fn submit(
             ),
         }
     };
+    report_attempt(worker, offer, retrying, &tracking, (route, outcome)).await
+}
+
+async fn report_attempt(
+    worker: &ConnectedWorker,
+    offer: Delivery,
+    retrying: bool,
+    tracking: &DirectTracking,
+    (route, outcome): (DirectDeliveryRoute, Result<(), DirectFailure>),
+) -> Result<AttemptOutcome, ClientError> {
+    let started = &tracking.started;
     let (route, outcome) = started
         .route()
         .map_or((route, outcome), |route| (route, Ok(())));
@@ -223,16 +270,18 @@ pub(super) async fn submit(
     {
         return Ok(disposition);
     }
+    #[cfg(unix)]
+    let codex_held = message
+        && matches!(outcome, Err(DirectFailure::CodexThreadMissing))
+        && worker.supports_codex_delivery_checks();
+    #[cfg(not(unix))]
+    let codex_held = false;
+    if codex_held {
+        // End this input attempt before the Server can issue the next offer.
+        tracking.cancelled.send_replace(true);
+    }
     let (outcome, reason) = match outcome {
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
-        #[cfg(unix)]
-        Err(DirectFailure::CodexThreadMissing)
-            if message && worker.supports_codex_delivery_checks() =>
-        {
-            // End this input attempt before the Server can issue the next offer.
-            tracking.cancelled.send_replace(true);
-            (DirectDeliveryOutcome::CodexNotLoaded, String::new())
-        }
         Err(reason)
             if awaiting_endpoint
                 || matches!(
@@ -254,64 +303,16 @@ pub(super) async fn submit(
             route: route.into(),
             reason,
             window_id: offer.window_id,
+            codex_check: codex_held
+                .then(|| azami_client::CodexDeliveryCheck {
+                    state: azami_client::codex_delivery_check::State::HeldBeforeInput.into(),
+                    ..Default::default()
+                })
+                .into(),
             ..Default::default()
         })
         .await?;
     Ok(disposition)
-}
-
-#[cfg(unix)]
-pub(super) async fn check_waiting_codex(
-    worker: &ConnectedWorker,
-    host: &dyn WorkerHost,
-    agents: &AgentCatalog,
-    checks: Vec<azami_client::CodexDeliveryCheck>,
-) {
-    let mut windows = HashMap::<_, Vec<_>>::new();
-    for check in checks {
-        windows
-            .entry((check.pane_id, check.window_id, check.session_id))
-            .or_default()
-            .push((check.delivery_id, check.needs_notice));
-    }
-    let reports = windows
-        .into_iter()
-        .map(|((pane, window, session), deliveries)| async move {
-            let Some(loaded) = crate::delivery::native_input::check_codex_delivery(
-                host,
-                agents,
-                (&pane, &window, &session),
-            )
-            .await
-            else {
-                return;
-            };
-            for (id, needs_notice) in deliveries {
-                let outcome = if loaded {
-                    DirectDeliveryOutcome::CodexReady
-                } else if needs_notice {
-                    DirectDeliveryOutcome::CodexStillNotLoaded
-                } else {
-                    continue;
-                };
-                if worker
-                    .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
-                        delivery_id: id,
-                        outcome: outcome.into(),
-                        route: DirectDeliveryRoute::SessionQueue.into(),
-                        window_id: Some(window.clone()),
-                        checked_session_id: session.clone(),
-                        ..Default::default()
-                    })
-                    .await
-                    .is_err()
-                    || loaded
-                {
-                    break;
-                }
-            }
-        });
-    futures_util::future::join_all(reports).await;
 }
 
 fn seating_notice_text(notice: &SeatingNotice) -> String {
@@ -1261,6 +1262,69 @@ mod tests {
         ]);
         crate::delivery::tests::append_fixture_field(&mut expected, 0x32, b"current-window");
         assert_eq!(requests[0], expected);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_older_server_receives_the_original_codex_refusal() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field,
+            connect_fixture_worker_with_capabilities,
+        };
+
+        for supports_check in [false, true] {
+            let mut capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+                .iter()
+                .copied()
+                .chain([
+                    azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                    "worker.observations",
+                ])
+                .collect();
+            if supports_check {
+                capabilities.push("worker.codex-delivery-checks");
+            }
+            let (worker, server) = connect_fixture_worker_with_capabilities(
+                vec![(
+                    "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "200 OK",
+                    "application/proto",
+                    Vec::new(),
+                )],
+                &capabilities,
+            )
+            .await;
+            let mut offer = Delivery {
+                delivery_id: "delivery:message:fixture".into(),
+                window_id: Some("window".into()),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().message_id = "message:fixture".into();
+            report_attempt(
+                &worker,
+                offer,
+                false,
+                &DirectTracking::default(),
+                (
+                    DirectDeliveryRoute::SessionQueue,
+                    Err(DirectFailure::CodexThreadMissing),
+                ),
+            )
+            .await
+            .unwrap();
+            let requests = server.await.unwrap();
+            let mut expected = Vec::new();
+            append_fixture_field(&mut expected, 0x0a, b"delivery:message:fixture");
+            append_fixture_field(&mut expected, 0x12, worker.generation().as_bytes());
+            expected.extend([0x18, DirectDeliveryOutcome::NotHandedOff as u8]);
+            append_fixture_field(&mut expected, 0x22, CODEX_THREAD_MISSING.as_bytes());
+            expected.extend([0x28, DirectDeliveryRoute::SessionQueue as u8]);
+            append_fixture_field(&mut expected, 0x32, b"window");
+            if supports_check {
+                expected.extend([0x3a, 2, 0x08, 1]);
+            }
+            assert_eq!(requests, [expected]);
+        }
     }
 
     #[tokio::test]

@@ -682,33 +682,19 @@ async fn serve_connection(
 ) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
-    let managed = control.is_some();
-    let direct_input = reports.as_deref().map(ObservationReports::direct_input);
     let renew = async {
         let mut interval = interval_at(Instant::now() + heartbeat, heartbeat);
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let checks = match worker.heartbeat_with_codex_checks().await {
-                Ok(checks) => checks,
-                Err(error) => return error,
-            };
-            renewed_tx.send_replace(true);
-            #[cfg(unix)]
-            if !checks.is_empty()
-                && let Some((host, agents)) = &direct_input
-            {
-                // The existing lease cadence also bounds the time used for recovery.
-                let _ = tokio::time::timeout(
-                    (heartbeat / 2).min(Duration::from_secs(1)),
-                    direct::check_waiting_codex(worker, host.as_ref(), agents, checks),
-                )
-                .await;
+            if let Err(error) = worker.heartbeat().await {
+                return error;
             }
-            #[cfg(not(unix))]
-            let _ = checks;
+            renewed_tx.send_replace(true);
         }
     };
+    let managed = control.is_some();
+    let direct_input = reports.as_deref().map(ObservationReports::direct_input);
     let submit_direct = |offer: Delivery, retrying, tracking| {
         let input = direct_input.clone();
         let worker = worker.clone();
@@ -1342,7 +1328,7 @@ async fn receive_for_delivery<
                     Some(offer) if matches!(
                         offer.action.as_known(),
                         Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
-                    ) => {
+                    ) || crate::delivery::is_codex_delivery_check(&offer) => {
                         if worker.supports_direct_delivery() {
                             let receipt = replay_directory
                                 .filter(|_| offer.retransmission && !offer.short_reference.is_empty())

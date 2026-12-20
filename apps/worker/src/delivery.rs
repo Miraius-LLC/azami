@@ -64,6 +64,12 @@ pub(crate) enum OfferRejection {
     Payload,
 }
 
+pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
+    offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+        && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
+        && offer.message.as_option().is_none()
+}
+
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
@@ -105,6 +111,18 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
             && offer.recovery_check_id.is_empty())
     {
         return Err(OfferRejection::Binding);
+    }
+    if is_codex_delivery_check(offer) {
+        return if offer
+            .window_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty() && id.len() <= 256)
+            && offer.assignment_id.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(OfferRejection::Binding)
+        };
     }
     validate_offer_payload(offer)
 }
@@ -1038,7 +1056,8 @@ pub mod native_input {
         let route = agents
             .resolve(&identity.agent_label)
             .and_then(|agent| agent.native_routes.first());
-        if offer.require_loaded_codex && !matches!(route, Some(NativeRoute::SessionQueue)) {
+        if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
+        {
             return Err(DirectWindowError::Changed);
         }
         if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
@@ -1130,7 +1149,7 @@ pub mod native_input {
                                     Ok(())
                                 },
                                 reconcile.then_some(offer.short_reference.as_str()),
-                                offer.require_loaded_codex,
+                                !offer.recovery_check_id.is_empty(),
                             ),
                         )
                         .await

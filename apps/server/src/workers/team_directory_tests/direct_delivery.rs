@@ -455,14 +455,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
 
     if codex {
         use azami_protocol::azami::v1::{
-            DirectDeliveryRoute, WorkerHeartbeatRequest, WorkerHeartbeatResponse,
+            CodexDeliveryCheck, DirectDeliveryRoute, WorkerHeartbeatRequest,
+            codex_delivery_check::State,
         };
         use futures_util::FutureExt as _;
-        let mut worker = connect("codex-worker");
-        observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
-        let message = send("run:b", "Hold until the window can read this").await;
-        let offer = next(&mut worker).await;
-        let outcome = async |kind: DirectDeliveryOutcome, session: &str| {
+        let outcome = async |generation: &str, offer: &Delivery, state: State, session: &str| {
             fixture
                 .rpc(
                     "DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -471,11 +468,16 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .body(
                     encode_proto(&ReportDirectDeliveryOutcomeRequest {
                         delivery_id: offer.delivery_id.clone(),
-                        connection_generation: "codex-worker".into(),
+                        connection_generation: generation.into(),
                         window_id: offer.window_id.clone(),
-                        checked_session_id: session.into(),
-                        outcome: kind.into(),
+                        outcome: DirectDeliveryOutcome::NotHandedOff.into(),
                         route: DirectDeliveryRoute::SessionQueue.into(),
+                        codex_check: CodexDeliveryCheck {
+                            state: state.into(),
+                            session_id: session.into(),
+                            ..Default::default()
+                        }
+                        .into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -486,12 +488,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .error_for_status()
                 .unwrap();
         };
-        let checks = async || {
-            let response = fixture
+        let heartbeat = async |generation: &str| {
+            fixture
                 .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
                 .body(
                     encode_proto(&WorkerHeartbeatRequest {
-                        connection_generation: "codex-worker".into(),
+                        connection_generation: generation.into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -501,52 +503,99 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .error_for_status()
                 .unwrap();
-            let response: WorkerHeartbeatResponse =
-                decode_proto(&response.bytes().await.unwrap()).unwrap();
-            response.codex_checks
         };
-        outcome(DirectDeliveryOutcome::CodexNotLoaded, "").await;
+        let mut worker = connect("codex-worker");
+        observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
+        let first_id = send("run:b", "First Message").await;
+        let first = next(&mut worker).await;
+        let second_id = send("run:b", "Second Message").await;
+        let second = next(&mut worker).await;
+        for offer in [&first, &second] {
+            outcome("codex-worker", offer, State::HeldBeforeInput, "").await;
+        }
         assert!(worker.next().now_or_never().is_none());
-        let pending = checks().await;
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].delivery_id, offer.delivery_id);
-        assert!(pending[0].needs_notice);
-        outcome(DirectDeliveryOutcome::CodexReady, "previous-conversation").await;
+        observe("codex-worker", 2, "run:b", "run:b", "recipient-window").await;
+        assert!(
+            worker.next().now_or_never().is_none(),
+            "same observation does not trigger reoffer"
+        );
+        heartbeat("codex-worker").await;
+        let check = next(&mut worker).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert!(check.message.as_option().is_none());
+        assert!(
+            worker.next().now_or_never().is_none(),
+            "one check for two Messages"
+        );
+
         outcome(
-            DirectDeliveryOutcome::CodexStillNotLoaded,
+            "codex-worker",
+            &check,
+            State::Loaded,
+            "previous-conversation",
+        )
+        .await;
+        outcome(
+            "codex-worker",
+            &check,
+            State::StillUnloaded,
             "previous-conversation",
         )
         .await;
         assert!(worker.next().now_or_never().is_none());
-        outcome(DirectDeliveryOutcome::CodexStillNotLoaded, "run:b").await;
-        let notice = next(&mut worker).await;
-        assert_eq!(notice.pane_id, "a");
+        outcome("codex-worker", &check, State::StillUnloaded, "run:b").await;
+        for _ in 0..2 {
+            let notice = next(&mut worker).await;
+            assert_eq!(notice.pane_id, "a");
+            report(
+                "codex-worker",
+                &notice.delivery_id,
+                "sender-window",
+                DirectDeliveryOutcome::HandedOff,
+                "",
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+        }
+        outcome("codex-worker", &check, State::StillUnloaded, "run:b").await;
+        assert!(worker.next().now_or_never().is_none());
+
+        // Reconnecting loses the readiness check, but the Server still has both bodies.
+        drop(worker);
+        let mut worker = connect("codex-replacement");
+        observe("codex-replacement", 1, "run:b", "run:b", "recipient-window").await;
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, first_id);
+        assert!(!fresh.retransmission);
+        assert!(!fresh.recovery_check_id.is_empty());
+        assert!(worker.next().now_or_never().is_none());
+        outcome("codex-replacement", &fresh, State::HeldBeforeInput, "").await;
+        // The second waiting Message is not lost across the reconnect.
+        heartbeat("codex-replacement").await;
+        let check = next(&mut worker).await;
+        outcome("codex-replacement", &check, State::Loaded, "run:b").await;
+        let fresh = next(&mut worker).await;
+        assert_eq!(fresh.message.message_id, first_id);
+        assert!(worker.next().now_or_never().is_none());
         report(
-            "codex-worker",
-            &notice.delivery_id,
-            "sender-window",
+            "codex-replacement",
+            &fresh.delivery_id,
+            "recipient-window",
             DirectDeliveryOutcome::HandedOff,
             "",
         )
         .await
         .error_for_status()
         .unwrap();
-        outcome(DirectDeliveryOutcome::CodexStillNotLoaded, "run:b").await;
-        assert!(worker.next().now_or_never().is_none());
-        assert!(!checks().await[0].needs_notice);
-
-        outcome(DirectDeliveryOutcome::CodexReady, "run:b").await;
         let fresh = next(&mut worker).await;
-        assert_eq!(fresh.message.message_id, message);
+        assert_eq!(fresh.message.message_id, second_id);
         assert!(!fresh.retransmission);
-        assert!(fresh.require_loaded_codex);
-        // Replace the Worker at the moment after input but before reporting its outcome.
         drop(worker);
-        let mut replacement = connect("codex-replacement");
-        observe("codex-replacement", 1, "run:b", "run:b", "recipient-window").await;
+        let mut replacement = connect("codex-after-input");
+        observe("codex-after-input", 1, "run:b", "run:b", "recipient-window").await;
         let interrupted = next(&mut replacement).await;
         assert_eq!(interrupted.delivery_id, fresh.delivery_id);
-        assert_eq!(interrupted.short_reference, fresh.short_reference);
         assert!(
             interrupted.retransmission,
             "a second Worker can only reconcile"

@@ -29,6 +29,7 @@ struct DirectOffer {
 impl DirectOffer {
     fn waits_for_codex(&self, window: &str, session: &str) -> bool {
         self.codex_waiting
+            && self.handed_off == Some(false)
             && !self.withdrawn
             && self.window_id.as_deref() == Some(window)
             && self.session == session
@@ -319,6 +320,7 @@ impl WorkerConnections {
             let pane = offer.pane_id.clone();
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
+            let codex_retry = !offer.recovery_check_id.is_empty();
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
                 if current.window_id != window_id
@@ -333,7 +335,7 @@ impl WorkerConnections {
                 current.window_id = window_id;
                 current.handed_off = None;
                 current.retry_ready = false;
-                current.codex_waiting = false;
+                current.codex_waiting = codex_retry;
                 current.withdrawn = false;
             }
         }
@@ -434,12 +436,14 @@ impl WorkerConnections {
             && offer.window_id.as_deref() == Some(window)
             && offer.handed_off != Some(true)
         {
+            let resume_following = offer.codex_waiting && !codex_waiting;
             offer.handed_off = Some(!failed);
             offer.codex_waiting = codex_waiting;
             if observed_session.is_some_and(|observed| observed != offer.session) {
                 offer.retry_ready = true;
                 return true;
             }
+            return resume_following;
         }
         false
     }
@@ -457,7 +461,10 @@ impl WorkerConnections {
                     .offered
                     .iter()
                     .filter_map(|(id, offer)| {
-                        if !offer.codex_waiting || offer.withdrawn {
+                        if !offer.codex_waiting
+                            || offer.handed_off != Some(false)
+                            || offer.withdrawn
+                        {
                             return None;
                         }
                         Some((
@@ -469,6 +476,40 @@ impl WorkerConnections {
                             ),
                         ))
                     })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn send_codex_check(
+        &self,
+        node: &str,
+        generation: &str,
+        offer: Delivery,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &connection.direct
+        {
+            let _ = direct.sender.send(offer);
+        }
+    }
+
+    pub(in crate::workers) fn codex_retries_in_flight(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> HashSet<String> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .map(|direct| {
+                direct
+                    .offered
+                    .iter()
+                    .filter(|(_, offer)| {
+                        offer.codex_waiting && !offer.withdrawn && offer.handed_off.is_none()
+                    })
+                    .map(|(id, _)| id.clone())
                     .collect()
             })
             .unwrap_or_default()
