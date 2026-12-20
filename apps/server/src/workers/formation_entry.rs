@@ -670,7 +670,7 @@ impl WorkerTransport {
         };
         if let Some(message) = request.message_write.into_option() {
             use super::team_messages::{message_destination, message_error};
-            use azami_storage::messages::MessageEntryIntent;
+            use azami_storage::messages::{AnnouncementAudience, MessageEntryIntent};
 
             let body = message
                 .body_sha256
@@ -680,9 +680,16 @@ impl WorkerTransport {
             if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
                 return Err(EntryError::InvalidScope.rpc_error());
             }
+            let seat_absent = |binding: &SeatBinding| self.announcement_seat_absent(binding);
             let intent = match &scope.command_id {
                 Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
-                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
+                None => MessageEntryIntent::Fresh(message_destination(
+                    message.destination,
+                    AnnouncementAudience {
+                        response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                        seat_absent: &seat_absent,
+                    },
+                )?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return self
@@ -1285,7 +1292,10 @@ impl WorkerTransport {
                 &operator_id,
                 scope.command_id.as_deref(),
                 body,
-                connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                azami_storage::messages::AnnouncementAudience {
+                    response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                    seat_absent: &|binding| self.announcement_seat_absent(binding),
+                },
                 |id| issue(Some(id)),
             )
             .await
@@ -3152,6 +3162,109 @@ mod tests {
             );
             assert_eq!(error.details.len(), 1);
             assert_eq!(error.details[0].value, detail.value);
+        }
+    }
+
+    #[tokio::test]
+    async fn announcements_keep_seats_without_confirmed_replacement_sessions() {
+        use azami_protocol::azami::v1::{
+            ObservationSnapshot, ObservedPane, ObservedSession, ReportObservationsRequest,
+            WorkerResources,
+        };
+        use azami_storage::messages::{AnnouncementAudience, AnnouncementScope, MessageError};
+        use sha2::{Digest as _, Sha256};
+
+        const TEAM: &str = "run:named-team-lead";
+        const BODY: &[u8] = b"Announcement fixture";
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let (_, binding, _) = named_team_fixture(&storage, false).await;
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport.connections.connect(
+            &binding.node_id,
+            "generation",
+            WorkerResources::default(),
+            vec![azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        for (sequence, (case, present, session, eligible)) in [
+            ("no session", true, None, true),
+            ("continuity only", true, Some(true), true),
+            ("no pane", false, None, true),
+            ("confirmed replacement", true, Some(false), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let panes = present
+                .then(|| ObservedPane {
+                    pane_id: binding.pane_id.clone(),
+                    session: session
+                        .map(|continuity_only| ObservedSession {
+                            session_id: "replacement".into(),
+                            continuity_only,
+                            ..Default::default()
+                        })
+                        .into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            transport
+                .connections
+                .report_observations(
+                    &binding.node_id,
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence: sequence as u64 + 1,
+                        report: Some(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let prepared = storage
+                .prepare_operator_announcement(
+                    TEAM,
+                    None,
+                    Sha256::digest(BODY).into(),
+                    AnnouncementAudience {
+                        response_limit: usize::MAX,
+                        seat_absent: &|seat| transport.announcement_seat_absent(seat),
+                    },
+                    Ok::<_, MessageError>,
+                )
+                .await;
+            if eligible {
+                let id = prepared
+                    .unwrap_or_else(|error| panic!("{case}: {error}"))
+                    .unwrap();
+                let receipt = storage
+                    .submit_announcement(AnnouncementScope::Operator(TEAM), &id, BODY, || Ok(()))
+                    .await
+                    .unwrap();
+                assert_eq!(receipt.recipients[0].endpoint.team.0, TEAM, "{case}");
+                assert!(receipt.skipped_unseated_teams.is_empty(), "{case}");
+            } else {
+                assert_eq!(
+                    prepared,
+                    Err(MessageError::EmptyAudience(vec![TEAM.into()])),
+                    "{case}"
+                );
+            }
         }
     }
 

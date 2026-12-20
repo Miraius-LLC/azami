@@ -145,6 +145,7 @@ pub struct MessageFailure {
     pub lookup: bool,
     pub team_address: bool,
     pub candidates: Vec<(String, String)>,
+    pub skipped_unseated_teams: Box<[String]>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -154,6 +155,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
         lookup: false,
         team_address: false,
         candidates: Vec::new(),
+        skipped_unseated_teams: Box::default(),
     })
 }
 
@@ -275,6 +277,9 @@ impl MessageFailure {
             let advice = render(language, "cli-message-team-address-advice", &[]);
             return format!("{message} {advice}");
         }
+        if let Some(skipped) = announcement_skipped_line(language, &self.skipped_unseated_teams) {
+            return format!("{message}\n{skipped}");
+        }
         if self.candidates.is_empty() {
             return message;
         }
@@ -287,6 +292,21 @@ impl MessageFailure {
             .join("\n");
         format!("{message}\n{heading}\n{rows}")
     }
+}
+
+pub fn announcement_skipped_line(language: Language, teams: &[String]) -> Option<String> {
+    (!teams.is_empty()).then(|| {
+        let teams = teams
+            .iter()
+            .map(|team| team.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        render(
+            language,
+            "cli-message-announcement-skipped-unseated",
+            &[("teams", MessageValue::Text(&teams))],
+        )
+    })
 }
 
 pub fn render(language: Language, key: &str, values: &[(&str, MessageValue<'_>)]) -> String {

@@ -66,11 +66,18 @@ impl AnnouncementScope<'_> {
     }
 }
 
+/// Bounds and current seat evidence for a broadcast.
+pub struct AnnouncementAudience<'a> {
+    pub response_limit: usize,
+    pub seat_absent: &'a (dyn Fn(&SeatBinding) -> bool + Sync),
+}
+
 /// Recorded Messages and their current notice states.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AnnouncementReceipt {
     pub command_id: String,
     pub recipients: Vec<AnnouncementRecipient>,
+    pub skipped_unseated_teams: Vec<String>,
 }
 
 /// A private Message's recipient and independent notice evidence.
@@ -85,6 +92,8 @@ struct Intent {
     sender: Sender,
     digest: [u8; 32],
     recipients: Vec<MessagePlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped_unseated_teams: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<String>,
 }
@@ -148,22 +157,32 @@ async fn active_candidates(
     Ok(teams)
 }
 
+enum CoordinatorSeat {
+    OutsideAudience,
+    Vacant,
+    Occupied(MessagePlacement, SeatBinding),
+}
+
 async fn coordinator(
     tx: &mut LedgerTransaction,
     team: &RunId,
     owner: &str,
-) -> Result<Option<(MessagePlacement, SeatBinding)>, MessageError> {
+) -> Result<CoordinatorSeat, MessageError> {
     let Some((state, history)) = load_team(tx, team).await? else {
-        return Ok(None);
+        return Ok(CoordinatorSeat::OutsideAudience);
     };
     if state.is_ended() || state.operator_id() != Some(owner) {
-        return Ok(None);
+        return Ok(CoordinatorSeat::OutsideAudience);
     }
     let role = &state.start_facts().definition.coordinator;
-    let Some(member) = state.occupant(role) else {
-        return Ok(None);
-    };
-    Ok(placement(&state, &history, member).zip(state.seat_binding(member).cloned()))
+    let seat = state.occupant(role).and_then(|member| {
+        placement(&state, &history, member).zip(state.seat_binding(member).cloned())
+    });
+    Ok(
+        seat.map_or(CoordinatorSeat::Vacant, |(placement, binding)| {
+            CoordinatorSeat::Occupied(placement, binding)
+        }),
+    )
 }
 
 async fn registered_nodes(
@@ -208,17 +227,24 @@ pub(super) async fn reserve(
     owner: &str,
     sender_binding: Option<&SeatBinding>,
     body: [u8; 32],
-    response_limit: usize,
+    audience: AnnouncementAudience<'_>,
 ) -> Result<String, MessageError> {
     let candidates = active_candidates(&mut tx.0, owner).await?;
     let mut seats = Vec::new();
+    let mut skipped_unseated_teams = Vec::new();
     for team in candidates {
         let team = RunId(team);
-        if !matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team)
-            && let Some(seat) = coordinator(&mut tx.0, &team, owner).await?
-            && sender_binding != Some(&seat.1)
-        {
-            seats.push(seat);
+        if matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team) {
+            continue;
+        }
+        match coordinator(&mut tx.0, &team, owner).await? {
+            CoordinatorSeat::Occupied(_, binding) if sender_binding == Some(&binding) => {}
+            CoordinatorSeat::Occupied(_, binding) if (audience.seat_absent)(&binding) => {
+                skipped_unseated_teams.push(team.0);
+            }
+            CoordinatorSeat::Occupied(placement, binding) => seats.push((placement, binding)),
+            CoordinatorSeat::Vacant => skipped_unseated_teams.push(team.0),
+            CoordinatorSeat::OutsideAudience => {}
         }
     }
     let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat)| seat)).await?;
@@ -227,7 +253,7 @@ pub(super) async fn reserve(
         .filter_map(|(placement, seat)| registered.contains(&seat.node_id).then_some(placement))
         .collect();
     if recipients.is_empty() {
-        return Err(MessageError::EmptyAudience);
+        return Err(MessageError::EmptyAudience(skipped_unseated_teams));
     }
     if recipients.len() > RECIPIENT_LIMIT {
         return Err(MessageError::AudienceLimit);
@@ -239,7 +265,12 @@ pub(super) async fn reserve(
             .saturating_add(recipient.endpoint.team.0.len())
             .saturating_add(recipient.endpoint.member.0.len())
     });
-    if response_size > response_limit {
+    let response_size = skipped_unseated_teams
+        .iter()
+        .fold(response_size, |bytes, team| {
+            bytes.saturating_add(8).saturating_add(team.len())
+        });
+    if response_size > audience.response_limit {
         return Err(MessageError::AnnouncementResponseTooLarge);
     }
     let (id, _) = reserve_preparation(tx, sender.columns(), ROOT, |id| {
@@ -247,6 +278,7 @@ pub(super) async fn reserve(
             digest: intent_digest(id, body),
             sender: sender.clone(),
             recipients,
+            skipped_unseated_teams,
             children: Vec::new(),
         })
     })
@@ -301,6 +333,7 @@ async fn receipt(
     Ok(AnnouncementReceipt {
         command_id: id.into(),
         recipients,
+        skipped_unseated_teams: intent.skipped_unseated_teams,
     })
 }
 
@@ -348,7 +381,7 @@ impl Storage {
         operator: &str,
         command: Option<&str>,
         body: [u8; 32],
-        response_limit: usize,
+        audience: AnnouncementAudience<'_>,
         issue: impl FnOnce(String) -> Result<T, E> + Send,
     ) -> Result<Result<T, E>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -359,7 +392,7 @@ impl Storage {
             }
             command.to_owned()
         } else {
-            reserve(&mut tx, sender, operator, None, body, response_limit).await?
+            reserve(&mut tx, sender, operator, None, body, audience).await?
         };
         let issued = issue(id);
         tx.0.complete(issued.is_ok()).await?;
@@ -555,17 +588,19 @@ async fn write(
     validate_message_body(body)?;
     let mut seats = Vec::new();
     for pinned in &intent.recipients {
-        let seat = coordinator(&mut tx.0, &pinned.endpoint.team, owner)
-            .await?
-            .ok_or(MessageError::DestinationChanged)?;
-        if &seat.0 != pinned
-            || matches!(scope, AnnouncementScope::Member(source) if source.binding == &seat.1)
+        let CoordinatorSeat::Occupied(placement, binding) =
+            coordinator(&mut tx.0, &pinned.endpoint.team, owner).await?
+        else {
+            return Err(MessageError::DestinationChanged);
+        };
+        if &placement != pinned
+            || matches!(scope, AnnouncementScope::Member(source) if source.binding == &binding)
         {
             return Err(MessageError::DestinationChanged);
         }
         let window = direct::window(tx, &pinned.endpoint).await?;
-        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1)) || window.is_none();
-        seats.push((seat.0, seat.1, window, legacy_route));
+        let legacy_route = legacy.is_none_or(|legacy| legacy(&binding)) || window.is_none();
+        seats.push((placement, binding, window, legacy_route));
     }
     let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _, _)| seat)).await?;
     if seats
@@ -687,5 +722,6 @@ async fn write(
     Ok(AnnouncementReceipt {
         command_id: id.into(),
         recipients,
+        skipped_unseated_teams: intent.skipped_unseated_teams,
     })
 }

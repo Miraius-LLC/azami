@@ -3708,6 +3708,72 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert!(!status.success(), "{lookup}");
     assert_eq!(lookup["code"], "message_outcome_pending");
 
+    // The coordinator is still recorded in the ledger, but the live pane
+    // now belongs to another session. Only the explicit send may wait for it.
+    let changed = fixture.socket.with_file_name("fixture-review-session");
+    let observe_review = async |session: &str| {
+        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                if view.panes.iter().any(|pane| {
+                    pane.pane.pane_id == REVIEW_PANE
+                        && pane.binding_revision.is_some()
+                        && pane.pane.session.session_id == expected
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Worker publishes the new review session");
+    };
+    std::fs::write(&changed, "replacement-review-session").unwrap();
+    observe_review("replacement-review-session").await;
+    let (status, sent) = fixture
+        .invoke_from(binary, PANE, &args, Some(TEXT), true)
+        .await;
+    assert!(status.success(), "{sent}");
+    assert_eq!(sent["result"]["recorded"], 1, "{sent}");
+    let skipped = serde_json::json!([DESTINATION]);
+    assert_eq!(sent["result"]["skipped_unseated_teams"], skipped);
+    let (status, refused) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--all", "--team", TEAM],
+            Some(TEXT),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{refused}");
+    assert_eq!(refused["code"], "message_audience_empty");
+    assert_eq!(refused["skipped_unseated_teams"], skipped);
+    let explicit = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "write", DESTINATION, "--team", TEAM],
+        Some(TEXT),
+    )
+    .await;
+    assert_eq!(explicit["result"]["recipient_team_id"], DESTINATION);
+    std::fs::remove_file(&changed).unwrap();
+    observe_review(REVIEW_SESSION).await;
+    let id = sent["result"]["command_id"].as_str().unwrap();
+    let (status, lookup) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--operator", "--command-id", id],
+            None,
+            true,
+        )
+        .await;
+    assert!(status.success(), "{lookup}");
+    assert_eq!(lookup["result"]["skipped_unseated_teams"], skipped);
+
     // Let the real Server seal a refused preparation before losing its reply.
     // Closing a pinned recipient after Prepare gives a deterministic refusal.
     let storage = azami_storage::Storage::connect(&fixture.database_url)

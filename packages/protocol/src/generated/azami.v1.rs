@@ -5529,6 +5529,8 @@ pub struct CoordinatorAnnouncementReceipt {
     pub recipients: ::buffa::alloc::vec::Vec<CoordinatorAnnouncementRecipient>,
     /// Field 2: `command_id`
     pub command_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 3: `skipped_unseated_teams`
+    pub skipped_unseated_teams: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -5537,6 +5539,7 @@ impl ::core::fmt::Debug for CoordinatorAnnouncementReceipt {
         f.debug_struct("CoordinatorAnnouncementReceipt")
             .field("recipients", &self.recipients)
             .field("command_id", &self.command_id)
+            .field("skipped_unseated_teams", &self.skipped_unseated_teams)
             .finish()
     }
 }
@@ -5590,6 +5593,9 @@ impl ::buffa::Message for CoordinatorAnnouncementReceipt {
         if let Some(ref v) = self.command_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        for v in &self.skipped_unseated_teams {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -5610,6 +5616,9 @@ impl ::buffa::Message for CoordinatorAnnouncementReceipt {
         }
         if let Some(ref v) = self.command_id {
             ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        for v in &self.skipped_unseated_teams {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5648,6 +5657,17 @@ impl ::buffa::Message for CoordinatorAnnouncementReceipt {
                     buf,
                 )?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.skipped_unseated_teams.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5658,6 +5678,7 @@ impl ::buffa::Message for CoordinatorAnnouncementReceipt {
     fn clear(&mut self) {
         self.recipients.clear();
         self.command_id = ::core::option::Option::None;
+        self.skipped_unseated_teams.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -41066,6 +41087,8 @@ pub mod __buffa {
             >,
             /// Field 2: `command_id`
             pub command_id: ::core::option::Option<&'a str>,
+            /// Field 3: `skipped_unseated_teams`
+            pub skipped_unseated_teams: ::buffa::RepeatedView<'a, &'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for CoordinatorAnnouncementReceiptView<'a> {
@@ -41131,6 +41154,17 @@ pub mod __buffa {
                                 )?,
                             );
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.skipped_unseated_teams.push(__elem);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -41166,6 +41200,11 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     command_id: self.command_id.map(|s| s.to_string()),
+                    skipped_unseated_teams: self
+                        .skipped_unseated_teams
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -41191,6 +41230,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.command_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                for v in &self.skipped_unseated_teams {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -41212,6 +41254,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.command_id {
                     ::buffa::types::put_string_field(2u32, v, buf);
+                }
+                for v in &self.skipped_unseated_teams {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -41328,6 +41373,11 @@ pub mod __buffa {
             #[must_use]
             pub fn command_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().command_id
+            }
+            /// Field 3: `skipped_unseated_teams`
+            #[must_use]
+            pub fn skipped_unseated_teams(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().skipped_unseated_teams
             }
         }
         impl ::core::convert::From<

@@ -2250,6 +2250,11 @@ async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
     }).await.expect("lookup must acquire the writer fence and observe the committed result");
 }
 
+const UNOBSERVED_AUDIENCE: AnnouncementAudience<'static> = AnnouncementAudience {
+    response_limit: usize::MAX,
+    seat_absent: &|_| false,
+};
+
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
     const OWNER: &str = "shared-seat-announcement-owner";
     const BODY: &[u8] = b"Announcement for other seats";
@@ -2302,9 +2307,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 infer_task: false,
             },
             lead.scope().credential,
-            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
-                response_limit: usize::MAX,
-            }),
+            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(UNOBSERVED_AUDIENCE)),
             digest,
             |placements| {
                 let [source] = placements.try_into().map_err(|_| MessageError::Source)?;
@@ -2372,7 +2375,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         OWNER,
         None,
         digest,
-        usize::MAX,
+        UNOBSERVED_AUDIENCE,
     )
     .await
     .unwrap();
@@ -2448,7 +2451,7 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
                 OWNER,
                 None,
                 Sha256::digest(BODY.as_bytes()).into(),
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>,
             )
             .await
@@ -2572,7 +2575,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
                 OWNER,
                 None,
                 Sha256::digest(BODY).into(),
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>,
             )
             .await
@@ -2680,7 +2683,13 @@ async fn announcement_contract(storage: &Storage) {
     let [peer, _] = seed_team(storage, "run:announcement-b", OWNER, "announcement-node", 4).await;
     let start = async || {
         storage
-            .prepare_operator_announcement(OWNER, None, digest, usize::MAX, Ok::<_, MessageError>)
+            .prepare_operator_announcement(
+                OWNER,
+                None,
+                digest,
+                UNOBSERVED_AUDIENCE,
+                Ok::<_, MessageError>,
+            )
             .await
             .and_then(std::convert::identity)
     };
@@ -2744,7 +2753,7 @@ async fn announcement_contract(storage: &Storage) {
                 OWNER,
                 Some(&child),
                 digest,
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>
             )
             .await,
