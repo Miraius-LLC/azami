@@ -279,7 +279,7 @@ pub(super) async fn team_name_storage_contract(
                 command,
                 RunTransition::StartWithSeating {
                     name: Some(old_name.clone()),
-                    start: start.clone(),
+                    start: Box::new(start.clone()),
                     operator_id: "names-owner".into(),
                     communication_tag: None,
                     source_run: None,
@@ -462,7 +462,7 @@ pub(super) async fn team_name_conflicts_and_replay(
                 id,
                 "start",
                 RunTransition::StartWithSeating {
-                    start: start.clone(),
+                    start: Box::new(start.clone()),
                     operator_id: owner.into(),
                     communication_tag: None,
                     source_run: None,

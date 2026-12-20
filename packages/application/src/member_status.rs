@@ -168,7 +168,7 @@ mod tests {
     fn an_empty_projection_is_distinct_from_unsupported() {
         let run = Run::replay(&[RunEvent {
             run: RunId("empty".into()),
-            transition: RunTransition::Start(RunStart {
+            transition: RunTransition::Start(Box::new(RunStart {
                 definition: FormationDefinition::from_toml(
                     "version=1\nid='team'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
                 )
@@ -177,7 +177,7 @@ mod tests {
                 azami_version: "0.0.2".into(),
                 policy_version: "1".into(),
                 enrolled_create: None,
-            }),
+            })),
         }])
         .unwrap();
         let overview = member_overview(

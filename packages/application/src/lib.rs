@@ -132,7 +132,7 @@ impl RunLifecycle {
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
             name: Some(name),
-            start: initial.start,
+            start: Box::new(initial.start),
             operator_id: initial.operator_id,
             communication_tag: initial.communication_tag,
             source_run: initial.source_run,
@@ -248,7 +248,7 @@ impl RunLifecycle {
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
             name,
-            start: initial.start,
+            start: Box::new(initial.start),
             operator_id: initial.operator_id,
             communication_tag: initial.communication_tag,
             source_run: initial.source_run,
