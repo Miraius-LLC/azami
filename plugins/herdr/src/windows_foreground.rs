@@ -3,16 +3,20 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use azami_plugin::{TargetId, worker::WindowsForeground};
+use azami_plugin::{
+    TargetId,
+    windows_process::{connect_peer, image, local_pipe},
+    worker::{WindowsForeground, WindowsTerminal},
+};
 use serde::Deserialize;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 
-/// Normalize the configured Herdr socket into its Windows pipe path.
-pub fn pipe_path(socket: &Path) -> PathBuf {
+fn pipe_path(socket: &Path) -> PathBuf {
     if let Some(name) = socket.to_str()
         && socket.is_absolute()
         && !name.starts_with(r"\\")
@@ -22,11 +26,51 @@ pub fn pipe_path(socket: &Path) -> PathBuf {
     socket.to_owned()
 }
 
+/// Herdr can return its cached shell-only process snapshot for this long.
+pub const FOREGROUND_CACHE_INTERVAL: Duration = Duration::from_millis(250);
+
+/// A Herdr Windows endpoint and its expected server image.
+pub struct WindowsTerminalHost {
+    pipe: PathBuf,
+    image: (u64, u64),
+}
+
+impl WindowsTerminalHost {
+    /// Resolve the local Herdr pipe and pin its configured executable image.
+    ///
+    /// # Errors
+    /// Returns an error for a nonlocal endpoint or inaccessible executable.
+    pub fn new(socket: &Path, executable: &Path) -> io::Result<Self> {
+        let pipe = pipe_path(socket);
+        local_pipe(&pipe)?;
+        Ok(Self {
+            pipe,
+            image: image(executable)?,
+        })
+    }
+
+    /// Authenticate the Herdr endpoint before performing any pane query.
+    ///
+    /// # Errors
+    /// Returns an error if the pipe or its local server identity is unavailable.
+    pub fn open(&self, pane: TargetId) -> io::Result<WindowsTerminal> {
+        let (pipe, peer) = connect_peer(&self.pipe, self.image)?;
+        if pipe.peer_process_id()? != peer.pid || !peer.running() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(WindowsTerminal {
+            instance: (peer.pid, peer.birth),
+            foreground: Box::pin(foreground(pipe, pane)),
+            running: Box::new(move || peer.running()),
+        })
+    }
+}
+
 /// Read pane facts over a terminal connection already authenticated by the caller.
 ///
 /// # Errors
 /// Returns an error if the reply is unavailable or is for a different request or pane.
-pub async fn foreground(
+async fn foreground(
     mut pipe: impl AsyncRead + AsyncWrite + Unpin,
     pane: TargetId,
 ) -> io::Result<WindowsForeground> {

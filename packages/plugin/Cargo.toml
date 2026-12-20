@@ -9,5 +9,9 @@ publish.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 proc_pidinfo = "0.1.4"
 
+[target.'cfg(windows)'.dependencies]
+interprocess = { version = "2.4.4", features = ["tokio"] }
+winsafe = { version = "0.0.29", features = ["advapi"] }
+
 [lints]
 workspace = true

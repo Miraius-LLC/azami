@@ -2780,14 +2780,13 @@ async fn run_worker(
                 let executable = std::env::var_os("HERDR_BIN_PATH")
                     .map(PathBuf::from)
                     .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
+                use azami_plugin_herdr::windows_foreground::{
+                    FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
+                };
+                let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
                 owned_worker::windows::WindowsOwnedHost::new(
-                    &azami_plugin_herdr::windows_foreground::pipe_path(&socket),
-                    &executable,
-                    |pipe, pane| {
-                        Box::pin(azami_plugin_herdr::windows_foreground::foreground(
-                            pipe, pane,
-                        ))
-                    },
+                    move |pane| terminal.open(pane),
+                    FOREGROUND_CACHE_INTERVAL,
                 )
                 .ok()
                 .map(std::sync::Arc::new)

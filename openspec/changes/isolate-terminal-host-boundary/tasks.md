@@ -104,7 +104,8 @@ without waiting for A2 or changing what existing installations do.
   - **Files** `apps/azami/src/owned_worker/windows.rs`,
     `apps/azami/src/owned_worker.rs`, `apps/azami/src/owned_codex.rs`,
     `apps/azami/src/owned_mcp.rs`, `apps/azami/src/main.rs`,
-    `plugins/herdr/src/windows_foreground.rs`, `packages/plugin/src/worker.rs`.
+    `plugins/herdr/src/windows_foreground.rs`, `packages/plugin/src/worker.rs`,
+    `packages/plugin/src/windows_process.rs`.
   - **Needs** 2.2 for common owned entry and relay changes.
   - **Verify** Standard-user interactive Windows with same-account
     different logon, wrong user or process, close during approval and

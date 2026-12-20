@@ -411,6 +411,17 @@ pub struct WindowsForeground {
     pub pids: Vec<u32>,
 }
 
+/// One authenticated Windows terminal connection and its pane query.
+#[cfg(windows)]
+pub struct WindowsTerminal {
+    /// The peer PID and birth time, available before querying the pane.
+    pub instance: (u32, u64),
+    /// The pane query on that authenticated connection.
+    pub foreground: HostFuture<'static, std::io::Result<WindowsForeground>>,
+    /// Verify that the pinned terminal process is still live.
+    pub running: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
 /// An opaque session identity usable as a submission precondition.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionId(pub String);
