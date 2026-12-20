@@ -8224,15 +8224,30 @@ mod worker_connection {
                 .unwrap();
                 assert!(closed.status.success(), "{closed:?}");
             }
+            async fn next_task_offer(
+                offers: &mut azami_client::DeliverySubscription,
+                expected: &str,
+            ) -> azami_protocol::azami::v1::Delivery {
+                timeout(Duration::from_secs(2), async {
+                    loop {
+                        let offer = offers.receive().await.unwrap().unwrap();
+                        if offer.purpose.as_known()
+                            == Some(azami_protocol::azami::v1::DeliveryPurpose::TeamMessage)
+                        {
+                            continue;
+                        }
+                        assert_eq!(offer.delivery_id, expected);
+                        return offer;
+                    }
+                })
+                .await
+                .expect("the Worker receives the expected Task offer")
+            }
+
             let mut offers = worker.subscribe_deliveries().await.unwrap();
             if keep_active {
                 verify_create_reconciliation().await;
-                let offer = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(offer.delivery_id, "delivery:with-delivery");
+                next_task_offer(&mut offers, "delivery:with-delivery").await;
             }
             // Obtain the same collector installed on this test's dispatcher.
             let sql = tracing::dispatcher::get_default(|dispatcher| {
@@ -8260,12 +8275,7 @@ mod worker_connection {
                 .await
                 .unwrap();
                 assert!(created.status.success(), "{created:?}");
-                let offer = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(offer.delivery_id, "delivery:continuation-task");
+                next_task_offer(&mut offers, "delivery:continuation-task").await;
                 let recovered = invoke(
                     "lead-pane",
                     &[
@@ -8379,12 +8389,7 @@ mod worker_connection {
                     .await
                     .unwrap();
                     assert!(created.status.success(), "{created:?}");
-                    let offer = timeout(Duration::from_secs(2), offers.receive())
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(offer.delivery_id, format!("delivery:{command}"));
+                    next_task_offer(&mut offers, &format!("delivery:{command}")).await;
                 }
                 let result = invoke(
                     "review-pane",
@@ -8514,12 +8519,7 @@ mod worker_connection {
                 );
                 eprintln!("fixture outcome {name}: successful, marker={expected}");
                 if name == "task create" {
-                    let offer = timeout(Duration::from_secs(2), offers.receive())
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(offer.delivery_id, "delivery:count-task");
+                    let offer = next_task_offer(&mut offers, "delivery:count-task").await;
                     let ledger = azami_storage::Storage::connect(&fixture.database_url)
                         .await
                         .unwrap();

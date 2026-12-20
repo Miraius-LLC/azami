@@ -766,6 +766,16 @@ mod tests {
                 migrate_with(&pool, &previous, startup()).await,
                 Err(MigrationFailure::IncompatibleGeneration)
             );
+            assert_eq!(
+                migrate(&pool, startup()).await,
+                Err(MigrationFailure::RequiresMigration)
+            );
+            assert_eq!(history().await.unwrap(), applied);
+            migrate(&pool, None).await.unwrap();
+            let latest = history().await.unwrap();
+            assert_eq!(&latest[..applied.len()], applied);
+            assert_eq!(latest.last().unwrap().0, 19);
+            assert_eq!(events().await.unwrap(), original);
             migrate(&pool, startup()).await.unwrap();
         }
     }
