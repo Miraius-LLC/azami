@@ -18,6 +18,8 @@ pub enum ReceiptSessionMatch {
     Missing,
     /// Current evidence conflicts with the hook or is ambiguous.
     Mismatch,
+    /// No observation provider is listening on the selected endpoint.
+    ObserverAbsent,
 }
 
 impl ReceiptSessionMatch {
@@ -171,18 +173,21 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(false)))
     }
 
-    /// Compare a prompt hook's session with local evidence, without opening a delivery route.
+    /// Compare a prompt hook's session and optional agent label with local observations.
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        _peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
         Box::pin(async move {
             let sessions = self.native_sessions().await?;
             Ok(ReceiptSessionMatch::from_count(
                 sessions
                     .iter()
-                    .filter(|session| session.id == session_id)
+                    .filter(|session| {
+                        session.id == session_id
+                            && agent.is_none_or(|agent| session.agent_label == agent)
+                    })
                     .count(),
             ))
         })
@@ -355,9 +360,9 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
-        (**self).receipt_session_match(session_id, peer_pid)
+        (**self).receipt_session_match(session_id, agent)
     }
 
     fn native_socket<'a>(

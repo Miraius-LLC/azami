@@ -2,9 +2,8 @@
 use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
-    ReceiptHookCaller, claude_process_config, claude_process_environment, process_arguments,
-    process_stamp, read_claude_registration, receipt_hook_caller, verify_claude_peer,
-    verify_registered_socket, worker_effective_uid,
+    claude_process_config, claude_process_environment, process_arguments, process_stamp,
+    read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
 };
 use std::{
     env,
@@ -427,26 +426,9 @@ impl WorkerHost for HerdrWorkerHost {
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
         Box::pin(async move {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let agent = if let Some(peer) = peer_pid {
-                let id = session_id.to_owned();
-                match tokio::task::spawn_blocking(move || receipt_hook_caller(peer, &id))
-                    .await
-                    .map_err(|_| HostUnavailable)?
-                {
-                    ReceiptHookCaller::Claude(true) => return Ok(ReceiptSessionMatch::Match),
-                    ReceiptHookCaller::Claude(false) => return Ok(ReceiptSessionMatch::Mismatch),
-                    ReceiptHookCaller::Codex => Some("codex"),
-                    ReceiptHookCaller::Unknown => None,
-                }
-            } else {
-                None
-            };
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let agent = None;
             crate::observation::receipt_snapshot_match(&self.socket_path(), session_id, agent).await
         })
     }
@@ -1268,6 +1250,8 @@ fn private_macos_socket_path(
 mod tests {
     use std::{num::NonZeroU64, time::Duration};
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
@@ -1998,7 +1982,9 @@ mod tests {
             .unwrap();
         let shell = Path::new("/bin/sh");
         let codex = directory.path().join("codex");
+        let claude = directory.path().join("claude");
         symlink(shell, &codex).unwrap();
+        symlink(shell, &claude).unwrap();
         let outer_script = r#"
             if [ "$CLAUDE_POSITION" = outer ]; then
                 printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
@@ -2020,8 +2006,14 @@ mod tests {
             (
                 "inner",
                 codex.as_path(),
-                shell,
+                claude.as_path(),
                 ReceiptHookCaller::Claude(true),
+            ),
+            (
+                "unregistered",
+                codex.as_path(),
+                claude.as_path(),
+                ReceiptHookCaller::Unknown,
             ),
         ] {
             let mut process = Command::new(outer)
@@ -2046,10 +2038,9 @@ mod tests {
             assert_eq!(matching, expected);
             assert_eq!(
                 unrelated,
-                if position == "inner" {
-                    ReceiptHookCaller::Claude(false)
-                } else {
-                    ReceiptHookCaller::Codex
+                match expected {
+                    ReceiptHookCaller::Claude(_) => ReceiptHookCaller::Claude(false),
+                    other => other,
                 }
             );
         }
