@@ -421,20 +421,95 @@ fn new_child_defaults_to_v1_for_old_hosts() {
 }
 
 #[tokio::test]
-async fn host_falls_back_to_v3_for_a_v4_child_without_attempt_numbers() {
+async fn host_negotiates_v3_v5_and_v6_and_falls_back_from_v4() {
     let fixture = Fixture::new();
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(
-        candidate,
-        format!(
-            "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  4|3) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
-        ),
-    )
-    .unwrap();
-    let target = fingerprint(candidate).unwrap();
-    let image = pin_image(&fixture.plan, &target).await.unwrap();
-    assert_eq!(image.protocol_version, CONTINUATION_CHILD_VERSION);
+    for (accepts, expected) in [("3", 3), ("4|3", 3), ("5|3", 5), ("6|5|3", 6)] {
+        std::fs::write(
+            candidate,
+            format!(
+                "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  {accepts}) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        let target = fingerprint(candidate).unwrap();
+        let image = pin_image(&fixture.plan, &target).await.unwrap();
+        assert_eq!(image.protocol_version, expected);
+    }
+}
+
+#[tokio::test]
+async fn reconnect_child_parks_owned_receipts_until_a_v6_child_can_read_them() {
+    use azami_client as wire;
+    use azami_worker::hook_receipts::forward_owned_receipt;
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    let identity = child.identity.clone().unwrap();
+    fixture
+        .receipts
+        .attach_with_pid(identity.clone(), Some(std::process::id()))
+        .unwrap();
+    let receipt_path = fixture.plan.state.join("hooks/receipt.sock");
+    let listener = Listener::bind(&receipt_path).unwrap();
+    let command = "owned-turn-started:delivery:fixture";
+    let receipt = wire::RecordDeliveryReceiptRequest {
+        command_id: command.into(),
+        require_input_admission: true,
+        receipt: wire::DeliveryReceipt {
+            delivery_id: "delivery:fixture".into(),
+            stage: wire::ReceiptStage::TurnStarted.into(),
+            source: wire::ReceiptSource::OwnedProvider.into(),
+            ..Default::default()
+        }
+        .into(),
+        owned_evidence: wire::OwnedDeliveryEvidence {
+            session_id: "owned:codex:fixture".into(),
+            bind_event_id: "bind".into(),
+            admission_event_id: "admission".into(),
+            admission_generation: identity.generation.clone(),
+            turn_id: "turn".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let (intake, saved) = tokio::join!(
+        fixture
+            .receipts
+            .receive(&listener, None, Duration::from_secs(1)),
+        forward_owned_receipt(&receipt_path, &receipt),
+    );
+    intake.unwrap();
+    saved.unwrap();
+    let activation = fixture.activation();
+    for old in [CONTINUATION_CHILD_VERSION, CHILD_VERSION] {
+        child.protocol_version = old;
+        assert!(!forward_one(&mut child, &activation, false).await.unwrap());
+        assert!(
+            timeout(Duration::from_millis(25), recv::<ToChild>(&mut peer))
+                .await
+                .is_err()
+        );
+    }
+    child.protocol_version = OWNED_RECEIPT_CHILD_VERSION;
+    let (forwarded, ()) = tokio::join!(forward_one(&mut child, &activation, false), async {
+        let frame: serde_json::Value = recv(&mut peer).await.unwrap();
+        assert_eq!(frame["receipt"]["owned"]["admission_event_id"], "admission");
+        send(
+            &mut peer,
+            &FromChild::Receipt {
+                attempt: frame["attempt"].as_u64().unwrap(),
+                generation: identity.generation,
+                command: command.into(),
+                settlement: ReceiptSettlement::Accepted,
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert!(forwarded.unwrap());
+    assert!(!forward_one(&mut child, &activation, false).await.unwrap());
 }
 
 #[tokio::test]

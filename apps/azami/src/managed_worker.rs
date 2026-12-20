@@ -1778,7 +1778,7 @@ async fn serve_host(
     Ok(())
 }
 
-pub(crate) async fn run_child<R>(
+pub(crate) async fn run_child(
     token: String,
     client: &Client,
     timing: WorkerTiming,
@@ -1790,7 +1790,7 @@ pub(crate) async fn run_child<R>(
             Arc<azami_plugin_herdr::HerdrWorkerHost>,
             Client,
             watch::Receiver<Option<azami_client::ConnectedWorker>>,
-        ) -> R,
+        ) -> Option<tokio::task::JoinSet<()>>,
     ),
     (shutdown, observe): (
         impl Future<Output = ()>,
@@ -1830,7 +1830,7 @@ pub(crate) async fn run_child<R>(
                 .is_ok_and(|current| current == image)
                 .then_some(installed)
         })
-        .map(|installed| {
+        .and_then(|installed| {
             start_owned(
                 &path,
                 &installed,

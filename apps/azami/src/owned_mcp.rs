@@ -429,6 +429,10 @@ mod local {
     pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
     pub(crate) const REFERENCE: &str = "AZAMI_OWNED_MCP_REFERENCE";
 
+    fn disabled(value: &bool) -> bool {
+        !*value
+    }
+
     #[derive(Serialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
@@ -444,6 +448,8 @@ mod local {
             team: &'a str,
             #[serde(skip_serializing_if = "str::is_empty")]
             member: &'a str,
+            #[serde(skip_serializing_if = "disabled")]
+            task_delivery_supported: bool,
         },
         Tool {
             key: &'a [u8; 32],
@@ -684,7 +690,7 @@ pub(super) async fn serve_seat(
         result = session => result,
     }
 }
-async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool)> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
 
@@ -697,7 +703,16 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
         }
         let mut bytes = vec![0; len];
         stream.read_exact(&mut bytes).await?;
-        String::from_utf8(bytes).map_err(io::Error::other)
+        let epoch = String::from_utf8(bytes).map_err(io::Error::other)?;
+        #[cfg(unix)]
+        let task_delivery = match stream.read_u8().await {
+            Ok(version) => version == 1,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+            Err(error) => return Err(error),
+        };
+        #[cfg(windows)]
+        let task_delivery = false;
+        Ok::<_, io::Error>((epoch, task_delivery))
     })
     .await
     .ok()
@@ -709,6 +724,7 @@ pub(crate) struct Launch {
     reference: zeroize::Zeroizing<[u8; 32]>,
     pane: String,
     epoch: String,
+    task_delivery: bool,
     executable: std::path::PathBuf,
     image: (u64, u64),
     selection: FormationEntryActor,
@@ -756,7 +772,7 @@ impl Launch {
         else {
             return Ok(None);
         };
-        let Some(epoch) = supported_epoch(&endpoint).await else {
+        let Some((epoch, task_delivery)) = supported_epoch(&endpoint).await else {
             return Ok(None);
         };
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
@@ -766,6 +782,7 @@ impl Launch {
             reference,
             pane,
             epoch,
+            task_delivery,
             executable,
             image,
             selection,
@@ -789,6 +806,7 @@ impl Launch {
         &self,
         id: &[u8; 16],
         provider_pid: u32,
+        task_delivery_supported: bool,
     ) -> std::io::Result<Stream> {
         let mut worker = connect(
             &self.endpoint,
@@ -801,11 +819,17 @@ impl Launch {
                 epoch: &self.epoch,
                 team: &self.selection.team_id,
                 member: &self.selection.member_id,
+                task_delivery_supported: task_delivery_supported && self.task_delivery,
             },
         )
         .await?;
         acknowledged(&mut worker).await?;
         Ok(worker)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn task_delivery_supported(&self) -> bool {
+        self.task_delivery
     }
 }
 
@@ -905,7 +929,7 @@ mod tests {
         let endpoint = root.path().join("owned.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let worker = tokio::spawn(async move {
-            for available in [false, true] {
+            for (available, automatic) in [(false, false), (true, false), (true, true)] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let len = stream.read_u16().await.unwrap();
                 let mut hello = vec![0; usize::from(len)];
@@ -919,13 +943,20 @@ mod tests {
                         .await
                         .unwrap();
                     stream.write_all(epoch).await.unwrap();
+                    if automatic {
+                        stream.write_u8(1).await.unwrap();
+                    }
                 }
             }
         });
         assert_eq!(supported_epoch(&endpoint).await, None);
         assert_eq!(
-            supported_epoch(&endpoint).await.as_deref(),
-            Some("negotiated-epoch")
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), false))
+        );
+        assert_eq!(
+            supported_epoch(&endpoint).await,
+            Some(("negotiated-epoch".into(), true))
         );
         worker.await.unwrap();
     }
@@ -938,6 +969,7 @@ mod tests {
             reference: zeroize::Zeroizing::new([78; 32]),
             pane: "fixture-pane".into(),
             epoch: "fixture-epoch".into(),
+            task_delivery: false,
             executable: "/tmp/codex".into(),
             image: (1, 2),
             selection: FormationEntryActor {

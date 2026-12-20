@@ -505,6 +505,14 @@ pub(super) async fn run(
             .await
             .map_err(|_| Error::OwnedWorker)?
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let automatic = io::stdout().is_terminal()
+        && azami_client::suspend_aware_now().is_some()
+        && member_launch
+            .as_ref()
+            .is_some_and(crate::owned_mcp::Launch::task_delivery_supported);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let automatic = false;
     #[cfg(unix)]
     let (mut command, lifetime) = {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
@@ -589,7 +597,7 @@ pub(super) async fn run(
                 let pid = lifetime.read_u32().await?;
                 #[cfg(windows)]
                 let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
-                launch.register(&random, pid).await
+                launch.register(&random, pid, automatic).await
             })
             .await
             .map_err(|_| Error::OwnedWorker)?
@@ -626,12 +634,19 @@ pub(super) async fn run(
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
+            #[cfg(unix)]
+            if automatic && let Some(stream) = worker.take() {
+                interact_with_worker(&mut connection, &thread, &mut output, stream, language)
+                    .await?;
+                return Ok(thread);
+            }
             interact(
                 &mut connection,
                 &thread,
                 &mut output,
                 worker_disconnected(worker),
                 language,
+                None,
             )
             .await?;
         }
@@ -757,6 +772,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     disconnected: impl Future<Output = ()>,
     language: azami_i18n::Language,
+    deliveries: Option<DeliveryOffers>,
 ) -> Result<(), Error> {
     use std::io::BufRead as _;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -798,7 +814,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         display,
         input,
         disconnected,
-        None,
+        deliveries,
         azami_client::suspend_aware_now,
     )
     .await
@@ -839,6 +855,123 @@ struct AdmittedDelivery {
     // The original deadline on the host suspend-aware clock.
     expires: Duration,
     outcome: oneshot::Sender<DeliveryOutcome>,
+}
+
+enum DeliveryOffer {
+    #[cfg(unix)]
+    Ready(oneshot::Sender<bool>),
+    Submit(AdmittedDelivery),
+}
+
+enum DeliveryOffers {
+    #[cfg(unix)]
+    Owner(mpsc::Receiver<DeliveryOffer>),
+    #[cfg(test)]
+    Fixture(mpsc::Receiver<AdmittedDelivery>),
+}
+
+#[cfg(unix)]
+async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
+    stream: crate::owned_mcp::Stream,
+    language: azami_i18n::Language,
+) -> Result<(), Error> {
+    let (offers, deliveries) = mpsc::channel(1);
+    let (lost, disconnected) = oneshot::channel();
+    let bridge = async {
+        let _ = relay_worker_delivery(stream, offers).await;
+        let _ = lost.send(());
+    };
+    let interaction = interact(
+        connection,
+        thread,
+        display,
+        async {
+            let _ = disconnected.await;
+        },
+        language,
+        Some(DeliveryOffers::Owner(deliveries)),
+    );
+    tokio::pin!(interaction, bridge);
+    tokio::select! {
+        biased;
+        () = &mut bridge => interaction.await,
+        result = &mut interaction => result,
+    }
+}
+
+#[cfg(unix)]
+async fn relay_worker_delivery(
+    mut stream: crate::owned_mcp::Stream,
+    offers: mpsc::Sender<DeliveryOffer>,
+) -> io::Result<()> {
+    use crate::owned_worker::{
+        OwnedDeliveryOutcome as WireOutcome, OwnedDeliveryReply as Reply,
+        OwnedDeliveryRequest as Request, read_delivery_frame, write_delivery_frame,
+    };
+
+    loop {
+        let response = match read_delivery_frame::<Request>(&mut stream).await? {
+            Request::Ready { task_id: _ } => {
+                let (send, response) = oneshot::channel();
+                offers
+                    .send(DeliveryOffer::Ready(send))
+                    .await
+                    .map_err(io::Error::other)?;
+                Reply::Ready {
+                    idle: owner_reply(&mut stream, response).await?,
+                }
+            }
+            Request::Submit {
+                admission_event_id,
+                task_id,
+                expires,
+            } => {
+                let (outcome, response) = oneshot::channel();
+                offers
+                    .send(DeliveryOffer::Submit(AdmittedDelivery {
+                        id: admission_event_id,
+                        task_id,
+                        expires,
+                        outcome,
+                    }))
+                    .await
+                    .map_err(io::Error::other)?;
+                let outcome = match owner_reply(&mut stream, response).await? {
+                    DeliveryOutcome::NotSubmitted => WireOutcome::NotSubmitted,
+                    DeliveryOutcome::Ignored => WireOutcome::Ignored,
+                    DeliveryOutcome::Unknown => WireOutcome::Unknown,
+                    DeliveryOutcome::TurnStarted(turn_id) => WireOutcome::TurnStarted { turn_id },
+                };
+                Reply::Outcome { outcome }
+            }
+        };
+        let started = matches!(
+            &response,
+            Reply::Outcome {
+                outcome: WireOutcome::TurnStarted { .. }
+            }
+        );
+        write_delivery_frame(&mut stream, &response).await?;
+        if started && stream.read_u8().await? > 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn owner_reply<T>(
+    stream: &mut crate::owned_mcp::Stream,
+    outcome: oneshot::Receiver<T>,
+) -> io::Result<T> {
+    let mut unexpected = [0];
+    tokio::select! {
+        biased;
+        _ = stream.read(&mut unexpected) => Err(io::ErrorKind::BrokenPipe.into()),
+        outcome = outcome => outcome.map_err(io::Error::other),
+    }
 }
 
 struct DeliveryWrite {
@@ -908,13 +1041,16 @@ impl StartEvidence {
     }
 }
 
-async fn delivery_offer(
-    deliveries: &mut Option<mpsc::Receiver<AdmittedDelivery>>,
-) -> AdmittedDelivery {
-    if let Some(receiver) = deliveries
-        && let Some(admitted) = receiver.recv().await
-    {
-        return admitted;
+async fn delivery_offer(deliveries: &mut Option<DeliveryOffers>) -> DeliveryOffer {
+    let offer = match deliveries.as_mut() {
+        #[cfg(unix)]
+        Some(DeliveryOffers::Owner(receiver)) => receiver.recv().await,
+        #[cfg(test)]
+        Some(DeliveryOffers::Fixture(receiver)) => receiver.recv().await.map(DeliveryOffer::Submit),
+        _ => None,
+    };
+    if let Some(offer) = offer {
+        return offer;
     }
     *deliveries = None;
     std::future::pending().await
@@ -959,7 +1095,7 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
     display: &mut impl Write,
     input: mpsc::Receiver<io::Result<String>>,
     disconnected: impl Future<Output = ()>,
-    deliveries: Option<mpsc::Receiver<AdmittedDelivery>>,
+    deliveries: Option<DeliveryOffers>,
     suspend_now: impl Fn() -> Option<Duration>,
 ) -> Result<(), Error> {
     interact_with_console(
@@ -980,7 +1116,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     mut input: ConsoleInput,
     disconnected: impl Future<Output = ()>,
-    mut deliveries: Option<mpsc::Receiver<AdmittedDelivery>>,
+    mut deliveries: Option<DeliveryOffers>,
     suspend_now: impl Fn() -> Option<Duration>,
 ) -> Result<(), Error> {
     tokio::pin!(disconnected);
@@ -1210,7 +1346,21 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     console.notice(display, &rendered).await.map_err(Error::Console)?;
                 }
             }
-            admitted = delivery_offer(&mut deliveries), if !partial => {
+            offer = delivery_offer(&mut deliveries), if !partial => {
+                let admitted = match offer {
+                    #[cfg(unix)]
+                    DeliveryOffer::Ready(reply) => {
+                        let idle = write.is_none() && evidence.is_none() && state.starting.is_none()
+                            && state.turn.is_none() && state.approval.is_none() && !input.busy();
+                        let _ = reply.send(idle);
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if !idle && let Some(console) = input.terminal() {
+                            console.task_waiting(display).await.map_err(Error::Console)?;
+                        }
+                        continue;
+                    }
+                    DeliveryOffer::Submit(admitted) => admitted,
+                };
                 // Sample the local timer first so a pause between clock
                 // readings can only shorten the writing budget.
                 let now = Instant::now();
@@ -1367,6 +1517,80 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_lifetime_stream_starts_one_turn_and_waits_for_its_receipt_ack() {
+        use crate::owned_worker::{
+            OwnedDeliveryOutcome, OwnedDeliveryReply, OwnedDeliveryRequest, read_delivery_frame,
+            write_delivery_frame,
+        };
+        let (owner_socket, mut worker) = tokio::net::UnixStream::pair().unwrap();
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let (lost, disconnected) = oneshot::channel();
+        let mut display = Vec::new();
+        let clock = Instant::now();
+        let (owner, (), ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                interact_with_console(
+                    &mut connection, THREAD, &mut display, ConsoleInput::Lines(input),
+                    async { let _ = disconnected.await; },
+                    Some(DeliveryOffers::Owner(deliveries)), || Some(clock.elapsed()),
+                ),
+                async {
+                    let _ = relay_worker_delivery(owner_socket, offers).await;
+                    let _ = lost.send(());
+                },
+                async {
+                    let ready = || OwnedDeliveryRequest::Ready { task_id: "task:fixture".into() };
+                    write_delivery_frame(&mut worker, &ready()).await.unwrap();
+                    assert!(matches!(
+                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
+                        OwnedDeliveryReply::Ready { idle: true }
+                    ));
+                    write_delivery_frame(&mut worker, &OwnedDeliveryRequest::Submit {
+                        admission_event_id: "admission:fixture".into(),
+                        task_id: "task:fixture".into(),
+                        expires: Duration::from_secs(2),
+                    }).await.unwrap();
+                    let start = provider_frame(&mut frames).await;
+                    assert_eq!(start["method"], "turn/start");
+                    assert!(start["params"]["input"][0]["text"].as_str().unwrap().contains("task:fixture"));
+                    let started = json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
+                    let response = json!({"id":start["id"],"result":{"turn":{"id":"one-turn"}}});
+                    provider.write_all(format!("{started}\n{response}\n").as_bytes()).await.unwrap();
+                    assert!(matches!(
+                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
+                        OwnedDeliveryReply::Outcome { outcome: OwnedDeliveryOutcome::TurnStarted { turn_id } }
+                            if turn_id == "one-turn"
+                    ));
+                    assert!(timeout(Duration::from_millis(20), frames.next_line()).await.is_err());
+                    worker.write_u8(1).await.unwrap();
+                    write_delivery_frame(&mut worker, &ready()).await.unwrap();
+                    assert!(matches!(
+                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
+                        OwnedDeliveryReply::Ready { idle: false }
+                    ));
+                    let done = json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
+                    provider.write_all(format!("{done}\n").as_bytes()).await.unwrap();
+                    terminal.send(Ok("/exit".into())).await.unwrap();
+                    drop(worker);
+                },
+            )
+        }).await.unwrap();
+        assert!(owner.is_ok() || matches!(owner, Err(Error::OwnedWorker)));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn automatic_start_correlates_in_both_orders_after_permit_expiry() {
         for response_first in [true, false] {
@@ -1398,7 +1622,7 @@ mod tests {
                         &mut display,
                         input,
                         std::future::pending(),
-                        Some(deliveries),
+                        Some(DeliveryOffers::Fixture(deliveries)),
                         || Some(clock.elapsed()),
                     )
                     .await
@@ -1600,7 +1824,7 @@ mod tests {
                     async {
                         let _ = disconnected.await;
                     },
-                    Some(deliveries),
+                    Some(DeliveryOffers::Fixture(deliveries)),
                     || Some(clock.elapsed() + suspended.get()),
                 ),
                 async {
@@ -1699,7 +1923,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
@@ -1770,7 +1994,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
@@ -1827,7 +2051,7 @@ mod tests {
                 &mut display,
                 ConsoleInput::Typing(console),
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
@@ -1943,7 +2167,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
@@ -2048,7 +2272,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
@@ -2104,7 +2328,7 @@ mod tests {
                     &mut display,
                     input,
                     std::future::pending(),
-                    Some(deliveries),
+                    Some(DeliveryOffers::Fixture(deliveries)),
                     || Some(clock.elapsed()),
                 ),
                 async {
@@ -2200,7 +2424,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.get())
             ),
             async {
@@ -2273,7 +2497,7 @@ mod tests {
                 &mut display,
                 input,
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed())
             ),
             async {
@@ -2356,7 +2580,7 @@ mod tests {
                     &mut display,
                     ConsoleInput::Typing(console),
                     std::future::pending(),
-                    Some(deliveries),
+                    Some(DeliveryOffers::Fixture(deliveries)),
                     || Some(clock.elapsed())
                 ),
                 async {

@@ -35,11 +35,19 @@ async fn postgres_owned_formation_entry_loss_boundaries() {
 async fn contract(url: &str) {
     let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let old_reader = storage
+        .register_pre_owned_delivery_reader_fixture()
+        .await
+        .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_owned_delivery_receipt(
+        &storage,
+        OwnedDeliveryBoundary::WaitForRegistry(&old_reader),
+    )
+    .await;
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Receipt).await;
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Replacement).await;
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForOwner).await;
-    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForRegistry).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -146,26 +154,29 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
 
 const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OwnedDeliveryBoundary {
+#[derive(Clone, Copy)]
+enum OwnedDeliveryBoundary<'a> {
     Receipt,
     Replacement,
     WaitForOwner,
-    WaitForRegistry,
+    WaitForRegistry(&'a azami_storage::LedgerReaderLease),
 }
 
-async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDeliveryBoundary) {
+async fn verify_owned_delivery_receipt(
+    storage: &Arc<Storage>,
+    boundary: OwnedDeliveryBoundary<'_>,
+) {
     use azami_protocol::azami::v1 as wire;
 
     let scenario = match boundary {
         OwnedDeliveryBoundary::Receipt => "owned-delivery-receipt",
         OwnedDeliveryBoundary::Replacement => "owned-delivery-before-begin",
         OwnedDeliveryBoundary::WaitForOwner => "owned-delivery-wait-for-owner",
-        OwnedDeliveryBoundary::WaitForRegistry => "owned-delivery-wait-for-registry",
+        OwnedDeliveryBoundary::WaitForRegistry(_) => "owned-delivery-wait-for-registry",
     };
     let waits_for_recovery = matches!(
         boundary,
-        OwnedDeliveryBoundary::WaitForOwner | OwnedDeliveryBoundary::WaitForRegistry
+        OwnedDeliveryBoundary::WaitForOwner | OwnedDeliveryBoundary::WaitForRegistry(_)
     );
     let token = format!("fixture-{scenario}");
     let credential = super::super::super::digest(&token);
@@ -208,7 +219,7 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDe
         .get_or_insert_default()
         .owned_launch
         .get_or_insert_default()
-        .task_delivery_supported = boundary != OwnedDeliveryBoundary::WaitForOwner;
+        .task_delivery_supported = !matches!(boundary, OwnedDeliveryBoundary::WaitForOwner);
     observe(
         &transport,
         &ctx,
@@ -218,6 +229,15 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDe
     if !waits_for_recovery {
         assert!(
             transport
+                .connections
+                .refresh_owned_delivery_events(storage)
+                .await
+                .unwrap()
+        );
+    }
+    if matches!(boundary, OwnedDeliveryBoundary::WaitForRegistry(_)) {
+        assert!(
+            !transport
                 .connections
                 .refresh_owned_delivery_events(storage)
                 .await
@@ -270,7 +290,7 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDe
             result = subscription.next() => panic!("offer for unqualified owner: {result:?}"),
             () = tokio::time::sleep(Duration::from_millis(30)) => {}
         }
-        if boundary == OwnedDeliveryBoundary::WaitForOwner {
+        if matches!(boundary, OwnedDeliveryBoundary::WaitForOwner) {
             owner
                 .session
                 .get_or_insert_default()
@@ -279,8 +299,18 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDe
                 .task_delivery_supported = true;
             observe(&transport, &ctx, snapshot(GENERATION, 2, vec![owner])).await;
         }
+        if let OwnedDeliveryBoundary::WaitForRegistry(reader) = boundary {
+            *transport.connections.recovery_clock.lock().unwrap() =
+                Some(clock + Duration::from_secs(2));
+            tokio::select! {
+                result = subscription.next() => panic!("offer before old reader retirement: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(80)) => {}
+            }
+            assert!(!storage.owned_delivery_events_active().await.unwrap());
+            reader.retire().await.unwrap();
+        }
         *transport.connections.recovery_clock.lock().unwrap() =
-            Some(clock + Duration::from_secs(2));
+            Some(clock + Duration::from_secs(5));
         let check = tokio::time::timeout(Duration::from_secs(5), subscription.next())
             .await
             .unwrap()
@@ -358,7 +388,7 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDe
             ..Default::default()
         })
         .unwrap();
-    if boundary == OwnedDeliveryBoundary::Replacement {
+    if matches!(boundary, OwnedDeliveryBoundary::Replacement) {
         let before = storage.read_run_events(&team).await.unwrap();
         let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
         replacement

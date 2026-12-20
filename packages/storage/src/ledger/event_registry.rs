@@ -395,6 +395,40 @@ pub struct LedgerReaderLease {
 }
 
 impl Storage {
+    /// Register a reader from before owned Delivery Event codecs were available.
+    ///
+    /// # Errors
+    /// Returns an error if the older reader cannot be admitted.
+    #[cfg(feature = "test-fixtures")]
+    pub async fn register_pre_owned_delivery_reader_fixture(
+        &self,
+    ) -> Result<LedgerReaderLease, LedgerError> {
+        let versions: Vec<_> = gated_event_versions()
+            .filter(|pair| {
+                ![
+                    (
+                        GatedEventKind::DeliverySessionBound.name(),
+                        super::OWNED_BIND_VERSION,
+                    ),
+                    (
+                        GatedEventKind::DeliveryReceiptRecorded.name(),
+                        super::OWNED_DELIVERY_VERSION,
+                    ),
+                    (
+                        GatedEventKind::DeliveryReceiptAfterEnd.name(),
+                        super::OWNED_DELIVERY_VERSION,
+                    ),
+                    (
+                        GatedEventKind::DeliveryInputNotSent.name(),
+                        super::OWNED_DELIVERY_VERSION,
+                    ),
+                ]
+                .contains(pair)
+            })
+            .collect();
+        advertise(self, &versions, |_| {}).await
+    }
+
     /// Admit this server with the Event codecs it supports.
     ///
     /// # Errors
