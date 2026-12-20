@@ -55,3 +55,26 @@ commands produced one placement move. The unadmitted notice was handed
 off and the admitted notice was not replayed. The recorded successor
 could look up the result without old evidence, while another caller or
 intent received no outcome.
+
+## Managed reconnect review follow-up
+
+On macOS the managed host regression held the first write reply,
+dropped its waiter, started a lookup with the same Command ID, and
+released the original reply before the lookup reply. On `63cbd8f9` it
+failed at the lookup assertion because the write reply reached the
+lookup waiter (one failed, exit 101). On `d1a3773d` it passed.
+
+Five focused tests passed on the fixed build (exit 0):
+
+- The late managed write reply cannot answer the lookup.
+- A new child supports the existing older protocols and refuses version 4.
+- A host with a version 4 child falls back to version 3.
+- The CLI preserves the original Command ID and uncertain result after
+  an empty reply. English JSON and Japanese terminal output advise
+  updating the Worker, and success includes the open Task command.
+- The local Worker socket fixture keeps the original ID for lookup
+  after losing the first reply.
+
+The first fixed CLI test run used JSON output to check a Japanese
+message. JSON uses English diagnostics. The fixture now checks Japanese
+terminal output, and the complete focused set passed with that assertion.
