@@ -627,7 +627,11 @@ The private channel alone does not supply that assertion, and
 `HERDR_PANE_ID`, a native session string, a PID or a CLI selector is
 never proof of the caller.
 
-**Recommendation: preserve foreground verification.** For the first
+**Decision (2026-12-20): a CLI-owned seat is valid only while its
+launch is verified in the foreground of the terminal.** This applies
+equally to the coordinator and Members, including the unseated
+creation caller. Leave this route unavailable on an operating system
+where the Worker cannot verify foreground ownership. For the first
 Herdr-free route, qualify only a launch Azami owns. Have
 the enrolled Worker publish an opaque target for that launch after the
 local handshake and OS process checks. An authorized CLI seating
@@ -658,12 +662,11 @@ operations unavailable on a platform where the needed proof cannot
 be established. Arbitrarily launched stock claude/codex shells lack
 the owner handshake and are outside this initial route.
 
-**Alternative: authorize from private process and channel proof alone.**
-This would preserve authority while the owner is backgrounded, where
-the existing route revokes it. The first route requires foreground
-verification, without a user-selectable bypass. An unseated
-conversation or a separately enrolled Operator retains its existing
-capabilities while a Member proof is unavailable.
+Private process and channel proof alone would allow a backgrounded
+owner to keep the seat. Foreground loss revokes CLI-owned authority
+at the existing admission and response boundaries. A separately
+enrolled Operator and an unseated conversation retain their existing
+capabilities.
 
 ### Seat the coordinator through the verified CLI
 
@@ -801,6 +804,9 @@ and make a second adapter reimplement them. Use the terminal-facts
 boundary. No additional crate or service is needed.
 
 ## Migration and verification
+
+The [implementation tasks](tasks.md) assign these release steps to
+independently verifiable branches.
 
 Transfer existing tests with their behavior. Compare the same
 observable outcome before and after each move. In particular, use the
