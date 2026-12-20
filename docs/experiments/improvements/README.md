@@ -77,6 +77,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
 | 2026-12-19 | check | Survey retained function copies in release and dist builds | On hold | The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
@@ -189,6 +190,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
 - **Survey retained function copies in release and dist builds** — Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests. ([Record](../check/azami-release-monomorphization.md#mono-watch-profiles))
 - **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
