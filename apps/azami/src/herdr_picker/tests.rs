@@ -46,10 +46,8 @@ fn pane(
 }
 
 fn popup() -> Popup {
-    let mut popup = Popup::start(
-        Ok(Settings::default()),
-        Err("herdr-picker-operator-missing"),
-    );
+    let mut popup = Popup::start(Ok(Settings::default()));
+    popup.client = OnceCell::from(Err("herdr-picker-operator-missing"));
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
     popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
@@ -123,7 +121,7 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
 #[tokio::test]
 async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
     let mut popup = popup();
-    popup.pane_load = Some(Box::pin(std::future::pending()));
+    popup.read_panes();
     assert!(popup.key(KeyCode::Tab).await);
     assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
     assert!(popup.pane_load.is_none());
@@ -135,7 +133,7 @@ async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
 fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
     let mut popup = popup();
     popup.draft.cycle(&popup.panes, true);
-    popup.finish_panes(PaneRead::failed("herdr-picker-herdr-unavailable"));
+    popup.update_panes(PaneUpdate::Finished(Some("herdr-picker-herdr-unavailable")));
     let shown = frame(&popup);
     assert!(
         shown.contains("Could not read the Herdr window list"),
@@ -497,7 +495,7 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         ),
     ] {
         let message = operator_setup_message(failure, settings_readable);
-        popup.client = Err(message);
+        popup.client = OnceCell::from(Err(message));
         popup.read_teams(false);
         assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));

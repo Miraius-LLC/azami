@@ -7,12 +7,14 @@ mod terminal;
 mod tests;
 
 use std::{
+    cell::OnceCell,
     collections::HashSet,
     env, fs,
     future::Future,
     io::{self, IsTerminal as _, Read as _},
     path::{Path, PathBuf},
     pin::Pin,
+    sync::Arc,
 };
 
 use azami_cli::{Failure, Language, LocalConfig, product_catalog};
@@ -29,6 +31,7 @@ use azami_plugin_herdr::picker::{
 use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
 use serde::Serialize;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
@@ -84,6 +87,7 @@ enum PaneState {
     RepoUnverified,
 }
 
+#[derive(Clone)]
 struct Pane {
     node: String,
     id: String,
@@ -561,10 +565,11 @@ struct Popup {
     panes: Vec<Pane>,
     teams: Teams,
     settings: Result<Settings, Failure>,
-    client: Result<Client, &'static str>,
+    client: OnceCell<Result<Client, &'static str>>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
-    pane_load: Option<Pin<Box<dyn Future<Output = PaneRead>>>>,
+    pane_load: Option<PaneLoad>,
+    pane_data: PaneData,
     pane_refresh_interrupted: bool,
     team_load: Option<Pin<Box<dyn Future<Output = TeamPage>>>>,
     origin: PickerOrigin,
@@ -576,7 +581,7 @@ struct Popup {
     closure: Option<Closure>,
     review_scroll: usize,
     team_index: usize,
-    enrolled: Option<Enrolled>,
+    enrolled: Option<Arc<Enrolled>>,
     outcome: Option<Outcome>,
     open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
@@ -591,7 +596,7 @@ enum Closure {
 }
 
 impl Popup {
-    fn start(settings: Result<Settings, Failure>, client: Result<Client, &'static str>) -> Self {
+    fn start(settings: Result<Settings, Failure>) -> Self {
         Self {
             language: Language::English,
             tab: Tab::Picker,
@@ -601,10 +606,11 @@ impl Popup {
             panes: Vec::new(),
             teams: Teams::new(),
             settings,
-            client,
+            client: OnceCell::new(),
             message: None,
             pane_message: None,
             pane_load: None,
+            pane_data: PaneData::default(),
             pane_refresh_interrupted: false,
             team_load: None,
             origin: PickerOrigin::default(),
@@ -642,31 +648,64 @@ impl Popup {
     fn read_panes(&mut self) {
         self.pane_refresh_interrupted = false;
         self.pane_message = Some("herdr-picker-loading");
-        self.pane_load = Some(Box::pin(PaneRead::load(
-            self.origin.clone(),
-            self.team_index,
-        )));
+        self.pane_data = PaneData::default();
+        self.seats.clear();
+        self.team = None;
+        self.enrolled = None;
+        self.pane_load = Some(PaneLoad::start(self.origin.clone(), self.team_index));
     }
 
     fn loading(&self) -> bool {
         self.pane_load.is_some()
     }
 
-    fn finish_panes(&mut self, read: PaneRead) {
-        self.pane_load = None;
-        self.pane_message = read.message;
-        self.seats = read.seats;
-        self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
-        self.team = read.team;
-        self.enrolled = read.enrolled;
-        let node = self.enrolled.as_ref().map(Enrolled::node);
+    fn update_panes(&mut self, update: PaneUpdate) {
+        match update {
+            PaneUpdate::Windows(windows, verified) => {
+                self.pane_data.windows = windows;
+                self.pane_data.verified = verified;
+            }
+            PaneUpdate::Enrolled(enrolled) => self.enrolled = Some(enrolled),
+            PaneUpdate::Panes(panes) => self.pane_data.server_panes = panes,
+            PaneUpdate::Seats(seats) => {
+                self.seats = seats;
+                self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
+                return;
+            }
+            PaneUpdate::Team(team) => self.team = Some(*team),
+            PaneUpdate::Revision(revision) => {
+                if let Some(team) = &mut self.team {
+                    team.set_revision(revision);
+                }
+                return;
+            }
+            PaneUpdate::Finished(message) => {
+                self.pane_load = None;
+                self.pane_message = message.or_else(|| {
+                    self.pane_data
+                        .windows
+                        .iter()
+                        .any(|window| window.repo_unverified)
+                        .then_some("herdr-picker-repo-unverified-help")
+                });
+            }
+        }
+        self.refresh_displayed_panes();
+    }
+
+    fn refresh_displayed_panes(&mut self) {
+        let node = self.enrolled.as_deref().map(Enrolled::node);
         let previous = self
             .panes
             .get(self.draft.focus)
-            .map(|pane| (pane.node.clone(), pane.id.clone()));
+            .map(|pane| (pane.node.clone(), pane.id.clone(), pane.place));
         self.panes = place_windows(
-            read.windows,
-            read.server_panes,
+            self.pane_data.windows.clone(),
+            if self.pane_data.verified {
+                self.pane_data.server_panes.clone()
+            } else {
+                Vec::new()
+            },
             node,
             self.origin.pane.as_deref(),
         );
@@ -710,15 +749,21 @@ impl Popup {
                 });
             }
         }
-        if self.draft.reconcile(&self.panes) {
+        if !self.loading() && self.draft.reconcile(&self.panes) {
             self.review = None;
             if self.pane_message.is_none() {
                 self.message = Some("herdr-picker-changed");
             }
         }
-        let focus = previous.and_then(|(node, id)| {
+        let focus = previous.and_then(|(node, id, place)| {
             self.visible()
-                .find(|(_, pane)| pane.id == id && pane.node == node)
+                .find(|(_, pane)| {
+                    pane.id == id
+                        && (pane.node == node
+                            || (place != Place::Remote
+                                && pane.place != Place::Remote
+                                && (node.is_empty() || pane.node.is_empty())))
+                })
                 .map(|(index, _)| index)
         });
         if let Some(index) = focus {
@@ -832,10 +877,20 @@ impl Popup {
         });
     }
 
+    fn operator_client(&self) -> &Result<Client, &'static str> {
+        self.client.get_or_init(|| {
+            super::configured_operator_client()
+                .map_err(|error| operator_setup_message(error, self.settings.is_ok()))
+        })
+    }
+
     fn read_teams(&mut self, more: bool) {
-        let Ok(client) = self.client.clone() else {
-            self.message = self.client.as_ref().err().copied();
-            return;
+        let client = match self.operator_client().clone() {
+            Ok(client) => client,
+            Err(error) => {
+                self.message = Some(error);
+                return;
+            }
         };
         let page_token = if more {
             if self.teams.next.is_empty() {
@@ -897,7 +952,10 @@ impl Popup {
 
     async fn read_team(&mut self) {
         self.teams.detail = None;
-        if let (Ok(client), Some(row)) = (&self.client, self.teams.rows.get(self.teams.focus)) {
+        if let (Ok(client), Some(row)) = (
+            self.operator_client(),
+            self.teams.rows.get(self.teams.focus),
+        ) {
             match client
                 .read_run_status(ReadRunStatusRequest {
                     run_id: row.team_id.clone(),
@@ -1115,7 +1173,7 @@ impl Popup {
                 _ => {}
             },
             Tab::Picker => match key {
-                KeyCode::Char('d' | 'D') if !self.loading() => self.review_closure().await,
+                KeyCode::Char('d' | 'D') => self.review_closure().await,
                 KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory
@@ -1224,60 +1282,95 @@ impl Popup {
 }
 
 #[derive(Default)]
-struct PaneRead {
-    team: Option<seats::Team>,
+struct PaneData {
     windows: Vec<PickerWindow>,
     server_panes: Vec<Pane>,
-    enrolled: Option<Enrolled>,
-    seats: Vec<azami_client::DiscoveredMemberSeat>,
-    message: Option<&'static str>,
+    verified: bool,
 }
 
-impl PaneRead {
-    fn failed(key: &'static str) -> Self {
+enum PaneUpdate {
+    Windows(Vec<PickerWindow>, bool),
+    Enrolled(Arc<Enrolled>),
+    Panes(Vec<Pane>),
+    Seats(Vec<azami_client::DiscoveredMemberSeat>),
+    Team(Box<seats::Team>),
+    Revision(String),
+    Finished(Option<&'static str>),
+}
+
+struct PaneLoad {
+    read: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    updates: mpsc::UnboundedReceiver<PaneUpdate>,
+}
+
+impl PaneLoad {
+    fn start(origin: PickerOrigin, team_index: usize) -> Self {
+        let (send, updates) = mpsc::unbounded_channel();
+        let read = Box::pin(async move {
+            let message = Self::load(origin, team_index, &send).await;
+            let _ = send.send(PaneUpdate::Finished(message));
+        });
         Self {
-            message: Some(key),
-            ..Self::default()
+            read: Some(read),
+            updates,
         }
     }
 
-    async fn load(origin: PickerOrigin, team_index: usize) -> Self {
+    async fn next(&mut self) -> PaneUpdate {
+        std::future::poll_fn(|cx| {
+            if let Some(read) = &mut self.read
+                && read.as_mut().poll(cx).is_ready()
+            {
+                self.read = None;
+            }
+            self.updates
+                .poll_recv(cx)
+                .map(|update| update.expect("Pane load sends its final update before closing"))
+        })
+        .await
+    }
+
+    async fn load(
+        origin: PickerOrigin,
+        team_index: usize,
+        send: &mpsc::UnboundedSender<PaneUpdate>,
+    ) -> Option<&'static str> {
         use crate::MemberConfiguration;
         use azami_plugin::TargetId;
 
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
         let Some(source) = origin.pane.clone() else {
-            return Self::failed("herdr-picker-create-window");
+            return Some("herdr-picker-create-window");
         };
         let Ok(configuration) = MemberConfiguration::for_pane(TargetId(source.clone())) else {
-            return Self::failed("herdr-picker-create-connect");
+            return Some("herdr-picker-create-connect");
         };
         let Ok(settings) = configuration.resolve() else {
-            return Self::failed("herdr-picker-create-connect");
+            return Some("herdr-picker-create-connect");
         };
         let Ok(host) = picker_host(&settings) else {
-            return Self::failed("herdr-picker-create-connect");
+            return Some("herdr-picker-create-connect");
         };
-        let snapshot = match origin.snapshot(&host, deadline).await {
+        let snapshot = match origin
+            .snapshot(&host, deadline, |windows| {
+                let _ = send.send(PaneUpdate::Windows(windows, false));
+            })
+            .await
+        {
             Ok(snapshot) => snapshot,
-            Err(PickerSnapshotError::DifferentHost) => {
-                return Self::failed("herdr-picker-herdr-mismatch");
-            }
-            Err(PickerSnapshotError::TimedOut) => return Self::failed(READ_TIMEOUT),
-            Err(PickerSnapshotError::Unavailable) => {
-                return Self::failed("herdr-picker-herdr-unavailable");
-            }
+            Err(PickerSnapshotError::DifferentHost) => return Some("herdr-picker-herdr-mismatch"),
+            Err(PickerSnapshotError::TimedOut) => return Some(READ_TIMEOUT),
+            Err(PickerSnapshotError::Unavailable) => return Some("herdr-picker-herdr-unavailable"),
         };
         let session = snapshot.source_session().cloned();
-        let (windows, mut read) = tokio::join!(
-            snapshot.windows(deadline),
-            Self::load_server(session, source, host, &settings, team_index, deadline)
+        let (_, message) = tokio::join!(
+            async {
+                let windows = snapshot.windows(deadline).await;
+                let _ = send.send(PaneUpdate::Windows(windows, true));
+            },
+            Self::load_server(session, source, host, &settings, team_index, deadline, send)
         );
-        if read.message.is_none() && windows.iter().any(|window| window.repo_unverified) {
-            read.message = Some("herdr-picker-repo-unverified-help");
-        }
-        read.windows = windows;
-        read
+        message
     }
 
     async fn load_server(
@@ -1287,85 +1380,129 @@ impl PaneRead {
         settings: &azami_config::ResolvedSettings<'_>,
         team_index: usize,
         deadline: Instant,
-    ) -> Self {
+        send: &mpsc::UnboundedSender<PaneUpdate>,
+    ) -> Option<&'static str> {
         let Some(session) = session else {
-            return Self::failed("herdr-picker-source-unavailable");
+            return Some("herdr-picker-source-unavailable");
         };
-        let enrolled = match timeout_at(
-            deadline,
-            Enrolled::connect(source, &session, host, settings),
-        )
-        .await
-        {
-            Ok(Ok(enrolled)) => enrolled,
-            Ok(Err(error)) => return Self::failed(picker_connection_error(&error)),
-            Err(_) => return Self::failed(READ_TIMEOUT),
+        let enrolled = match Enrolled::new(source, &session, host, settings) {
+            Ok(enrolled) => enrolled,
+            Err(error) => return Some(picker_connection_error(&error)),
         };
-
-        let mut read = Self::default();
-        {
-            let panes = timeout_at(deadline, enrolled.panes());
-            let seats = timeout_at(deadline, enrolled.seats());
-            tokio::pin!(panes, seats);
-            let (view, discovered) = tokio::select! {
-                biased;
-                view = &mut panes => (view, None),
-                discovered = &mut seats => (panes.await, Some(discovered)),
+        let panes = async {
+            let inspected = match timeout_at(deadline, enrolled.clone().inspect()).await {
+                Ok(Ok(inspected)) => Arc::new(inspected),
+                Ok(Err(error)) => return Err(picker_connection_error(&error)),
+                Err(_) => return Err(READ_TIMEOUT),
             };
-            match view {
-                Ok(Ok(view)) => read.server_panes = observations(view),
-                Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => {
-                    read.message = Some(READ_TIMEOUT);
+            let _ = send.send(PaneUpdate::Enrolled(Arc::clone(&inspected)));
+            match timeout_at(deadline, enrolled.panes()).await {
+                Ok(Ok(view)) => {
+                    let panes = observations(view);
+                    let vacant_source = panes
+                        .iter()
+                        .filter_map(|pane| pane.binding.as_ref())
+                        .any(|binding| inspected.is_source(binding));
+                    let _ = send.send(PaneUpdate::Panes(panes));
+                    Ok(vacant_source)
                 }
-                Ok(Err(error)) => read.message = Some(create::refusal(error)),
+                Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),
+                Ok(Err(error)) => Err(create::refusal(error)),
             }
-            let vacant_source = read
-                .server_panes
-                .iter()
-                .filter_map(|pane| pane.binding.as_ref())
-                .any(|binding| enrolled.is_source(binding));
-            if !vacant_source {
-                let discovered = match discovered {
-                    Some(discovered) => discovered,
-                    None => seats.await,
-                };
-                match discovered {
-                    Ok(Ok(seats)) if !seats.is_empty() => read.seats = seats,
-                    Err(_)
-                    | Ok(Err(
-                        azami_worker::MemberCredentialExchangeError::ObservationTimedOut
-                        | azami_worker::MemberCredentialExchangeError::Client(
-                            azami_client::ClientError::DeadlineExceeded,
-                        ),
-                    )) => read.message = Some(READ_TIMEOUT),
-                    _ => {
-                        read.message
-                            .get_or_insert("herdr-picker-source-unavailable");
-                    }
-                }
-            }
-        }
+        };
+        let team = async {
+            let Some(origin) = enrolled.member_binding(settings) else {
+                return Err("herdr-picker-create-connect");
+            };
+            match timeout_at(deadline, enrolled.statuses(&origin, deadline)).await {
+                Err(_) => Err(READ_TIMEOUT),
 
-        if let Some(seat) = read
-            .seats
-            .get(team_index.min(read.seats.len().saturating_sub(1)))
-        {
-            match seats::Team::read(&enrolled, settings, seat, deadline).await {
-                Ok((team, timed_out)) => {
-                    read.team = team;
-                    if timed_out {
-                        read.message = Some(READ_TIMEOUT);
-                    }
+                Ok(Ok(Some(statuses))) => {
+                    let (seats, team) = seats::Team::from_statuses(statuses, &origin, team_index);
+                    let _ = send.send(PaneUpdate::Seats(seats));
+                    Self::publish_team(&enrolled, settings, team, deadline, send).await
                 }
-                Err(key) => {
-                    if read.message != Some(READ_TIMEOUT) {
-                        read.message = Some(key);
-                    }
+                Ok(Ok(None)) => {
+                    Self::load_legacy_team(&enrolled, settings, team_index, deadline, send).await
                 }
+                Ok(Err(error))
+                    if matches!(
+                        &error,
+                        Failure::MemberConnection(error) if error.code() == "member_pane_unseated"
+                    ) =>
+                {
+                    Err("herdr-picker-source-unavailable")
+                }
+                Ok(Err(error)) => Err(picker_connection_error(&error)),
             }
+        };
+        tokio::pin!(panes, team);
+        let (panes, team) = tokio::select! {
+            biased;
+            panes = &mut panes => {
+                let team = if panes == Ok(true) { Ok(()) } else { team.await };
+                (panes, team)
+            }
+            team = &mut team => (panes.await, team),
+        };
+        if panes == Err(READ_TIMEOUT) || team == Err(READ_TIMEOUT) {
+            Some(READ_TIMEOUT)
+        } else if panes == Ok(true) {
+            None
+        } else {
+            panes.err().or_else(|| team.err())
         }
-        read.enrolled = Some(enrolled);
-        read
+    }
+
+    async fn load_legacy_team(
+        enrolled: &Enrolled,
+        settings: &azami_config::ResolvedSettings<'_>,
+        team_index: usize,
+        deadline: Instant,
+        send: &mpsc::UnboundedSender<PaneUpdate>,
+    ) -> Result<(), &'static str> {
+        let seats = match timeout_at(deadline, enrolled.seats()).await {
+            Ok(Ok(seats)) if !seats.is_empty() => seats,
+            Err(_)
+            | Ok(Err(
+                azami_worker::MemberCredentialExchangeError::ObservationTimedOut
+                | azami_worker::MemberCredentialExchangeError::Client(
+                    azami_client::ClientError::DeadlineExceeded,
+                ),
+            )) => return Err(READ_TIMEOUT),
+            _ => return Err("herdr-picker-source-unavailable"),
+        };
+        let selected = seats[team_index.min(seats.len() - 1)].clone();
+        let _ = send.send(PaneUpdate::Seats(seats));
+        let (team, timed_out) = seats::Team::read(enrolled, settings, &selected, deadline).await?;
+        if let Some(team) = team {
+            let _ = send.send(PaneUpdate::Team(Box::new(team)));
+        }
+        if timed_out { Err(READ_TIMEOUT) } else { Ok(()) }
+    }
+
+    async fn publish_team(
+        enrolled: &Enrolled,
+        settings: &azami_config::ResolvedSettings<'_>,
+        team: Option<seats::Team>,
+        deadline: Instant,
+        send: &mpsc::UnboundedSender<PaneUpdate>,
+    ) -> Result<(), &'static str> {
+        let Some(team) = team else {
+            return Ok(());
+        };
+        let needs_revision = team.needs_revision();
+        let (actor, origin) = team.source();
+        let actor = actor.clone();
+        let origin = origin.clone();
+        let _ = send.send(PaneUpdate::Team(Box::new(team)));
+        if needs_revision
+            && let Some(revision) =
+                seats::Team::read_revision(enrolled, settings, &actor, &origin, deadline).await?
+        {
+            let _ = send.send(PaneUpdate::Revision(revision));
+        }
+        Ok(())
     }
 }
 
@@ -1447,9 +1584,7 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     }
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
     let settings = public_settings();
-    let client = super::configured_operator_client()
-        .map_err(|error| operator_setup_message(error, settings.is_ok()));
-    let mut popup = Popup::start(settings, client);
+    let mut popup = Popup::start(settings);
     popup.open_shortcuts = open_shortcuts();
     popup.language = language;
     popup.origin = PickerOrigin::capture();
