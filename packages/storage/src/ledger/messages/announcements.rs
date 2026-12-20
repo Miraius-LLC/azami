@@ -4,10 +4,10 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
     MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
     NewLedgerEvent, RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage,
-    check_new_ids, check_sender_recipient_rate, close_submission, database_time_ms, encode, finish,
-    intent_digest, load_team, message_id, message_notices, message_savepoint, new_command_id,
-    placement, preparation, record_message, recorded, recorded_range, reserve_preparation, source,
-    validate_message_body,
+    check_new_ids, check_sender_recipient_rate, close_submission, database_time_ms, direct, encode,
+    finish, intent_digest, load_team, message_id, message_notices, message_savepoint,
+    new_command_id, placement, preparation, record_message, recorded, recorded_range,
+    reserve_preparation, source, validate_message_body,
 };
 use azami_formation::SeatingActor;
 use serde::{Deserialize, Serialize};
@@ -168,10 +168,9 @@ async fn coordinator(
 
 async fn registered_nodes(
     tx: &mut LedgerTransaction,
-    seats: &[(MessagePlacement, SeatBinding)],
+    seats: impl Iterator<Item = &SeatBinding>,
 ) -> Result<std::collections::HashSet<String>, MessageError> {
-    let nodes: std::collections::BTreeSet<_> =
-        seats.iter().map(|(_, seat)| &seat.node_id).collect();
+    let nodes: std::collections::BTreeSet<_> = seats.map(|seat| &seat.node_id).collect();
     let nodes = encode(&nodes)?;
     macro_rules! nodes_sql {
         ($nodes:literal) => {
@@ -222,7 +221,7 @@ pub(super) async fn reserve(
             seats.push(seat);
         }
     }
-    let registered = registered_nodes(&mut tx.0, &seats).await?;
+    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat)| seat)).await?;
     let recipients: Vec<_> = seats
         .into_iter()
         .filter_map(|(placement, seat)| registered.contains(&seat.node_id).then_some(placement))
@@ -410,12 +409,49 @@ impl Storage {
         .await
     }
 
+    /// Record an announcement and a direct delivery row for every recipient.
+    ///
+    /// # Errors
+    /// Returns authority, validation or commit failures.
+    pub async fn submit_direct_announcement(
+        &self,
+        scope: AnnouncementScope<'_>,
+        id: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
+    ) -> Result<AnnouncementReceipt, MessageError> {
+        self.submit_announcement_route(
+            scope,
+            id,
+            body,
+            consume,
+            Some(legacy),
+            async |tx, deadline| Ok(database_time_ms(tx).await? >= deadline),
+        )
+        .await
+    }
+
     pub(super) async fn submit_announcement_with_expiry(
         &self,
         scope: AnnouncementScope<'_>,
         id: &str,
         body: &[u8],
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
+        + Send,
+    ) -> Result<AnnouncementReceipt, MessageError> {
+        self.submit_announcement_route(scope, id, body, consume, None, expired_after_recording)
+            .await
+    }
+
+    async fn submit_announcement_route(
+        &self,
+        scope: AnnouncementScope<'_>,
+        id: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
         expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
         + Send,
     ) -> Result<AnnouncementReceipt, MessageError> {
@@ -464,7 +500,17 @@ impl Storage {
                 return Err(MessageError::Conflict);
             }
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
-            let recorded = write(&mut tx, scope, &owner, id, intent, body, row.deadline_ms).await;
+            let recorded = write(
+                &mut tx,
+                scope,
+                &owner,
+                id,
+                intent,
+                body,
+                row.deadline_ms,
+                legacy,
+            )
+            .await;
             let recorded = match recorded {
                 Ok(receipt) => match expired_after_recording(&mut tx, row.deadline_ms).await {
                     Ok(false) => Ok(receipt),
@@ -481,6 +527,7 @@ impl Storage {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write(
     tx: &mut LedgerWriteTx,
     scope: AnnouncementScope<'_>,
@@ -489,6 +536,7 @@ async fn write(
     mut intent: Intent,
     body: &[u8],
     deadline: i64,
+    legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
 ) -> Result<AnnouncementReceipt, MessageError> {
     let now = database_time_ms(tx).await?;
     if now >= deadline {
@@ -505,18 +553,21 @@ async fn write(
         {
             return Err(MessageError::DestinationChanged);
         }
-        seats.push(seat);
+        let legacy_route = legacy.is_none_or(|legacy| legacy(&seat.1));
+        seats.push((seat.0, seat.1, legacy_route));
     }
-    let registered = registered_nodes(&mut tx.0, &seats).await?;
+    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _)| seat)).await?;
     if seats
         .iter()
-        .any(|(_, seat)| !registered.contains(&seat.node_id))
+        .any(|(_, seat, _)| !registered.contains(&seat.node_id))
     {
         return Err(MessageError::DestinationChanged);
     }
     let sender = intent.sender.columns();
-    for (placement, _) in &seats {
-        check_sender_recipient_rate(tx, sender, &placement.endpoint, now).await?;
+    for (placement, _, legacy_route) in &seats {
+        if *legacy_route {
+            check_sender_recipient_rate(tx, sender, &placement.endpoint, now).await?;
+        }
     }
     if recorded_range(tx.connection(), id).await?.is_some() {
         return Err(MessageError::Conflict);
@@ -532,10 +583,14 @@ async fn write(
         check_new_ids(&mut tx.0, &intent.children).await?;
     }
     let encoded = encode(&intent)?;
-    let mut notice_slots = message_notices::NoticeSlots::load(tx, now).await?;
+    let mut notice_slots = if seats.iter().any(|(_, _, legacy_route)| *legacy_route) {
+        Some(message_notices::NoticeSlots::load(tx, now).await?)
+    } else {
+        None
+    };
     let mut notified_bindings = HashSet::new();
     let mut recipients = Vec::with_capacity(seats.len());
-    for ((placement, binding), (index, command)) in seats.into_iter().zip(
+    for ((placement, binding, legacy_route), (index, command)) in seats.into_iter().zip(
         std::iter::once(id)
             .chain(intent.children.iter().map(String::as_str))
             .enumerate(),
@@ -579,7 +634,7 @@ async fn write(
             causation_id: (index != 0).then(|| message_id(id)),
             event: RunEvent { run, transition },
         };
-        record_message(
+        let sequence = record_message(
             tx,
             &event,
             event_actor.as_ref(),
@@ -594,10 +649,20 @@ async fn write(
             },
         )
         .await?;
-        let notice = if notified_bindings.contains(&binding) {
+        let direct_notice = if legacy.is_some() {
+            Some(direct::register(tx, sequence, command, &endpoint).await?)
+        } else {
+            None
+        };
+        let notice = if !legacy_route {
+            direct_notice.expect("the direct route recorded a row")
+        } else if notified_bindings.contains(&binding) {
             MessageNotice::State("not_registered")
         } else {
-            let has_capacity = notice_slots.take(&endpoint);
+            let has_capacity = notice_slots
+                .as_mut()
+                .expect("legacy recipients have notice slots")
+                .take(&endpoint);
             if has_capacity {
                 notified_bindings.insert(binding.clone());
             }

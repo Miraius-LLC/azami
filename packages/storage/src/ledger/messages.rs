@@ -45,9 +45,11 @@ macro_rules! execute {
 }
 
 mod announcements;
+pub(super) mod direct;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
+pub use direct::DirectMessage;
 
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -917,6 +919,34 @@ impl Storage {
         body: impl AsRef<[u8]> + Send,
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, None)
+            .await
+    }
+
+    /// Record a Message with its durable delivery row in the same transaction.
+    ///
+    /// # Errors
+    /// Returns the same errors as the legacy writer.
+    pub async fn submit_direct_message(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
+    ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, Some(legacy))
+            .await
+    }
+
+    async fn submit_message_with_route(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: impl AsRef<[u8]> + Send,
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
+    ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -994,7 +1024,10 @@ impl Storage {
                     return Err(MessageError::DestinationChanged);
                 }
                 validate_message_body(body)?;
-                check_rate(&mut tx, &intent, now).await?;
+                let legacy_route = legacy.is_none_or(|legacy| legacy(&binding));
+                if legacy_route {
+                    check_rate(&mut tx, &intent, now).await?;
+                }
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,
@@ -1015,7 +1048,7 @@ impl Storage {
                         },
                     },
                 };
-                record_message(
+                let sequence = record_message(
                     &mut tx,
                     &event,
                     None,
@@ -1030,15 +1063,24 @@ impl Storage {
                     },
                 )
                 .await?;
-                let notice = message_notices::register(
-                    &mut tx,
-                    command,
-                    message_notices::NoticeKind::Message(&event.event_id),
-                    &recipient.endpoint,
-                    binding,
-                    now,
-                )
-                .await?;
+                let direct_notice = if legacy.is_some() {
+                    Some(direct::register(&mut tx, sequence, command, &recipient.endpoint).await?)
+                } else {
+                    None
+                };
+                let notice = if legacy_route {
+                    message_notices::register(
+                        &mut tx,
+                        command,
+                        message_notices::NoticeKind::Message(&event.event_id),
+                        &recipient.endpoint,
+                        binding,
+                        now,
+                    )
+                    .await?
+                } else {
+                    direct_notice.expect("the direct route recorded a row")
+                };
                 remove_preparation(&mut tx, command).await?;
                 (scope.confirm_live)(&actor)?;
                 Ok(receipt(command, now, intent, notice))
@@ -1375,7 +1417,7 @@ async fn record_message(
     event: &NewLedgerEvent,
     actor: Option<&azami_formation::SeatingActor>,
     record: MessageRecord<'_>,
-) -> Result<(), MessageError> {
+) -> Result<i64, MessageError> {
     charge_body(
         tx,
         record.recipient,
@@ -1396,7 +1438,8 @@ async fn record_message(
         &[sequence],
     )
     .await?;
-    insert_message(tx, sequence, record).await
+    insert_message(tx, sequence, record).await?;
+    Ok(sequence)
 }
 
 struct MessageRecord<'a> {

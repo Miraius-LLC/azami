@@ -426,17 +426,25 @@ pub(super) async fn state(
 ) -> Result<MessageNotice, LedgerError> {
     let row = db!(
         tx,
-        |c| sqlx::query_as::<_, (String, String, String, i64, String)>(
-            "SELECT delivery_id, team_id, node_id, deadline_ms, state
-         FROM azami_message_notices WHERE command_id = $1"
+        |c| sqlx::query_as::<_, (String, String, String, i64, String, Option<String>)>(
+            "SELECT n.delivery_id, n.team_id, n.node_id, n.deadline_ms, n.state, d.state
+             FROM azami_message_notices n
+             LEFT JOIN azami_direct_deliveries d ON d.delivery_id = n.delivery_id
+             WHERE n.command_id = $1"
         )
         .bind(command)
         .fetch_optional(c),
         LedgerError::Read
     )?;
-    let Some((delivery, team, node, deadline, status)) = row else {
-        return Ok(MessageNotice::State("not_registered"));
+    let Some((delivery, team, node, deadline, status, direct)) = row else {
+        return Ok(messages::direct::state(tx, command)
+            .await
+            .map_err(|_| LedgerError::Read)?
+            .unwrap_or(MessageNotice::State("not_registered")));
     };
+    if direct.as_deref() == Some("handed_off") {
+        return Ok(MessageNotice::State("received"));
+    }
     match status.as_str() {
         "skipped_capacity" => return Ok(MessageNotice::State("skipped_capacity")),
         "suppressed" => return Ok(MessageNotice::State("suppressed")),
@@ -872,7 +880,7 @@ impl Storage {
         node: &str,
         generation: &str,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        self.scan_message_notice_candidates(node, generation, true, &mut HashSet::new())
+        self.scan_message_notice_candidates(node, generation, true, false, &mut HashSet::new())
             .await
     }
 
@@ -882,6 +890,7 @@ impl Storage {
         node: &str,
         generation: &str,
         guides_supported: bool,
+        direct_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
@@ -899,8 +908,10 @@ impl Storage {
                         NULL AS affected_member, NULL AS moved, n.deadline_ms
                      FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
                      LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
+                     LEFT JOIN azami_direct_deliveries d ON d.delivery_id = n.delivery_id
                      WHERE n.node_id = $1 AND n.state = 'pending'
                        AND ($2 OR n.guide_team_name IS NULL)
+                       AND (d.delivery_id IS NULL OR (NOT $3 AND d.state = 'waiting'))
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
                             affected_member, moved, deadline_ms FROM azami_continuation_notices
@@ -913,6 +924,7 @@ impl Storage {
                 )
                 .bind(node)
                 .bind(guides_supported)
+                .bind(direct_supported)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
