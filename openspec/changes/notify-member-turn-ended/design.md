@@ -18,14 +18,10 @@ the remaining Tasks and the existing rebind command. The notice describes
 the missing window. The work and its process may continue elsewhere.
 
 A rebind, vacate, or Team end already committed at the notice decision
-makes the old placement ineligible. The existing rebind operation needs
-evidence that the source is gone before it can commit. A planned close
-followed by a rebind and an accidental close therefore have identical
-evidence before the rebind. The rule for that interval needs a decision
-before implementing the notification. Observable options are to allow a
-single bounded grace period for the existing operation or to record an
-explicit move intent in advance. A grace period only covers operations
-committed within that period.
+makes the old placement ineligible. A planned close followed by a rebind
+and an accidental close have the same evidence before rebind. Record the
+notice immediately if the placement still qualifies at the write decision.
+The rebind command in the notice helps the coordinator recover either case.
 
 ## Stage 2: Observe a turn ending without a Report
 
