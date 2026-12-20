@@ -53,25 +53,32 @@ turn, or outstanding approval or question blocks automatic input. Preserve
 the interaction and defer through existing CheckRecovery and readiness
 rules. Keep one request in flight. There is no separate prompt queue.
 
-### Console input mode (decision pending)
+### Console input mode
 
-The current reader sees complete lines. It cannot infer a draft from
-silence. The contract below applies to whichever mode is chosen. Keep
-this decision independent of the Delivery and Receipt changes.
+Use an explicit typing mode in the installed client. A single key enters
+typing mode. Show the active mode and how to enter or leave it. Pause
+automatic Delivery before handing the terminal to the OS line editor.
+Preserve the draft during editing, paste, and provider output. Submitting
+the line hands the human prompt to the owner before automatic work can
+resume. Explicit cancellation discards the line and returns to automatic
+mode. Keys typed outside typing mode must receive visible handling. Show
+how to enter typing mode when a key has no action, and account for keys
+already received during the handoff so they are neither lost nor hidden
+in an untracked draft.
 
-| Mode | Work and risk |
-| --- | --- |
-| Edit inside the owned client | Largest. Reuse terminal key events, with a small editor for partial input, paste, delete and cancel. Must prove first-key ordering, draft preservation and rendering on three OSes. Defer history search and rich editing. |
-| Enter an explicit typing mode | Medium. Suspend Delivery before handing the terminal to normal OS line editing, then resume after submit or cancel. A visible mode and an atomic handoff are essential. A key received outside typing mode must not silently create an untracked draft. |
-| Dedicated automatic pane with a separate input window | Smallest. The automatic pane displays work and handles approval, denial, interruption and exit. Use a separate manual pane for human prompts. Confirm that users accept a separate conversation and no transfer of its draft or turn state. |
+Order terminal mode changes and automatic input in the existing owner
+loop. Handle a ready mode-entry event before the first provider write,
+and block that write throughout typing mode and the handoff. If a frame
+has already started, finish only that frame within its permit or close
+the stream on loss or expiry. Keep a single reader for terminal input
+during the handoff. The current complete-line reader cannot observe the
+mode-entry key or an in-progress draft. The installed client needs an
+explicit terminal event and coordinated transfer to OS line editing.
 
-Start the technical fixture in a dedicated automatic pane with no human
-prompt entry. This isolates the Delivery contract and does not select the
-installed UI. If a mode allows drafts on that pane, qualify real typing,
-editing, paste and cancellation without losing the draft. For the separate
-window option, verify that Delivery cannot touch the manual window's draft
-and that the automatic pane clearly shows replies, approvals and the
-result of an interruption.
+Keep the dedicated automatic pane fixture without human prompt entry for
+the first Delivery slice. Implement and qualify typing mode separately
+before installed acceptance. Revisit a built-in editor if entering
+typing mode adds friction in routine use.
 
 ### Carry the existing permit to the write
 
@@ -271,8 +278,8 @@ qualification, and stock retirement. Count a shared file once.
 | Qualification records and user documentation | 1–2 |
 
 Estimate 15–22 files for the delivery contract and dedicated-mode
-fixture. An explicit installed typing mode may add 1–3 files or an
-owner-managed editor 4–7, depending on existing terminal reuse.
+fixture. The installed typing mode may add 1–3 files, depending on
+existing terminal reuse.
 Stage 3.1 overlaps include `apps/server/src/workers.rs`,
 `apps/server/src/workers/registry.rs`,
 `apps/server/src/observations.rs`, the Server owned tests,

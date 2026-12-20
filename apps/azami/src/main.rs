@@ -1537,7 +1537,7 @@ async fn run_command(
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            owned_codex::run(json, selection)
+            owned_codex::run(json, language, selection)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),
