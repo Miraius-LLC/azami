@@ -8462,14 +8462,15 @@ case "$*" in
       exec /usr/bin/python3 -c '
 import os
 import select
+import sys
 from pathlib import Path
 
-home = Path(os.environ["HOME"])
+home = Path(sys.argv[1])
 while home.is_dir() and not (home / "drop-native-reply").exists():
     readable, _, _ = select.select([0], [], [], 0.01)
     if readable and not os.read(0, 4096):
         break
-'
+' "$HOME"
     fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
