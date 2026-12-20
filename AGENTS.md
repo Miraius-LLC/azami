@@ -73,7 +73,7 @@ Then read the references for the work you are doing.
 | CLI or agent integration | [CLI conventions](docs/conventions/cli.md) before designing a command, then [agent and shell integration](docs/architecture/agent-and-shell-integration.md) for setup, skills, completion, and MCP. |
 | Server, protocol, or authentication | [Repository boundaries](docs/adr/0002-layout-and-boundaries.md), [protocol and authentication](docs/adr/0003-protocol-transport-and-auth.md), and the [Phase 1 scope](docs/adr/0007-phase-1-scope-and-central-server.md). |
 | Storage or migrations | [Storage and version compatibility](docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility) and [Phase 1 ledger data](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data). |
-| Plugins | [Plugin lifecycle and hooks](docs/adr/0006-plugins.md) and the [workspace dependency rules](docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules). |
+| Plugins or host integration | [Host plugin independence](docs/adr/0018-keep-azami-independent-of-host-plugins.md), [plugin lifecycle and hooks](docs/adr/0006-plugins.md) and the [workspace dependency rules](docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules). |
 | Naming | [Naming conventions](docs/conventions/naming.md) before naming files, directories, crates, or identifiers. |
 | Refactoring, dependencies, performance, or check changes | Search the [improvements index](docs/experiments/improvements/README.md) and [historical decision records](docs/experiments/decisions/) by path and approach. Follow the [experiment guide](docs/experiments/README.md). |
 | Release or distribution | [Release guide](docs/release.md) before touching tags, installation channels, or release assets. |
@@ -107,6 +107,12 @@ Then read the references for the work you are doing.
 - Define public plugin contracts in [`azami-plugin`](packages/plugin/) and keep hook
   execution in [core](packages/core/). Plugins use the declared hooks
   to extend behavior. Keep the core independent of plugin implementations.
+- Azami must work from the CLI without a host plugin such as Herdr. Split
+  a feature into its parts and ask whether each should work without the
+  host. If so, Azami owns it. If it cannot, the plugin owns it, including
+  its skill and settings. Keep
+  host names and pane assumptions out of the core and the public contract.
+  Follow [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
 - Derive CLI help and completion from clap. Keep one intent per invocation
   and resolve observable identifiers from the system. Read the CLI
   conventions for how flags, TOML, and output fit together.
