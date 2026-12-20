@@ -249,6 +249,37 @@ async fn ledger_event_is_active(
     .map_err(|_| LedgerError::Read)
 }
 
+impl Storage {
+    /// Check whether all owned Delivery outcomes can be written in this Ledger.
+    ///
+    /// # Errors
+    /// Returns an error if the Event Registry cannot be read.
+    pub async fn owned_delivery_events_active(&self) -> Result<bool, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let available = async {
+            for (kind, version) in [
+                (GatedEventKind::DeliverySessionBound, OWNED_BIND_VERSION),
+                (GatedEventKind::DeliveryInputNotSent, OWNED_DELIVERY_VERSION),
+                (
+                    GatedEventKind::DeliveryReceiptRecorded,
+                    OWNED_DELIVERY_VERSION,
+                ),
+                (
+                    GatedEventKind::DeliveryReceiptAfterEnd,
+                    OWNED_DELIVERY_VERSION,
+                ),
+            ] {
+                if !ledger_event_is_active(tx.connection(), kind.name(), version).await? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        .await;
+        tx.finish(available).await
+    }
+}
+
 /// Actor identity captured independently of the transition facts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LedgerActor {

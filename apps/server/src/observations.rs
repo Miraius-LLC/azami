@@ -263,24 +263,6 @@ impl ObservationProjection {
             .flatten()
     }
 
-    pub(crate) fn owned_task_binding_revision(
-        &self,
-        binding: &SeatBinding,
-    ) -> Option<&BindingRevision> {
-        if self.node_id != binding.node_id {
-            return None;
-        }
-        let PaneView::Current(pane) = self.pane(&binding.pane_id) else {
-            return None;
-        };
-        pane.observation
-            .owned_codex()
-            .filter(|launch| {
-                launch.task_delivery_supported && launch.session() == binding.session_id
-            })
-            .map(|_| &pane.revision)
-    }
-
     /// Apply an ordered report. The caller obtains the Node from authentication.
     pub fn report(
         &mut self,

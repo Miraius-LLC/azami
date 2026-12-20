@@ -403,14 +403,27 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         LATE_RECEIPT_CHILD_VERSION
     );
     assert_eq!(child_version(Some("3".as_ref())).unwrap(), CHILD_VERSION);
-    assert_eq!(
-        child_version(Some("4".as_ref())).unwrap(),
-        OWNED_RECEIPT_CHILD_VERSION
-    );
-    assert!(matches!(
-        child_version(Some("5".as_ref())),
-        Err(Error::ChildProtocolMismatch)
-    ));
+    for reserved in ["4", "5"] {
+        assert!(matches!(
+            child_version(Some(reserved.as_ref())),
+            Err(Error::ChildProtocolMismatch)
+        ));
+    }
+    assert_eq!(child_version(Some("6".as_ref())).unwrap(), 6);
+}
+
+#[tokio::test]
+async fn managed_host_ignores_the_retired_v4_probe_and_falls_back_to_v3() {
+    let fixture = Fixture::new();
+    let candidate = &fixture.plan.executable;
+    std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(candidate, format!(
+        "#!/bin/sh\ncase \"$AZAMI_MANAGED_WORKER_CHILD_PROTOCOL\" in\n  {CHILD_VERSION}) version={CHILD_VERSION} ;;\n  *) version=4 ;;\nesac\nprintf 'azami-managed-worker:%s\\n' \"$version\"\n"
+    )).unwrap();
+    let image = pin_image(&fixture.plan, &fingerprint(candidate).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(image.protocol_version, CHILD_VERSION);
 }
 
 #[tokio::test]

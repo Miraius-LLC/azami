@@ -848,6 +848,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owned_delivery_versions_wait_for_the_old_reader_to_retire() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let old_versions: Vec<_> = gated_event_versions()
+            .filter(|pair| {
+                *pair
+                    != (
+                        GatedEventKind::DeliverySessionBound.name(),
+                        super::super::OWNED_BIND_VERSION,
+                    )
+            })
+            .collect();
+        let old = advertise(&storage, &old_versions, |_| {}).await.unwrap();
+        let _current = storage.register_ledger_reader().await.unwrap();
+        assert!(!storage.owned_delivery_events_active().await.unwrap());
+        old.retire().await.unwrap();
+        assert!(storage.owned_delivery_events_active().await.unwrap());
+    }
+
+    #[tokio::test]
     async fn reader_expiry_reports_commit_wait_without_extending_lease() {
         let failure = renewal_timeout_at_finish(false).await;
         assert_eq!(failure.stage, RenewalStage::Commit);

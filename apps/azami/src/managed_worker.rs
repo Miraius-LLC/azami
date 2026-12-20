@@ -50,7 +50,9 @@ const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
 const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
 const CHILD_VERSION: u32 = 3;
-const OWNED_RECEIPT_CHILD_VERSION: u32 = 4;
+// Version 4 was used by a development-only reconnect protocol. Version 5
+// belongs to its replacement. Neither version carries owned Receipt evidence.
+const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -70,7 +72,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
         Some(value) if value == "3" => Ok(CHILD_VERSION),
-        Some(value) if value == "4" => Ok(OWNED_RECEIPT_CHILD_VERSION),
+        Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }

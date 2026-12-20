@@ -29,6 +29,103 @@ struct LaunchAuthority {
     revoked: AtomicBool,
 }
 
+/// One placement selection shared by the tool stream and automatic Delivery.
+pub(super) struct OwnedSeat {
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    selection: FormationEntryActor,
+    authority: Arc<LaunchAuthority>,
+    pinned: tokio::sync::Mutex<Option<MemberTools>>,
+}
+
+impl OwnedSeat {
+    pub(super) fn verified(
+        worker: Client,
+        pane_id: String,
+        session_id: String,
+        generation: String,
+        selection: FormationEntryActor,
+        live: watch::Receiver<bool>,
+        verifier: Verifier,
+    ) -> Self {
+        Self::checked(
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            live,
+            move || {
+                let verifier = verifier.clone();
+                Box::pin(async move { verifier.verify().await })
+            },
+        )
+    }
+
+    fn checked(
+        worker: Client,
+        pane_id: String,
+        session_id: String,
+        generation: String,
+        selection: FormationEntryActor,
+        live: watch::Receiver<bool>,
+        foreground: impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            worker,
+            pane_id,
+            session_id,
+            generation,
+            selection,
+            authority: Arc::new(LaunchAuthority {
+                live,
+                foreground: Box::new(foreground),
+                revoked: AtomicBool::new(false),
+            }),
+            pinned: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn select(&self) -> Result<MemberTools, Rejection> {
+        let mut pinned = self.pinned.lock().await;
+        if let Some(tools) = pinned.as_ref() {
+            return Ok(tools.clone());
+        }
+        let tools = self.resolve(&self.selection).await?;
+        *pinned = Some(tools.clone());
+        Ok(tools)
+    }
+
+    async fn resolve(&self, selection: &FormationEntryActor) -> Result<MemberTools, Rejection> {
+        MemberTools::select(
+            self.worker.clone(),
+            self.pane_id.clone(),
+            self.session_id.clone(),
+            self.generation.clone(),
+            selection.clone(),
+            self.authority.clone(),
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
+        let Ok(pinned) = self.select().await else {
+            return false;
+        };
+        if pinned.seat.team_id != team || pinned.seat.member_id != member {
+            return false;
+        }
+        let Ok(current) = self.resolve(&pinned.seat).await else {
+            return false;
+        };
+        current.seat.placement_event_id == pinned.seat.placement_event_id
+            && self.authority.confirm().await
+    }
+}
+
 impl LaunchAuthority {
     fn is_live(&self) -> bool {
         !self.revoked.load(Ordering::Relaxed)
@@ -508,6 +605,7 @@ type Verifier = azami_plugin_herdr::OwnedLaunchVerifier;
 type Verifier = azami_plugin_herdr::windows_owned::OwnedLaunchVerifier;
 
 /// Dispatch over the exact stream whose peer the Worker already verified.
+#[cfg(windows)]
 pub(crate) async fn serve_verified(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     worker: Client,
@@ -517,21 +615,16 @@ pub(crate) async fn serve_verified(
     selection: FormationEntryActor,
     (live, verifier): (watch::Receiver<bool>, Verifier),
 ) -> std::io::Result<()> {
-    serve_checked(
+    serve_seat(
         stream,
-        worker,
-        pane_id,
-        session_id,
-        generation,
-        selection,
-        (live, move || {
-            let verifier = verifier.clone();
-            Box::pin(async move { verifier.verify().await })
-        }),
+        &OwnedSeat::verified(
+            worker, pane_id, session_id, generation, selection, live, verifier,
+        ),
     )
     .await
 }
 
+#[cfg(test)]
 async fn serve_checked(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     worker: Client,
@@ -544,41 +637,36 @@ async fn serve_checked(
         impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
     ),
 ) -> std::io::Result<()> {
+    serve_seat(
+        stream,
+        &OwnedSeat::checked(
+            worker, pane_id, session_id, generation, selection, live, foreground,
+        ),
+    )
+    .await
+}
+
+pub(super) async fn serve_seat(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    seat: &OwnedSeat,
+) -> std::io::Result<()> {
     let (mut read, mut write) = tokio::io::split(stream);
-    let mut lifetime = live.clone();
-    let authority = Arc::new(LaunchAuthority {
-        live,
-        foreground: Box::new(foreground),
-        revoked: AtomicBool::new(false),
-    });
+    let mut lifetime = seat.authority.live.clone();
     let session = async move {
-        let mut pinned = None;
         loop {
             let request = read_frame(&mut read).await?;
-            if pinned.is_none() {
-                match MemberTools::select(
-                    worker.clone(),
-                    pane_id.clone(),
-                    session_id.clone(),
-                    generation.clone(),
-                    selection.clone(),
-                    authority.clone(),
-                )
-                .await
-                {
-                    Ok(tools) => pinned = Some(tools),
-                    Err(error) => {
-                        if !authority.confirm().await {
-                            return Ok(());
-                        }
-                        write_frame(&mut write, &Err::<Reply, _>(error)).await?;
-                        continue;
+            let tools = match seat.select().await {
+                Ok(tools) => tools,
+                Err(error) => {
+                    if !seat.authority.confirm().await {
+                        return Ok(());
                     }
+                    write_frame(&mut write, &Err::<Reply, _>(error)).await?;
+                    continue;
                 }
-            }
-            let Some(tools) = &pinned else { return Ok(()) };
-            let reply = tools.clone().dispatch(request).await;
-            if !authority.confirm().await {
+            };
+            let reply = tools.dispatch(request).await;
+            if !seat.authority.confirm().await {
                 return Ok(());
             }
             match reply {
@@ -910,6 +998,81 @@ mod tests {
                 .ends_with(" --history")
         );
         assert!(rejection.to_string().contains("authorized coordinator"));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn automatic_delivery_uses_the_mcp_placement_even_when_the_pane_has_other_seats() {
+        use axum::{Router, body::Body, response::Response, routing::post};
+        use azami_client::{Credential, formation_entry::PrepareFormationEntryResponse};
+        use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
+        let changed = Arc::new(AtomicBool::new(false));
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post({
+                let changed = Arc::clone(&changed);
+                move || async move {
+                    let actor = FormationEntryActor {
+                        team_id: "run:a".into(),
+                        member_id: "member-a".into(),
+                        placement_event_id: if changed.load(Ordering::SeqCst) {
+                            "new-placement".into()
+                        } else {
+                            "original-placement".into()
+                        },
+                        ..Default::default()
+                    };
+                    let reply = PrepareFormationEntryResponse {
+                        version: 1,
+                        actors: vec![actor],
+                        capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                        ..Default::default()
+                    };
+                    Response::builder()
+                        .header("content-type", "application/proto")
+                        .header(FORMATION_PREPARATION_HEADER, "fixture-proof")
+                        .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (_live, active) = watch::channel(true);
+        let foreground = Arc::new(AtomicBool::new(true));
+        let seat = OwnedSeat::checked(
+            worker,
+            "pane".into(),
+            "owned:codex:fixture".into(),
+            "generation".into(),
+            FormationEntryActor::default(),
+            active,
+            {
+                let foreground = Arc::clone(&foreground);
+                move || Box::pin(std::future::ready(foreground.load(Ordering::SeqCst)))
+            },
+        );
+        let mcp = seat.select().await.unwrap();
+        assert_eq!(mcp.seat.team_id, "run:a");
+        assert!(!seat.allows_delivery("run:b", "member-b").await);
+        assert!(!seat.allows_delivery("run:a", "another").await);
+        assert!(seat.allows_delivery("run:a", "member-a").await);
+        changed.store(true, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        assert_eq!(
+            seat.select().await.unwrap().seat.placement_event_id,
+            "original-placement"
+        );
+        changed.store(false, Ordering::SeqCst);
+        foreground.store(false, Ordering::SeqCst);
+        assert!(!seat.allows_delivery("run:a", "member-a").await);
+        server.abort();
     }
 
     #[tokio::test]

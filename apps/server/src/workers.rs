@@ -891,6 +891,11 @@ impl WorkerService for WorkerTransport {
             .connection_generation
             .as_deref()
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
+        let refresh_owned = self
+            .connections
+            .capabilities(&node, generation)?
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
         let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
         // A Worker may already have a Delivery in progress when recovery offers
         // arrive. This wait assumes the default Worker deadline and adds the
@@ -900,6 +905,13 @@ impl WorkerService for WorkerTransport {
             + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
         let subscription =
             self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
+        drop(_admission);
+        if refresh_owned {
+            self.connections
+                .refresh_owned_delivery_events(&self.storage)
+                .await
+                .map_err(|error| delivery_receipt_error(error.into()))?;
+        }
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
         Response::ok(subscription)
     }

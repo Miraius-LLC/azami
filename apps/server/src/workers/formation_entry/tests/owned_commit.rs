@@ -5,7 +5,7 @@ use azami_protocol::azami::v1::{
     ReportObservationsRequest, ReportObservationsRequestOwnedView, SubmitReportRequest,
     WorkerResources, WorkerService as _,
 };
-use futures_util::poll;
+use futures_util::{StreamExt as _, poll};
 
 #[derive(Clone, Copy)]
 enum Loss {
@@ -36,8 +36,10 @@ async fn contract(url: &str) {
     let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    verify_owned_delivery_receipt(&storage, false).await;
-    verify_owned_delivery_receipt(&storage, true).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Receipt).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Replacement).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForOwner).await;
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForRegistry).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -135,6 +137,7 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
                 azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
                 azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
                 azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
             ])
             .map(str::to_owned)
             .collect(),
@@ -143,14 +146,27 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
 
 const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
 
-async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_begin: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnedDeliveryBoundary {
+    Receipt,
+    Replacement,
+    WaitForOwner,
+    WaitForRegistry,
+}
+
+async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, boundary: OwnedDeliveryBoundary) {
     use azami_protocol::azami::v1 as wire;
 
-    let scenario = if replace_before_begin {
-        "owned-delivery-before-begin"
-    } else {
-        "owned-delivery-receipt"
+    let scenario = match boundary {
+        OwnedDeliveryBoundary::Receipt => "owned-delivery-receipt",
+        OwnedDeliveryBoundary::Replacement => "owned-delivery-before-begin",
+        OwnedDeliveryBoundary::WaitForOwner => "owned-delivery-wait-for-owner",
+        OwnedDeliveryBoundary::WaitForRegistry => "owned-delivery-wait-for-registry",
     };
+    let waits_for_recovery = matches!(
+        boundary,
+        OwnedDeliveryBoundary::WaitForOwner | OwnedDeliveryBoundary::WaitForRegistry
+    );
     let token = format!("fixture-{scenario}");
     let credential = super::super::super::digest(&token);
     let (lifecycle, binding, _) = named_team_fixture_with_session(
@@ -178,9 +194,13 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_be
     extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
     let ctx = RequestContext::new(headers).with_extensions(extensions);
     connect(&transport, &binding.node_id, GENERATION);
-    let subscription = transport
-        .connections
-        .subscribe(&binding.node_id, GENERATION)
+    let mut subscription = transport
+        .subscribe_node_deliveries(
+            &binding.node_id,
+            GENERATION,
+            (NAMED_ORIGIN, credential),
+            Duration::from_secs(5),
+        )
         .unwrap();
     let mut owner = observed_owner(&binding.pane_id, OLD_LAUNCH);
     owner
@@ -188,13 +208,23 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_be
         .get_or_insert_default()
         .owned_launch
         .get_or_insert_default()
-        .task_delivery_supported = true;
-    observe(&transport, &ctx, snapshot(GENERATION, 1, vec![owner])).await;
-    let revision = transport
-        .connections
-        .owned_task_offer_revision(&binding, GENERATION)
-        .unwrap();
-    lifecycle
+        .task_delivery_supported = boundary != OwnedDeliveryBoundary::WaitForOwner;
+    observe(
+        &transport,
+        &ctx,
+        snapshot(GENERATION, 1, vec![owner.clone()]),
+    )
+    .await;
+    if !waits_for_recovery {
+        assert!(
+            transport
+                .connections
+                .refresh_owned_delivery_events(storage)
+                .await
+                .unwrap()
+        );
+    }
+    let created_task = lifecycle
         .create_task_with_fenced_delivery(
             &RunCommand {
                 run: &team,
@@ -219,9 +249,79 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_be
                 touching: vec![],
                 acceptance: vec!["Record the correlated turn start".into()],
             },
-            |_, _| Ok((GENERATION.into(), true)),
+            |destination, previous| {
+                let reservation = transport
+                    .connections
+                    .reserve_task_offer(destination, previous)?;
+                Ok((reservation.generation, true))
+            },
         )
         .await
+        .unwrap();
+    if waits_for_recovery {
+        let delivery = azami_formation::DeliveryId(delivery_id.clone());
+        assert_eq!(
+            created_task.projection.delivery_deferral_reason(&delivery),
+            Some(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
+        );
+        let clock = tokio::time::Instant::now();
+        *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+        tokio::select! {
+            result = subscription.next() => panic!("offer for unqualified owner: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        if boundary == OwnedDeliveryBoundary::WaitForOwner {
+            owner
+                .session
+                .get_or_insert_default()
+                .owned_launch
+                .get_or_insert_default()
+                .task_delivery_supported = true;
+            observe(&transport, &ctx, snapshot(GENERATION, 2, vec![owner])).await;
+        }
+        *transport.connections.recovery_clock.lock().unwrap() =
+            Some(clock + Duration::from_secs(2));
+        let check = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            check.action.as_known(),
+            Some(wire::DeliveryAction::CheckRecovery)
+        );
+        assert_eq!(check.delivery_id, delivery_id);
+        let ready = wire::ReportDeliveryRecoveryRequestOwnedView::from_owned(
+            &wire::ReportDeliveryRecoveryRequest {
+                connection_generation: GENERATION.into(),
+                check_id: check.recovery_check_id,
+                delivery_id,
+                outcome: wire::DeliveryRecoveryOutcome::Ready.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        transport
+            .report_delivery_recovery(ctx, ServiceRequest::from_parts(ready.view(), ready.bytes()))
+            .await
+            .unwrap();
+        let offer = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            offer.action.as_known(),
+            Some(wire::DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(offer.assignment_id, format!("task:{created}"));
+        assert_eq!(offer.expected_session_id, binding.session_id);
+        assert!(offer.owned_binding_revision.is_some());
+        return;
+    }
+    let revision = transport
+        .connections
+        .owned_task_offer_revision(&binding, GENERATION)
         .unwrap();
     let bind =
         wire::BindDeliverySessionRequestOwnedView::from_owned(&wire::BindDeliverySessionRequest {
@@ -258,7 +358,7 @@ async fn verify_owned_delivery_receipt(storage: &Arc<Storage>, replace_before_be
             ..Default::default()
         })
         .unwrap();
-    if replace_before_begin {
+    if boundary == OwnedDeliveryBoundary::Replacement {
         let before = storage.read_run_events(&team).await.unwrap();
         let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
         replacement

@@ -7,7 +7,10 @@ use recovery::{DeferredRecovery, RecoveryCheck};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -55,6 +58,7 @@ pub struct WorkerConnections {
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
+    owned_delivery_events_active: AtomicBool,
     pub(super) lease_timeout: Duration,
     #[cfg(test)]
     pub(super) recovery_clock: Mutex<Option<Instant>>,
@@ -168,22 +172,32 @@ impl Connection {
                 .any(|cap| cap == azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY)
     }
 
-    fn task_binding_revision<'a>(
+    fn task_offer_binding<'a>(
         &self,
         projection: &'a ObservationProjection,
-        binding: &SeatBinding,
-    ) -> Option<&'a BindingRevision> {
-        if binding.session_id.starts_with("owned:") {
-            return self
-                .supports_owned_task_delivery()
-                .then(|| projection.owned_task_binding_revision(binding))
-                .flatten();
+        destination: &SeatBinding,
+    ) -> Result<&'a BindingRevision, DeliveryDeferralReason> {
+        if destination.session_id.starts_with("owned:codex:") {
+            let PaneView::Current(pane) = projection.pane(&destination.pane_id) else {
+                return Err(DeliveryDeferralReason::ObservationUnavailable);
+            };
+            let launch = pane
+                .observation
+                .owned_codex()
+                .filter(|launch| launch.session() == destination.session_id)
+                .ok_or(DeliveryDeferralReason::BindingChanged)?;
+            if !self.supports_owned_task_delivery() || !launch.task_delivery_supported {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            return Ok(&pane.revision);
         }
-        projection.current_input_binding_revision(
-            &binding.node_id,
-            &binding.pane_id,
-            &binding.session_id,
-        )
+        projection
+            .current_input_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            )
+            .ok_or(DeliveryDeferralReason::BindingChanged)
     }
 
     fn supports_native_input(&self) -> bool {
@@ -259,6 +273,7 @@ impl WorkerConnections {
             recovery_commit_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
+            owned_delivery_events_active: AtomicBool::new(false),
             input_admissions: Mutex::default(),
             lease_timeout,
             #[cfg(test)]
@@ -549,7 +564,8 @@ impl WorkerConnections {
                 session_id: session.into(),
             };
             connection
-                .task_binding_revision(&node.projection, &binding)
+                .task_offer_binding(&node.projection, &binding)
+                .ok()
                 .and_then(|candidate| owned_offer_revision(&binding, candidate))
                 .is_some_and(|candidate| candidate == revision)
         }) {
@@ -633,7 +649,7 @@ impl WorkerConnections {
         let revision = if task_delivery {
             node.connection
                 .as_ref()
-                .and_then(|connection| connection.task_binding_revision(projection, destination))
+                .and_then(|connection| connection.task_offer_binding(projection, destination).ok())
         } else {
             projection.current_input_binding_revision(
                 &destination.node_id,
@@ -671,6 +687,22 @@ impl WorkerConnections {
             .is_some_and(|stream| stream.try_send(delivery).is_ok())
     }
 
+    pub(super) async fn refresh_owned_delivery_events(
+        &self,
+        storage: &Storage,
+    ) -> Result<bool, LedgerError> {
+        if self.owned_delivery_events_active.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        let active = storage.owned_delivery_events_active().await?;
+        if active {
+            // Activated Event versions never disappear within this Ledger.
+            self.owned_delivery_events_active
+                .store(true, Ordering::Relaxed);
+        }
+        Ok(active)
+    }
+
     pub(crate) fn reserve_task_offer(
         &self,
         destination: &SeatBinding,
@@ -686,7 +718,11 @@ impl WorkerConnections {
             .connection
             .as_ref()
             .filter(|connection| connection.supports_native_input())
-            .ok_or(DeliveryDeferralReason::WorkerIncompatible)?;
+            .ok_or(if destination.session_id.starts_with("owned:codex:") {
+                DeliveryDeferralReason::WorkerUnavailable
+            } else {
+                DeliveryDeferralReason::WorkerIncompatible
+            })?;
         if connection
             .retirement
             .as_ref()
@@ -714,9 +750,13 @@ impl WorkerConnections {
             return Err(DeliveryDeferralReason::ObservationUnavailable);
         }
         let revision = connection
-            .task_binding_revision(&node.projection, destination)
-            .ok_or(DeliveryDeferralReason::BindingChanged)?
+            .task_offer_binding(&node.projection, destination)?
             .clone();
+        if destination.session_id.starts_with("owned:codex:")
+            && !self.owned_delivery_events_active.load(Ordering::Relaxed)
+        {
+            return Err(DeliveryDeferralReason::WorkerUnavailable);
+        }
         let sender = connection
             .deliveries
             .as_ref()
@@ -773,18 +813,25 @@ impl WorkerConnections {
                         .input_observation_pending(&destination.pane_id))
             {
                 DeliveryDeferralReason::ObservationUnavailable
-            } else if node.connection.as_ref().and_then(|connection| {
-                connection.task_binding_revision(&node.projection, &destination)
-            }) == Some(&revision)
-            {
-                offer.owned_binding_revision = owned_offer_revision(&destination, &revision);
-                return if permit.send(offer).is_closed() {
-                    TaskOfferDispatch::WorkerConnectionEnded
-                } else {
-                    TaskOfferDispatch::Queued
-                };
             } else {
-                DeliveryDeferralReason::BindingChanged
+                match node
+                    .connection
+                    .as_ref()
+                    .expect("live Worker connection")
+                    .task_offer_binding(&node.projection, &destination)
+                {
+                    Ok(current) if current == &revision => {
+                        offer.owned_binding_revision =
+                            owned_offer_revision(&destination, &revision);
+                        return if permit.send(offer).is_closed() {
+                            TaskOfferDispatch::WorkerConnectionEnded
+                        } else {
+                            TaskOfferDispatch::Queued
+                        };
+                    }
+                    Ok(_) => DeliveryDeferralReason::BindingChanged,
+                    Err(reason) => reason,
+                }
             }
         };
         drop(permit);
@@ -1687,6 +1734,16 @@ impl DeliveryRecovery {
                     self.candidates.push_back(candidate);
                     continue;
                 };
+                if destination.session_id.starts_with("owned:codex:")
+                    && !self
+                        .connections
+                        .refresh_owned_delivery_events(&self.storage)
+                        .await
+                        .map_err(recovery_error)?
+                {
+                    self.candidates.push_back(candidate);
+                    continue;
+                }
                 let confirm = || {
                     (self
                         .connections
@@ -2502,10 +2559,25 @@ mod tests {
             };
             connections.report_observations("node", report).unwrap();
             let eligible = worker_supported && owner_supported;
+            if eligible {
+                assert!(matches!(
+                    connections.reserve_task_offer(&binding, None),
+                    Err(DeliveryDeferralReason::WorkerUnavailable)
+                ));
+                connections
+                    .owned_delivery_events_active
+                    .store(true, Ordering::Relaxed);
+            }
             assert_eq!(
                 connections.reserve_task_offer(&binding, None).is_ok(),
                 eligible
             );
+            if !eligible {
+                assert!(matches!(
+                    connections.reserve_task_offer(&binding, None),
+                    Err(DeliveryDeferralReason::WorkerUnavailable)
+                ));
+            }
             assert_eq!(
                 connections.recovery_binding(&binding, generation).is_some(),
                 eligible

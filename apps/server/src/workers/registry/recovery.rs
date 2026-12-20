@@ -259,6 +259,16 @@ impl DeliveryRecovery {
             else {
                 continue;
             };
+            if candidate.destination.session_id.starts_with("owned:codex:")
+                && !self
+                    .connections
+                    .refresh_owned_delivery_events(&self.storage)
+                    .await
+                    .map_err(recovery_error)?
+            {
+                due.0 = now + RECOVERY_RETRY_MAX;
+                continue;
+            }
             self.deferred.checks += 1;
             let id = format!("{}:{}", self.generation, self.deferred.checks);
             let mut offer = recovery_offer(&candidate);
