@@ -424,9 +424,13 @@ pub enum Failure {
         source: std::io::Error,
     },
     #[error("Setup requires a terminal or explicit --yes.")]
-    SetupTerminalRequired,
+    SetupTerminalRequired {
+        next: String,
+    },
     #[error("Setup input ended before the prompt was answered.")]
-    SetupInputClosed,
+    SetupInputClosed {
+        next: Option<String>,
+    },
     #[error("The selected agent was not detected.")]
     SetupAgentUnavailable,
     #[error("Herdr could not configure the Azami plugin.")]
@@ -1253,10 +1257,15 @@ impl Failure {
             Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config explain", 78)
             }
-            Self::SetupTerminalRequired => {
-                ("setup_terminal_required", false, "azami setup --yes", 2)
+            Self::SetupTerminalRequired { next } => {
+                ("setup_terminal_required", false, next.as_str(), 2)
             }
-            Self::SetupInputClosed => ("setup_input_closed", false, "azami setup", 2),
+            Self::SetupInputClosed { next } => (
+                "setup_input_closed",
+                false,
+                next.as_deref().unwrap_or("azami setup"),
+                2,
+            ),
             Self::SetupAgentUnavailable => {
                 ("setup_agent_unavailable", false, "azami setup --help", 2)
             }

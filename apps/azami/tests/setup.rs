@@ -90,12 +90,36 @@ fn no_tty_or_ci_creates_nothing_without_yes() {
         assert!(diagnostic.contains("azami setup --yes"), "{diagnostic}");
         if ci {
             let json: Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(json["next_commands"][0], "azami setup --yes");
+            assert_eq!(json["next_commands"][0], "azami setup --yes --json");
             assert_eq!(json["retry_safe"], false);
         }
         assert!(!root.path().join("home/.claude").exists());
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn setup_retry_preserves_agent_language_and_json() {
+    let root = setup_root();
+    let output = env(root.path(), &["claude", "codex"])
+        .args(["--lang", "en", "setup", "--agent", "claude", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let retry = diagnostic["next_commands"][0].as_str().unwrap();
+    assert_eq!(diagnostic["code"], "setup_terminal_required");
+    assert_eq!(retry, "azami --lang en setup --yes --agent claude --json");
+    let output = env(root.path(), &["claude", "codex"])
+        .args(retry.split_whitespace().skip(1))
+        .output()
+        .unwrap();
+    assert_eq!(
+        result(&output)["detected_agents"],
+        serde_json::json!(["claude"])
+    );
+    assert!(!root.path().join("home/.codex/hooks.json").exists());
 }
 
 #[test]
@@ -133,7 +157,10 @@ fn setup_rejects_closed_stdin_and_pipes_without_installing() {
         assert!(output.stdout.is_empty(), "{output:?}");
         let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(diagnostic["code"], "setup_terminal_required");
-        assert_eq!(diagnostic["next_commands"][0], "azami setup --yes");
+        assert_eq!(
+            diagnostic["next_commands"][0],
+            "azami setup --yes --agent claude --json"
+        );
     }
     assert!(!root.path().join("home/.claude").exists());
 }
@@ -406,7 +433,10 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
         let diagnostic = output.output();
         assert_eq!(result.status.code(), Some(2), "{diagnostic}");
         assert!(diagnostic.contains("setup_input_closed"), "{diagnostic}");
-        assert!(diagnostic.contains("next: azami setup"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("azami --lang en setup --agent claude"),
+            "{diagnostic}"
+        );
         assert!(result.stdout.is_empty(), "{result:?}");
         assert!(!root.path().join("home/.claude").exists());
     }
@@ -524,7 +554,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
             "{stage}: {diagnostic}"
         );
         assert!(
-            diagnostic.contains("next: azami setup"),
+            diagnostic.contains("azami --lang en setup --agent claude"),
             "{stage}: {diagnostic}"
         );
         assert_eq!(

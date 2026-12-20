@@ -416,9 +416,9 @@ const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
 };
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn input_failure(error: io::Error) -> Failure {
+fn input_failure(error: io::Error, next: Option<String>) -> Failure {
     if error.kind() == io::ErrorKind::UnexpectedEof || terminal::input_closed().unwrap_or(false) {
-        Failure::SetupInputClosed
+        Failure::SetupInputClosed { next }
     } else {
         Failure::OutputFailed(error)
     }
@@ -429,16 +429,35 @@ pub(super) async fn run(
     agent: Option<Agent>,
     json: bool,
     selected_language: &mut Language,
-    #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux")),
-        allow(unused_variables)
-    )]
     language_explicit: bool,
 ) -> Result<(), Failure> {
     #[allow(unused_mut)]
     let mut language = *selected_language;
+    let command = |yes| {
+        let mut command = if language_explicit {
+            format!("azami --lang {} setup", selected_language.tag())
+        } else {
+            String::from("azami setup")
+        };
+        if yes {
+            command.push_str(" --yes");
+        }
+        if let Some(agent) = agent {
+            command.push_str(" --agent ");
+            command.push_str(agent.name());
+        }
+        if json {
+            command.push_str(" --json");
+        }
+        command
+    };
+    let terminal_required = Failure::SetupTerminalRequired {
+        next: command(true),
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let resume = command(false);
     if !yes && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
-        return Err(Failure::SetupTerminalRequired);
+        return Err(terminal_required);
     }
     let herdr = skills::executable_on_path("herdr");
     let mut report = Report {
@@ -535,7 +554,7 @@ pub(super) async fn run(
                 Vec::new()
             } else {
                 let Some(selected) = terminal::select(&report.steps, &mut preferences, language)
-                    .map_err(input_failure)?
+                    .map_err(|error| input_failure(error, Some(resume.clone())))?
                 else {
                     return Ok(());
                 };
@@ -552,7 +571,7 @@ pub(super) async fn run(
             selected
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        return Err(Failure::SetupTerminalRequired);
+        return Err(terminal_required);
     };
     for (step, selected) in report.steps.iter_mut().zip(selected) {
         if !selected || !step.available() {
@@ -726,6 +745,9 @@ pub(super) async fn run(
             }
         }
         Ok(_) => Ok(()),
+        Err(Failure::SetupInputClosed { .. }) => {
+            Err(Failure::SetupInputClosed { next: Some(resume) })
+        }
         Err(error) => Err(error),
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
