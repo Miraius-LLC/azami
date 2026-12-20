@@ -2555,6 +2555,40 @@ impl MemberAddArgs {
         command
     }
 
+    fn additions_from_seats(
+        &self,
+        id: &str,
+        seats: &[azami_client::PickerSeat],
+    ) -> Option<Vec<AddedMember>> {
+        self.additions
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let member_id = added_member_id(id, index, &item.role);
+                let seat = seats
+                    .iter()
+                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)?;
+                Some(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn recorded_additions(
+        &self,
+        id: &str,
+        view: &ReadPickerViewResponse,
+    ) -> Option<Vec<AddedMember>> {
+        if view.committed_seating_run_id.as_deref() != Some(self.actor.run.as_str()) {
+            return None;
+        }
+        self.additions_from_seats(id, &view.seating.as_option()?.seats)
+    }
+
     /// Execute one add-only batch, looking up historical intent before labels.
     pub async fn execute(
         mut self,
@@ -2610,25 +2644,12 @@ impl MemberAddArgs {
             self.actor.run.clone_from(&seating.run_id);
             intent = self.intent()?;
         }
-        let mut added = Vec::with_capacity(self.additions.len());
-        if let Some(committed) = &view.committed_seating_run_id {
-            if committed != &self.actor.run {
-                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
-            }
-            for (index, item) in self.additions.iter().enumerate() {
-                let member_id = added_member_id(&id, index, &item.role);
-                let seat = seating
-                    .seats
-                    .iter()
-                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)
-                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-                added.push(AddedMember {
-                    role_id: item.role.clone(),
-                    member_id,
-                    node_id: seat.node_id.clone(),
-                    pane_id: seat.pane_id.clone(),
-                });
-            }
+        let unknown = || {
+            failure(ClientError::OutcomeUnknown, &self.actor.run)
+                .with_same_command_retry(self.retry_command(&id), false)
+        };
+        let added = if view.committed_seating_run_id.is_some() {
+            self.recorded_additions(&id, &view).ok_or_else(unknown)?
         } else {
             let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
@@ -2658,26 +2679,20 @@ impl MemberAddArgs {
                 })
             });
             let additions = resolve_seat_batch(selections, &view, "member-add")?;
-            let mut changes = Vec::with_capacity(additions.len());
-            for addition in additions {
-                added.push(AddedMember {
-                    role_id: addition.role_id.clone(),
-                    member_id: addition.member_id.clone(),
-                    node_id: addition.target.node_id.clone(),
-                    pane_id: addition.target.pane_id.clone(),
-                });
-                changes.push(SeatingChange {
+            let changes = additions
+                .into_iter()
+                .map(|addition| SeatingChange {
                     action: addition.into(),
                     ..Default::default()
-                });
-            }
+                })
+                .collect();
             let result = client
                 .add_members(ApplySeatingPlanRequest {
                     command_id: id.clone(),
                     run_id: self.actor.run.clone(),
                     changes,
                     seating_plan_revision: seating.seating_plan_revision.clone(),
-                    seating_intent: Some(intent),
+                    seating_intent: Some(intent.clone()),
                     ..Default::default()
                 })
                 .await
@@ -2688,25 +2703,27 @@ impl MemberAddArgs {
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
-            if creates_role {
-                if result.added_seats.len() != added.len()
-                    || result
-                        .added_seats
-                        .iter()
-                        .zip(&added)
-                        .any(|(actual, expected)| {
-                            actual.role_id != expected.role_id
-                                || actual.member_id != expected.member_id
-                        })
-                {
-                    return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            if result.added_seats.is_empty() && !creates_role {
+                // Older Servers omit the receipt for existing Roles.
+                let recorded = client
+                    .read_picker_view(ReadPickerViewRequest {
+                        run_id: Some(self.actor.run.clone()),
+                        seating_command_id: Some(id.clone()),
+                        seating_intent: Some(intent),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|_| unknown())?;
+                self.recorded_additions(&id, &recorded)
+                    .ok_or_else(unknown)?
+            } else {
+                if result.added_seats.len() != self.additions.len() {
+                    return Err(unknown());
                 }
-                for (expected, actual) in added.iter_mut().zip(result.added_seats) {
-                    expected.node_id = actual.node_id;
-                    expected.pane_id = actual.pane_id;
-                }
+                self.additions_from_seats(&id, &result.added_seats)
+                    .ok_or_else(unknown)?
             }
-        }
+        };
         if json {
             return write_json(output, &SuccessReport { result: serde_json::json!({"team_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
         }
