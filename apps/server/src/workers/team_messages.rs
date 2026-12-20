@@ -1,7 +1,8 @@
 //! Verified-seat access to private correspondence.
 
-use azami_formation::message::{
-    MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute,
+use azami_formation::{
+    SeatBinding,
+    message::{MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute},
 };
 use azami_protocol::{
     azami::v1::{
@@ -16,9 +17,9 @@ use azami_protocol::{
 use azami_storage::{
     LedgerError,
     messages::{
-        AnnouncementReceipt, AnnouncementScope, MessageAuthor, MessageDestination, MessageError,
-        MessageNotice, MessageOutcome, MessageRead, MessageReceipt, MessageScope,
-        MessageWriteReceipt,
+        AnnouncementAudience, AnnouncementReceipt, AnnouncementScope, MessageAuthor,
+        MessageDestination, MessageError, MessageNotice, MessageOutcome, MessageRead,
+        MessageReceipt, MessageScope, MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -30,12 +31,13 @@ use super::{
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
-) -> Result<MessageDestination, ConnectError> {
+    audience: AnnouncementAudience<'_>,
+) -> Result<MessageDestination<'_>, ConnectError> {
     match destination {
         Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
-        Some(Destination::AllCoordinators(true)) => Ok(MessageDestination::AllCoordinators {
-            response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-        }),
+        Some(Destination::AllCoordinators(true)) => {
+            Ok(MessageDestination::AllCoordinators(audience))
+        }
         Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
             Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
         }
@@ -66,6 +68,21 @@ fn validate_submit(
 }
 
 impl WorkerTransport {
+    pub(super) fn announcement_seat_absent(&self, binding: &SeatBinding) -> bool {
+        use crate::observations::PaneView;
+
+        !binding.awaiting_session()
+            && self
+                .connections
+                .with_active_projection(&binding.node_id, |_, projection| {
+                    matches!(projection.pane(&binding.pane_id), PaneView::Current(pane)
+                    if pane.observation.session.as_ref().is_some_and(|session| {
+                        !session.continuity_only && session.session_id != binding.session_id
+                    }))
+                })
+                .unwrap_or(false)
+    }
+
     pub(super) async fn execute_prepared_message(
         &self,
         command: Command,
@@ -429,6 +446,7 @@ impl WorkerTransport {
                     }
                 })
                 .collect(),
+            skipped_unseated_teams: receipt.skipped_unseated_teams,
             ..Default::default()
         }))
     }
@@ -532,7 +550,20 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
             ConnectError::failed_precondition("message_destination_changed")
         }
         MessageError::AudienceLimit => ConnectError::failed_precondition("message_audience_limit"),
-        MessageError::EmptyAudience => ConnectError::failed_precondition("message_audience_empty"),
+        MessageError::EmptyAudience(skipped_unseated_teams) => {
+            let error = ConnectError::failed_precondition("message_audience_empty");
+            if skipped_unseated_teams.is_empty() {
+                error
+            } else {
+                error.with_detail(connectrpc::ErrorDetail::from_message(
+                    "azami.v1.CoordinatorAnnouncementReceipt",
+                    &CoordinatorAnnouncementReceipt {
+                        skipped_unseated_teams,
+                        ..Default::default()
+                    },
+                ))
+            }
+        }
         MessageError::AnnouncementExpired => {
             ConnectError::failed_precondition("message_announcement_expired")
         }

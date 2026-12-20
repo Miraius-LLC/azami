@@ -1087,6 +1087,7 @@ herdr-picker-unknown-help = ↵ check original result  q close
 
 cli-message-audience-limit = No Messages recorded. The audience exceeds 64 active Teams or 32 eligible coordinators. { $advice }
 cli-message-announcement-recorded = Messages recorded: { $count }
+cli-message-announcement-skipped-unseated = Teams skipped because no coordinator was seated: { $teams }
 cli-message-announcement-no-separate-notice = Message recorded. No separate notice. Read it in this Team.
 cli-message-operator = Operator
 cli-message-announcement-relay = Ask a coordinator to relay it.

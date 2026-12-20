@@ -247,6 +247,7 @@ message TeamMessageReceipt {
 message CoordinatorAnnouncementReceipt {
   repeated CoordinatorAnnouncementRecipient recipients = 1;
   optional string command_id = 2;
+  repeated string skipped_unseated_teams = 3;
 }
 
 message CoordinatorAnnouncementRecipient {
