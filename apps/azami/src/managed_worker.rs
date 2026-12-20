@@ -768,6 +768,34 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .filter(|version| *version <= offered))
 }
 
+fn host_child_link(
+    stream: UnixStream,
+    observed: AdmissionStatus,
+    incoming_reconnects: Arc<Mutex<ReconnectReplies>>,
+) -> Link<FromChild> {
+    Link::new_filtered(stream, move |message| match message {
+        FromChild::Admission { progress } => {
+            observed.observe(progress);
+            None
+        }
+        FromChild::Reconnected {
+            command,
+            generation,
+            reply,
+        } => {
+            if let Some(waiting) = incoming_reconnects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&(generation, command))
+            {
+                let _ = waiting.send(reply);
+            }
+            None
+        }
+        message => Some(message),
+    })
+}
+
 async fn spawn_child(
     plan: &HostPlan,
     control: &Socket,
@@ -825,27 +853,7 @@ async fn spawn_child(
         process,
         protocol_version: image.protocol_version,
         _image: image.directory,
-        link: Link::new_filtered(stream, move |message| match message {
-            FromChild::Admission { progress } => {
-                observed.observe(progress);
-                None
-            }
-            FromChild::Reconnected {
-                command,
-                generation,
-                reply,
-            } => {
-                if let Some(waiting) = incoming_reconnects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&(generation, command))
-                {
-                    let _ = waiting.send(reply);
-                }
-                None
-            }
-            message => Some(message),
-        }),
+        link: host_child_link(stream, observed, incoming_reconnects),
         identity: None,
         opened: false,
         admission,
