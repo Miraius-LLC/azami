@@ -20,8 +20,9 @@ Result.
   Retire Member access and automatic Delivery for independently launched
   Codex TUIs on all platforms. Preserve eligible Claude Code routes.
 - Qualify Windows Codex, macOS Codex, and macOS Antigravity before v0.0.3.
-  The first release is manual only. Automatic Delivery into an owned
-  conversation requires separate acceptance and a release decision.
+  Qualify automatic Delivery into owned Codex and the coordinator migration
+  before retiring stock Codex. That work is specified in the
+  `deliver-tasks-to-owned-codex` change.
 
 ## Capabilities
 
@@ -34,8 +35,9 @@ Result.
 
 - `member-identity` — Refuse independently launched Codex as a Member and
   reject expired owned launch identities.
-- `message-delivery` — Keep stock Codex and manual owned targets out of
-  automatic Delivery while preserving eligible targets on mixed Nodes.
+- `message-delivery` — After cutover, exclude retired stock Codex and manual
+  owned targets from automatic Delivery while preserving eligible routes on
+  mixed Nodes.
 
 ## Impact
 
