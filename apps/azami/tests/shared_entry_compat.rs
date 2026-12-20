@@ -7099,16 +7099,54 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         Some("recover-coordinator")
     );
     let stored_result = history(&storage).await;
+    let restored_notice = stored_result
+        .iter()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::RebindMessageNotice { delivery, .. }
+                if row.entry.command_id.as_deref() == Some("recover-coordinator") =>
+            {
+                Some(delivery)
+            }
+            _ => None,
+        })
+        .expect("recovery registered a successor for the pending notice");
+    let assert_recovery_history = |rows: Vec<azami_storage::LedgerEvent>| {
+        let (previous, appended) = rows
+            .split_at_checked(stored_result.len())
+            .expect("recovery inspection preserves all recorded events");
+        assert_eq!(previous, stored_result);
+        // Notice reservation and pre-input recovery can run independently
+        // of a rebind attempt or a lookup of its recorded outcome.
+        for row in appended {
+            let entry = &row.entry;
+            assert!(
+                entry.command_id.is_none()
+                    && entry.causation_id.as_deref() == Some(restored_notice.0.as_str())
+                    && matches!(
+                        &entry.event.transition,
+                        RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                            | RunTransition::RetryMessageNotice { delivery, .. }
+                            | RunTransition::DeferDelivery {
+                                delivery,
+                                reason: azami_formation::DeliveryDeferralReason::NativeAgentUnsupported
+                                    | azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute,
+                                ..
+                            } if delivery == restored_notice
+                    ),
+                "unexpected event during recovery inspection: {row:?}"
+            );
+        }
+    };
     let (success, expired) = fixture.invoke(binary, &cmd).await;
     assert!(!success, "{expired}");
     assert_eq!(expired["code"], "target_session_ineligible");
     assert_eq!(expired["next_commands"][0], next, "{expired}");
-    assert_eq!(history(&storage).await, stored_result);
+    assert_recovery_history(history(&storage).await);
     assert_eq!(
         fixture.invoke(binary, &inspect).await,
         (true, recovered.clone())
     );
-    assert_eq!(history(&storage).await, stored_result);
+    assert_recovery_history(history(&storage).await);
     assert_eq!(
         stored_result
             .iter()
