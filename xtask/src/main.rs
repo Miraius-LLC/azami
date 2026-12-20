@@ -313,6 +313,22 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "ledger::report_content::tests::measure_report_decoders",
     ),
     (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_postgres",
+    ),
+    (
         "azami-plugin-herdr",
         "observation::tests::measure_provider_snapshot",
     ),

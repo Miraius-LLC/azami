@@ -393,7 +393,9 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
                 }
             }
             Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
-            Err(_) => tracing::warn!("Expired Message cleanup reached its deadline"),
+            Err(_) => tracing::warn!(
+                "Message cleanup reached its deadline; completed expiry stays committed"
+            ),
         }
     }
 }

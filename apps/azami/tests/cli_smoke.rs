@@ -9543,6 +9543,7 @@ mod worker_connection {
         let proxy_miss_recovery = Arc::clone(&miss_recovery);
         enum ReportFault {
             LoseReply,
+            Forward,
             ServerDeadline(tokio::sync::oneshot::Sender<()>),
             ClientDeadline(tokio::sync::oneshot::Sender<()>),
         }
@@ -9622,12 +9623,16 @@ mod worker_connection {
                     headers.starts_with("POST /azami.v1.WorkerService/ExecuteFormationEntry ");
                 if is_report {
                     match pending_faults.try_recv() {
+                        Ok(ReportFault::Forward) => {
+                            assert_eq!(committed_report_body.as_ref(), Some(&body));
+                        }
                         Ok(fault) => {
                             injecting_report_faults = true;
                             // Only inject faults into replays of the Report whose
                             // successful response we already saw from the Server.
                             assert_eq!(committed_report_body.as_ref(), Some(&body));
                             match fault {
+                                ReportFault::Forward => unreachable!("handled above"),
                                 ReportFault::LoseReply => {
                                     frontend.write_all(TRUNCATED_REPORT_REPLY).await.unwrap();
                                 }
@@ -9795,6 +9800,15 @@ mod worker_connection {
                 ReportFault::ClientDeadline(observed)
             };
             report_faults.send(fault).unwrap();
+            let retry_deadline = server_deadline.then(|| {
+                // An immediate server timeout leaves time for the one exact
+                // replay. Hold that request until the original client deadline.
+                let (observed, deadline) = tokio::sync::oneshot::channel();
+                report_faults
+                    .send(ReportFault::ClientDeadline(observed))
+                    .unwrap();
+                deadline
+            });
             let exhausted = tokio::select! {
                 biased;
                 result = &mut proxy => panic!("Report proxy exited: {result:?}"),
@@ -9803,6 +9817,9 @@ mod worker_connection {
                         .await
                         .unwrap();
                     terminal_fault.await.unwrap();
+                    if let Some(deadline) = retry_deadline {
+                        deadline.await.unwrap();
+                    }
                     output
                 }) => output.expect("Report recovery must use the original deadline"),
             };
@@ -9818,21 +9835,22 @@ mod worker_connection {
                 assert!(diagnostic.contains(field), "{diagnostic}");
             }
             assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
-            assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+            assert!(
+                diagnostic.contains(r#""retry_same_command":"azami task write "#),
+                "{diagnostic}"
+            );
         }
         miss_recovery.store(true, Ordering::Release);
         report_faults.send(ReportFault::LoseReply).unwrap();
-        let missing = tokio::select! {
+        report_faults.send(ReportFault::Forward).unwrap();
+        let recovered = tokio::select! {
             biased;
             result = &mut proxy => panic!("Report proxy exited: {result:?}"),
             output = invoke("review-pane", &report_args, Some("Review complete")) => output.unwrap(),
         };
         assert!(!miss_recovery.load(Ordering::Acquire));
-        assert_eq!(missing.status.code(), Some(9), "{missing:?}");
-        let diagnostic = String::from_utf8(missing.stderr).unwrap();
-        assert!(diagnostic.contains(&next), "{diagnostic}");
-        assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
-        assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+        assert!(recovered.status.success(), "{recovered:?}");
+        assert!(String::from_utf8_lossy(&recovered.stdout).contains("report:report-fixture"));
         miss_recovery.store(true, Ordering::Release);
         let explicit_lookup = [
             "task",

@@ -511,6 +511,7 @@ impl Run {
         first: usize,
         count: usize,
         initial: bool,
+        preceding: usize,
     ) -> Result<usize, ReplayError> {
         let invalid = || ReplayError::InvalidEvent {
             index: first.saturating_sub(1),
@@ -549,8 +550,9 @@ impl Run {
                 index: first.saturating_sub(1),
                 source,
             })?;
-        self.event_count = end;
-        self.last_seating_change = end - 1;
+        self.event_count = preceding + end;
+        let seating_change = self.event_count - 1;
+        self.last_seating_change = seating_change;
         for change in changes {
             if let SeatingChange::Transfer {
                 outgoing,
@@ -560,8 +562,8 @@ impl Run {
             } = change
                 && !tasks.is_empty()
             {
-                self.last_open_work_change.insert(outgoing, end - 1);
-                self.last_open_work_change.insert(successor, end - 1);
+                self.last_open_work_change.insert(outgoing, seating_change);
+                self.last_open_work_change.insert(successor, seating_change);
             }
         }
         Ok(end)

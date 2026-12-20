@@ -2236,6 +2236,18 @@ impl Client {
                 .await
                 .map(|response| response.into_owned())
         };
+        self.replay_formation_write(policy, capability, send).await
+    }
+
+    async fn replay_formation_write<T>(
+        &self,
+        policy: ReplayPolicy,
+        capability: Option<&str>,
+        send: impl AsyncFn(
+            &FormationServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, ClientError> {
         let mut possibly_committed = false;
         let result = self
             .retry_unary(policy, async |deadline| {
@@ -2243,7 +2255,15 @@ impl Client {
                     deadline,
                     policy,
                     capability,
-                    &|error| self.classify_ledger_write_rpc_error(error, false),
+                    &|error| {
+                        if error.code == ErrorCode::FailedPrecondition
+                            && error.message.as_deref() == Some("formation_outcome_unknown")
+                        {
+                            ClientError::Unavailable
+                        } else {
+                            self.classify_ledger_write_rpc_error(error, false)
+                        }
+                    },
                     &send,
                     Some(&mut possibly_committed),
                 )
@@ -2292,6 +2312,39 @@ impl Client {
             ReplayPolicy::Mutation,
             capability,
             |error| self.classify_ledger_write_rpc_error(error, false),
+            async |client, options| {
+                client
+                    .apply_seating_plan_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Apply the CLI's add-only seating command, retaining the resolved seats
+    /// and revision when the response is lost.
+    pub async fn add_members(
+        &self,
+        request: ApplySeatingPlanRequest,
+    ) -> Result<ApplySeatingPlanResponse, ClientError> {
+        use azami_protocol::azami::v1::seating_change::Action;
+
+        if request.command_id.trim().is_empty()
+            || request.seating_intent.is_none()
+            || request.changes.is_empty()
+            || request
+                .changes
+                .iter()
+                .any(|change| !matches!(change.action, Some(Action::Add(_))))
+        {
+            return Err(ClientError::InvalidConfiguration);
+        }
+        self.replay_formation_write(
+            ReplayPolicy::IdempotentCommand {
+                has_command_id: true,
+            },
+            role_add_capability(request.seating_intent.as_deref()),
             async |client, options| {
                 client
                     .apply_seating_plan_with_options(request.clone(), options)

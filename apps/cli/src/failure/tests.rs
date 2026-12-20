@@ -1424,3 +1424,58 @@ fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
     );
     assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
 }
+
+#[test]
+fn unknown_write_exact_retry_preserves_the_exit_and_json_contract() {
+    let failure = || Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "report",
+        command_id: Some("report-once".into()),
+        inspect_command: Some("azami task read task:fixture --history".into()),
+    };
+    let original = serde_json::to_value(failure().report()).unwrap();
+    assert!(original.get("retry_same_command").is_none());
+    let command = "azami task write 'task:fixture' --team='run:fixture' -k result -c 'report-once'";
+    let retry = failure().with_same_command_retry(command.into(), true);
+    for (language, uncertain, history, duplicate, stdin) in [
+        (
+            Language::English,
+            "may have recorded",
+            "Task history",
+            "not be recorded twice",
+            "standard input",
+        ),
+        (
+            Language::Japanese,
+            "可能性があります",
+            "Task の履歴",
+            "二重には記録されません",
+            "標準入力",
+        ),
+    ] {
+        let report = retry.terminal_report(language);
+        assert!(report.message.contains(duplicate), "{}", report.message);
+        assert!(report.message.contains(stdin), "{}", report.message);
+        let uncertainty = report.message.find(uncertain).unwrap();
+        let inspect = report.message.find(history).unwrap();
+        let repeat = report.message.find(stdin).unwrap();
+        assert!(
+            uncertainty < inspect && inspect < repeat,
+            "{}",
+            report.message
+        );
+        let terminal = report.to_string();
+        assert!(
+            terminal.contains(&format!(
+                "next: azami task read task:fixture --history\nretry: {command}",
+            )),
+            "{terminal}"
+        );
+        let json = serde_json::to_value(report).unwrap();
+        for field in ["code", "exit_code", "retry_safe"] {
+            assert_eq!(json[field], original[field]);
+        }
+        assert_eq!(json["retry_same_command"], command);
+        assert_eq!(json["next_commands"], original["next_commands"]);
+    }
+}

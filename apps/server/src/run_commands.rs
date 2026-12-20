@@ -1106,23 +1106,17 @@ async fn apply_seating_plan(
         }))
         .await;
     }
-    let added_seats = if let Some(intent) = role_add {
-        let seats = picker_seating(&outcome.projection).seats;
-        let added = intent
-            .pairs
-            .iter()
-            .map(|pair| {
-                let mut seat = seats
-                    .iter()
-                    .find(|seat| seat.role_id == pair.role)
-                    .cloned()
-                    .ok_or_else(|| ConnectError::internal("Missing committed Role allocation"))?;
-                seat.session_id.clear();
-                Ok(seat)
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
-        confirm_actor().map_err(ledger_error)?;
-        added
+    let member_add = role_add.is_some()
+        || request
+            .seating_intent
+            .as_deref()
+            .is_some_and(|intent| intent.starts_with(br#"[2,"member-add","#));
+    let added_seats = if member_add {
+        let roles = plan.changes.iter().filter_map(|change| match change {
+            SeatingChange::Add { role, .. } => Some(role.0.as_str()),
+            _ => None,
+        });
+        committed_role_add_seats(&outcome.projection, roles, confirm_actor)?
     } else {
         Vec::new()
     };
@@ -1131,6 +1125,28 @@ async fn apply_seating_plan(
         added_seats,
         ..Default::default()
     }))
+}
+
+fn committed_role_add_seats<'a>(
+    run: &Run,
+    roles: impl Iterator<Item = &'a str>,
+    confirm_actor: impl FnOnce() -> Result<(), LedgerError>,
+) -> Result<Vec<PickerSeat>, ConnectError> {
+    let seats = picker_seating(run).seats;
+    let added = roles
+        .map(|role| {
+            let mut seat = seats
+                .iter()
+                .find(|seat| seat.role_id == role)
+                .cloned()
+                .ok_or_else(|| ledger_error(LedgerError::CommitUnknown))?;
+            seat.session_id.clear();
+            Ok(seat)
+        })
+        .collect::<Result<Vec<_>, ConnectError>>()?;
+    // This check gates the receipt after the Ledger command has completed.
+    confirm_actor().map_err(|_| ledger_error(LedgerError::CommitUnknown))?;
+    Ok(added)
 }
 
 fn confirm_role_add_actor(
@@ -1910,6 +1926,17 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
+        let lost_actor =
+            committed_role_add_seats(&start.projection, ["reviewer"].into_iter(), || {
+                Err(LedgerError::RunActorRequired)
+            })
+            .unwrap_err();
+        assert_eq!(lost_actor.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(
+            lost_actor.message.as_deref(),
+            Some("formation_outcome_unknown")
+        );
+        assert!(lost_actor.details.is_empty());
         let hashes = TokenHashes {
             client: Some(Sha256::digest("fixture-operator").into()),
             worker: Some(Sha256::digest("fixture-worker").into()),
@@ -1917,11 +1944,8 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router(lifecycle, connections, hashes))
-                .await
-                .unwrap()
-        });
+        let router = router(Arc::clone(&lifecycle), connections, hashes);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let rejected_start_id = "reserved-start";
         let rejected_start = http
@@ -2059,7 +2083,7 @@ pub(crate) mod tests {
                 .contains("reserved_member_id")
         );
 
-        let response = seat_request(request_to_add).send().await.unwrap();
+        let response = seat_request(request_to_add.clone()).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(
             response
@@ -2107,6 +2131,62 @@ pub(crate) mod tests {
             start.sequences.len() + 2
         );
 
+        // A concurrent same-intent commit can have resolved the label to a
+        // different pane after the caller read the picker view.
+        let recorded_add = SeatingChange::Add {
+            role: RoleId("tester".into()),
+            member: MemberId("tester-member".into()),
+            binding: SeatBinding {
+                node_id: "recorded-node".into(),
+                pane_id: "recorded-pane".into(),
+                session_id: "recorded-session".into(),
+            },
+        };
+        let mut replay_add = request_to_add;
+        replay_add.command_id = "member-add-fixture".into();
+        let intent = serde_json::json!([
+            2, "member-add", run.0, "operator", "", [{"role": "tester", "label": "work"}],
+        ])
+        .to_string()
+        .into_bytes();
+        let current = lifecycle.load_run(&run).await.unwrap().unwrap();
+        let revision = current.seating_revision(std::slice::from_ref(&recorded_add));
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: &replay_add.command_id,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+                &revision,
+                &[recorded_add],
+                Some(seating_intent_digest(&intent).unwrap()),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        replay_add.seating_intent = Some(intent);
+        let before_replay = storage.read_run_events(&run).await.unwrap();
+        let response = seat_request(replay_add)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: ApplySeatingPlanResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let [seat] = reply.added_seats.as_slice() else {
+            panic!("missing recorded seat");
+        };
+        assert_eq!(seat.member_id, "tester-member");
+        assert_eq!(seat.node_id, "recorded-node");
+        assert_eq!(seat.pane_id, "recorded-pane");
+        assert!(seat.session_id.is_empty());
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_replay);
+
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
             assert!(response.status().is_success(), "{response:?}");
@@ -2117,7 +2197,7 @@ pub(crate) mod tests {
         let replay = seat_request(request_to_vacate).send().await.unwrap();
         assert!(replay.status().is_success(), "{replay:?}");
         let history = storage.read_run_events(&run).await.unwrap();
-        assert_eq!(history.len(), start.sequences.len() + 3);
+        assert_eq!(history.len(), before_replay.len() + 1);
         assert_eq!(
             history.last().unwrap().entry.event.transition,
             RunTransition::End

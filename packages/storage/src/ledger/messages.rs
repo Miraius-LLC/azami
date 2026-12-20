@@ -1682,7 +1682,8 @@ impl Storage {
     /// Seal one bounded batch of expired preparations and purge expired bodies.
     ///
     /// # Errors
-    /// Returns a storage error, leaving the batch available for a later sweep.
+    /// Returns a storage error. Expiry commits before live notice reconciliation,
+    /// so a failed reconciliation never undoes a completed expiry batch.
     pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
         self.sweep_messages_with_notices()
             .await
@@ -1699,7 +1700,7 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            let senders = message_notices::sweep(&mut tx, now, &self.notice_history).await?;
+            let senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN
@@ -1762,6 +1763,8 @@ impl Storage {
             Ok(((sealed, expired), senders))
         }
         .await;
-        finish(tx, result, false).await
+        let (expired, mut senders) = finish(tx, result, false).await?;
+        message_notices::sweep(self, &mut senders).await?;
+        Ok((expired, senders))
     }
 }
