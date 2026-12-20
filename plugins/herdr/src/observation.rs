@@ -1066,11 +1066,22 @@ fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
         .ok_or(UnrecognizedScreen)?;
     let mut rows = rows.iter().filter(|(_, text)| !text.trim().is_empty());
     let (_, header) = rows.next().ok_or(UnrecognizedScreen)?;
-    if !header.trim().starts_with(">_ OpenAI Codex (v") || !header.ends_with(')') {
+    let version = header
+        .trim()
+        .strip_prefix(">_ OpenAI Codex (v")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .ok_or(UnrecognizedScreen)?;
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || !parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
         return Err(UnrecognizedScreen);
     }
     let (_, directory) = rows.next().ok_or(UnrecognizedScreen)?;
-    if !directory.trim_start().starts_with(['/', '~']) {
+    let directory = directory.trim();
+    if !directory.starts_with(['/', '~']) {
         return Err(UnrecognizedScreen);
     }
 
@@ -1121,6 +1132,44 @@ fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
                 && sgr_text(prefix).is_some_and(|text| text == "› ")
         })
     {
+        if let Some((ansi_status, status)) = rows.next() {
+            let (model, cwd) = status.trim().split_once(" · ").ok_or(UnrecognizedScreen)?;
+            let (ansi_model, ansi_cwd) = ansi_status.split_once(" · ").ok_or(UnrecognizedScreen)?;
+            if cwd != directory
+                || !ansi_model.contains("\x1b[38;")
+                || !ansi_cwd.contains("\x1b[38;")
+                || model.is_empty()
+                || !model
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
+            {
+                return Err(UnrecognizedScreen);
+            }
+            if let Some((_, shortcuts)) = rows.next() {
+                let shortcuts = shortcuts.trim();
+                let shortcuts = shortcuts
+                    .strip_prefix("← for agents · ")
+                    .unwrap_or(shortcuts);
+                let rest = shortcuts
+                    .strip_prefix("? for shortcuts")
+                    .ok_or(UnrecognizedScreen)?
+                    .trim();
+                if !rest.is_empty() {
+                    let (count, label) = rest
+                        .strip_prefix("⚠ ")
+                        .and_then(|warning| warning.split_once(' '))
+                        .ok_or(UnrecognizedScreen)?;
+                    if count.parse::<u32>().is_err()
+                        || !matches!(label, "warning · f2 to view" | "warnings · f2 to view")
+                    {
+                        return Err(UnrecognizedScreen);
+                    }
+                }
+            }
+            if rows.next().is_some() {
+                return Err(UnrecognizedScreen);
+            }
+        }
         return Ok(());
     }
     if prompt.trim().is_empty() {
@@ -1334,6 +1383,27 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seating_screen_requires_a_known_header_and_checks_the_entire_footer() {
+        let empty = concat!(
+            ">_ OpenAI Codex (v0.179.0)\n     ~/project\n────\n",
+            "› \x1b[2mAsk Codex to do anything\x1b[0m\n────\n",
+            "  \x1b[38;2;246;226;183mGPT-6-Sol default\x1b[0m · \x1b[38;2;171;223;167m~/project\x1b[0m\n",
+            "  ← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view\n",
+        );
+        assert_eq!(check_fresh_codex_screen(empty), Ok(()));
+        for unknown in [
+            format!("{empty}────\n› A draft in a second box\n────"),
+            empty.replace("(v0.179.0)", "(version unavailable)"),
+            empty.replace("(v0.179.0)", "(vunknown)"),
+            empty.replace("\x1b[2m", ""),
+            empty.replace("\x1b[38;2;246;226;183m", ""),
+        ] {
+            assert!(check_fresh_codex_screen(&unknown).is_err(), "{unknown:?}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn seating_notice_writes_once_only_to_fresh_foreground_codex() {
         use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
@@ -1353,26 +1423,85 @@ mod tests {
         let japanese = draft("日本語の書きかけ");
         let looks_empty = draft("Ask Codex to do anything");
         let established = empty.replacen("  ⣀⣤⣤⣤⣀", "• Earlier reply", 1);
-        for (foreground, terminal, has_session, screen, reply, should_submit) in [
-            ("codex", "original", false, Some(empty.as_str()), true, true),
-            ("codex", "original", false, Some(menu.as_str()), true, true),
+        for (foreground, terminal, has_session, screen, window_after_read, reply, should_submit) in [
             (
                 "codex",
                 "original",
                 false,
                 Some(empty.as_str()),
+                Some(("original", false)),
+                true,
+                true,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(menu.as_str()),
+                Some(("original", false)),
+                true,
+                true,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("original", false)),
                 false,
                 true,
             ),
-            ("zsh", "original", false, None, true, false),
-            ("codex", "replacement", false, None, true, false),
-            ("codex", "original", true, None, true, false),
-            ("codex", "original", false, None, true, false),
-            ("codex", "original", false, Some(&one), true, false),
-            ("codex", "original", false, Some(&multi), true, false),
-            ("codex", "original", false, Some(&japanese), true, false),
-            ("codex", "original", false, Some(&looks_empty), true, false),
-            ("codex", "original", false, Some(&established), true, false),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("replacement", false)),
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("original", true)),
+                true,
+                false,
+            ),
+            ("zsh", "original", false, None, None, true, false),
+            ("codex", "replacement", false, None, None, true, false),
+            ("codex", "original", true, None, None, true, false),
+            ("codex", "original", false, None, None, true, false),
+            ("codex", "original", false, Some(&one), None, true, false),
+            ("codex", "original", false, Some(&multi), None, true, false),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&japanese),
+                None,
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&looks_empty),
+                None,
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&established),
+                None,
+                true,
+                false,
+            ),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = directory.path().join("notice.sock");
@@ -1383,6 +1512,26 @@ mod tests {
                 .unwrap();
             let target = TargetId("pane".into());
             let notice = "azami: You joined team test.";
+            let snapshot_response = async |terminal, has_session: bool| {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "session.snapshot");
+                let session = has_session.then(|| json!({
+                    "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "already-started"
+                }));
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {"type": "session_snapshot", "snapshot": {
+                            "panes": [{
+                                "pane_id": "pane", "terminal_id": terminal, "agent_session": session
+                            }]
+                        }}
+                    }),
+                )
+                .await;
+            };
             let serve = async {
                 let mut wire = accept(&listener).await;
                 let request = wire.frame().await.unwrap();
@@ -1399,20 +1548,7 @@ mod tests {
                 )
                 .await;
                 if foreground == "codex" {
-                    let mut wire = accept(&listener).await;
-                    let request = wire.frame().await.unwrap();
-                    assert_eq!(request["method"], "session.snapshot");
-                    let session = has_session.then(|| json!({
-                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "already-started"
-                    }));
-                    send(&mut wire, json!({
-                        "id": request["id"],
-                        "result": {"type": "session_snapshot", "snapshot": {
-                            "panes": [{
-                                "pane_id": "pane", "terminal_id": terminal, "agent_session": session
-                            }]
-                        }}
-                    })).await;
+                    snapshot_response(terminal, has_session).await;
                 }
                 if foreground == "codex" && terminal == "original" && !has_session {
                     let mut wire = accept(&listener).await;
@@ -1434,6 +1570,9 @@ mod tests {
                         )
                         .await;
                     }
+                }
+                if let Some((terminal, has_session)) = window_after_read {
+                    snapshot_response(terminal, has_session).await;
                 }
                 if should_submit {
                     let mut wire = accept(&listener).await;
