@@ -68,6 +68,16 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
         Ok(id)
     }
 
+    fn turn_frame(&mut self, thread: &str, prompt: &str) -> Result<(u64, Vec<u8>), Error> {
+        self.next_id += 1;
+        let request = self.next_id;
+        let frame = encode_frame(&json!({
+            "id": request, "method": "turn/start",
+            "params": turn_start_params(thread, prompt)
+        }))?;
+        Ok((request, frame))
+    }
+
     async fn receive(&mut self) -> Result<Value, Error> {
         receive_frame(&mut self.output, &mut self.frame).await
     }
@@ -244,6 +254,13 @@ struct Interaction {
     interrupt_on_start: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum InputAction<'a> {
+    Continue,
+    Exit,
+    Prompt(&'a str),
+}
+
 impl Interaction {
     async fn frame<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         &mut self,
@@ -359,15 +376,15 @@ impl Interaction {
         Ok(())
     }
 
-    async fn input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    async fn input<'a, I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         &mut self,
         connection: &mut Connection<I, O>,
         thread: &str,
-        line: &str,
+        line: &'a str,
         display: &mut impl Write,
-    ) -> Result<bool, Error> {
+    ) -> Result<InputAction<'a>, Error> {
         match line.trim() {
-            "/exit" => return Ok(false),
+            "/exit" => return Ok(InputAction::Exit),
             "/interrupt" => self.interrupt(connection, thread).await?,
             decision @ ("/approve" | "/deny") => {
                 if let Some(approval) = self.approval.take() {
@@ -390,16 +407,10 @@ impl Interaction {
                 writeln!(display, "A turn is active. Wait or use /interrupt.")
                     .map_err(Error::Console)?;
             }
-            prompt => {
-                self.starting = Some(PendingStart::Manual(
-                    connection
-                        .request("turn/start", turn_start_params(thread, prompt))
-                        .await?,
-                ));
-            }
+            prompt => return Ok(InputAction::Prompt(prompt)),
         }
         display.flush().map_err(Error::Console)?;
-        Ok(true)
+        Ok(InputAction::Continue)
     }
 
     async fn interrupt<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
@@ -1068,17 +1079,46 @@ async fn owner_reply<T>(
     }
 }
 
-struct DeliveryWrite {
-    admitted: AdmittedDelivery,
+struct TurnWrite {
+    admitted: Option<AdmittedDelivery>,
     request: u64,
     frame: Vec<u8>,
     offset: usize,
     deadline: Instant,
 }
 
-impl DeliveryWrite {
+impl TurnWrite {
+    fn manual<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+        connection: &mut Connection<I, O>,
+        thread: &str,
+        prompt: &str,
+    ) -> Result<Self, Error> {
+        let (request, frame) = connection.turn_frame(thread, prompt)?;
+        Ok(Self {
+            admitted: None,
+            request,
+            frame,
+            offset: 0,
+            deadline: Instant::now() + SHUTDOWN,
+        })
+    }
+
+    fn is_automatic(&self) -> bool {
+        self.admitted.is_some()
+    }
+
+    fn expired(&self, suspend_now: &impl Fn() -> Option<Duration>) -> bool {
+        Instant::now() >= self.deadline
+            || self
+                .admitted
+                .as_ref()
+                .is_some_and(|admitted| suspend_now().is_none_or(|now| now >= admitted.expires))
+    }
+
     fn finish(self, outcome: DeliveryOutcome) {
-        let _ = self.admitted.outcome.send(outcome);
+        if let Some(admitted) = self.admitted {
+            let _ = admitted.outcome.send(outcome);
+        }
     }
 
     fn abandoned(self) {
@@ -1222,9 +1262,9 @@ async fn delivery_offer(deliveries: &mut Option<DeliveryOffers>) -> DeliveryOffe
     std::future::pending().await
 }
 
-async fn write_delivery(
+async fn write_turn(
     input: &mut (impl AsyncWrite + Unpin),
-    write: Option<&DeliveryWrite>,
+    write: Option<&TurnWrite>,
     suspend_now: &impl Fn() -> Option<Duration>,
 ) -> Option<io::Result<usize>> {
     let Some(write) = write else {
@@ -1233,9 +1273,7 @@ async fn write_delivery(
     timeout_at(
         write.deadline,
         std::future::poll_fn(|context| {
-            if Instant::now() >= write.deadline
-                || suspend_now().is_none_or(|now| now >= write.admitted.expires)
-            {
+            if write.expired(suspend_now) {
                 return std::task::Poll::Ready(None);
             }
             Pin::new(&mut *input)
@@ -1288,17 +1326,20 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     tokio::pin!(disconnected);
     let mut state = Interaction::default();
     let mut admissions = BTreeMap::<String, Duration>::new();
-    let mut write: Option<DeliveryWrite> = None;
+    let mut write: Option<TurnWrite> = None;
     let mut evidence: Option<StartEvidence> = None;
     let mut automatic: Option<AutomaticStart> = None;
     // Provider IDs can arrive late for as long as this connection is open.
-    let mut automatic_turns = BTreeMap::<String, u64>::new();
+    let mut started_turns = BTreeMap::<String, u64>::new();
     let mut deferred_lines = VecDeque::new();
     let result = loop {
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
-        let can_send_prompt = !partial
+        // A line read from a pipe precedes the pipe's following line or EOF.
+        let writing_piped_prompt = matches!(input, ConsoleInput::Lines(_))
+            && write.as_ref().is_some_and(|write| !write.is_automatic());
+        let can_send_prompt = write.is_none()
             && state.starting.is_none()
             && state.turn.is_none()
             && state.approval.is_none()
@@ -1311,7 +1352,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     return ConsoleEvent::Line(Ok(line));
                 }
                 input.receive().await
-            } => {
+            }, if !writing_piped_prompt => {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let ConsoleEvent::Echo(ref bytes) = event {
                     if let Err(error) = display.write_all(bytes).and_then(|()| display.flush()) {
@@ -1319,7 +1360,9 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     }
                     continue;
                 }
-                if !partial && let Some(write) = write.take() {
+                if !partial && write.as_ref().is_some_and(TurnWrite::is_automatic)
+                    && let Some(write) = write.take()
+                {
                     write.abandoned();
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if let Some(console) = input.terminal() {
@@ -1358,19 +1401,30 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     ConsoleAction::Continue => {}
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    ConsoleAction::Interrupt => state.interrupt(connection, thread).await?,
+                    ConsoleAction::Interrupt => {
+                        write = None;
+                        state.interrupt(connection, thread).await?;
+                    }
                     ConsoleAction::Line(line) => {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let Some(console) = input.terminal()
-                            && (state.starting.is_some() || state.turn.is_some() || state.approval.is_some())
+                            && (write.is_some() || state.starting.is_some() || state.turn.is_some()
+                                || state.approval.is_some())
                             && !line.trim().is_empty() && !line.trim_start().starts_with('/')
                         {
                             console.keep_prompt(line);
                             console.status(display).map_err(Error::Console)?;
                             continue;
                         }
-                        if !state.input(connection, thread, &line, display).await? {
-                            break Ok(());
+                        if line.trim() == "/interrupt" {
+                            write = None;
+                        }
+                        match state.input(connection, thread, &line, display).await? {
+                            InputAction::Exit => break Ok(()),
+                            InputAction::Prompt(prompt) => {
+                                write = Some(TurnWrite::manual(connection, thread, prompt)?);
+                            }
+                            InputAction::Continue => {}
                         }
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let Some(console) = input.terminal() {
@@ -1400,7 +1454,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if let Some(console) = input.terminal()
                     && let Some(prompt) = console.take_prompt()
                 {
-                    state.input(connection, thread, &prompt, display).await?;
+                    write = Some(TurnWrite::manual(connection, thread, prompt.trim())?);
                     console.status(display).map_err(Error::Console)?;
                 }
             }
@@ -1432,22 +1486,24 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     }
                 };
                 let provider_request = message["method"].is_string() && !message["id"].is_null();
-                if provider_request && let Some(write) = write.take() {
+                if provider_request && write.as_ref().is_some_and(TurnWrite::is_automatic)
+                    && let Some(write) = write.take()
+                {
                     write.abandoned();
                 }
                 let signal = TurnSignal::parse(thread, &message);
                 let auto_request = automatic.as_ref().map(|start| start.request);
                 let auto_start_pending = matches!(state.starting, Some(PendingStart::Automatic(request)) if auto_request == Some(request));
                 if let TurnSignal::Response { request, current_thread: true, turn: Some(turn) } = signal
-                    && auto_request == Some(request) && !automatic_turns.contains_key(turn)
+                    && auto_request == Some(request)
                 {
-                    automatic_turns.insert(turn.to_owned(), request);
+                    started_turns.entry(turn.to_owned()).or_insert(request);
                 }
                 let started = match signal {
                     TurnSignal::Started(turn) => turn,
                     _ => None,
                 };
-                let start_owner = started.and_then(|turn| automatic_turns.get(turn).copied());
+                let start_owner = started.and_then(|turn| started_turns.get(turn).copied());
                 let prior_start = start_owner.is_some_and(|request| {
                     state.starting.is_some_and(|starting| starting.request() != request)
                 });
@@ -1485,6 +1541,9 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
                 if !(prior_start || (auto_start_pending && matches!(signal, TurnSignal::Started(_)))) {
                     let control = TurnControl::resolve(signal, state.starting, automatic.as_ref());
+                    if let TurnControl::Started(turn) = control && let Some(start) = state.starting {
+                        started_turns.entry(turn.to_owned()).or_insert(start.request());
+                    }
                     state.frame(connection, thread, &message, control, &mut output).await?;
                     if auto_start_pending
                         && matches!(control, TurnControl::Started(_) | TurnControl::StartFailed | TurnControl::StartClosed)
@@ -1540,27 +1599,26 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     }
                     continue;
                 }
-                connection.next_id += 1;
-                let request = connection.next_id;
                 let prompt = format!(
                     "Read your assigned Task {} with {} and submit its Result with {}.",
                     admitted.task_id, azami_mcp::TASK_LIST, azami_mcp::TASK_RESULT
                 );
-                let Ok(frame) = encode_frame(&json!({
-                    "id": request, "method": "turn/start",
-                    "params": turn_start_params(thread, &prompt)
-                })) else {
+                let Ok((request, frame)) = connection.turn_frame(thread, &prompt) else {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     continue;
                 };
-                write = Some(DeliveryWrite { admitted, request, frame, offset: 0, deadline });
+                write = Some(TurnWrite { admitted: Some(admitted), request, frame, offset: 0, deadline });
             }
-            progress = write_delivery(&mut connection.input, write.as_ref(), &suspend_now) => {
-                let mut writing = write.take().expect("only a pending delivery can write");
+            progress = write_turn(&mut connection.input, write.as_ref(), &suspend_now) => {
+                let mut writing = write.take().expect("only a pending turn can write");
                 match progress {
                     Some(Ok(count)) if count != 0 => {
                         writing.offset += count;
                         if writing.offset == writing.frame.len() {
+                            let Some(admitted) = writing.admitted else {
+                                state.starting = Some(PendingStart::Manual(writing.request));
+                                continue;
+                            };
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             if let Some(console) = input.terminal() {
                                 console.task_started(display).map_err(Error::Console)?;
@@ -1573,22 +1631,20 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                                 approval: None,
                             });
                             evidence = Some(StartEvidence {
-                                outcome: writing.admitted.outcome,
+                                outcome: admitted.outcome,
                                 request: writing.request,
                                 deadline: Instant::now() + TURN_START_CORRELATION,
                                 response: None,
                                 notification: None,
                             });
-                        } else if Instant::now() >= writing.deadline
-                            || suspend_now().is_none_or(|now| now >= writing.admitted.expires)
-                        {
+                        } else if writing.expired(&suspend_now) {
                             writing.finish(DeliveryOutcome::Unknown);
                             return Err(Error::Connection);
                         } else {
                             write = Some(writing);
                         }
                     }
-                    None if writing.offset == 0 => writing.abandoned(),
+                    None if writing.offset == 0 && writing.is_automatic() => writing.abandoned(),
                     _ => {
                         writing.finish(DeliveryOutcome::Unknown);
                         return Err(Error::Connection);
@@ -2956,6 +3012,147 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn lifetime_loss_stops_a_manual_prompt_after_its_first_blocked_write() {
+        for (queued, prefix_len) in [(true, 0), (false, 0), (true, 6)] {
+            let (client, mut provider) = duplex(4096);
+            let (output, input) = split(client);
+            let (polled, first_write) = oneshot::channel();
+            let (disconnected, loss) = oneshot::channel();
+            let released = std::cell::Cell::new(false);
+            let mut connection = Connection {
+                input: BlockedInput {
+                    provider: input,
+                    bytes_left: prefix_len,
+                    released: Some(&released),
+                    polled: Some(polled),
+                },
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let (mut console, keys) = typing::Console::fixture(azami_i18n::Language::English);
+            let (lines, plain) = mpsc::channel(1);
+            let input = if queued {
+                console.keep_prompt("must not arrive".into());
+                ConsoleInput::Typing(console)
+            } else {
+                lines.try_send(Ok("must not arrive".into())).unwrap();
+                ConsoleInput::Lines(plain)
+            };
+            let mut display = Vec::new();
+            let (result, ()) = tokio::join!(
+                interact_with_console(
+                    &mut connection,
+                    THREAD,
+                    &mut display,
+                    input,
+                    async {
+                        loss.await.unwrap();
+                    },
+                    None,
+                    || None,
+                ),
+                async {
+                    timeout(Duration::from_secs(1), first_write)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    if prefix_len > 0 {
+                        let mut prefix = [0; 6];
+                        provider.read_exact(&mut prefix).await.unwrap();
+                        assert_eq!(&prefix, b"{\"id\":");
+                    }
+                    disconnected.send(()).unwrap();
+                    released.set(true);
+                    tokio::task::yield_now().await;
+                    drop((keys, lines));
+                },
+            );
+            assert!(matches!(result, Err(Error::OwnedWorker)));
+            drop(connection);
+            let mut remaining = Vec::new();
+            provider.read_to_end(&mut remaining).await.unwrap();
+            assert!(
+                remaining.is_empty(),
+                "queued={queued}, prefix={prefix_len}: {} additional bytes",
+                remaining.len()
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_manual_start_does_not_reopen_an_early_completed_automatic_turn() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(Duration::ZERO),
+            ),
+            async {
+                let notification = |method, turn| json!({"method": method, "params": {"threadId": THREAD, "turn": {"id": turn}}});
+                terminal
+                    .send(Ok("first manual prompt".into()))
+                    .await
+                    .unwrap();
+                let first = provider_frame(&mut frames).await;
+                assert_eq!(first["method"], "turn/start");
+                let old_reply =
+                    json!({"id": first["id"], "result": {"turn": {"id": "old-manual"}}});
+                let old_done = notification("turn/completed", "old-manual");
+                provider
+                    .write_all(format!("{old_reply}\n{old_done}\n").as_bytes())
+                    .await
+                    .unwrap();
+
+                let (permit, outcome) = offer("after-manual", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                assert_eq!(start["method"], "turn/start");
+                let late = notification("turn/started", "old-manual");
+                let started = notification("turn/started", "current-auto");
+                let completed = notification("turn/completed", "current-auto");
+                let response =
+                    json!({"id": start["id"], "result": {"turn": {"id": "current-auto"}}});
+                provider
+                    .write_all(format!("{late}\n{started}\n{completed}\n{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let outcome = outcome.await.unwrap();
+                terminal
+                    .send(Ok("next manual prompt".into()))
+                    .await
+                    .unwrap();
+                let next = provider_frame(&mut frames).await;
+                assert_eq!(next["method"], "turn/start");
+                assert_eq!(next["params"]["input"][0]["text"], "next manual prompt");
+                assert_eq!(outcome, DeliveryOutcome::TurnStarted("current-auto".into()));
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn automatic_turn_completed_before_response_is_not_reopened() {
         let (client, provider) = duplex(4096);
@@ -3498,27 +3695,32 @@ Start-Sleep 60
         let mut frames = BufReader::new(provider).lines();
         let mut display = Vec::new();
         let mut state = Interaction::default();
-        assert!(
+        assert_eq!(
             state
                 .input(&mut connection, "owned-thread", "/new", &mut display)
                 .await
-                .unwrap()
+                .unwrap(),
+            InputAction::Continue,
         );
         assert!(
             String::from_utf8_lossy(&display)
                 .contains("Use /approve, /deny, /interrupt, or /exit.")
         );
-        assert!(
-            state
-                .input(
-                    &mut connection,
-                    "owned-thread",
-                    "fixture prompt",
-                    &mut display
-                )
-                .await
-                .unwrap()
-        );
+        let InputAction::Prompt(prompt) = state
+            .input(
+                &mut connection,
+                "owned-thread",
+                "fixture prompt",
+                &mut display,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("a plain line should request a manual turn");
+        };
+        let writing = TurnWrite::manual(&mut connection, "owned-thread", prompt).unwrap();
+        connection.input.write_all(&writing.frame).await.unwrap();
+        state.starting = Some(PendingStart::Manual(writing.request));
         let start: Value =
             serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(start["method"], "turn/start");
@@ -3552,11 +3754,12 @@ Start-Sleep 60
             "id": 23, "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "command": "fixture command", "cwd": "fixture directory"}
         }), TurnControl::None, &mut display).await.unwrap();
-        assert!(
-            !state
+        assert_eq!(
+            state
                 .input(&mut connection, "owned-thread", "/exit", &mut display)
                 .await
-                .unwrap()
+                .unwrap(),
+            InputAction::Exit,
         );
         state
             .interrupt(&mut connection, "owned-thread")
@@ -3630,11 +3833,12 @@ Start-Sleep 60
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "owned-thread");
         assert_eq!(interrupt["params"]["turnId"], "turn");
-        assert!(
-            !state
+        assert_eq!(
+            state
                 .input(&mut connection, "owned-thread", "/exit", &mut display)
                 .await
-                .unwrap()
+                .unwrap(),
+            InputAction::Exit,
         );
         drop(connection);
         assert!(frames.next_line().await.unwrap().is_none());
