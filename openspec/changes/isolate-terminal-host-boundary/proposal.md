@@ -19,6 +19,10 @@ and orders Delivery with the lifetime of an agent conversation.
   registration and Herdr-specific service discovery. Keep shared
   command authorization and the primary setup and service flows in
   Azami.
+- Put Herdr-specific agent guidance in a skill declared by the plugin.
+  The core role skills describe the CLI workflow on its own. Apply the
+  plugin skill with explicit enablement and remove its owned installation
+  on disable or removal.
 - Keep native provider and owned-channel verification in the existing
   native and Worker modules. Preserve current seat and Delivery
   guarantees during extraction. Qualify any additional terminal-free
@@ -35,8 +39,10 @@ None.
 
 ### Modified Capabilities
 
-None. This is a source boundary change with the existing behavior and
-security guarantees as its acceptance criteria.
+None in this boundary proposal. The skill split uses the lifecycle
+described in ADR 0006. An implementation change owns any required
+capability amendments. Existing seat and Delivery guarantees remain
+acceptance criteria.
 
 ## Impact
 
