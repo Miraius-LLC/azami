@@ -52,8 +52,12 @@ async fn member_reconnect_guides_open_tasks_and_a_silent_worker() {
         cli.env_clear()
             .env("HOME", runtime.path())
             .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["--lang", language, "--json", "member", "reconnect"])
+            .args(["--lang", language])
             .kill_on_drop(true);
+        if language == "en" {
+            cli.arg("--json");
+        }
+        cli.args(["member", "reconnect"]);
         let (output, command) = tokio::join!(cli.output(), async {
             let (report, peer) = listener.receive_hook(REQUEST_BUDGET).await.unwrap();
             let LocalHookReport::Reconnect(request) = report else {
@@ -80,18 +84,27 @@ async fn member_reconnect_guides_open_tasks_and_a_silent_worker() {
                 report["result"]["next_commands"],
                 serde_json::json!([expected])
             );
-        } else {
+        } else if language == "en" {
             assert!(!output.status.success(), "{output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
             assert_eq!(report["code"], "reconnect_cannot_confirm");
             assert_eq!(report["command_id"], command);
-            assert!(report["message"].as_str().unwrap().contains(expected));
+            assert_eq!(report["retry_safe"], false);
+            assert!(
+                report["message"].as_str().unwrap().contains(expected),
+                "{report}"
+            );
             assert!(
                 report["next_commands"][0]
                     .as_str()
                     .unwrap()
                     .contains(&command)
             );
+        } else {
+            assert!(!output.status.success(), "{output:?}");
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert!(diagnostic.contains(&command), "{diagnostic}");
         }
     }
 }
