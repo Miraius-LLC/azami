@@ -173,14 +173,14 @@ impl DirectDeliveryService for WorkerTransport {
                 _ => "unknown",
             };
             tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
+            self.connections.finish_direct_offer(
+                &node,
+                generation,
+                delivery,
+                window,
+                failure.is_some(),
+            );
         }
-        self.connections.finish_direct_offer(
-            &node,
-            generation,
-            delivery,
-            window,
-            failure.is_some(),
-        );
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
         }

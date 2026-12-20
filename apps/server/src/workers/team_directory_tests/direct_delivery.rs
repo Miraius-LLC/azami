@@ -523,6 +523,16 @@ async fn direct_delivery(url: &str) {
     report(
         "unrelated",
         &adopted.delivery_id,
+        "reassigned-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    report(
+        "unrelated",
+        &adopted.delivery_id,
         "legacy-window",
         DirectDeliveryOutcome::HandedOff,
         "",
@@ -540,6 +550,14 @@ async fn direct_delivery(url: &str) {
         waiting
             .iter()
             .any(|item| item.delivery_id == adopted.delivery_id)
+    );
+    fixture
+        .transport
+        .connections
+        .send_direct("node", "unrelated", adopted.clone());
+    assert_eq!(
+        next(&mut unrelated).await.window_id.as_deref(),
+        Some("legacy-window")
     );
     assert!(
         !report(
