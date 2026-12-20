@@ -26,6 +26,7 @@ use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
+const SAVED_RECEIPT_GRACE: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -560,10 +561,22 @@ impl DirectDeliveries {
         self.windows.clone()
     }
 
+    #[cfg(test)]
     pub(super) fn push<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         offer: Delivery,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
+    ) {
+        self.push_with_receipt(offer, submit, std::future::ready(false));
+    }
+
+    pub(super) fn push_with_receipt<
+        F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static,
+    >(
+        &mut self,
+        offer: Delivery,
+        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
+        has_saved_receipt: impl Future<Output = bool> + Send + 'static,
     ) {
         let window = self
             .windows
@@ -599,6 +612,17 @@ impl DirectDeliveries {
         if attempt.offer.retransmission {
             self.events.spawn(async move {
                 sleep(REPLY_LOST_RETRY).await;
+                let mut cancelled = attempt.cancelled.subscribe();
+                if !*cancelled.borrow() {
+                    // Receipt forwarding runs independently. Its successful
+                    // settlement withdraws this offer on the existing stream.
+                    let _ = tokio::time::timeout(SAVED_RECEIPT_GRACE, async {
+                        if has_saved_receipt.await {
+                            let _ = cancelled.wait_for(|withdrawn| *withdrawn).await;
+                        }
+                    })
+                    .await;
+                }
                 Event::RetryReady(attempt)
             });
         } else {
@@ -1618,6 +1642,79 @@ mod tests {
         assert!(deliveries.waiting.is_empty());
         assert!(deliveries.offers.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_receipt_prevents_reinput_after_reconnect() {
+        let mut reconnected = DirectDeliveries::default();
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, _: DirectTracking| {
+            attempted.send(offer.delivery_id).unwrap();
+            async { Ok(AttemptOutcome::Complete) }
+        };
+        let repeated = Delivery {
+            delivery_id: "saved".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            short_reference: "1234abcd".into(),
+            retransmission: true,
+            ..Default::default()
+        };
+        // The receipt is saved locally. Its replay has not reached the Server.
+        reconnected.push_with_receipt(repeated.clone(), &submit, std::future::ready(true));
+        reconnected.push(
+            Delivery {
+                delivery_id: "new".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                ..Default::default()
+            },
+            &submit,
+        );
+        reconnected.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "new");
+        assert!(
+            tokio::time::timeout(REPLY_LOST_RETRY + Duration::from_millis(1), async {
+                reconnected.advance(&submit).await.unwrap();
+                attempts.recv().await
+            })
+            .await
+            .is_err(),
+            "provider received another input while the saved receipt remained unconfirmed"
+        );
+        // The existing Server receipt path withdraws the matching offer.
+        reconnected.withdraw(&repeated);
+        reconnected.advance(&submit).await.unwrap();
+        assert!(attempts.try_recv().is_err());
+        assert!(reconnected.offers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unconfirmed_saved_receipt_leaves_the_existing_reoffer_eligible() {
+        for has_saved_receipt in [false, true] {
+            let mut reconnected = DirectDeliveries::default();
+            let (attempted, mut attempts) = mpsc::unbounded_channel();
+            let submit = |offer: Delivery, _, _: DirectTracking| {
+                attempted.send(offer.delivery_id).unwrap();
+                async { Ok(AttemptOutcome::Complete) }
+            };
+            reconnected.push_with_receipt(
+                Delivery {
+                    delivery_id: "saved".into(),
+                    pane_id: "pane".into(),
+                    window_id: Some("window".into()),
+                    short_reference: "1234abcd".into(),
+                    retransmission: true,
+                    ..Default::default()
+                },
+                &submit,
+                std::future::ready(has_saved_receipt),
+            );
+            reconnected.advance(&submit).await.unwrap();
+            reconnected.advance(&submit).await.unwrap();
+            assert_eq!(attempts.try_recv().unwrap(), "saved");
+            assert!(reconnected.offers.is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]

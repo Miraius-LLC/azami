@@ -2860,6 +2860,19 @@ async fn run_worker(
                 let _ = gate;
                 azami_worker::defer_unroutable_offer(connected, delivery).await
             };
+            #[cfg(unix)]
+            let receipt_data_directory = {
+                let data_home = std::env::var_os("XDG_DATA_HOME");
+                let directory = azami_config::credential_directory(
+                    data_home.as_deref().map(Path::new),
+                    home.as_deref(),
+                )
+                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                directory
+                    .parent()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?
+                    .to_owned()
+            };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
                 let provider = host
@@ -2870,6 +2883,7 @@ async fn run_worker(
                     .run(&notices, async {
                         managed_worker::run_child(
                             token,
+                            receipt_data_directory,
                             &with_display_name(client),
                             timing,
                             provider,
@@ -2914,17 +2928,8 @@ async fn run_worker(
                 .and_then(|host| managed_claude::worker_relay(&receipt_socket, &client, host));
             #[cfg(unix)]
             let receipt_store = {
-                let data_home = std::env::var_os("XDG_DATA_HOME");
-                let directory = azami_config::credential_directory(
-                    data_home.as_deref().map(Path::new),
-                    home.as_deref(),
-                )
-                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                let data_directory = directory
-                    .parent()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
                 azami_worker::hook_receipts::ReceiptStore::open(
-                    data_directory,
+                    &receipt_data_directory,
                     origin.value.as_str(),
                 )
                 .map_err(|error| {

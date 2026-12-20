@@ -89,6 +89,13 @@ told once with the reason.
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server offers the same delivery ID after the Worker returns
 
+#### Scenario: A saved start Receipt is pending when an offer returns
+
+- **WHEN** a returning offer has the same reference as a locally saved start Receipt
+- **THEN** the Worker gives the existing Receipt forwarding path a bounded chance to withdraw the offer before applying it again
+- **AND** other offers can proceed during the bounded replay attempt
+- **AND** an accepted Receipt for that Delivery suppresses input, while absent, unreadable, or unconfirmed evidence leaves the existing delivery recovery in effect
+
 #### Scenario: A Codex submission reply is lost
 
 - **WHEN** a direct submission to a Codex thread may have been accepted

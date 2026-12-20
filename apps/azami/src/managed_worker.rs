@@ -1648,6 +1648,7 @@ async fn serve_host(
 
 pub(crate) async fn run_child(
     token: String,
+    receipt_data_directory: PathBuf,
     client: &Client,
     timing: WorkerTiming,
     provider: Arc<dyn WorkerHost>,
@@ -1707,6 +1708,7 @@ pub(crate) async fn run_child(
             ready,
             retirements,
             admission,
+            receipt_data_directory,
         },
     );
     let bridge = async {

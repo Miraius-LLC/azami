@@ -110,6 +110,14 @@ heartbeat interval. After recovery, the Worker rechecks the original thread
 for input evidence. An available endpoint without matching evidence leaves
 the delivery unknown.
 
+Before retries enter a window's input queue, the Worker checks for a
+saved start Receipt with the offer's exact reference in the existing
+origin- and Node-scoped spool. If found, it gives ordinary Receipt
+forwarding up to five extra seconds to withdraw that offer. Other
+offers can proceed. An unreadable or missing Receipt skips this wait.
+After the bound, the existing provider recovery rules apply. The
+managed child reads the same spool without taking ownership of it.
+
 ## What remains checked
 
 The Server verifies who sent the item and accepts outcomes only from the
