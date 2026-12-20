@@ -346,7 +346,7 @@ with Server `ledger_writer_slow` entries of the matching operation. For
 example, a Begin from 10,120 to 11,920 ms overlaps a Server interval
 from 10,300 to 11,700 ms with `phase=acquire` and an `entry` ending in
 `::append_delivery_input_with_guard`. That entry is a candidate for the
-wait. Bind uses the shared `append_command` entry.
+wait. Bind uses the shared `append_command_with_admission` entry.
 The Server records have no Delivery ID, so
 concurrent requests can overlap. Only use the overlap to narrow candidates
 when the clock difference is known and materially smaller than the
