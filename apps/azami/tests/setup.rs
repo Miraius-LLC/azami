@@ -443,6 +443,37 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn picker_exits_when_only_its_input_terminal_disconnects() {
+    let root = setup_root();
+    let input = pairing_terminal::Terminal::new();
+    let mut output = pairing_terminal::Terminal::new();
+    rustix::termios::tcsetwinsize(
+        &output.slave,
+        rustix::termios::Winsize {
+            ws_row: 29,
+            ws_col: 104,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    let mut child = env(root.path(), &[])
+        .env("HERDR_SOCKET_PATH", root.path().join("absent.sock"))
+        .args(["--lang", "en", "herdr-picker-popup"])
+        .stdin(input.slave.try_clone().unwrap())
+        .stdout(output.slave.try_clone().unwrap())
+        .stderr(output.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    output.wait_output(&mut child, "Current Team");
+    drop(input);
+    assert!(pairing_terminal::finish(child).status.success());
+    assert!(!root.path().join("config").exists());
+    assert!(!root.path().join("data").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
     use std::net::TcpListener;

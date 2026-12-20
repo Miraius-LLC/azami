@@ -20,6 +20,12 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 - **AND** changing tabs preserves the Picker draft and closing restores the previous Herdr focus
 - **AND** the invoking context supplies no credentials or authority
 
+#### Scenario: Terminal input disconnects
+
+- **WHEN** the popup loses terminal input
+- **THEN** the popup exits
+- **AND** any review that was not confirmed makes no changes
+
 #### Scenario: Herdr is already showing a modal
 
 - **WHEN** Herdr refuses to open the popup because another modal is active

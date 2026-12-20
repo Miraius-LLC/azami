@@ -31,6 +31,18 @@ impl<W: Write> Drop for Screen<W> {
     }
 }
 
+pub(super) fn input_closed() -> io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let input = io::stdin();
+    // Darwin only reports a PTY hangup when polled for input.
+    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default()))?;
+    Ok(fds[0]
+        .revents()
+        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
+}
+
 pub(super) fn plain(value: &str) -> String {
     value
         .chars()

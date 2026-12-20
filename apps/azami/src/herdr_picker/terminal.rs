@@ -1,6 +1,7 @@
 use std::{
     io::{self, IsTerminal as _, Write},
     path::Path,
+    time::Duration,
 };
 
 use azami_cli::Language;
@@ -19,7 +20,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{Closure, Edit, Outcome, PaneState, Popup, Tab, label};
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, plain, wrap},
+    terminal_screen::{Screen, clip, input_closed, plain, wrap},
 };
 
 const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
@@ -42,23 +43,35 @@ pub(super) async fn run(
             height,
             style,
         )?;
-        while popup.pane_load.is_some() || popup.team_load.is_some() {
-            if event::poll(std::time::Duration::from_millis(1))? {
+        loop {
+            if input_closed()? {
+                return Ok(());
+            }
+            let loading = popup.pane_load.is_some() || popup.team_load.is_some();
+            if event::poll(Duration::from_millis(if loading { 1 } else { 250 }))? {
                 break;
             }
-            tokio::select! {
-                update = poll_panes(&mut popup.pane_load) => {
-                    popup.update_panes(update);
-                    continue 'redraw;
+            if loading {
+                tokio::select! {
+                    update = poll_panes(&mut popup.pane_load) => {
+                        popup.update_panes(update);
+                        continue 'redraw;
+                    }
+                    read = poll_read(&mut popup.team_load) => {
+                        popup.finish_teams(read);
+                        continue 'redraw;
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(35)) => {}
                 }
-                read = poll_read(&mut popup.team_load) => {
-                    popup.finish_teams(read);
-                    continue 'redraw;
-                }
-                () = tokio::time::sleep(std::time::Duration::from_millis(35)) => {}
             }
         }
+        if input_closed()? {
+            return Ok(());
+        }
         if let Event::Key(key) = event::read()? {
+            if input_closed()? {
+                return Ok(());
+            }
             if matches!(key.kind, KeyEventKind::Release) {
                 continue;
             }

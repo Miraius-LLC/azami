@@ -417,7 +417,9 @@ const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn input_failure(error: io::Error, next: Option<String>) -> Failure {
-    if error.kind() == io::ErrorKind::UnexpectedEof || terminal::input_closed().unwrap_or(false) {
+    if error.kind() == io::ErrorKind::UnexpectedEof
+        || super::terminal_screen::input_closed().unwrap_or(false)
+    {
         Failure::SetupInputClosed { next }
     } else {
         Failure::OutputFailed(error)
