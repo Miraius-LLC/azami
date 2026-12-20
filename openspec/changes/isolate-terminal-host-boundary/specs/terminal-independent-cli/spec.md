@@ -47,6 +47,34 @@ register and wire optional adapters.
 - **THEN** the adapter submits that selection through the scoped public contract
 - **AND** core verifies the actor, target and placement through the existing seating authority path
 
+### Requirement: Present optional plugin installation after core setup
+
+Interactive setup SHALL present agent skills, hooks and Worker service
+options in a core stage independent of plugin availability. If any
+plugins contribute available setup items, setup SHALL present those items
+in a following stage through the public contract. Skipping an item SHALL
+leave its installation unchanged. Core getting-started guidance SHALL
+describe the CLI workflow, and optional plugin guidance SHALL be owned
+by its plugin.
+
+#### Scenario: No plugin contributes an available item
+
+- **WHEN** the user completes the core stage and there are no available plugin setup items
+- **THEN** setup omits the plugin stage and completes successfully if the core steps succeeded
+- **AND** it directs the user to the CLI getting-started guide
+
+#### Scenario: An available plugin is skipped
+
+- **WHEN** the user continues without selecting an available plugin
+- **THEN** setup performs no installation action for that plugin
+- **AND** subsequent setup output and guidance omit that plugin
+
+#### Scenario: Herdr installation is selected
+
+- **WHEN** the user confirms the Herdr item in the plugin stage
+- **THEN** setup applies the plugin registration and its declared skill as one selected contribution
+- **AND** it reports any partial outcome and offers the relevant retry guidance
+
 ### Requirement: Manage plugin-owned skills through the public contract
 
 The Herdr plugin SHALL package its dedicated skill under

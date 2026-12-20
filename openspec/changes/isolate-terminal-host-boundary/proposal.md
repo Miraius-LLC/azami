@@ -27,6 +27,10 @@ The staged work can land incrementally before release qualification.
   registration and Herdr endpoint configuration. Keep shared command
   authorization, general setup and the full Worker service lifecycle in
   Azami.
+- Give interactive setup a core stage followed by an optional plugin
+  stage driven by declared contributions. Complete core setup with CLI
+  guidance when no plugin is selected. Document the Herdr workflow
+  with the plugin.
 - Package the dedicated skill under `plugins/herdr/skills/` in the
   plugin payload. The core role skills and revision inventory ship
   separately. The plugin supplies its bundle through the public

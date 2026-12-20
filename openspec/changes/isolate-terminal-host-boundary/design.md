@@ -262,7 +262,7 @@ types. The executable supplies the implementations.
 | Missing contract | Minimum shape and ownership |
 | --- | --- |
 | Popup operations | Supply sanitized settings and inventories, a Team creation preview, confirmation of the exact reviewed draft, and lookup by the original Command ID through a scoped handle. The existing core CLI/Member path captures the authorized actor, verifies the source and targets, and builds the RPCs. The popup renders values and selects targets. It receives neither credentials nor a general RPC or command runner. |
-| Optional setup contribution | A discover/inspect operation and an apply operation for a reviewed step, with structured outcome and retry guidance. The Herdr implementation locates its manifest, invokes Herdr and handles its own settings and diagnostics. Core controls selection, confirmation, enrollment and common output. |
+| Optional setup contribution | Read-only discovery returns an available item with a stable plugin ID, localized label and summary, and a narrow handle to inspect and apply an explicit lifecycle action. The result contains structured state and optional recovery guidance. The plugin resolves its assets and invokes its own tools. Core presents the returned items and owns selection, confirmation, enrollment and common output. |
 | Optional adapter connection settings | The plugin resolves and checks its own connection settings and reports availability. Core persists the approved plugin-scoped selection alongside its service plan and retains the private paths, process ownership and lifecycle. A plan can omit the adapter and still run the core service. |
 
 Within Herdr, keep the popup context, tabs, keyboard bindings, workspace
@@ -275,6 +275,112 @@ The users of the standalone CLI can create, inspect, wait on and report
 Tasks independently of pane handoff. A future owner-native automatic
 route is a separate qualified capability of the core App Server path,
 with the same one-attempt admission and Receipt semantics.
+
+### Interactive setup
+
+Today `apps/azami/src/setup.rs` includes `Component::HerdrPlugin`
+alongside skills, hooks and Worker service. It detects the Herdr
+executable, locates the bundled manifest, builds `plugin list` and
+`plugin link` invocations, and formats Herdr-specific failures and retry
+commands. `--yes` selects available steps and can link a new Herdr
+registration disabled. Move this implementation and its diagnostics
+into `plugins/herdr`. The setup UI receives available items through the
+public contract and uses the existing review and apply flow.
+
+Present two stages in this order:
+
+1. **Azami** offers the core role skills and hooks for detected agents
+   and the Worker service on supported systems. The choices, selection
+   rules and enrollment handling are the same with or without plugins.
+2. **Plugins** lists the available contributions. Omit this stage
+   entirely when none are offered. Selecting Herdr requests enablement
+   of the plugin and installation of its dedicated skill together.
+   Preflight the skill destinations, confirm the registration and apply
+   the bundle through the shared installer. Show plugin-specific
+   progress, outcomes and next steps only for the item the user selects.
+   Skipping a plugin leaves its existing installation alone and finishes
+   with the CLI getting-started guidance.
+
+Availability discovery runs without writes. The plugin owns detection,
+manifest lookup and registration inspection. Defer any probe that can
+write, such as a plugin listing that creates a lock file, until after
+selection and confirmation. Keep core JSON results generic and attach
+returned plugin outcomes only to selected items. When there are no
+plugin items, complete setup successfully if the selected core steps
+succeed. A core failure continues to report its own diagnosis.
+
+These transcripts show the proposed interaction with the recommended
+initial selection. They illustrate the screens and completion messages.
+
+With Herdr available and selected:
+
+```text
+$ azami setup
+Azami
+  [x] Agent skills (Codex)
+  [x] Agent hooks (Codex)
+  [x] Worker service
+  Continue
+
+Plugins
+  [ ] Herdr integration and its agent skill
+  Continue
+
+Plugins
+  [x] Herdr integration and its agent skill
+  Apply selected items
+
+Setup complete.
+  Azami tools and Worker service are ready.
+  Herdr integration and its agent skill are ready.
+  Next: follow the Herdr plugin's getting-started guide.
+```
+
+With no plugin available:
+
+```text
+$ azami setup
+Azami
+  [x] Agent skills (Codex)
+  [x] Agent hooks (Codex)
+  [x] Worker service
+  Apply selected items
+
+Setup complete.
+  Azami tools and Worker service are ready.
+  Next: follow the CLI getting-started guide to start an agent,
+  select a verified target and send a first Task.
+```
+
+Run setup again to add an available plugin. Selecting its install action
+uses the same review, registration verification and skill installation.
+For a managed installation, the plugin stage also offers an explicit
+disable or remove action using the same declared item. Skipping it is
+distinct from removal. After the plugin confirms the change, reconcile
+its owned skill files through the shared installer, preserve edits and
+report partial failures so the action can be retried. Preserve the core
+Worker, role skills and hooks through those plugin changes.
+
+Two defaults require a release decision:
+
+- **`--yes` scope.** Recommend applying the default core selection
+  without prompting, and requiring explicit plugin selection by ID for
+  unattended plugin enablement. The existing default disabled link
+  creates plugin state on a core-only run. If unattended plugin
+  selection is exposed, make it explicit and apply the same activation
+  checks, bundle changes and diagnostics as the reviewed selection.
+- **Interactive preselection.** Recommend leaving discovered plugins
+  unchecked. Discovery establishes availability. Choosing the row
+  authorizes both the plugin and its extra agent skill. Preselecting the
+  plugin would reduce a keystroke and add those effects to a user
+  accepting the setup defaults.
+
+Make `docs/getting-started.md` the CLI path for installation, enrollment,
+Worker setup and a first Task using verified CLI targets. Move
+terminal-specific setup, pane and picker walkthroughs into the plugin's
+documentation under `plugins/herdr`. The plugin item supplies its own
+getting-started link after successful activation. Update these guides
+with the product change so each shows commands supported by that build.
 
 ### Separate core role skills from Herdr guidance
 
@@ -348,14 +454,11 @@ selected plugin. Check the declared name against the core and other
 bundled names. Use the existing uninstall ownership checks against
 the selected plugin bundle. Keep startup and version probes read-only.
 
-- Use the existing Azami setup selection and Herdr link/enable step.
-  Preflight the selected agent destinations and approve the changes
-  with the existing interactive setup flow. An explicit noninteractive
-  enable has equivalent selected scope. Once the already supported
-  Herdr status probe confirms the expected bundled registration is
-  enabled, install the declared skill through the shared installer.
-  A disabled registration, including the default noninteractive link,
-  leaves the supplement absent.
+- Use the plugin's explicit enable step in the setup flow above.
+  Preflight the selected agent destinations. Once the existing Herdr
+  status probe confirms the expected bundled registration is enabled,
+  install the declared skill through the shared installer. A disabled
+  registration leaves the supplement absent.
 - Add a narrow explicit disable/remove path through the same Azami
   integration step. After Herdr confirms disablement or removal,
   apply the existing uninstall operation to the plugin's declared
@@ -486,7 +589,7 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | 2. Connect and qualify the owned Delivery route | Keep the new Delivery policy on the core-owned provider connection. Order console/model turns, authorization, admission and the correlated turn-start Receipt there. Follow the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md) for capability negotiation, qualification and stock retirement. | Verify no input before admission, no duplicate input on lost reply, refusal on withdrawal, expired lease or ineligible owner, reconciliation using the original identity, and the existing eligible routes on a mixed Node. Run that change's platform and workflow gates before retirement. |
 | 1b. Complete the owned-launch extraction independently | Move the remaining private rendezvous, OS verification and launch registry to the existing native Azami owners. Remove the temporary adapter as its consumers migrate. This move can follow route qualification if the 1a architecture and guarantees already hold. | Reuse Linux/macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check handshake and MCP tools, wrong peer or image, mismatched terminal or logon, PID reuse, dead owner/tool channel, relay cancellation and SQLite/PostgreSQL gate parity. An absent host cannot produce a host-backed launch. |
 | 3. After the owned route is connected | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise setup, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise both setup transcripts, explicit selection and skip, unattended setup with the chosen policy, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
 | 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
 | 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
