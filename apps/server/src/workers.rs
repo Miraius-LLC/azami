@@ -1348,7 +1348,13 @@ impl WorkerService for WorkerTransport {
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
-                self.push_direct_node(&node, Some(pane)).await;
+                if before.is_some() {
+                    self.push_direct_node(&node, Some(pane)).await;
+                }
+            }
+            if before.is_none() {
+                // The first current snapshot can also establish missing windows.
+                self.push_direct_node(&node, None).await;
             }
         }
         Response::ok(response)

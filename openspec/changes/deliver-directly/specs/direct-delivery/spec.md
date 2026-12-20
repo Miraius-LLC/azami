@@ -142,6 +142,12 @@ told once with the reason.
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
 
+#### Scenario: A Worker reconnects before observing the recipient
+
+- **WHEN** the current Worker generation has not supplied a current observation or reports the original window without a verified conversation
+- **THEN** the Server SHALL wait for a current observation with a verified conversation before offering input
+- **AND** the Server SHALL withhold missing-window notices until a current observation shows the window is absent
+
 #### Scenario: An older Worker connects during replacement
 
 - **WHEN** a Worker supports direct delivery without read-only reconciliation
@@ -170,7 +176,7 @@ told once with the reason.
 
 - **WHEN** Codex accepts a Message into the queue
 - **THEN** the Worker SHALL reconcile the original offer without submitting the input again
-- **AND** the sent list SHALL show that a confirmed queue entry is waiting for the conversation to start reading it
+- **AND** the sent list SHALL show that a confirmed queue entry is waiting for the conversation to start reading it, including after an earlier unknown outcome for the same offer
 - **AND** the Worker SHALL withhold the unknown notice while the queue contains the Message or the conversation remains active
 - **AND** a matching start Receipt or conversation history confirms pickup
 

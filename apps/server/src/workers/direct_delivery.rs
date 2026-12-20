@@ -618,10 +618,12 @@ impl DirectDispatcher {
         if self.connections.direct_retry(node, generation).is_none() {
             return true;
         }
-        let observed = self.connections.direct_windows(node);
-        let windows = observed.as_ref();
+        let Some(windows) = self.connections.direct_windows(node) else {
+            // The first current observation after reconnect will wake dispatch.
+            return true;
+        };
         let mut failed = false;
-        for (target, observation) in windows.into_iter().flatten() {
+        for (target, observation) in &windows {
             if pane.is_none_or(|pane| pane == target)
                 && let (Some(session), Some(window)) =
                     (&observation.session, &observation.window_id)
@@ -635,7 +637,7 @@ impl DirectDispatcher {
             }
         }
         let observed_window = pane
-            .and_then(|pane| windows?.get(pane))
+            .and_then(|pane| windows.get(pane))
             .and_then(|window| window.window_id.as_deref());
         let waiting = match self
             .storage
@@ -680,13 +682,16 @@ impl DirectDispatcher {
                 blocked_codex.insert(window.to_owned());
             }
             let mut matching = windows
-                .into_iter()
-                .flatten()
+                .iter()
                 .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
-            if let Some((pane, observation)) = matching.next()
-                && matching.next().is_none()
-                && let Some(session) = observation.session.as_deref()
-            {
+            let candidate = matching.next();
+            if matching.next().is_some() {
+                continue;
+            }
+            if let Some((pane, observation)) = candidate {
+                let Some(session) = observation.session.as_deref() else {
+                    continue;
+                };
                 if message.require_loaded_codex
                     && (!self
                         .connections
@@ -743,7 +748,7 @@ impl DirectDispatcher {
                         let reason = if held {
                             "Delivery cannot be checked until the recipient's Worker is updated."
                         } else {
-                            "The recipient's seated window is no longer available."
+                            "The previous delivery route could not verify the recipient's conversation."
                         };
                         match self
                             .storage
@@ -815,7 +820,7 @@ impl DirectDispatcher {
                             node,
                             &message.pane_id,
                             window,
-                            windows.is_none(),
+                            false,
                             "The recipient's seated window is no longer available.",
                         )
                         .await

@@ -923,9 +923,20 @@ impl DirectDeliveries {
             }
         };
         match event {
-            Event::CodexChecked(result) => {
-                result?;
+            Event::CodexChecked(Err(error))
+                if error.code() == "worker_delivery_connection_expired" =>
+            {
+                return Err(error);
             }
+            Event::CodexChecked(Err(error)) => {
+                // The next heartbeat can repeat the check. The subscription and
+                // its lease renewal supervise actual connection loss.
+                emit(
+                    Priority::Routine,
+                    format_args!("Codex load check could not be reported: {}", error.code()),
+                );
+            }
+            Event::CodexChecked(Ok(_)) => {}
             Event::Attempted(mut attempt, result) => {
                 let outcome = result?;
                 let target = attempt.offer.pane_id.clone();
@@ -1946,6 +1957,112 @@ mod tests {
         assert_eq!(attempts.len(), 2);
         assert!(attempts.contains(&Some("One Message".into())));
         assert!(attempts.contains(&None));
+    }
+
+    #[tokio::test]
+    async fn a_failed_codex_check_report_keeps_the_body_offer_in_flight() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use azami_client::{CodexDeliveryCheck, codex_delivery_check::State};
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        for expired in [false, true] {
+            let (status, failure) = if expired {
+                (
+                    "400 Bad Request",
+                    r#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#,
+                )
+            } else {
+                (
+                    "503 Service Unavailable",
+                    r#"{"code":"unavailable","message":"Worker registration is unavailable"}"#,
+                )
+            };
+            let mut responses =
+                vec![(RPC, status, "application/json", failure.as_bytes().to_vec())];
+            if !expired {
+                responses.push((RPC, "200 OK", "application/proto", Vec::new()));
+            }
+            let (worker, server) =
+                connect_fixture_worker_with_capabilities(responses, &capabilities).await;
+            let mut deliveries = DirectDeliveries::default();
+            let body_started = Arc::new(Notify::new());
+            let finish_body = Arc::new(Notify::new());
+            let (submitted, mut submissions) = mpsc::unbounded_channel();
+            let submit = |offer: Delivery, _: bool, tracking: DirectTracking| {
+                let worker = worker.clone();
+                let body_started = body_started.clone();
+                let finish_body = finish_body.clone();
+                let submitted = submitted.clone();
+                async move {
+                    let mut request = ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: offer.delivery_id.clone(),
+                        window_id: offer.window_id.clone(),
+                        route: DirectDeliveryRoute::SessionQueue.into(),
+                        ..Default::default()
+                    };
+                    if crate::delivery::is_codex_delivery_check(&offer) {
+                        request.codex_check = CodexDeliveryCheck {
+                            state: State::StillUnloaded.into(),
+                            session_id: offer.expected_session_id,
+                            ..Default::default()
+                        }
+                        .into();
+                    } else {
+                        body_started.notify_one();
+                        finish_body.notified().await;
+                        assert!(!*tracking.cancelled.borrow());
+                        submitted.send(offer.message.body.clone()).unwrap();
+                        request.outcome = DirectDeliveryOutcome::HandedOff.into();
+                    }
+                    worker.report_direct_delivery_outcome(request).await?;
+                    Ok(AttemptOutcome::Complete)
+                }
+            };
+            let mut body = Delivery {
+                delivery_id: "delivery:message:fixture".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                expected_session_id: "session".into(),
+                short_reference: "aaaaaaaa".into(),
+                purpose: azami_client::DeliveryPurpose::TeamMessage.into(),
+                action: azami_client::DeliveryAction::DirectHandOff.into(),
+                ..Default::default()
+            };
+            body.message.get_or_insert_default().body = "One Message".into();
+            let check = Delivery {
+                recovery_check_id: body.delivery_id.clone(),
+                short_reference: String::new(),
+                action: azami_client::DeliveryAction::CheckRecovery.into(),
+                message: Default::default(),
+                ..body.clone()
+            };
+            deliveries.push(body, &submit);
+            body_started.notified().await;
+            deliveries.push(check, &submit);
+            let result = deliveries.advance(&submit).await;
+            if expired {
+                assert_eq!(
+                    result.unwrap_err().code(),
+                    "worker_delivery_connection_expired"
+                );
+                assert!(submissions.try_recv().is_err());
+                assert_eq!(server.await.unwrap().len(), 1);
+            } else {
+                assert_eq!(result, Ok(()));
+                finish_body.notify_one();
+                deliveries.advance(&submit).await.unwrap();
+                assert_eq!(submissions.try_recv().unwrap(), "One Message");
+                assert!(submissions.try_recv().is_err());
+                assert_eq!(server.await.unwrap().len(), 2);
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
