@@ -46,6 +46,14 @@ color. The local inventory SHALL convey no seating authority.
 - **WHEN** the invoking repository cannot be verified or the host omits an activity
 - **THEN** the default view does not include unverified peers and the affected rows show unknown activity where appropriate
 
+#### Scenario: Window inventory or eligibility cannot be verified
+
+- **WHEN** Picker opens or refreshes its local candidate list
+- **THEN** it reads window details and session evidence together from the enrolled Worker's Herdr connection and permits selection only when the observed session matches the Server binding
+- **AND** a changed session disables the affected row and offers a refresh
+- **AND** refresh keeps cancellation responsive and bounds the total time spent verifying repositories
+- **AND** an unavailable Herdr list, an unverified repository, and an unavailable Worker are reported separately from an empty candidate list
+
 #### Scenario: Open from a seated window
 
 - **WHEN** the invoking session has a Server-verified seat

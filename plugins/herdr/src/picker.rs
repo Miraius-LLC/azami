@@ -1,16 +1,24 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     env,
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
+use azami_plugin::SessionId;
 use serde::Deserialize;
+use tokio::{
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
 
-use crate::{HerdrWorkerProvider, observation::read_snapshot};
+use crate::{
+    HerdrWorkerHost, HerdrWorkerProvider,
+    observation::{AgentSession, read_snapshot},
+};
 
 /// The context of the window that opened the picker.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct PickerOrigin {
     #[serde(rename = "focused_pane_id")]
     pub pane: Option<String>,
@@ -35,22 +43,91 @@ impl PickerOrigin {
             .or(self.workspace_cwd.as_deref())
     }
 
-    /// Read one live list and group local windows in their displayed tab order.
-    #[must_use]
-    pub async fn windows(&self) -> Option<Vec<PickerWindow>> {
-        let source = self.pane.as_deref()?;
-        let host = HerdrWorkerProvider::default().host(None).ok()?;
-        let mut snapshot: Snapshot =
-            tokio::time::timeout(Duration::from_secs(2), read_snapshot(host.socket()))
-                .await
-                .ok()?
-                .ok()?;
+    /// Read the picker from the same Herdr socket used by the Worker.
+    ///
+    /// # Errors
+    /// Returns an error if the picker belongs to another Herdr session or
+    /// the Worker host cannot provide the invoking window.
+    pub async fn snapshot(
+        &self,
+        host: &HerdrWorkerHost,
+        deadline: Instant,
+    ) -> Result<PickerSnapshot, PickerSnapshotError> {
+        let source = self
+            .pane
+            .as_deref()
+            .ok_or(PickerSnapshotError::Unavailable)?;
+        let opening = HerdrWorkerProvider::default()
+            .host(None)
+            .map_err(|_| PickerSnapshotError::Unavailable)?;
+        let matches = timeout_at(deadline, same_socket(opening.socket(), host.socket()))
+            .await
+            .map_err(|_| PickerSnapshotError::Unavailable)??;
+        if !matches {
+            return Err(PickerSnapshotError::DifferentHost);
+        }
+        let mut snapshot: Snapshot = timeout_at(deadline, read_snapshot(host.socket()))
+            .await
+            .map_err(|_| PickerSnapshotError::Unavailable)?
+            .map_err(|_| PickerSnapshotError::Unavailable)?;
+        let pane = snapshot
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id == source)
+            .filter(|pane| {
+                self.workspace_id
+                    .as_deref()
+                    .is_none_or(|workspace| pane.workspace_id == workspace)
+            })
+            .ok_or(PickerSnapshotError::Unavailable)?;
+        let session = pane
+            .agent_session
+            .as_ref()
+            .and_then(AgentSession::binding_id);
         if let Ok(picker) = env::var("HERDR_PANE_ID")
             && picker != source
         {
             snapshot.panes.retain(|pane| pane.pane_id != picker);
         }
-        Some(snapshot.windows(source, self.workspace_id.as_deref()).await)
+        Ok(PickerSnapshot {
+            source: source.into(),
+            session,
+            snapshot,
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PickerSnapshotError {
+    #[error("Herdr window list is unavailable")]
+    Unavailable,
+    #[error("The launching Herdr session differs from the Worker's session")]
+    DifferentHost,
+}
+
+async fn same_socket(opening: &Path, worker: &Path) -> Result<bool, PickerSnapshotError> {
+    let (opening, worker) = tokio::join!(tokio::fs::metadata(opening), tokio::fs::metadata(worker));
+    let opening = opening.map_err(|_| PickerSnapshotError::Unavailable)?;
+    let worker = worker.map_err(|_| PickerSnapshotError::Unavailable)?;
+    Ok(opening.file_type().is_socket()
+        && worker.file_type().is_socket()
+        && (opening.dev(), opening.ino()) == (worker.dev(), worker.ino()))
+}
+
+pub struct PickerSnapshot {
+    source: String,
+    session: Option<SessionId>,
+    snapshot: Snapshot,
+}
+
+impl PickerSnapshot {
+    #[must_use]
+    pub fn source_session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
+    }
+
+    pub async fn windows(self, deadline: Instant) -> Vec<PickerWindow> {
+        self.snapshot.windows(&self.source, deadline).await
     }
 }
 
@@ -83,6 +160,8 @@ pub struct PickerWindow {
     pub group_id: String,
     pub nearby: bool,
     pub activity: Activity,
+    pub session: Option<SessionId>,
+    pub repo_unverified: bool,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +181,7 @@ struct Pane {
     cwd: Option<PathBuf>,
     foreground_cwd: Option<PathBuf>,
     agent_status: Option<String>,
+    agent_session: Option<AgentSession>,
 }
 
 impl Pane {
@@ -126,16 +206,25 @@ struct Workspace {
 }
 
 impl Snapshot {
-    async fn windows(self, source: &str, workspace: Option<&str>) -> Vec<PickerWindow> {
+    async fn windows(self, source: &str, deadline: Instant) -> Vec<PickerWindow> {
         let Some(origin) = self.panes.iter().find(|pane| pane.pane_id == source) else {
             return Vec::new();
         };
-        let workspace = workspace.unwrap_or(&origin.workspace_id);
-        let repository = match origin.directory() {
-            Some(path) => git_common_dir(path).await,
-            None => None,
-        };
-        let mut repositories = HashMap::new();
+        let workspace = &origin.workspace_id;
+        let mut paths = HashSet::new();
+        let mut directories = VecDeque::new();
+        for path in origin.directory().into_iter().chain(
+            self.panes
+                .iter()
+                .filter(|pane| &pane.workspace_id == workspace)
+                .filter_map(Pane::directory),
+        ) {
+            if paths.insert(path) {
+                directories.push_back(path.to_owned());
+            }
+        }
+        let repositories = repositories(directories, deadline).await;
+        let repository = origin.directory().and_then(|path| repositories.get(path));
         let mut panes: Vec<_> = self.panes.iter().collect();
         panes.sort_by_key(|pane| {
             let workspace = self
@@ -150,17 +239,11 @@ impl Snapshot {
         });
         let mut windows = Vec::new();
         for pane in panes {
+            let same_workspace = &pane.workspace_id == workspace;
+            let pane_repo = pane.directory().and_then(|path| repositories.get(path));
+            let repo_unverified = same_workspace && (pane_repo.is_none() || repository.is_none());
             let nearby = pane.pane_id == source
-                || (pane.workspace_id == workspace
-                    && repository.is_some()
-                    && if let Some(path) = pane.directory() {
-                        if !repositories.contains_key(path) {
-                            repositories.insert(path, git_common_dir(path).await);
-                        }
-                        repositories.get(path) == Some(&repository)
-                    } else {
-                        false
-                    });
+                || (same_workspace && repository.is_some() && pane_repo == repository);
             let tab = self
                 .tabs
                 .iter()
@@ -196,36 +279,69 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
+                session: pane
+                    .agent_session
+                    .as_ref()
+                    .and_then(AgentSession::binding_id),
+                repo_unverified,
             });
         }
         windows
     }
 }
 
+async fn repositories(
+    mut directories: VecDeque<PathBuf>,
+    deadline: Instant,
+) -> HashMap<PathBuf, PathBuf> {
+    const PARALLEL_GIT_READS: usize = 8;
+    let mut reads = JoinSet::new();
+    let mut found = HashMap::new();
+    loop {
+        while reads.len() < PARALLEL_GIT_READS && Instant::now() < deadline {
+            let Some(path) = directories.pop_front() else {
+                break;
+            };
+            reads.spawn(async move {
+                let repo = git_common_dir(&path).await;
+                (path, repo)
+            });
+        }
+        match timeout_at(deadline, reads.join_next()).await {
+            Ok(Some(Ok((path, Some(repo))))) => {
+                found.insert(path, repo);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    found
+}
+
 async fn git_common_dir(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
-    let output = tokio::time::timeout(
-        Duration::from_secs(1),
-        tokio::process::Command::new("git")
-            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .current_dir(path)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let output = tokio::process::Command::new("git")
+        .stdin(std::process::Stdio::null())
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
     if !output.status.success() {
         return None;
     }
     use std::os::unix::ffi::OsStrExt as _;
-    let value = output.stdout.strip_suffix(b"\n")?;
-    std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(value))).ok()
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(
+        output.stdout.strip_suffix(b"\n")?,
+    ));
+    path.is_absolute().then_some(path)
 }
 
 #[cfg(test)]
@@ -299,7 +415,9 @@ mod tests {
                 {"pane_id":"unknown","workspace_id":"one","tab_id":"later","cwd":root.path()}
             ]
         })).unwrap();
-        let windows = snapshot.windows("origin", Some("one")).await;
+        let windows = snapshot
+            .windows("origin", Instant::now() + std::time::Duration::from_secs(2))
+            .await;
         let nearby: Vec<_> = windows.iter().filter(|window| window.nearby).collect();
         assert_eq!(
             nearby

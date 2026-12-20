@@ -4926,10 +4926,16 @@ mod worker_connection {
             );
         }
         let cwd = fixture.directory.0.clone();
+        let verify_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
+            popup,
+            Some(picker::Scenario::ReadGuards)
+        )));
+        let herdr_verify_changed = verify_changed.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let cwd = cwd.clone();
+                let verify_changed = herdr_verify_changed.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -4945,7 +4951,10 @@ mod worker_connection {
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
                                 {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
-                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working"}
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","agent_session":{
+                                    "source":"fixture","agent":"codex","kind":"id",
+                                    "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
+                                }}
                             ]
                         }}})
                     };
@@ -4972,6 +4981,7 @@ mod worker_connection {
                         &worker,
                         proxy.as_ref(),
                         || async {
+                            verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
                             report_panes(2, Some("replacement-session"), false).await;
                         },
                     )
@@ -4979,6 +4989,12 @@ mod worker_connection {
                 }
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket, &operator).await;
+                }
+                picker::Scenario::ReadGuards => {
+                    picker::exercise_read_guards(&fixture, &socket, &operator, || {
+                        verify_changed.store(false, std::sync::atomic::Ordering::Relaxed);
+                    })
+                    .await;
                 }
             }
             herdr.abort();

@@ -870,7 +870,7 @@ struct Pane {
 }
 
 #[derive(Deserialize)]
-struct AgentSession {
+pub(crate) struct AgentSession {
     agent: String,
     source: String,
     kind: String,
@@ -878,7 +878,7 @@ struct AgentSession {
 }
 
 impl AgentSession {
-    fn binding_id(&self) -> Option<SessionId> {
+    pub(crate) fn binding_id(&self) -> Option<SessionId> {
         (self.kind == "id" && !self.value.is_empty())
             .then(|| session_binding(&self.source, &self.agent, &self.value))
     }

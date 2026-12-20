@@ -8,13 +8,15 @@ use azami_client::{
 };
 
 use super::Intent;
-use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
+use crate::enrolled_worker_client;
+use azami_config::ResolvedSettings;
 use azami_plugin::TargetId;
+use azami_plugin_herdr::HerdrWorkerHost;
 
 pub(super) struct Enrolled {
     client: Client,
-    node: Option<String>,
-    host: azami_plugin_herdr::HerdrWorkerHost,
+    node: String,
+    host: HerdrWorkerHost,
     budget: std::time::Duration,
     pane: String,
     session: String,
@@ -31,24 +33,30 @@ pub(super) enum Outcome {
 }
 
 impl Enrolled {
-    pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
-        let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
-        let settings = configuration.resolve()?;
-        let (host, binding) =
-            configured_member_binding(&configuration, &settings, &mut None).await?;
-        let client = enrolled_worker_client(
-            &binding.origin,
-            settings.non_replayable_unary_deadline_ms().get(),
-        )?;
+    pub(super) async fn connect(
+        pane: String,
+        session: &azami_plugin::SessionId,
+        host: HerdrWorkerHost,
+        settings: &ResolvedSettings<'_>,
+    ) -> Result<Self, Failure> {
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::MissingFormationServerOrigin)?;
+        let budget = settings.non_replayable_unary_deadline_ms().get();
+        let client = enrolled_worker_client(origin.value.as_str(), budget)?;
+        let node = client
+            .inspect_worker_enrollment()
+            .await
+            .map_err(Failure::MemberConnection)?
+            .node_id;
         Ok(Self {
             client,
-            node: None,
+            node,
             host,
-            budget: std::time::Duration::from_millis(
-                settings.non_replayable_unary_deadline_ms().get(),
-            ),
-            pane: binding.pane.0,
-            session: binding.session.0,
+            budget: std::time::Duration::from_millis(budget),
+            pane,
+            session: session.0.clone(),
         })
     }
 
@@ -58,17 +66,8 @@ impl Enrolled {
         read_enrolled_panes(&self.client, &source).await
     }
 
-    pub(super) async fn read_node(&mut self) {
-        self.node = self
-            .client
-            .inspect_worker_enrollment()
-            .await
-            .ok()
-            .map(|info| info.node_id);
-    }
-
-    pub(super) fn node(&self) -> Option<&str> {
-        self.node.as_deref()
+    pub(super) fn node(&self) -> &str {
+        &self.node
     }
 
     pub(super) async fn seats(
@@ -86,9 +85,7 @@ impl Enrolled {
     }
 
     pub(super) fn is_source(&self, binding: &super::Binding) -> bool {
-        self.node() == Some(binding.node.as_str())
-            && binding.pane == self.pane
-            && binding.session == self.session
+        self.node == binding.node && binding.pane == self.pane && binding.session == self.session
     }
 
     pub(super) async fn confirm(
