@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | storage | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
 | 2026-12-20 | server | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
 | 2026-12-20 | storage | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
 | 2026-12-20 | storage | Separate Message expiry from notice history replay | Adopted | Expiry committed before blocked history replay, and a competing writer entered in both candidate runs. | [Record](../storage/message-sweep-writer.md#results) |

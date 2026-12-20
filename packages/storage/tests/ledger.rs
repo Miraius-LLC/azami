@@ -843,13 +843,17 @@ enum ReportContractConnection {
 
 impl ReportContractConnection {
     async fn body_count(&mut self) -> i64 {
-        const QUERY: &str = "SELECT COUNT(*) FROM azami_report_content";
+        self.count("SELECT COUNT(*) FROM azami_report_content")
+            .await
+    }
+
+    async fn count(&mut self, query: &'static str) -> i64 {
         match self {
-            Self::Sqlite(connection) => sqlx::query_scalar(QUERY)
+            Self::Sqlite(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
-            Self::Postgres(connection) => sqlx::query_scalar(QUERY)
+            Self::Postgres(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
@@ -1199,7 +1203,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .unwrap(),
         [(sequences[1], "retained body".into())].into()
     );
-    report_follows_coordinator(f).await;
+    report_follows_coordinator(f, &mut connection).await;
 }
 
 #[tokio::test]
@@ -3593,7 +3597,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert_eq!(run.seat_binding(&f.worker), None);
 }
 
-async fn report_follows_coordinator(f: Fixture) {
+async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractConnection) {
     use sha2::{Digest, Sha256};
 
     let timestamp = std::time::SystemTime::now()
@@ -3619,6 +3623,52 @@ async fn report_follows_coordinator(f: Fixture) {
         .append_bound_member_report(&event, &f.worker_binding, "report for the coordinator")
         .await
         .unwrap();
+    for (id, time) in [
+        ("handover-expired", timestamp - 31 * 24 * 60 * 60 * 1_000),
+        ("handover-purged", timestamp),
+    ] {
+        let extra = f.event(
+            id,
+            id,
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId(format!("report:{id}")),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        );
+        f.storage
+            .append_bound_member_report(
+                &NewLedgerEvent {
+                    occurred_at: time,
+                    ..extra
+                },
+                &f.worker_binding,
+                "history",
+            )
+            .await
+            .unwrap();
+    }
+    const REMOVE_BODY: &str = "DELETE FROM azami_report_content WHERE event_sequence = (
+        SELECT sequence FROM azami_ledger_events WHERE event_id = 'handover-purged'
+    )";
+    connection.execute(REMOVE_BODY, REMOVE_BODY).await;
+    let candidates = connection.count(
+        "SELECT count(*) FROM azami_direct_deliveries WHERE delivery_id LIKE 'delivery:report:handover%'",
+    ).await;
+    let live = f
+        .storage
+        .waiting_report_recipients(&f.run)
+        .await
+        .unwrap()
+        .into_keys()
+        .filter(|id| id.starts_with("delivery:report:handover"))
+        .count();
+    assert_eq!((candidates, live), (3, 1));
+    println!("Report retarget read: {candidates} candidates, {live} deliverable");
     let report = "delivery:report:handover";
     let lookup = async |seat: &SeatBinding| {
         f.storage
@@ -3705,6 +3755,13 @@ async fn report_follows_coordinator(f: Fixture) {
         .expect("Report follows the coordinator");
     assert_eq!(waiting.recipient.member, successor);
     assert_eq!(waiting.body, "report for the coordinator");
+    assert_eq!(
+        connection.count("SELECT count(*) FROM azami_direct_deliveries
+                          WHERE delivery_id IN ('delivery:report:handover-expired', 'delivery:report:handover-purged')
+                            AND member_id = 'lead'").await,
+        2,
+        "retargeting leaves expired and purged Reports untouched",
+    );
     assert!(
         f.storage
             .claim_direct_offer(

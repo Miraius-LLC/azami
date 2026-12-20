@@ -143,6 +143,8 @@ pub(crate) struct WorkerTransport {
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
     #[cfg(test)]
     before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
+    #[cfg(test)]
+    fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -170,6 +172,8 @@ impl WorkerTransport {
             formation_preparations: Mutex::default(),
             #[cfg(test)]
             before_message_observation_recheck: Mutex::default(),
+            #[cfg(test)]
+            fail_next_direct_claim: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),

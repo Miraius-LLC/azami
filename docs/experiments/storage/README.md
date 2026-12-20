@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
 | 2026-12-20 | Diagnosis | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
 | 2026-12-20 | Latency | Separate Message expiry from notice history replay | Adopted | Expiry committed before blocked history replay, and a competing writer entered in both candidate runs. | [Record](../storage/message-sweep-writer.md#results) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |

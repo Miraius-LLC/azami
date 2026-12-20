@@ -106,28 +106,39 @@ pub(in crate::ledger) async fn retarget_waiting_reports(
     let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
         return Err(LedgerError::InvalidEvent);
     };
+    let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
     // Keep the digest reserved so a late hook cannot match a fresh offer,
     // even if the Team returns to an earlier window.
     execute!(tx, |conn| {
         sqlx::query(
             "UPDATE azami_delivery_references SET direct_reference = NULL
              WHERE direct_reference IS NOT NULL AND delivery_id IN (
-                 SELECT delivery_id FROM azami_direct_deliveries
-                 WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'
+                 SELECT d.delivery_id FROM azami_direct_deliveries d
+                 JOIN azami_report_content r ON r.event_sequence = d.event_sequence
+                 JOIN azami_ledger_events e ON e.sequence = r.event_sequence
+                 WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+                   AND e.occurred_at > $2
              )",
         )
         .bind(&run.id().0)
+        .bind(cutoff)
         .execute(conn)
     })
     .map_err(|_| LedgerError::Write)?;
     execute!(tx, |conn| {
         sqlx::query(
-            "UPDATE azami_direct_deliveries
-             SET member_id = $2, offer_route = NULL, reason = NULL, outcome_ms = NULL,
+            "UPDATE azami_direct_deliveries AS d
+             SET member_id = $3, offer_route = NULL, reason = NULL, outcome_ms = NULL,
                  input_unknown = 0
-             WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'",
+             WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+               AND EXISTS (
+                   SELECT 1 FROM azami_report_content r
+                   JOIN azami_ledger_events e ON e.sequence = r.event_sequence
+                   WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $2
+               )",
         )
         .bind(&run.id().0)
+        .bind(cutoff)
         .bind(&coordinator.0)
         .execute(conn)
     })
@@ -221,13 +232,19 @@ impl Storage {
         team: &RunId,
     ) -> Result<HashMap<String, (String, bool)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
+        let cutoff =
+            crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
         let result = query!(&mut read, |conn| {
             sqlx::query_as::<_, (String, String, bool)>(
-                "SELECT delivery_id, member_id, offer_route IS NOT NULL
-                 FROM azami_direct_deliveries
-                 WHERE team_id = $1 AND kind = 'report' AND state = 'waiting'",
+                "SELECT d.delivery_id, d.member_id, d.offer_route IS NOT NULL
+                 FROM azami_direct_deliveries d
+                 JOIN azami_report_content r ON r.event_sequence = d.event_sequence
+                 JOIN azami_ledger_events e ON e.sequence = r.event_sequence
+                 WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+                   AND e.occurred_at > $2",
             )
             .bind(&team.0)
+            .bind(cutoff)
             .fetch_all(conn)
         });
         read.finish(Ok(())).await?;

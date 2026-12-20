@@ -45,6 +45,17 @@ entered its window before withdrawal, the new coordinator still receives the
 Report. A successful Report write returns after the commit independently
 of the dispatch queue.
 
+If seating changes immediately after claim, the old window can receive the
+body once and the new seat still receives it.
+When a Report returns to the same window, an old outcome for that window
+can settle the new offer because the body already reached that window.
+
+A transient dispatch failure wakes a retry only after failure. The retry
+backs off and ends when dispatch succeeds or the Worker disconnects.
+A fresh offer reference to a previous window is eligible even if the
+outcome of an earlier offer to that window was unknown.
+
+
 The same reference can identify a Task or cancellation Event in a later
 implementation.
 

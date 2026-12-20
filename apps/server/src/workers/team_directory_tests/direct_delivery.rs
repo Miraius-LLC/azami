@@ -225,6 +225,10 @@ async fn direct_delivery(url: &str) {
         "recipient-window",
     )
     .await;
+    fixture
+        .transport
+        .fail_next_direct_claim
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let message = send("run:b", "全文が届きます。\nSecond line.").await;
     let original = next(&mut first).await;
     assert_eq!(
