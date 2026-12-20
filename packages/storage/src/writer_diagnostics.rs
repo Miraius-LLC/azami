@@ -159,6 +159,10 @@ impl Timer {
             return;
         };
         let elapsed = ended_at.duration_since(self.started_at);
+        #[cfg(test)]
+        if phase == Phase::Hold {
+            crate::ledger::messages::tests::record_writer_hold(elapsed.as_micros());
+        }
         if let Some(sender) = self.diagnostics.sender.as_ref()
             && elapsed >= SLOW_WRITER_THRESHOLD
         {

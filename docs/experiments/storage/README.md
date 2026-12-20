@@ -25,6 +25,7 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | Wall | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
+| 2026-12-20 | Wall | Reuse one Team replay within a Member write transaction | Adopted | Both backends replayed one 20,000-Event history for each of the five prepared write cases. | [Record](../storage/one-replay-per-member-write.md) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
 | 2026-12-16 | Latency | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | Diagnosis | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |

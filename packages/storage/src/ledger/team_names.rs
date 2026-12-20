@@ -60,6 +60,35 @@ pub(super) async fn active_team_by_name(
     Ok(Some((allocation, history)))
 }
 
+pub(super) async fn active_team_allocation(
+    connection: LedgerConnection<'_>,
+    operator: &str,
+    name: &TeamName,
+    run: &RunId,
+) -> Result<Option<String>, LedgerError> {
+    const SQL: &str = "SELECT allocation_event_id FROM azami_active_team_names
+        WHERE operator_id = $1 AND name = $2 AND run_id = $3";
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar(SQL)
+                .bind(operator)
+                .bind(name.as_str())
+                .bind(&run.0)
+                .fetch_optional(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar(SQL)
+                .bind(operator)
+                .bind(name.as_str())
+                .bind(&run.0)
+                .fetch_optional(connection)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
 fn placement<'a>(
     current: &Run,
     rows: &'a [LedgerEvent],
