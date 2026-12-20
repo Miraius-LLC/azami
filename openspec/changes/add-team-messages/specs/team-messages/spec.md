@@ -215,15 +215,23 @@ process arguments SHALL omit the body.
 - **WHEN** a submission exceeds the size bound or contains a recognized credential
 - **THEN** it records neither a Message nor a notice and the diagnostic omits the supplied text
 
+### Requirement: Carry the Message body in native notices
+
+On every verified native route, the notice SHALL carry the admitted private
+body. An unavailable body SHALL leave one scoped `message read` command in its
+place. Native input can persist in transcripts.
+
+#### Scenario: Receive a Message
+
+- **WHEN** a notice is admitted while its Message body is available
+- **THEN** the recipient's conversation receives the whole body without reading the Server
+
 ### Requirement: Send an optional private native notice with verified admission
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt handling
-for Message notices. The notice SHALL identify the recorded sender and include
-one scoped `message read` command. On the verified Codex queue route, the
-notice MAY include the admitted private body up to 2 KiB in place of the
-command.
+for Message notices. The notice SHALL identify the recorded sender.
 Admission SHALL recheck the pinned recipient, placement, authority and Node
-generation before disclosing a body. Native input can persist in transcripts.
+generation before disclosing a body.
 
 #### Scenario: Read a notice during a Task
 

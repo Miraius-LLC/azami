@@ -1452,8 +1452,8 @@ pub mod native_input {
             } else {
                 None
             };
-            let accepts_private_body = route == NativeRoute::SessionQueue
-                && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage);
+            let accepts_private_body =
+                offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage);
             let begin = async || {
                 worker
                     .begin_delivery_input_with_body(
@@ -1502,9 +1502,7 @@ pub mod native_input {
                         .saturating_duration_since(Instant::now())
                         .as_millis()
                 });
-            let private_body = private_body
-                .as_deref()
-                .filter(|body| accepts_private_body && body.len() <= 2048);
+            let private_body = private_body.as_deref().filter(|_| accepts_private_body);
             let text = if compact_reference.is_some() || private_body.is_some() {
                 Some(render_native_delivery_text(
                     &offer,
@@ -4867,9 +4865,9 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 ("1a2b3c4d", Some("é".repeat(1024)), true, "é".repeat(1024)),
                 (
                     "1a2b3c4d",
-                    Some("x".repeat(2049)),
+                    Some("x".repeat(16 * 1024 - 1)),
                     true,
-                    "azami message read 1a2b3c4d".to_owned(),
+                    "x".repeat(16 * 1024 - 1),
                 ),
             ] {
                 let directory = tempfile::tempdir().unwrap();
@@ -4937,9 +4935,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 if compact {
                     assert_eq!(frame.delivery_id(), frame.correlation_token());
                 }
-                let inline = body.as_ref().is_some_and(|body| body.len() <= 2048);
-                assert_eq!(text.contains("azami message read "), !inline);
-                assert!(!text.contains(&"x".repeat(2049)));
+                assert_eq!(text.contains("azami message read "), body.is_none());
                 assert!(!transcript.contains("assignment body"));
                 assert!(!transcript.contains("azami task write"));
                 let requests = server.await.unwrap();
@@ -5021,7 +5017,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
-        async fn claude_uses_a_read_notice_without_requesting_the_private_body() {
+        async fn claude_receives_the_whole_private_body() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -5030,8 +5026,9 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let mut bind = bind_ack();
             bind.3.extend([0x10, 1]);
             let mut admission = admit();
-            // An unsolicited body must not appear on the socket either.
-            append_fixture_field(&mut admission.3, 0x1a, b"private fixture body");
+            // A full-size body also exceeds the default macOS socket buffer.
+            let body = "x".repeat(16 * 1024 - 1);
+            append_fixture_field(&mut admission.3, 0x1a, body.as_bytes());
             let (worker, server) = connect_fixture_worker(vec![bind, admission]).await;
 
             let mut offer = offer();
@@ -5065,6 +5062,12 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     },
                 }),
             };
+            let received = tokio::spawn(async move {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                peer.read_to_end(&mut bytes).await.unwrap();
+                bytes
+            });
             handle_offer_with(
                 &host,
                 &runtime_catalog(Language::English).unwrap(),
@@ -5077,13 +5080,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             .await
             .unwrap();
             let requests = server.await.unwrap();
-            assert_eq!(requests[1], begin_input_request(false));
-            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-            let mut bytes = Vec::new();
-            peer.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(requests[1], begin_input_request(true));
+            let bytes = received.await.unwrap();
             let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(wire["session_id"], SESSION);
             let text = wire["message"]["content"]
@@ -5099,8 +5097,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert_eq!(
                 text,
                 format!(
-                    "Private Message · source-team/member-01234567…
-azami message read 1a2b3c4d
+                    "source-team/member-01234567…
+{body}
 
 [azami-delivery:v3 {receipt}]"
                 )

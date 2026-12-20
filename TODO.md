@@ -3,9 +3,26 @@
 Each item is one goal with its close condition. Remove an item when it
 closes and keep evidence in the linked change, review, or experiment.
 
+## Talk without effort
+
+This comes before every release item. Release scope and dates are undecided.
+
+- [ ] Coordinators and Members receive Messages, Tasks, and Reports with
+  their whole body, at once, without looking for them. Close when a full
+  working day passes across repositories and machines with no resend, poll,
+  or manual check. [Direct delivery](openspec/changes/deliver-directly/tasks.md)
+- [ ] A sender learns about non-delivery without asking. Close when every
+  failure case in the [direct delivery spec](openspec/changes/deliver-directly/specs/direct-delivery/spec.md)
+  passes in an installed environment.
+- [ ] A seat keeps working after its agent restarts or its conversation
+  changes. Close when nobody has to bind a seat again in those cases.
+- [ ] One command seats several windows, names the resulting Members, and
+  gives each its first Task. Windows that are not ready receive it when they are.
+- [ ] A coordinator learns when a Member stops without a Report.
+
 ## v0.0.3
 
-The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
+On hold. The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ### Completion criteria
 
