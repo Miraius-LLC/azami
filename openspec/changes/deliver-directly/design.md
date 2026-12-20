@@ -17,21 +17,29 @@ The path reads no Team history. It adds no Ledger event, scan, or lease.
 
 A row holds the delivery ID, kind, Team, recipient Member, a reference to the
 stored body, a state, and the time and reason of the last outcome. The state is
-`waiting` or `handed_off`. The Server resolves the Member's current window
+`waiting`, `handed_off`, `started`, or `withdrawn`. The Server resolves the Member's current window
 when it sends, so reseating a Member redirects waiting items.
 
 When a Worker connects, or a Member's window appears or changes, the Server
 sends the waiting rows for that window, oldest first. The Worker submits one
-item at a time per window, and different windows proceed independently.
+item at a time per window, and different windows proceed independently. While
+the window exists, the Worker keeps retrying an item that failed, with a short
+growing delay. The failure does not hold back later items for that window.
+
+Canceling a Task withdraws its unsent row in the same transaction. A
+cancellation is delivered only when the Task was already handed off.
 
 ## Outcomes
 
 - **Handed off**: the native route accepted the whole input, or the terminal
-  host wrote and submitted it. A prompt hook can still record that a turn
-  started. The delivery does not wait for that evidence.
-- **Not handed off**: the row stays `waiting`. The Server tells the sender
-  once, with the reason, through the same path. A failed notice does not
-  create another notice.
+  host wrote and submitted it. Later items do not wait for more evidence. When
+  a prompt hook reports the turn, the row becomes `started`. If the agent
+  supports that hook and its window closes before the turn starts, the row
+  returns to `waiting`.
+- **Not handed off**: the row stays `waiting`. The write receipt says so when
+  the recipient is already unreachable. Otherwise the Server tells the sender
+  once, with the reason, through the same path. That notice is a delivery row
+  too, so it also waits for its recipient. It does not create another notice.
 - **Unknown**: the connection ended before an outcome arrived. The Server
   sends the item again when the Worker returns.
 
@@ -60,7 +68,10 @@ A Worker advertises direct delivery as a capability. The Server uses the
 earlier path only for Workers without it. Remove the earlier path after every
 Worker has been replaced.
 
-## Open question
+## Sending and replying
 
-A Member whose conversation changed receives the item, but its seat may still
-refuse a Report from the new conversation. Delivery alone does not settle that.
+The same effort applies before an item is recorded. A temporarily missing
+observation must not refuse a read, Message, or Report. A conversation that
+received an item in the Member's window must be able to reply and report from
+that window. The seat therefore follows the window. The design of that check is
+reviewed separately because it changes who can act as a Member.

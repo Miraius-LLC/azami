@@ -8,10 +8,12 @@
 - [ ] 1.4 Submit from the Worker without bind and admission writes
 - [ ] 1.5 Write into the window from the Herdr plugin when the native route fails
 - [ ] 1.6 Tell the sender about non-delivery
+- [ ] 1.7 Retry in the same window, and send again when it closes before the turn starts
+- [ ] 1.8 Accept reads, Messages, and Reports while observations refresh
 
 ## 2. Tasks and Reports
 
-- [ ] 2.1 Deliver Tasks and cancellations through the same path
+- [ ] 2.1 Deliver Tasks and cancellations through the same path, and withdraw unsent canceled Tasks
 - [ ] 2.2 Deliver Reports to the coordinator's conversation
 
 ## 3. Removal
