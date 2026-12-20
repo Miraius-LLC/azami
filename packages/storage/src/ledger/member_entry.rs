@@ -738,20 +738,32 @@ async fn inspect_member_read_history<T>(
     scope: MemberReadScope<'_>,
     inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
 ) -> Result<T, LedgerError> {
+    let history = member_read_snapshot(transaction, id, scope).await?;
+    Ok(inspect(history.projection()?, history.events()))
+}
+
+async fn member_read_snapshot(
+    transaction: &mut LedgerTransaction,
+    id: &RunId,
+    scope: MemberReadScope<'_>,
+) -> Result<std::sync::Arc<super::writer_history::TeamHistory>, LedgerError> {
     check_member_read_credential(transaction, id, scope).await?;
     let cache = transaction.committed_histories.clone();
-    cache
-        .read_snapshot(transaction, id, None, |run, rows| {
-            check_member_read_placement(run, rows, scope)?;
-            Ok(inspect(run, rows))
-        })
+    let history = cache
+        .snapshot(transaction, id, None)
         .await
         .map_err(|error| match error {
             LedgerError::Read
             | LedgerError::InvalidEvent
             | LedgerError::UnsupportedSchemaVersion(_) => LedgerError::SeatBindingChanged,
             other => other,
-        })
+        })?
+        .ok_or(LedgerError::SeatBindingChanged)?;
+    let run = history
+        .projection()
+        .map_err(|_| LedgerError::SeatBindingChanged)?;
+    check_member_read_placement(run, history.events(), scope)?;
+    Ok(history)
 }
 
 fn check_member_read_placement(
@@ -823,13 +835,13 @@ impl Storage {
         } else {
             self.begin_ledger_read().await?.0
         };
-        let result = inspect_member_read_history(&mut transaction, id, scope, |run, rows| {
-            (scope.confirm_live)()?;
-            Ok(inspect(run, rows))
-        })
-        .await
-        .and_then(|result| result);
-        transaction
+        let result = member_read_snapshot(&mut transaction, id, scope)
+            .await
+            .and_then(|history| {
+                (scope.confirm_live)()?;
+                Ok(history)
+            });
+        let history = transaction
             .finish(result.map_err(|error| match error {
                 LedgerError::SeatBindingChanged | LedgerError::WorkerCredentialRejected
                     if scope.proof_access.is_some() =>
@@ -838,7 +850,10 @@ impl Storage {
                 }
                 error => error,
             }))
-            .await
+            .await?;
+        // The proof is consumed under the fence. Project the immutable
+        // snapshot only after releasing the writer and its connection.
+        Ok(inspect(history.projection()?, history.events()))
     }
 
     /// Inspect the visible Team projection and Events without copying retained Events.

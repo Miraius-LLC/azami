@@ -125,13 +125,9 @@ impl TeamHistory {
     }
 
     pub(super) fn events(&self) -> HistoryEvents<'_> {
-        self.with_suffix(&[])
-    }
-
-    fn with_suffix<'a>(&'a self, suffix: &'a [LedgerEvent]) -> HistoryEvents<'a> {
         HistoryEvents {
             chunks: &self.chunks,
-            tail: suffix,
+            tail: &[],
         }
     }
 
@@ -200,6 +196,18 @@ impl WriterHistories {
         through: Option<i64>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<T, LedgerError> + Send,
     ) -> Result<Option<T>, LedgerError> {
+        let Some(history) = self.snapshot(transaction, id, through).await? else {
+            return Ok(None);
+        };
+        inspect(history.projection()?, history.events()).map(Some)
+    }
+
+    pub(super) async fn snapshot(
+        &self,
+        transaction: &mut LedgerTransaction,
+        id: &RunId,
+        through: Option<i64>,
+    ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
         let publish = transaction.writer_history.is_none();
         if let Some(prefix) = self.prefix(id, last) {
@@ -219,7 +227,7 @@ impl WriterHistories {
                     )
                     .await?;
                     if rows.first().is_none_or(|row| row.sequence != sequence) {
-                        return self.inspect_complete_snapshot(rows, publish, inspect);
+                        return self.complete_snapshot(rows, publish);
                     }
                     rows.remove(0);
                     rows
@@ -232,38 +240,38 @@ impl WriterHistories {
             let suffix = decode_history(suffix)?;
             #[cfg(test)]
             member_discovery_tests::directory_trial::count_rows(suffix.len());
-            let run = prefix.projection()?;
             if suffix.is_empty() {
-                return inspect(run, prefix.events()).map(Some);
+                return Ok(Some(prefix));
             }
-            let mut run = run.clone();
+            let mut run = prefix.projection()?.clone();
             run.replay_suffix(&formation_events(&suffix))
                 .map_err(|_| LedgerError::InvalidEvent)?;
-            let result = inspect(&run, prefix.with_suffix(&suffix));
+            let mut history = (*prefix).clone();
+            history.run = Some(Arc::new(run));
+            history.weight = history.weight.saturating_add(weight);
+            history.chunks.push(Arc::new(suffix));
             if publish {
-                let mut history = (*prefix).clone();
-                history.run = Some(Arc::new(run));
-                history.weight = history.weight.saturating_add(weight);
-                history.chunks.push(Arc::new(suffix));
                 history.compact_tail();
-                self.remember(Arc::new(history));
             }
-            return result.map(Some);
+            let history = Arc::new(history);
+            if publish {
+                self.remember(history.clone());
+            }
+            return Ok(Some(history));
         }
 
         // A missing or newer prefix cannot supply this snapshot.
         // Publish only complete validated reads
         // and let the cache's sequence check keep any newer committed value.
         let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, last).await?;
-        self.inspect_complete_snapshot(rows, publish, inspect)
+        self.complete_snapshot(rows, publish)
     }
 
-    fn inspect_complete_snapshot<T>(
+    fn complete_snapshot(
         &self,
         rows: Vec<EventRow>,
         publish: bool,
-        inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<T, LedgerError>,
-    ) -> Result<Option<T>, LedgerError> {
+    ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         if rows.is_empty() {
             return Ok(None);
         }
@@ -272,15 +280,15 @@ impl WriterHistories {
         #[cfg(test)]
         member_discovery_tests::directory_trial::count_rows(rows.len());
         let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
-        let result = inspect(&run, HistoryEvents::from_slice(&rows));
+        let history = Arc::new(TeamHistory {
+            run: Some(Arc::new(run)),
+            chunks: vec![Arc::new(rows)],
+            weight,
+        });
         if publish {
-            self.remember(Arc::new(TeamHistory {
-                run: Some(Arc::new(run)),
-                chunks: vec![Arc::new(rows)],
-                weight,
-            }));
+            self.remember(history.clone());
         }
-        result.map(Some)
+        Ok(Some(history))
     }
 }
 

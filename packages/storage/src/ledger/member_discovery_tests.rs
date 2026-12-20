@@ -381,6 +381,36 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(warm.unwrap(), (false, before.clone()));
     assert_eq!((statements, warm_rows), (1, 0));
+    let proof_consumed = std::sync::atomic::AtomicBool::new(false);
+    let fenced = MemberReadScope {
+        proof_access: Some(MemberEntryAccess::SharedWriterFence),
+        confirm_live: &|| {
+            assert!(!proof_consumed.swap(true, std::sync::atomic::Ordering::Relaxed));
+            Ok(())
+        },
+        ..scope
+    };
+    let (during_list, statements, rows) =
+        counted_rows(
+            storage.with_member_read_history(&team, fenced, |run, events| {
+                assert!(proof_consumed.load(std::sync::atomic::Ordering::Relaxed));
+                let mut other_seat = binding.clone();
+                other_seat.pane_id = "other-team-pane".into();
+                let write = seed(storage, "other-team-during-list", &other_seat, false);
+                let committed = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_secs(2), write).await
+                    })
+                });
+                (committed, inspect(run, events))
+            }),
+        )
+        .await;
+    let (committed, still_visible) = during_list.unwrap();
+    committed.expect("another Team must commit while the list is being built");
+    assert_eq!(still_visible, (false, before.clone()));
+    assert_eq!((statements, rows), (1, 0));
+
     let (cached, _, rows) =
         counted_rows(prepare(&binding, MemberEntryAccess::SharedReadSnapshot)).await;
     assert_eq!(rows, 0);
