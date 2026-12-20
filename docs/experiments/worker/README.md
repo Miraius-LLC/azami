@@ -54,6 +54,7 @@ Experiments for the Worker in `apps/worker`.
 ## Revisit conditions
 
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
+- **Measure the managed single-process Worker** — Qualify stage-two in-place replacement with real delivery and Receipt reconciliation before deploying both stages. ([Record](../worker/single-worker-stage1.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))

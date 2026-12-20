@@ -2,8 +2,8 @@
 
 ## 1. Single-process service and planned initial conversion
 
-- [ ] 1.1 Start the managed service with the existing single-process connection and durable Receipt paths. Retain saved launch settings including PATH. Verify a real managed start has one Worker, can receive and recover already-saved Receipts, and preserves one input per Delivery in the covered paths.
-- [ ] 1.2 Retire the parent-child activation path and document the one-time planned conversion separately from v0.0.2 migration. Verify an install over a running legacy host does not change its process and explains the planned restart. Verify a stopped registration, then report matched Linux PSS and macOS footprint with the coverage limits.
+- [x] 1.1 Start the managed service with the existing single-process connection and durable Receipt paths. Retain saved launch settings including PATH. Verify a real managed start has one Worker, can receive and recover already-saved Receipts, and preserves one input per Delivery in the covered paths.
+- [x] 1.2 Retire the parent-child activation path and document the one-time planned conversion separately from v0.0.2 migration. Verify an install over a running legacy host does not change its process and explains the planned restart. Verify a stopped registration, then report matched Linux PSS and the macOS candidate footprint with the coverage limits.
 
 ## 2. Preflight, transfer intake and recover locally
 

@@ -73,6 +73,8 @@ from the startup record validated against the actual PID and process
 start time. A previous parent/child service can still report the separate
 delivery PID through its read-only status.
 
+### Convert the parent/child Worker once
+
 For the one-time conversion, `azami worker install` leaves a running
 service active. Let active input and accepted Receipts finish during a
 quiet interval, then run `azami worker restart` and verify the same Node

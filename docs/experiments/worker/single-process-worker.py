@@ -39,7 +39,9 @@ class Provider:
             method = request["method"]
             if method == "session.snapshot":
                 peer = writer.get_extra_info("socket")
-                pid, _, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                pid = None
+                if hasattr(socket, "SO_PEERCRED"):
+                    pid, _, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if self.pause_unless is not None and pid not in self.pause_unless and not self.paused.is_set():
                     self.paused.set()
                     await self.release.wait()
@@ -375,4 +377,5 @@ async def main():
         await trial(binary, mode, index)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

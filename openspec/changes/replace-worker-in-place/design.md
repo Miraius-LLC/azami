@@ -163,7 +163,9 @@ are excluded from the estimate and from the chosen deployment path.
   cycles per platform across idle and loaded windows. Inject hooks
   before the final handoff, while accepts are paused and immediately
   after resume, with accepted-but-unfinished connections explicitly
-  covered. An intake reopening after 900 ms is a failed acceptance even if all evidence eventually arrives. Require zero missing or duplicate Receipts, no input replay
+  covered. An intake reopening after 900 ms is a failed acceptance even if
+  all evidence eventually arrives. Require zero missing or duplicate
+  Receipts, no input replay
   due to replacement, and every in-contract hook inside 900 ms. Target
   the update hook p95 below 450 ms to leave half the hook budget for
   contention. Report both actual maximum pause and tail timings rather

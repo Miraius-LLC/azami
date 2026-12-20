@@ -40,7 +40,7 @@ Windows continues to use its foreground Worker.
 ## Alternatives
 
 - Keep the two-process host. It accepts Receipts through a child crash
-  and avoids a one-time bridge, at the cost of an extra resident process,
+  and avoids a planned conversion, at the cost of an extra resident process,
   a second runtime and duplicated observation work.
 - Stop and start a single Worker at every update. This loses new
   Receipts while no process has the listener, including in the measured
