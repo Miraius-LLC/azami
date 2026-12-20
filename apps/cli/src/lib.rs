@@ -35,7 +35,7 @@ pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
-pub use config::{ConfigCommand, LocalConfig, explain_config};
+pub use config::{ConfigCommand, LocalConfig, explain_config, formation_communication_tag};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
     Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, TrustFailure,

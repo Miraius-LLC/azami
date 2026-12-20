@@ -3832,6 +3832,13 @@ async fn append_in_transaction(
             content
                 .insert_in_connection(transaction.connection(), sequence)
                 .await?;
+            if let RunTransition::RecordReport { report, .. } = &entry.event.transition
+                && let Some(coordinator) =
+                    projection.occupant(&projection.start_facts().definition.coordinator)
+            {
+                messages::direct::register_report(transaction, run, coordinator, report, sequence)
+                    .await?;
+            }
         }
         sequences.push(sequence);
     }

@@ -152,6 +152,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) enrollment_recovery_required: bool,
     admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
+    report_header: Option<crate::ReportHeaderRenderer>,
 }
 
 impl WorkerTransport {
@@ -178,7 +179,16 @@ impl WorkerTransport {
             enrollment_recovery_required: false,
             admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
+            report_header: None,
         }
+    }
+
+    pub(crate) fn with_report_header(
+        mut self,
+        renderer: Option<crate::ReportHeaderRenderer>,
+    ) -> Self {
+        self.report_header = renderer;
+        self
     }
 
     pub(crate) fn with_formation_entry_capacity(

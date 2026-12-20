@@ -33,6 +33,29 @@ When a Worker connects, or a Member's window appears or changes, the Server
 sends the waiting rows for that window, oldest first. The Worker submits one
 item at a time per window, and different windows proceed independently.
 
+## Reports
+
+Save the Report Event, its body, and a direct delivery to the coordinator
+in one transaction. The delivery references the Event sequence and uses
+the body retained under that sequence. A Report never creates a Message
+record. The same reference can identify a Task or cancellation Event in a
+later implementation.
+
+Render a single header with the Task, author and Progress or Result in the
+Team language. Add the close command for a Result. Older Teams without a
+recorded language use the default catalog language. Send through the same
+direct input path and active-turn behavior as Messages.
+
+A running `task wait` still returns its matching Report. Its reads are
+bounded and the Server cannot know whether a successful response reached
+the waiting CLI or was displayed in the coordinator's conversation.
+Automatic delivery continues during an explicit wait, so both channels
+can show the same Report. The automatic route offers one stored delivery.
+
+The retained Ledger requires an explicit upgrade to PostgreSQL 0019 or
+SQLite 0023. Existing delivery rows keep their Message references and
+outcomes. Historical Reports do not produce new offers at upgrade.
+
 ## Outcomes
 
 - **Handed off**: the native route accepted the whole input, or the terminal

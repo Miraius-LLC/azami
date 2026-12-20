@@ -13,7 +13,7 @@
 ## 2. Tasks and Reports
 
 - [ ] 2.1 Deliver Tasks and cancellations through the same path
-- [ ] 2.2 Deliver Reports to the coordinator's conversation
+- [x] 2.2 Deliver Reports to the coordinator's conversation
 
 ## 3. Removal
 

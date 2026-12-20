@@ -246,6 +246,17 @@ impl WorkerTransport {
                     }
                 };
                 message.pane_id.clone_from(pane);
+                if let Some(report) = &message.report {
+                    let language = report.language.as_deref().unwrap_or("en");
+                    let team = &message.recipient.team.0;
+                    let task = &report.task;
+                    let member = &message.source_member;
+                    let header = self
+                        .report_header
+                        .and_then(|render| render(language, team, task, member, report.kind))
+                        .unwrap_or_else(|| default_report_header(team, task, member, report.kind));
+                    message.body = format!("{header}\n\n{}", message.body);
+                }
                 self.connections.send_direct(
                     node,
                     &generation,
@@ -273,6 +284,26 @@ impl WorkerTransport {
         drop(_dispatch);
         for recipient in notices {
             Box::pin(self.push_direct_to(&recipient)).await;
+        }
+    }
+}
+
+fn default_report_header(
+    team: &str,
+    task: &str,
+    member: &str,
+    kind: azami_formation::ReportKind,
+) -> String {
+    use azami_formation::ReportKind;
+    match kind {
+        ReportKind::Progress => format!("Task {task} | {member} | Progress"),
+        ReportKind::Result => {
+            let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+            format!(
+                "Task {task} | {member} | Result | azami task close {} --team={}",
+                quote(task),
+                quote(team),
+            )
         }
     }
 }

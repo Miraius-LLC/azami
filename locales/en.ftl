@@ -1280,3 +1280,6 @@ cli-setup-running = running; readiness unconfirmed
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
 cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
+
+direct-report-progress = Task { $task } | { $member } | Progress
+direct-report-result = Task { $task } | { $member } | Result | { $close }

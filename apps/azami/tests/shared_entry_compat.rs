@@ -9256,3 +9256,175 @@ async fn same_session_revision_change_keeps_report_proof_and_directory_requires_
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated stock Claude Code binary"]
+async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
+    let binary = Path::new(CURRENT);
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_REPORT_PUSH_URL").is_some() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_PUSH_URL").unwrap();
+        azami_storage::Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        Some(url)
+    } else {
+        None
+    };
+    let mut fixture = Fixture::start_with_database(binary, false, database.as_deref(), true).await;
+    let path = fixture.directory.path();
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let mut terminals = fixture_command(path, Path::new("/usr/bin/python3"));
+    if let Some(database) = database {
+        terminals
+            .env("AZAMI_TEST_POSTGRES_REPORT_PUSH_URL", database)
+            .env(
+                "AZAMI_TEST_POSTGRES_PSQL",
+                std::env::var_os("AZAMI_TEST_POSTGRES_PSQL").unwrap(),
+            );
+    }
+    let mut terminals = terminals
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env(
+            "AZAMI_TEST_STOCK_CLAUDE_BINARY",
+            std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_BINARY").unwrap(),
+        )
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stock_claude_reports.py"))
+        .arg(path)
+        .arg(binary)
+        .arg(&fixture.socket)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(15), async {
+        while !path.join("terminal-fixture-ready").exists() {
+            assert!(terminals.try_wait().unwrap().is_none());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    register_worker(&fixture, &operator).await;
+    let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
+    operator.start_run(StartRunRequest {
+        team_name: "entry-compat".into(),
+        command_id: "entry-compat".into(),
+        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        formation_notice_language: Some("ja".into()),
+        ..Default::default()
+    }).await.unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+
+    let wait_visibility = async |visible| {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                if view.panes.iter().any(|row| row.pane.pane_id == PANE) == visible {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let hidden = path.join("hide-coordinator");
+    std::fs::write(&hidden, "").unwrap();
+    wait_visibility(false).await;
+    let progress = format!("fixture progress\n{}", "p".repeat(1100));
+    let mut write_progress = WRITE.to_vec();
+    write_progress[7] = "progress";
+    write_progress[9] = "fixture-progress";
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &write_progress,
+        Some(&progress),
+    )
+    .await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let recipient = azami_formation::message::MessageEndpoint {
+        team: azami_formation::RunId(TEAM.into()),
+        member: azami_formation::MemberId("leader".into()),
+    };
+    let (node, pane) = storage
+        .direct_message_seat(&recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = storage
+        .waiting_direct_messages(&node, Some(&pane))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].body, progress);
+    std::fs::remove_file(hidden).unwrap();
+    wait_visibility(true).await;
+    timeout(Duration::from_secs(8), async {
+        while !path.join("progress-in-turn").exists() {
+            assert!(terminals.try_wait().unwrap().is_none());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Claude is running the Progress turn");
+
+    {
+        let wait_args = [
+            "task",
+            "wait",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--timeout",
+            "9",
+        ];
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        let wait = fixture.invoke_from(binary, PANE, &wait_args, None, false);
+        tokio::pin!(wait);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    early = &mut wait => panic!("wait completed before Result existed: {early:?}"),
+                    () = sleep(Duration::from_millis(20)) => {}
+                }
+                if trace.take().contains(&EXECUTE_ENTRY) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let result = format!("fixture result\n{}", "r".repeat(1100));
+        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(&result)).await;
+        let (status, returned) = wait.await;
+        assert!(status.success(), "{returned}");
+        assert_eq!(returned["result"]["body"], result);
+    }
+    timeout(Duration::from_secs(15), async {
+        while !path.join("reports-received").exists() {
+            assert!(terminals.try_wait().unwrap().is_none());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(path.join("result-while-active").exists());
+    sleep(Duration::from_millis(500)).await;
+    std::fs::write(path.join("verification-complete"), "").unwrap();
+    assert!(
+        timeout(Duration::from_secs(8), terminals.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+}

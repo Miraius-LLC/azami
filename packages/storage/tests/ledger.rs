@@ -986,6 +986,31 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
              DROP FUNCTION reject_report_content()",
         )
         .await;
+    connection
+        .execute(
+            "CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             BEGIN SELECT RAISE(ABORT, 'simulated delivery write failure'); END",
+            "CREATE FUNCTION reject_report_delivery() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'simulated delivery write failure'; END; $$;
+             CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             FOR EACH ROW EXECUTE FUNCTION reject_report_delivery()",
+        )
+        .await;
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "valid body")
+            .await,
+        Err(LedgerError::Write),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    assert_eq!(connection.body_count().await, 0);
+    connection
+        .execute(
+            "DROP TRIGGER reject_report_delivery",
+            "DROP TRIGGER reject_report_delivery ON azami_direct_deliveries;
+             DROP FUNCTION reject_report_delivery()",
+        )
+        .await;
     let body = "é".repeat(32 * 1024);
     let result = f
         .storage
@@ -1002,6 +1027,19 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .unwrap();
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[&result.sequences[0]], body);
+    let retry = f
+        .storage
+        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .await
+        .unwrap();
+    assert_eq!(retry.sequences, result.sequences);
+    let waiting = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1, "the saved report must queue one delivery");
+    assert_eq!(waiting[0].body, body);
 
     assert_eq!(
         f.storage
@@ -1108,6 +1146,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .await
         .unwrap();
     let mut retained = make_report("retained-content");
+    if let RunTransition::RecordReport { report, .. } = &mut retained.event.transition {
+        report.kind = ReportKind::Result;
+    }
     retained.occurred_at = report.occurred_at - 29 * DAY_MS;
     let retained_result = f
         .storage
@@ -1123,6 +1164,17 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .is_empty(),
         "an expired report should be hidden before physical deletion"
     );
+    let direct = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert!(!direct.iter().any(|item| item.body == "expired body"));
+    let available = direct
+        .iter()
+        .find(|item| item.body == "retained body")
+        .unwrap();
+    assert_eq!(available.report.as_ref().unwrap().kind, ReportKind::Result);
     let before_purge = f.storage.read_run_events(&f.run).await.unwrap();
     let body_count = connection.body_count().await;
     assert_eq!(f.storage.purge_expired_report_bodies().await.unwrap(), 1);

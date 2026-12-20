@@ -14,6 +14,9 @@ pub mod worker_access;
 mod workers;
 pub use workers::WorkerConnections;
 
+/// Render a Report header from the Team language, Team, Task, author and kind.
+pub type ReportHeaderRenderer = fn(&str, &str, &str, &str, formation::ReportKind) -> Option<String>;
+
 pub use config::{Config, ListenerConfigError};
 
 use std::io;
@@ -772,6 +775,7 @@ async fn serve_inner(
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
+        .with_report_header(config.report_header)
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));

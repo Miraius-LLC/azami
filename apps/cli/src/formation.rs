@@ -3370,9 +3370,18 @@ impl RunSubcommand {
                 .await
                 .map_err(failure)?;
             let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
-            submit_enrolled_create(client, source, &id, name, formation_toml, initial_seats)
-                .await
-                .map_err(failure)?
+            let communication = crate::formation_communication_tag(None, language)?;
+            submit_enrolled_create(
+                client,
+                source,
+                &id,
+                name,
+                formation_toml,
+                initial_seats,
+                &communication,
+            )
+            .await
+            .map_err(failure)?
         };
         let recorded = RecordedWrite {
             summary_key: "cli-run-started",
@@ -3487,7 +3496,8 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "start",
                 })?;
-                let result = start_run(client, &id, toml, seats, run, name).await?;
+                let communication = crate::formation_communication_tag(None, language)?;
+                let result = start_run(client, &id, toml, seats, run, name, &communication).await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
                     inspect: format!(
@@ -3803,6 +3813,7 @@ pub async fn submit_enrolled_create(
     name: &str,
     formation_toml: String,
     initial_seats: Vec<SeatAdd>,
+    communication: &str,
 ) -> Result<azami_client::StartRunResponse, ClientError> {
     let result = client
         .start_run(StartRunRequest {
@@ -3811,6 +3822,7 @@ pub async fn submit_enrolled_create(
             formation_toml,
             initial_seats,
             worker_create: Some(source).into(),
+            formation_notice_language: Some(communication.into()),
             ..Default::default()
         })
         .await?;
@@ -3827,6 +3839,7 @@ async fn start_run(
     seats: Vec<SeatSelection>,
     source_run_id: Option<String>,
     team_name: String,
+    communication: &str,
 ) -> Result<azami_client::StartRunResponse, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
@@ -3841,6 +3854,7 @@ async fn start_run(
             formation_toml,
             source_run_id: source_run_id.clone(),
             initial_seats,
+            formation_notice_language: Some(communication.into()),
             ..Default::default()
         })
         .await

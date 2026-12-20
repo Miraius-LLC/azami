@@ -585,7 +585,10 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
-        match enrolled.confirm(intent, self.draft.source.clone()).await {
+        match enrolled
+            .confirm(intent, self.draft.source.clone(), self.language)
+            .await
+        {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
         }

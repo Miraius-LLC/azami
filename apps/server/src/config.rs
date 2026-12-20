@@ -56,6 +56,15 @@ pub struct Config {
     pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
+    pub(crate) report_header: Option<crate::ReportHeaderRenderer>,
+}
+
+impl Config {
+    /// Set the product catalog renderer used for direct Report headers.
+    pub fn with_report_header(mut self, renderer: crate::ReportHeaderRenderer) -> Self {
+        self.report_header = Some(renderer);
+        self
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -263,6 +272,7 @@ impl Config {
             enrollment_recovery_required,
             credential_lifetimes,
             formation_entry_capacity: file.formation_entry_capacity,
+            report_header: None,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
             delivery_input_timing: DeliveryInputTiming::resolve(
                 file.delivery_input_lease_ms,

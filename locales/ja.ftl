@@ -1280,3 +1280,6 @@ cli-setup-running = 稼働中・準備状態は未確認
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
 cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
+
+direct-report-progress = Task { $task } | { $member } | 途中経過
+direct-report-result = Task { $task } | { $member } | 結果 | { $close }

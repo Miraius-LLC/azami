@@ -959,6 +959,7 @@ message StartRunRequest {
   optional string source_run_id = 4;
   string team_name = 5;
   WorkerCreateSource worker_create = 6;
+  optional string formation_notice_language = 7;
 }
 
 message WorkerCreateSource {

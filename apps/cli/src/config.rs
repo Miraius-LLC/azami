@@ -52,6 +52,41 @@ impl LocalConfig {
     }
 }
 
+/// Resolve the Team's communication language when its Formation is confirmed.
+pub fn formation_communication_tag(
+    directory: Option<&Path>,
+    display: crate::Language,
+) -> Result<String, Failure> {
+    let current = env::current_dir();
+    let directory = directory.map_or_else(|| current.as_deref().map_err(invalid_config), Ok)?;
+    let xdg = env::var_os("XDG_CONFIG_HOME");
+    let home = env::var_os("HOME");
+    let local = LocalConfig::load(
+        xdg.as_deref().map(Path::new),
+        home.as_deref().map(Path::new),
+    )
+    .map_err(invalid_config)?;
+    let repository = repository_root(directory)?
+        .map(load_repository_config)
+        .transpose()
+        .map_err(invalid_config)?
+        .flatten();
+    let environment = Environment::capture(|key| env::var_os(key));
+    let values = resolve(
+        ResolveInputs {
+            repository: repository.as_ref(),
+            ..local.inputs()
+        },
+        &environment,
+        &Invocation::default(),
+    )
+    .map_err(invalid_config)?;
+    Ok(values
+        .workflow
+        .communication
+        .map_or_else(|| display.tag().into(), |tag| tag.value))
+}
+
 /// Resolve public settings before writing any part of the explanation.
 pub fn explain_config(
     json: bool,

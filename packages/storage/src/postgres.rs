@@ -520,6 +520,89 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_report_upgrade_preserves_direct_delivery_evidence() {
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        let schema = "azami_direct_report_upgrade";
+        sqlx::query("CREATE SCHEMA azami_direct_report_upgrade")
+            .execute(&setup)
+            .await
+            .unwrap();
+        let pool = schema_pool(&options, schema).await;
+        let previous = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 18)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&pool, &previous, None).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../docs/experiments/server/fixtures/direct-report-migration/seed.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let snapshot = || {
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT count(*), md5(string_agg(row(delivery_id, kind, team_id, member_id,
+                     message_sequence, state, reason, outcome_ms, notice_body, offer_route,
+                     started_ms, input_unknown)::text, '' ORDER BY delivery_id))
+                 FROM azami_direct_deliveries",
+            )
+            .fetch_one(&pool)
+        };
+        let original = snapshot().await.unwrap();
+        assert_eq!(original.0, 32_000);
+        let mut broken = Migrator {
+            migrations: MIGRATIONS.iter().cloned().collect::<Vec<_>>().into(),
+            ..Migrator::DEFAULT
+        };
+        broken.migrations.to_mut().last_mut().unwrap().sql = sqlx::SqlStr::from_static(concat!(
+            include_str!("../migrations/postgres/0019_direct_report_delivery.sql"),
+            "\nSELECT * FROM missing_fixture_table;",
+        ));
+        assert_eq!(
+            migrate_with(&pool, &broken, None).await,
+            Err(MigrationFailure::Apply)
+        );
+        assert_eq!(snapshot().await.unwrap(), original);
+        let before: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before, 18);
+
+        let started = Instant::now();
+        migrate(&pool, None).await.unwrap();
+        println!(
+            "explicit migration events=80000 deliveries=32000 elapsed_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+        assert_eq!(snapshot().await.unwrap(), original);
+        let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 19);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_ledger_events")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            80_000,
+        );
+        sqlx::query("DROP SCHEMA azami_direct_report_upgrade CASCADE")
+            .execute(&setup)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_rejects_applied_migration_without_event_table() {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");

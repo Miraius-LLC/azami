@@ -1,4 +1,4 @@
-//! Waiting Messages joined to their recipient's current pane.
+//! Waiting deliveries joined to their recipient's current pane.
 use super::*;
 use azami_formation::{DeliveryDeferralReason, DeliveryId};
 use std::collections::HashMap;
@@ -15,11 +15,14 @@ struct WaitingRow {
     source_team: String,
     source_member: String,
     announcement: i32,
-    body: Vec<u8>,
+    body: Option<Vec<u8>>,
     notice_body: Option<String>,
+    report_body: Option<String>,
+    report_event: Option<String>,
+    team_start: Option<String>,
 }
 
-/// A waiting Message or failure notice for a currently seated recipient.
+/// A waiting direct delivery for a currently seated recipient.
 pub struct DirectMessage {
     pub delivery_id: String,
     pub recipient: MessageEndpoint,
@@ -30,6 +33,14 @@ pub struct DirectMessage {
     pub source_member: String,
     pub announcement: bool,
     pub body: String,
+    pub report: Option<DirectReport>,
+}
+
+/// Metadata for rendering the Report header at dispatch.
+pub struct DirectReport {
+    pub task: String,
+    pub kind: azami_formation::ReportKind,
+    pub language: Option<String>,
 }
 
 const LEGACY_WAITING: &str = "SELECT m.command_id, d.team_id, d.member_id
@@ -62,6 +73,29 @@ pub(super) async fn register(
     state(&mut tx.0, command)
         .await?
         .ok_or(MessageError::Storage)
+}
+
+pub(in crate::ledger) async fn register_report(
+    tx: &mut LedgerWriteTx,
+    run: &RunId,
+    recipient: &MemberId,
+    report: &azami_formation::Report,
+    sequence: i64,
+) -> Result<(), LedgerError> {
+    execute!(tx, |conn| {
+        sqlx::query(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, event_sequence)
+             VALUES ($1, 'report', $2, $3, $4)",
+        )
+        .bind(format!("delivery:{}", report.id.0))
+        .bind(&run.0)
+        .bind(&recipient.0)
+        .bind(sequence)
+        .execute(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    Ok(())
 }
 
 pub(super) async fn has_window(
@@ -224,6 +258,8 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
+            let report_cutoff = crate::ledger::report_content::retention_cutoff()
+                .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
             let next_prefix = format!("message-notice-offer:{delivery};");
             let chosen = execute!(&mut tx, |conn| {
@@ -238,11 +274,14 @@ impl Storage {
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
-                       AND EXISTS (SELECT 1 FROM azami_messages m
-                           WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)",
+                       AND (EXISTS (SELECT 1 FROM azami_messages m
+                           WHERE m.sequence = d.message_sequence AND m.expires_ms > $4)
+                         OR EXISTS (SELECT 1 FROM azami_report_content r
+                           JOIN azami_ledger_events e ON e.sequence = r.event_sequence
+                           WHERE r.event_sequence = d.event_sequence AND e.occurred_at > $7))",
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
-                .bind(&legacy_prefix).bind(&next_prefix).execute(conn)
+                .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {
@@ -483,27 +522,40 @@ impl Storage {
     ) -> Result<Vec<DirectMessage>, MessageError> {
         let mut tx = self.begin_ledger_read().await?;
         let now = transaction_time_ms(&mut tx.0).await?;
+        let report_cutoff =
+            crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
         let result: Vec<WaitingRow> = query!(&mut tx, |conn| {
             sqlx::query_as(
-                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, d.kind, m.command_id,
-                        m.source_team, m.source_member, m.announcement, b.body, d.notice_body
+                "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, d.kind,
+                        COALESCE(m.command_id, '') AS command_id,
+                        COALESCE(m.source_team, e.run_id, '') AS source_team,
+                        COALESCE(m.source_member, e.actor_member_id, '') AS source_member,
+                        COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,
+                        r.body AS report_body, e.transition AS report_event,
+                        (SELECT first.transition FROM azami_ledger_events first
+                         WHERE first.run_id = e.run_id ORDER BY first.sequence LIMIT 1) AS team_start
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
-                 JOIN azami_messages m ON m.sequence = d.message_sequence
-                 JOIN azami_message_bodies b ON b.sequence = m.sequence
+                 LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
+                 LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence
+                 LEFT JOIN azami_report_content r ON r.event_sequence = d.event_sequence
+                 LEFT JOIN azami_ledger_events e ON e.sequence = d.event_sequence
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
-                   AND d.state = 'waiting' AND s.session_id <> '' AND m.expires_ms > $3
+                   AND d.state = 'waiting' AND s.session_id <> ''
+                   AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
+                     OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n
                        WHERE n.command_id = m.command_id AND n.state = 'admitted'
                    ))
-                 ORDER BY d.message_sequence, d.delivery_id",
+                 ORDER BY COALESCE(d.message_sequence, d.event_sequence), d.delivery_id",
             )
             .bind(node)
             .bind(pane)
             .bind(now)
             .bind(window)
+            .bind(report_cutoff)
             .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -511,12 +563,38 @@ impl Storage {
             .into_iter()
             .map(|row| {
                 let notice = row.kind == "non_delivery";
-                let body = match row.notice_body {
+                let report = if row.kind == "report" {
+                    let event = row.report_event.ok_or(MessageError::Storage)?;
+                    let (transition, _) = crate::ledger::report_content::decode(&event)
+                        .map_err(|_| MessageError::Storage)?;
+                    let RunTransition::RecordReport { task, report } = transition else {
+                        return Err(MessageError::Storage);
+                    };
+                    let language = row
+                        .team_start
+                        .as_deref()
+                        .and_then(|start| crate::ledger::v1::decode(start).ok())
+                        .and_then(|start| match start {
+                            RunTransition::StartWithSeating {
+                                communication_tag, ..
+                            } => communication_tag,
+                            _ => None,
+                        });
+                    Some(DirectReport {
+                        task: task.0,
+                        kind: report.kind,
+                        language,
+                    })
+                } else {
+                    None
+                };
+                let body = match row.notice_body.or(row.report_body) {
                     Some(body) => body,
-                    None => String::from_utf8(row.body).map_err(|_| MessageError::Storage)?,
+                    None => String::from_utf8(row.body.ok_or(MessageError::Storage)?)
+                        .map_err(|_| MessageError::Storage)?,
                 };
                 Ok(DirectMessage {
-                    message_id: if notice {
+                    message_id: if notice || report.is_some() {
                         row.delivery_id.clone()
                     } else {
                         message_id(&row.command_id)
@@ -540,6 +618,7 @@ impl Storage {
                     },
                     announcement: !notice && row.announcement != 0,
                     body,
+                    report,
                 })
             })
             .collect()
@@ -560,28 +639,22 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            let sequence = query!(&mut tx, |conn| {
-                sqlx::query_scalar(
+            let changed = execute!(&mut tx, |conn| {
+                sqlx::query(
                     "UPDATE azami_direct_deliveries AS d SET outcome_ms = $5, reason = $6
-                     WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind = 'message'
+                     WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
                        AND d.reason IS DISTINCT FROM $6
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                           AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)
-                     RETURNING message_sequence",
+                           AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)",
                 )
-                .bind(delivery)
-                .bind(node)
-                .bind(pane)
-                .bind(window)
-                .bind(now)
-                .bind(REASON)
-                .fetch_optional(conn)
+                .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(REASON)
+                .execute(conn)
             })?;
-            let Some(sequence) = sequence else {
+            if changed == 0 {
                 return Ok(None);
-            };
-            register_non_delivery(&mut tx, delivery, sequence, REASON).await
+            }
+            register_non_delivery(&mut tx, delivery, REASON).await
         }
         .await;
         finish(tx, result, true).await
@@ -620,7 +693,7 @@ impl Storage {
             };
             let row =
                 query!(&mut tx, |conn| {
-                    sqlx::query_as::<_, (i64, String)>(
+                    sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
                          input_unknown = CASE
                              WHEN $2 = 'waiting' AND (input_unknown <> 0 OR $7) THEN 1 ELSE 0 END
@@ -628,16 +701,16 @@ impl Storage {
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6)
-                     RETURNING message_sequence, kind",
+                     RETURNING kind",
                 )
                 .bind(delivery).bind(state).bind(now).bind(failure)
                 .bind(node).bind(window).bind(input_unknown).fetch_optional(conn)
                 })?;
-            let Some((sequence, kind)) = row else {
+            let Some(kind) = row else {
                 return Ok((false, None));
             };
-            if let Some(reason) = failure && kind == "message" {
-                return Ok((true, register_non_delivery(&mut tx, delivery, sequence, reason).await?));
+            if let Some(reason) = failure && matches!(kind.as_str(), "message" | "report") {
+                return Ok((true, register_non_delivery(&mut tx, delivery, reason).await?));
             }
             Ok((true, None))
         }
@@ -704,43 +777,47 @@ pub(in crate::ledger) async fn register_legacy_failure(
     delivery: &DeliveryId,
     reason: &str,
 ) -> Result<Option<MessageEndpoint>, MessageError> {
-    let sequence = query!(tx, |conn| {
+    let exists: bool = query!(tx, |conn| {
         sqlx::query_scalar(
-            "SELECT d.message_sequence FROM azami_direct_deliveries d
+            "SELECT EXISTS(SELECT 1 FROM azami_direct_deliveries d
              JOIN azami_message_notices n ON n.delivery_id = d.delivery_id
              JOIN azami_messages m ON m.sequence = d.message_sequence
              WHERE d.delivery_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-               AND m.body_swept = 0",
+               AND m.body_swept = 0)",
         )
         .bind(&delivery.0)
-        .fetch_optional(conn)
+        .fetch_one(conn)
     })?;
-    let Some(sequence) = sequence else {
+    if !exists {
         return Ok(None);
-    };
-    register_non_delivery(tx, &delivery.0, sequence, reason).await
+    }
+    register_non_delivery(tx, &delivery.0, reason).await
 }
 
 async fn register_non_delivery(
     tx: &mut LedgerWriteTx,
     delivery: &str,
-    sequence: i64,
     reason: &str,
 ) -> Result<Option<MessageEndpoint>, MessageError> {
-    let body = format!(
-        "Message {delivery} is waiting. It could not reach the recipient's window: {reason}"
-    );
     let endpoint = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "INSERT INTO azami_direct_deliveries
-                (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
-             SELECT $1, 'non_delivery', source_team, source_member, sequence, $2
-             FROM azami_messages WHERE sequence = $3 AND source_operator IS NULL
+                (delivery_id, kind, team_id, member_id, message_sequence, event_sequence, notice_body)
+             SELECT $1, 'non_delivery', COALESCE(m.source_team, e.run_id),
+                    COALESCE(m.source_member, e.actor_member_id), d.message_sequence, d.event_sequence,
+                    CASE WHEN d.kind = 'report' THEN 'Report ' ELSE 'Message ' END ||
+                    d.delivery_id || ' is waiting. It could not reach the recipient''s window: ' || $3
+             FROM azami_direct_deliveries d
+             LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
+             LEFT JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+             WHERE d.delivery_id = $2 AND d.kind IN ('message', 'report')
+                   AND m.source_operator IS NULL
+                   AND COALESCE(m.source_member, e.actor_member_id) IS NOT NULL
              ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
         )
         .bind(format!("non-delivery:{delivery}"))
-        .bind(body)
-        .bind(sequence)
+        .bind(delivery)
+        .bind(reason)
         .fetch_optional(conn)
     })?;
     Ok(endpoint.map(|(team, member)| MessageEndpoint {

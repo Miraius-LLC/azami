@@ -1698,7 +1698,7 @@ impl WorkerTransport {
                         .reconcile_prepared_write(pending, admission, &request.command_id)
                         .await;
                 }
-                let response = submit_report_with_authority(
+                let (response, recipient) = submit_report_with_authority(
                     &self.lifecycle,
                     principal,
                     *request,
@@ -1706,6 +1706,9 @@ impl WorkerTransport {
                     &self.connections,
                 )
                 .await?;
+                if let Some(recipient) = recipient {
+                    self.push_direct_to(&recipient).await;
+                }
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
             }
             _ => Err(EntryError::InvalidScope.rpc_error()),

@@ -30,6 +30,13 @@ its stored body expires.
 
 - **WHEN** a Member records a Report
 - **THEN** the coordinator's conversation receives the whole body without a wait command
+- **AND** a Result includes a close command on the first line
+
+#### Scenario: An explicit wait overlaps automatic Report delivery
+
+- **WHEN** the coordinator is waiting for that Task with `azami task wait`
+- **THEN** the wait can return the matching Report
+- **AND** the existing automatic delivery remains eligible for the coordinator's conversation
 
 ### Requirement: Fall back to the window
 

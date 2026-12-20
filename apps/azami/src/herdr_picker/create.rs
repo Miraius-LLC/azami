@@ -57,6 +57,7 @@ impl Enrolled {
         &self,
         intent: Intent,
         formation_toml: String,
+        language: azami_cli::Language,
     ) -> Result<Outcome, ClientError> {
         let mut source = enrolled_create_source(
             (&self.pane, &self.session),
@@ -82,6 +83,8 @@ impl Enrolled {
                 ..Default::default()
             })
             .collect();
+        let communication = azami_cli::formation_communication_tag(None, language)
+            .map_err(|_| ClientError::InvalidConfiguration)?;
         match submit_enrolled_create(
             &self.client,
             source.clone(),
@@ -89,6 +92,7 @@ impl Enrolled {
             &intent.name,
             formation_toml,
             seats,
+            &communication,
         )
         .await
         {
