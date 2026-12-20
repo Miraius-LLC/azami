@@ -148,15 +148,12 @@ pub(super) fn active_turn_id(reply: &Value) -> Option<String> {
 }
 
 /// Only an explicit refusal proves the steer did not accept the input.
-pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
-    let Some(error) = reply
+pub(super) fn steer_refusal(reply: Option<&Value>, expected: &str) -> Option<&'static str> {
+    let error = reply
         .filter(|reply| reply.get("result").is_none())
-        .and_then(|reply| reply.get("error"))
-    else {
-        return false;
-    };
+        .and_then(|reply| reply.get("error"))?;
     if error["code"].as_i64() != Some(-32600) {
-        return false;
+        return None;
     }
     let message = error["message"].as_str().unwrap_or_default();
     let mismatch = format!("expected active turn id `{expected}` but found `");
@@ -165,12 +162,13 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
         .and_then(|rest| rest.strip_suffix('`'))
         .is_some_and(|actual| !actual.is_empty() && actual != expected && !actual.contains('`'));
     let non_steerable = &error["data"]["codexErrorInfo"]["activeTurnNotSteerable"];
-    message == "no active turn to steer"
-        || wrong_turn
-        || matches!(
-            non_steerable["turnKind"].as_str(),
-            Some("review" | "compact")
-        )
+    match (message, wrong_turn, non_steerable["turnKind"].as_str()) {
+        ("no active turn to steer", _, _) => Some("no_active_turn"),
+        (_, true, _) => Some("turn_id_mismatch"),
+        (_, _, Some("review")) => Some("review"),
+        (_, _, Some("compact")) => Some("compact"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -185,10 +183,10 @@ pub(super) enum QueueReply {
     EndpointUnavailable,
 }
 
-pub(super) async fn thread_is_active(
+pub(super) async fn thread_status(
     connection: &mut super::CodexConnection,
     session: &str,
-) -> bool {
+) -> Option<&'static str> {
     let mut request_id = 6;
     let result = read(
         connection,
@@ -196,11 +194,14 @@ pub(super) async fn thread_is_active(
         "thread/read",
         json!({"threadId": session, "includeTurns": false}),
     )
-    .await;
-    result.is_some_and(|result| {
-        let thread = &result["thread"];
-        thread["id"] == session && thread["status"]["type"] == "active"
-    })
+    .await?;
+    let thread = &result["thread"];
+    match (thread["id"] == session, thread["status"]["type"].as_str()) {
+        (true, Some("active")) => Some("active"),
+        (true, Some("idle")) => Some("idle"),
+        (true, Some("notLoaded")) => Some("notLoaded"),
+        _ => None,
+    }
 }
 
 pub(super) enum SubmissionEvidence {

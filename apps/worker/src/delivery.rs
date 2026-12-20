@@ -2681,7 +2681,9 @@ pub mod native_input {
         };
         let input =
             serde_json::json!([{"type": "text", "text": request.text, "text_elements": []}]);
+        let mut queue_reason = "non_message";
         if steer_message && reconciliation.is_none() {
+            queue_reason = "no_in_progress_turn";
             let probe_deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
@@ -2691,7 +2693,12 @@ pub mod native_input {
                     Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
                         return Err(before_input().into());
                     }
-                    _ => {
+                    unavailable => {
+                        queue_reason = if unavailable.is_none() {
+                            "turn_probe_timed_out"
+                        } else {
+                            "turn_probe_invalid"
+                        };
                         // A late or oversized probe response must not be read as
                         // the reply to a later input on this connection.
                         drop(connection);
@@ -2729,25 +2736,26 @@ pub mod native_input {
                 })
                 .await
                 .flatten();
-                if !codex::steer_was_refused(reply.as_ref(), &turn) {
+                let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
                     return Ok(codex::QueueReply::Uncertain);
-                }
+                };
+                queue_reason = refusal;
             }
         }
-        let active = if client_message_id.is_some() {
+        let thread_status = if client_message_id.is_some() {
             let probe_deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
             until(
                 probe_deadline,
-                codex::thread_is_active(&mut connection, session),
+                codex::thread_status(&mut connection, session),
             )
             .await
-            .unwrap_or(false)
+            .flatten()
         } else {
-            false
+            None
         };
         let queue = serde_json::json!({
             "id": 2,
@@ -2769,7 +2777,26 @@ pub mod native_input {
         })
         .await;
         let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
-        if reply == codex::QueueReply::Accepted && !active {
+        if client_message_id.is_some() {
+            let reason = match (queue_reason, thread_status) {
+                ("no_in_progress_turn", Some("notLoaded")) => "thread_not_loaded",
+                _ => queue_reason,
+            };
+            let event = serde_json::json!({
+                "event": "codex_queue_selected",
+                "delivery_id": delivery_id,
+                "reason": reason,
+                "daemon_socket_found": endpoint.socket.is_some(),
+                "transport": if matches!(connection, CodexConnection::Socket(_)) { "daemon_socket" } else { "stdio" },
+                "thread_status": thread_status,
+                "queue_accepted": reply == codex::QueueReply::Accepted,
+            });
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!("{event}"),
+            );
+        }
+        if reply == codex::QueueReply::Accepted && thread_status != Some("active") {
             return Ok(codex::QueueReply::AwaitingPickup);
         }
         Ok(reply)
@@ -3856,13 +3883,22 @@ printf '%s\n' '{"id":2,"result":{}}'
             });
             let unknown = error("Unexpected rejection");
             let malformed = serde_json::json!({"id":4,"result":{"turnId":"next-turn"}});
-            for (purpose, status, reply, queue, thread_status) in [
+            for (purpose, status, reply, queue, thread_status, queue_reason) in [
                 (
                     DeliveryPurpose::Work,
                     "inProgress",
                     Some(&accepted),
                     true,
                     "active",
+                    Some("non_message"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "completed",
+                    Some(&accepted),
+                    true,
+                    "notLoaded",
+                    Some("thread_not_loaded"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3870,6 +3906,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&accepted),
                     true,
                     "idle",
+                    Some("no_in_progress_turn"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3877,6 +3914,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&accepted),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3884,6 +3922,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&stopped),
                     true,
                     "idle",
+                    Some("no_active_turn"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3891,6 +3930,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&mismatch),
                     true,
                     "active",
+                    Some("turn_id_mismatch"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3898,6 +3938,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&review),
                     true,
                     "active",
+                    Some("review"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3905,6 +3946,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&compact),
                     true,
                     "active",
+                    Some("compact"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3912,6 +3954,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&unknown),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3919,6 +3962,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&malformed),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -3926,6 +3970,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     None,
                     false,
                     "active",
+                    None,
                 ),
             ] {
                 let directory = tempfile::tempdir().unwrap();
@@ -3978,25 +4023,44 @@ done
                     ..offer()
                 };
                 let text = "Long private message.\n".repeat(900);
-                let result = try_direct_input_with(
-                    &host,
-                    &AgentCatalog::bundled().unwrap(),
-                    &offer,
-                    &TargetId(offer.pane_id.clone()),
-                    &text,
-                    (
-                        Instant::now() + Duration::from_secs(5),
-                        CodexReconciliation::None,
-                        false,
-                    ),
-                    (
-                        async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
-                        |_: &str, _| true,
-                        || std::future::ready(Ok(())),
+                let (logs, mut emitted) = tokio::sync::mpsc::unbounded_channel();
+                let result = crate::diagnostics::with_sink(
+                    move |_, line| logs.send(line).unwrap(),
+                    try_direct_input_with(
+                        &host,
+                        &AgentCatalog::bundled().unwrap(),
+                        &offer,
+                        &TargetId(offer.pane_id.clone()),
+                        &text,
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false,
+                        ),
+                        (
+                            async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                            |_: &str, _| true,
+                            || std::future::ready(Ok(())),
+                        ),
                     ),
                 )
                 .await
                 .unwrap();
+                let actual = std::iter::from_fn(|| emitted.try_recv().ok())
+                    .map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap())
+                    .find(|entry| entry["event"] == "codex_queue_selected");
+                assert_eq!(
+                    actual.as_ref().and_then(|entry| entry["reason"].as_str()),
+                    queue_reason
+                );
+                if let Some(entry) = actual {
+                    assert_eq!(entry["delivery_id"], offer.delivery_id);
+                    assert_eq!(entry["daemon_socket_found"], false);
+                    assert_eq!(entry["transport"], "stdio");
+                    assert_eq!(entry["thread_status"], thread_status);
+                    assert_eq!(entry["queue_accepted"], true);
+                    assert!(!entry.to_string().contains("Long private message"));
+                }
                 match (purpose, queue, thread_status, result) {
                     (
                         DeliveryPurpose::Work,
