@@ -1280,3 +1280,4 @@ cli-setup-running = running; readiness unconfirmed
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
 cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
+formation-notice-member-window-missing = Azami: The seated window for { $member } could not be found. Remaining Tasks: { $tasks }. To continue: { $command }

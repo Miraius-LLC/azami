@@ -33,6 +33,13 @@ impl Fixture {
     }
 
     async fn with_database(url: &str) -> Self {
+        Self::with_notice_renderer(url, None).await
+    }
+
+    async fn with_notice_renderer(
+        url: &str,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+    ) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
@@ -53,12 +60,15 @@ impl Fixture {
             client: Some(digest("directory-operator")),
             worker: None,
         };
-        let transport = Arc::new(WorkerTransport::new(
-            storage,
-            Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            hashes,
-        ));
+        let transport = Arc::new(
+            WorkerTransport::new(
+                storage,
+                Duration::from_secs(30),
+                ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                hashes,
+            )
+            .with_window_task_notice_renderer(renderer),
+        );
         transport.connections.connect(
             "node",
             "generation",

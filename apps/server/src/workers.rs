@@ -152,6 +152,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) enrollment_recovery_required: bool,
     admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
+    window_task_notice_renderer: Option<crate::WindowTaskNoticeRenderer>,
 }
 
 impl WorkerTransport {
@@ -178,7 +179,16 @@ impl WorkerTransport {
             enrollment_recovery_required: false,
             admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
+            window_task_notice_renderer: None,
         }
+    }
+
+    pub(crate) fn with_window_task_notice_renderer(
+        mut self,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+    ) -> Self {
+        self.window_task_notice_renderer = renderer;
+        self
     }
 
     pub(crate) fn with_formation_entry_capacity(
@@ -1258,6 +1268,10 @@ impl WorkerService for WorkerTransport {
         let after = self.connections.direct_windows(&node);
         drop(_observations);
         drop(_admission);
+        if let (Some(before), Some(after)) = (&before, &after) {
+            self.notice_lost_windows(&node, &generation, before, after)
+                .await;
+        }
         if let Some(after) = &after {
             for pane in after.keys().chain(
                 before

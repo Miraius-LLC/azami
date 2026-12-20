@@ -56,7 +56,16 @@ pub struct Config {
     pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
+    pub(crate) window_task_notice_renderer: Option<WindowTaskNoticeRenderer>,
 }
+
+/// Render a same-Team notice in the product's communication catalog.
+pub type WindowTaskNoticeRenderer = fn(
+    Option<&str>,
+    &azami_formation::RunId,
+    &azami_formation::MemberId,
+    &[&azami_formation::TaskId],
+) -> Option<String>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("Could not generate the enrollment code key")]
@@ -113,6 +122,13 @@ fn parse_port(value: &str) -> io::Result<NonZeroU16> {
 }
 
 impl Config {
+    /// Supply localized text for confirmed losses of seated windows.
+    #[must_use]
+    pub fn with_window_task_notice_renderer(mut self, render: WindowTaskNoticeRenderer) -> Self {
+        self.window_task_notice_renderer = Some(render);
+        self
+    }
+
     /// Read layered TOML, then apply environment and explicit listener overrides.
     pub fn load(
         path: Option<&Path>,
@@ -264,6 +280,7 @@ impl Config {
             credential_lifetimes,
             formation_entry_capacity: file.formation_entry_capacity,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
+            window_task_notice_renderer: None,
             delivery_input_timing: DeliveryInputTiming::resolve(
                 file.delivery_input_lease_ms,
                 file.delivery_input_grace_ms,

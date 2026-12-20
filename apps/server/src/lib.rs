@@ -14,7 +14,7 @@ pub mod worker_access;
 mod workers;
 pub use workers::WorkerConnections;
 
-pub use config::{Config, ListenerConfigError};
+pub use config::{Config, ListenerConfigError, WindowTaskNoticeRenderer};
 
 use std::io;
 use std::net::SocketAddr;
@@ -772,6 +772,7 @@ async fn serve_inner(
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
+        .with_window_task_notice_renderer(config.window_task_notice_renderer)
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));

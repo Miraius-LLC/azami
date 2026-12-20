@@ -27,6 +27,38 @@ const WRITE_HELP: &str = "azami message write --help";
 #[cfg(any(test, unix))]
 const READ_HELP: &str = "azami message read --help";
 
+pub(super) fn window_task_notice(
+    tag: Option<&str>,
+    team: &azami_formation::RunId,
+    member: &azami_formation::MemberId,
+    tasks: &[&azami_formation::TaskId],
+) -> Option<String> {
+    use azami_i18n::MessageValue;
+
+    const KEY: &str = "formation-notice-member-window-missing";
+    let language = tag.and_then(Language::from_locale).unwrap_or_default();
+    let command = format!(
+        "azami member rebind --team {} {}",
+        azami_cli::quote_shell_word(&team.0),
+        azami_cli::quote_shell_word(&member.0),
+    );
+    let tasks = tasks
+        .iter()
+        .map(|task| task.0.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = azami_cli::team_messages::render(
+        language,
+        KEY,
+        &[
+            ("member", MessageValue::Text(&member.0)),
+            ("tasks", MessageValue::Text(&tasks)),
+            ("command", MessageValue::Text(&command)),
+        ],
+    );
+    (body != KEY).then_some(body)
+}
+
 pub(super) async fn run(
     command: MessageCommand,
     json: bool,
@@ -858,6 +890,23 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_window_notice_uses_the_team_language_and_recovery_command() {
+        let team = azami_formation::RunId("run:fixture".into());
+        let member = azami_formation::MemberId("reader".into());
+        let task = azami_formation::TaskId("task:review".into());
+        for (tag, expected) in [
+            (None, "The seated window for reader could not be found"),
+            (Some("ja-JP"), "reader の席の窓が見つかりません"),
+        ] {
+            let body = window_task_notice(tag, &team, &member, &[&task]).unwrap();
+            assert_eq!(body.lines().count(), 1);
+            assert!(body.contains(expected));
+            assert!(body.contains("task:review"));
+            assert!(body.ends_with("azami member rebind --team 'run:fixture' 'reader'"));
+        }
+    }
 
     #[cfg(unix)]
     #[test]

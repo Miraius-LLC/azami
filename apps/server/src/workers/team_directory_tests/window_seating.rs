@@ -45,7 +45,16 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::DeliveryAction;
 
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::with_notice_renderer(
+        "sqlite://:memory:",
+        Some(|_, _, member, tasks| {
+            Some(format!(
+                "Azami window notice for {}: {}",
+                member.0, tasks[0].0
+            ))
+        }),
+    )
+    .await;
     let lifecycle = &fixture.transport.lifecycle;
     let run = RunId("run:window-loss-fixture".into());
     let actor = SeatingActor::Operator {
@@ -208,7 +217,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     );
     observe("replacement", 5, snapshot(panes.clone())).await;
     panes[1].pane_id = "moved-work-0".into();
-    observe("replacement", 6, snapshot(panes)).await;
+    observe("replacement", 6, snapshot(panes.clone())).await;
     assert!(
         pending().await.is_empty(),
         "moving the window to another pane is not a disappearance"
@@ -229,6 +238,21 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     .unwrap();
     assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
     assert_eq!(offer.member_id, "lead");
+    for sequence in [7, 8] {
+        observe(
+            "replacement",
+            sequence,
+            report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
+        )
+        .await;
+    }
+    observe("replacement", 9, snapshot(panes)).await;
+    observe(
+        "replacement",
+        10,
+        report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
+    )
+    .await;
     let messages = pending().await;
     assert_eq!(messages.len(), 1);
     assert!(messages[0].body.contains("work-0"));

@@ -1,6 +1,6 @@
 //! Waiting Messages joined to their recipient's current pane.
 use super::*;
-use azami_formation::{DeliveryDeferralReason, DeliveryId};
+use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
 use std::collections::HashMap;
 
 #[derive(sqlx::FromRow)]
@@ -118,6 +118,119 @@ pub(in crate::ledger) async fn state(
 }
 
 impl Storage {
+    /// Record notices for open work at a seated window confirmed absent by its Worker.
+    ///
+    /// # Errors
+    /// Returns a storage or Message validation error if recording fails.
+    pub async fn record_window_task_notices<G: Send>(
+        &self,
+        node: &str,
+        window: &str,
+        confirm_absent: impl Future<Output = Option<G>> + Send,
+        render: impl Fn(Option<&str>, &RunId, &MemberId, &[&azami_formation::TaskId]) -> Option<String>
+        + Send,
+    ) -> Result<Vec<MessageEndpoint>, MessageError> {
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let mut observation = None;
+        let result = async {
+            let seats = query!(&mut tx, |conn| {
+                sqlx::query_as::<_, (String, String, String)>(
+                    "SELECT team_id, member_id, placement_event_id FROM azami_delivery_seats
+                     WHERE node_id = $1 AND window_id = $2",
+                )
+                .bind(node)
+                .bind(window)
+                .fetch_all(conn)
+            })?;
+            if seats.is_empty() {
+                return Ok(Vec::new());
+            }
+            observation = confirm_absent.await;
+            if observation.is_none() {
+                return Ok(Vec::new());
+            }
+            let mut recipients = Vec::new();
+            for (team, member, placement) in seats {
+                let team = RunId(team);
+                let member = MemberId(member);
+                let Some((run, _)) = load_team(&mut tx.0, &team).await? else {
+                    continue;
+                };
+                let tasks = run.open_tasks_for(&member);
+                let (Some(owner), Some(coordinator)) = (
+                    run.operator_id(),
+                    run.occupant(&run.start_facts().definition.coordinator),
+                ) else {
+                    continue;
+                };
+                if run.is_ended() || tasks.is_empty() || run.seat_binding(coordinator).is_none() {
+                    continue;
+                }
+
+                let mut digest = Sha256::new();
+                for part in [&team.0, &member.0, &placement, window] {
+                    digest.update((part.len() as u64).to_be_bytes());
+                    digest.update(part.as_bytes());
+                }
+                let command = format!("window-task-notice:{}", hex::encode(digest.finalize()));
+                if recorded_range(tx.connection(), &command).await?.is_some() {
+                    continue;
+                }
+                let Some(body) = render(run.communication_tag(), &team, &member, &tasks) else {
+                    continue;
+                };
+                validate_message_body(body.as_bytes())?;
+                let now = database_time_ms(&mut tx).await?;
+                let recipient = MessageEndpoint {
+                    team,
+                    member: coordinator.clone(),
+                };
+                let event = NewLedgerEvent {
+                    event_id: message_id(&command),
+                    occurred_at: now,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: None,
+                    command_id: Some(command.clone()),
+                    causation_id: None,
+                    event: RunEvent {
+                        run: recipient.team.clone(),
+                        transition: RunTransition::RecordOperatorMessage {
+                            operator_id: owner.into(),
+                        },
+                    },
+                };
+                let actor = SeatingActor::Operator {
+                    operator_id: owner.into(),
+                };
+                let sequence = record_message(
+                    &mut tx,
+                    &event,
+                    Some(&actor),
+                    MessageRecord {
+                        command: &command,
+                        now,
+                        sender: SenderColumns {
+                            team: "",
+                            member: "",
+                            operator: Some(owner),
+                        },
+                        recipient: &recipient,
+                        encoded: "{}",
+                        body: body.as_bytes(),
+                        announcement: 0,
+                    },
+                )
+                .await?;
+                register(&mut tx, sequence, &command, &recipient).await?;
+                recipients.push(recipient);
+            }
+            Ok(recipients)
+        }
+        .await;
+        finish(tx, result, true).await
+    }
+
     /// Read current placements for withdrawing stale direct offers after seating changes.
     ///
     /// # Errors

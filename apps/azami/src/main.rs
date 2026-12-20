@@ -1123,7 +1123,8 @@ async fn run_command(
                 .init();
             let config =
                 azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
-                    .map_err(|error| log_server_failure(error, None, None))?;
+                    .map_err(|error| log_server_failure(error, None, None))?
+                    .with_window_task_notice_renderer(team_messages::window_task_notice);
             let config_path = config.deployment_file();
             let command = if config.database_url_from_environment() {
                 // Pass the original override through the shell without printing its value.

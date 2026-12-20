@@ -12,6 +12,62 @@ use sha2::{Digest as _, Sha256};
 use super::registry::DirectWindow;
 
 impl WorkerTransport {
+    pub(super) async fn notice_lost_windows(
+        &self,
+        node: &str,
+        generation: &str,
+        before: &std::collections::HashMap<String, DirectWindow>,
+        after: &std::collections::HashMap<String, DirectWindow>,
+    ) {
+        let Some(render) = self.window_task_notice_renderer else {
+            return;
+        };
+        if after.values().any(|window| window.window_id.is_none()) {
+            return;
+        }
+        let present: std::collections::HashSet<_> = after
+            .values()
+            .filter_map(|window| window.window_id.as_deref())
+            .collect();
+        let disappeared: std::collections::HashSet<_> = before
+            .values()
+            .filter_map(|window| window.window_id.as_deref())
+            .filter(|window| !present.contains(window))
+            .collect();
+        for window in disappeared {
+            let confirm = async {
+                let guard = self.connections.create_observations.read().await;
+                self.connections
+                    .with_active_projection(node, |current_generation, projection| {
+                        generation == current_generation
+                            && projection.is_current()
+                            && projection.panes().all(|pane| {
+                                pane.observation
+                                    .window_id
+                                    .as_deref()
+                                    .is_some_and(|observed| observed != window)
+                            })
+                    })
+                    .filter(|absent| *absent)
+                    .map(|_| guard)
+            };
+            match self
+                .storage
+                .record_window_task_notices(node, window, confirm, render)
+                .await
+            {
+                Ok(recipients) => {
+                    for recipient in recipients {
+                        self.push_direct_to(&recipient).await;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Could not record a window loss notice");
+                }
+            }
+        }
+    }
+
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
