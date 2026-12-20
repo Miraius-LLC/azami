@@ -140,3 +140,11 @@ a replay with unknown per-seat outcomes, and a Server without notices.
 If the same Member moves to a different window just after the correction is
 recorded, the correction can reach the new window and that seat counts as
 confirmed.
+
+## Compact terminal layout
+
+Use the existing terminal drawing and cell-width libraries. Share panel
+geometry, selected-row styling and a pinned key footer across Picker, Teams,
+Settings and Close. Keep window observations and authorization in their current
+paths. Reserve the bottom panel for the currently selected Team and leave
+unavailable information visibly unknown.

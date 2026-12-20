@@ -316,3 +316,25 @@ SHALL leave seating committed.
 - **WHEN** an Operator adds seats through `azami member add --operator`
 - **THEN** the coordinator receives one Message with the committed additions
 - **AND** when the seated coordinator issues `azami member add` directly, the CLI reports the additions and the Server queues no duplicate Message
+
+### Requirement: Present a compact, readable Picker
+
+The overlay SHALL present the locally selected language in a three-row
+header with the Azami mark, active tab and available connection information.
+It SHALL group windows and the current Team in separate panels, align columns
+by terminal cells, and reserve the last row for the current screen's keys.
+The Teams, Settings and Close views SHALL use the same panel and footer
+layout. Settings SHALL remain read-only.
+
+#### Scenario: A compact or colorless terminal
+
+- **WHEN** the terminal has 80 columns or color is disabled
+- **THEN** pane labels may be shortened to retain aligned activity and Role columns
+- **AND** the active tab, cursor, planned seats and activity remain distinguishable by text or symbols
+- **AND** the Close confirmation key is absent when the existing closure checks do not allow it
+
+#### Scenario: Display window evidence
+
+- **WHEN** the existing observation identifies an agent, activity or machine label
+- **THEN** the Picker may display that evidence with text and color
+- **AND** missing observations remain unknown without an additional query
