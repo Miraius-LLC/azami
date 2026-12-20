@@ -266,7 +266,9 @@ async fn trial(storage: Storage, backend: &str) {
                             })
                             .await
                     }
-                    MemberEntryAccess::WriterFence => unreachable!(),
+                    MemberEntryAccess::WriterFence
+                    | MemberEntryAccess::SharedWriterFence
+                    | MemberEntryAccess::SharedReadSnapshot => unreachable!(),
                 }
                 .unwrap();
                 (teams, ROWS.with(Cell::get))

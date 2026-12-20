@@ -43,9 +43,26 @@ pub struct MemberEntryQuery<'a> {
 #[derive(Clone, Copy)]
 pub enum MemberEntryAccess {
     ReadSnapshot,
+    /// Read-only authority with the shared committed Team prefix.
+    SharedReadSnapshot,
     /// Directory authority comes only from active seats.
     ActiveDirectory,
     WriterFence,
+    /// Use the shared prefix while preserving writer ordering of the check.
+    SharedWriterFence,
+}
+
+impl MemberEntryAccess {
+    fn uses_writer(self) -> bool {
+        matches!(self, Self::WriterFence | Self::SharedWriterFence)
+    }
+
+    fn uses_shared_history(self) -> bool {
+        matches!(
+            self,
+            Self::SharedReadSnapshot | Self::ActiveDirectory | Self::SharedWriterFence
+        )
+    }
 }
 
 impl Storage {
@@ -143,7 +160,7 @@ impl Storage {
                 query,
                 credential,
                 matches!(access, MemberEntryAccess::ActiveDirectory),
-                true,
+                access.uses_shared_history(),
                 None,
                 |run, _, preferred, other| {
                     if !targets.is_empty() {
@@ -186,17 +203,14 @@ impl Storage {
             };
             confirm(placements, unseated, all_authorized, resolved)
         };
-        match access {
-            MemberEntryAccess::ReadSnapshot | MemberEntryAccess::ActiveDirectory => {
-                let mut transaction = self.begin_ledger_read().await?;
-                let result = check(&mut transaction.0).await;
-                transaction.finish(result).await
-            }
-            MemberEntryAccess::WriterFence => {
-                let mut transaction = crate::ledger::ledger_write!(self).await?;
-                let result = check(&mut transaction.0).await;
-                transaction.finish(result).await
-            }
+        if access.uses_writer() {
+            let mut transaction = crate::ledger::ledger_write!(self).await?;
+            let result = check(&mut transaction.0).await;
+            transaction.finish(result).await
+        } else {
+            let mut transaction = self.begin_ledger_read().await?;
+            let result = check(&mut transaction.0).await;
+            transaction.finish(result).await
         }
     }
 }
@@ -801,9 +815,13 @@ impl Storage {
         scope: MemberReadScope<'_>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = match scope.proof_access {
-            Some(MemberEntryAccess::WriterFence) => crate::ledger::ledger_write!(self).await?.0,
-            _ => self.begin_ledger_read().await?.0,
+        let mut transaction = if scope
+            .proof_access
+            .is_some_and(MemberEntryAccess::uses_writer)
+        {
+            crate::ledger::ledger_write!(self).await?.0
+        } else {
+            self.begin_ledger_read().await?.0
         };
         let result = inspect_member_read_history(&mut transaction, id, scope, |run, rows| {
             (scope.confirm_live)()?;
@@ -850,9 +868,13 @@ impl Storage {
         run: &RunId,
         scope: MemberReadScope<'_>,
     ) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
-        let mut transaction = match scope.proof_access {
-            Some(MemberEntryAccess::WriterFence) => crate::ledger::ledger_write!(self).await?.0,
-            _ => self.begin_ledger_read().await?.0,
+        let mut transaction = if scope
+            .proof_access
+            .is_some_and(MemberEntryAccess::uses_writer)
+        {
+            crate::ledger::ledger_write!(self).await?.0
+        } else {
+            self.begin_ledger_read().await?.0
         };
         let result = checked_member_read_history(&mut transaction, run, scope)
             .await
