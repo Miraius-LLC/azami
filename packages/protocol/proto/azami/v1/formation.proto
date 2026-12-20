@@ -173,6 +173,7 @@ message TeamMessageRequest {
   oneof action {
     LookupTeamMessage lookup = 3;
     ReadTeamMessage read = 4;
+    ListSentTeamMessages list_sent = 5;
   }
 }
 
@@ -201,12 +202,28 @@ message ReadTeamMessage {
   reserved 4;
 }
 
+message ListSentTeamMessages {
+  bool undelivered = 1;
+}
+
+message SentTeamMessagePage {
+  repeated SentTeamMessage messages = 1;
+  uint64 remaining = 2;
+}
+
+message SentTeamMessage {
+  TeamMessageReceipt receipt = 1;
+  optional string preview = 2 [debug_redact = true];
+  int64 delivery_unix_ms = 3;
+}
+
 message TeamMessageResponse {
   reserved 1;
   oneof result {
     TeamMessageReceipt recorded = 2;
     TeamMessagePending pending = 3;
     TeamMessagePage page = 4;
+    SentTeamMessagePage sent = 5;
     CoordinatorAnnouncementReceipt announcement = 19;
   }
 }
@@ -1647,6 +1664,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
   FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
+  FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21;
 }
 
 message PrepareFormationEntryRequest {

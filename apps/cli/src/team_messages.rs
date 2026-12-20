@@ -13,6 +13,8 @@ pub enum MessageCommand {
     Write(MessageWriteArgs),
     /// Read the latest received Message, browse history, or read one Message by ID.
     Read(MessageReadArgs),
+    /// List the Messages you sent and their delivery status.
+    List(MessageListArgs),
 }
 
 #[derive(Args)]
@@ -38,6 +40,19 @@ pub struct MessageWriteArgs {
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
     #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target"])]
     pub command_id: Option<String>,
+}
+
+#[derive(Args)]
+pub struct MessageListArgs {
+    /// List sent Messages.
+    #[arg(long, required = true)]
+    pub sent: bool,
+    /// List only Messages still waiting or with an unknown delivery outcome.
+    #[arg(long)]
+    pub undelivered: bool,
+    /// Choose the acting Team by name or ID.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
 }
 
 #[derive(Args)]
@@ -94,6 +109,7 @@ impl MessageCommand {
                 }
                 (args.team.as_deref(), "azami message write --help")
             }
+            Self::List(args) => (args.team.as_deref(), "azami message list --help"),
             Self::Read(args) => {
                 let next = "azami message read --help";
                 if args
@@ -328,6 +344,16 @@ mod tests {
             ][..],
             &["message", "read", "message:fixture"][..],
             &["message", "read", "--page-size", "10"][..],
+            &["message", "list", "--sent"][..],
+            &[
+                "message",
+                "list",
+                "--sent",
+                "--undelivered",
+                "--team",
+                "run:source",
+                "--json",
+            ][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
@@ -352,6 +378,8 @@ mod tests {
                 "command",
             ][..],
             &["message", "read", "message:fixture", "--page-size", "5"][..],
+            &["message", "list", "--undelivered"][..],
+            &["message", "list", "--sent", "--team", "Invalid-Team"][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()));

@@ -3,9 +3,10 @@
 use super::*;
 use azami_protocol::azami::v1::TeamMessageRefusal;
 pub use azami_protocol::azami::v1::{
-    CoordinatorAnnouncementReceipt, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
-    SubmitTeamMessage, TeamMessagePage, TeamMessageReceipt, TeamMessageRequest,
-    TeamMessageResponse, prepare_team_message, team_message_request, team_message_response,
+    CoordinatorAnnouncementReceipt, ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage,
+    ReadTeamMessage, SentTeamMessage, SentTeamMessagePage, SubmitTeamMessage, TeamMessagePage,
+    TeamMessageReceipt, TeamMessageRequest, TeamMessageResponse, prepare_team_message,
+    team_message_request, team_message_response,
 };
 
 /// Redacted failures from a Message call.

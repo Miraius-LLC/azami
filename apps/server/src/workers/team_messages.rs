@@ -6,10 +6,10 @@ use azami_formation::message::{
 use azami_protocol::{
     azami::v1::{
         CoordinatorAnnouncementReceipt, CoordinatorAnnouncementRecipient, ReadTeamMessage,
-        TeamMessageItem, TeamMessagePage, TeamMessagePending, TeamMessageReceipt,
-        TeamMessageRefusal, TeamMessageResponse, execute_formation_entry_request::Command,
-        prepare_team_message::Destination, team_message_request::Action,
-        team_message_response::Result as WireResult,
+        SentTeamMessage, SentTeamMessagePage, TeamMessageItem, TeamMessagePage, TeamMessagePending,
+        TeamMessageReceipt, TeamMessageRefusal, TeamMessageResponse,
+        execute_formation_entry_request::Command, prepare_team_message::Destination,
+        team_message_request::Action, team_message_response::Result as WireResult,
     },
     formation_entry::Intent,
 };
@@ -233,6 +233,38 @@ impl WorkerTransport {
                         .await
                         .map_err(message_error)?,
                 )?
+            }
+            Action::ListSent(request) => {
+                let page = self
+                    .storage
+                    .sent_messages(scope, request.undelivered)
+                    .await
+                    .map_err(message_error)?;
+                WireResult::Sent(Box::new(SentTeamMessagePage {
+                    remaining: page.remaining,
+                    messages: page
+                        .messages
+                        .into_iter()
+                        .map(|item| SentTeamMessage {
+                            receipt: TeamMessageReceipt {
+                                message_id: item.message_id,
+                                source_team_id: scope.team.0.clone(),
+                                source_member_id: scope.member.0.clone(),
+                                recipient_team_id: item.recipient.team.0,
+                                recipient_member_id: item.recipient.member.0,
+                                accepted_unix_ms: item.accepted_ms,
+                                delivery_stage: Some(item.stage.into()),
+                                notice_reason: item.reason,
+                                ..Default::default()
+                            }
+                            .into(),
+                            preview: item.preview,
+                            delivery_unix_ms: item.delivery_ms,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }))
             }
             Action::Read(request) => {
                 WireResult::Page(Box::new(self.read_team_messages(scope, *request).await?))

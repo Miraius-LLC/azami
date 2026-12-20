@@ -46,6 +46,8 @@ macro_rules! execute {
 
 mod announcements;
 pub(super) mod direct;
+mod sent;
+pub use sent::SentMessagePage;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};

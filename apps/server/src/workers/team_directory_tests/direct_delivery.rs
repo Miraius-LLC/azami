@@ -354,6 +354,83 @@ async fn direct_delivery(url: &str) {
         waiting.len()
     );
 
+    use azami_protocol::azami::v1::{
+        ListSentTeamMessages, TeamMessageRequest,
+        execute_formation_entry_response::Result as Entry, team_message_request::Action,
+        team_message_response::Result as MessageResult,
+    };
+    let list_sent = async |seat: &str, undelivered: bool| {
+        let message = TeamMessageRequest {
+            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
+                undelivered,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let intent = Intent::MessageRead(&message);
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: seat.into(),
+                    pane_id: seat.into(),
+                    session_id: seat.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let response = fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::ReadMessage(Box::new(message))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Entry::Message(response)) = response.result else {
+            panic!("expected Message response")
+        };
+        let Some(MessageResult::Sent(page)) = response.result else {
+            panic!("expected sent Messages")
+        };
+        page
+    };
+    let sent = list_sent("a", false).await;
+    assert_eq!(sent.messages.len(), 3);
+    assert!(sent.messages.iter().any(|row| row.receipt.message_id
+        == independent.message.message_id
+        && row.receipt.delivery_stage.as_deref() == Some("handed_off")
+        && row.delivery_unix_ms > 0));
+    let unfinished = list_sent("a", true).await;
+    assert_eq!(unfinished.messages.len(), 2);
+    assert_eq!(unfinished.remaining, 0);
+    assert!(
+        unfinished
+            .messages
+            .iter()
+            .any(|row| row.receipt.message_id == original.message.message_id
+                && row.receipt.notice_reason.as_deref() == Some(reason))
+    );
+    assert!(list_sent("run:c", false).await.messages.is_empty());
+
     // Message commit is the only Ledger Event; offers and outcomes use direct rows.
     let events = fixture
         .transport

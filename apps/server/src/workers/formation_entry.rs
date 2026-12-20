@@ -85,6 +85,7 @@ impl RequestedEntry {
             | Route::MemberList
             | Route::PaneList
             | Route::MessageRead
+            | Route::MessageSent
             | Route::MessageWrite
             | Route::TaskClose
             | Route::TaskCancel
@@ -383,6 +384,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         // the transaction that appends the Event.
         Route::TeamShow
         | Route::MessageRead
+        | Route::MessageSent
         | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
@@ -539,6 +541,28 @@ impl WorkerTransport {
             session_id: request.session_id,
         };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
+        if scope.route == Route::MessageSent {
+            let mut placements = self
+                .storage
+                .sent_message_seats(&binding, (origin, &digest), selected_team.as_ref())
+                .await
+                .map_err(super::team_messages::message_error)?;
+            let mut scope = scope;
+            if let Some(name) = &team_name {
+                scope.team = Some(select_named_team(name, &mut placements, false)?);
+            }
+            let observation = self.formation_observation(&binding)?.ok_or_else(|| {
+                ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+            })?;
+            return self.prepare_observed_scope(
+                scope,
+                placements,
+                origin,
+                digest,
+                &binding,
+                Some(observation),
+            );
+        }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
         let unseated_rebind_target = AtomicBool::new(false);
@@ -1052,6 +1076,7 @@ fn operation_authorized(
         // TeamList aggregates the coordinator's owner across matching seats.
         Route::TeamList => false,
         Route::MessageRead
+        | Route::MessageSent
         | Route::MessageWrite
         | Route::TeamRename
         | Route::TeamClose
@@ -1393,10 +1418,12 @@ impl WorkerTransport {
                     self.execute_prepared_write(command, &pending, token, origin, &digest)
                         .await?
                 }
-                Route::MessageRead | Route::MessageWrite => WireResult::Message(Box::new(
-                    self.execute_prepared_message(command, &pending, token)
-                        .await?,
-                )),
+                Route::MessageRead | Route::MessageSent | Route::MessageWrite => {
+                    WireResult::Message(Box::new(
+                        self.execute_prepared_message(command, &pending, token)
+                            .await?,
+                    ))
+                }
                 _ => {
                     return self.execute_prepared_read(command, pending, token).await;
                 }
