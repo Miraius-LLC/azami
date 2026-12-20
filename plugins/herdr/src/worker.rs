@@ -468,23 +468,40 @@ impl WorkerHost for HerdrWorkerHost {
         deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
         Box::pin(async move {
+            use crate::observation::{SeatingNoticeWait, check_seating_screen};
+
             let ready = async {
                 let foreground = crate::observation::foreground_processes(&self.socket, target)
                     .await
-                    .ok()?;
+                    .map_err(|_| SeatingNoticeWait::WindowOrConversationChanged)?;
                 if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
+                    || crate::observation::fresh_window_at(&self.socket, target)
+                        .await
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        != Some(window_id)
                 {
-                    return None;
+                    return Err(SeatingNoticeWait::WindowOrConversationChanged);
                 }
-                crate::observation::fresh_window_at(&self.socket, target)
-                    .await
-                    .ok()
-                    .flatten()
+                check_seating_screen(&self.socket, target).await
             };
-            if !matches!(
-                tokio::time::timeout_at(deadline.into(), ready).await,
-                Ok(Some(window)) if window == window_id
-            ) {
+            if let Err(reason) = tokio::time::timeout_at(deadline.into(), ready)
+                .await
+                .unwrap_or(Err(SeatingNoticeWait::ScreenUnavailable))
+            {
+                use std::io::Write as _;
+
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "{}",
+                    json!({
+                        "event": "seating_notice_waiting",
+                        "pane_id": target.0,
+                        "reason": reason.to_string(),
+                        "next": "Send your first message in that window to continue seating."
+                    })
+                );
                 return SubmissionOutcome::Unavailable;
             }
             match crate::observation::seating_prompt_before(
