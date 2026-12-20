@@ -150,7 +150,8 @@ impl TeamHistory {
         }
         // Leave the large initial prefix untouched. The caller has released
         // the writer fence before compacting this bounded tail.
-        let mut rows = Vec::new();
+        let row_count = self.chunks[start..].iter().map(|chunk| chunk.len()).sum();
+        let mut rows = Vec::with_capacity(row_count);
         for chunk in self.chunks.drain(start..) {
             rows.append(&mut Arc::unwrap_or_clone(chunk));
         }
@@ -545,14 +546,20 @@ mod tests {
         };
         let prefix = Arc::new((1..=40).map(row).collect::<Vec<_>>());
         history.chunks.push(prefix.clone());
-        let last = 40 + i64::try_from(COMPACT_CHUNKS).unwrap();
-        for sequence in 41..=last {
+        let last = 41 + i64::try_from(COMPACT_CHUNKS).unwrap();
+        for sequence in 41..last - 1 {
             history.chunks.push(Arc::new(vec![row(sequence)]));
         }
+        history
+            .chunks
+            .push(Arc::new(vec![row(last - 1), row(last)]));
         let reader = history.clone();
         history.compact_tail();
         assert_eq!(history.chunks.len(), 2);
         assert!(Arc::ptr_eq(&prefix, &history.chunks[0]));
+        let tail = &history.chunks[1];
+        assert_eq!(tail.len(), COMPACT_CHUNKS + 1);
+        assert_eq!(tail.capacity(), tail.len());
         assert_eq!(history.sequence(), last);
         assert!(history.events().iter().eq(reader.events().iter()));
         assert_eq!(
