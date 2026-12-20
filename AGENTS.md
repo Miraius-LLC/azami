@@ -95,6 +95,11 @@ Then read the references for the work you are doing.
 
 ## Design principles
 
+- Keep improving three things: latency, memory use, and cost. Cost includes
+  the effort azami asks of people and other agents, such as checking whether
+  a Message arrived, sending it again, or reconnecting a window, as well as
+  CPU, traffic, storage, and the text agents read. Measure before and after
+  a change, and never trade reliable delivery for a smaller number.
 - Deliver the simplest complete workflow first. Set responsibilities,
   dependency direction, names, and placement before building on them.
 - Use Rust edition 2024, Tokio for asynchronous work, and Topcoat for the
