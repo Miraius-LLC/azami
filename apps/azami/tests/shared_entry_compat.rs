@@ -8037,10 +8037,11 @@ async fn current_worker_delivers_on_the_previous_server() {
 async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     let current = Path::new(CURRENT);
     let body = "The joined Worker sent the whole body on the native route.";
-    for (provider, route, lose_reply) in [
-        ("claude", "session_socket", false),
-        ("codex", "session_queue", false),
-        ("codex", "session_queue", true),
+    for (provider, route, lose_reply, no_reader) in [
+        ("claude", "session_socket", false, false),
+        ("codex", "session_queue", false, false),
+        ("codex", "session_queue", true, false),
+        ("codex", "session_queue", false, true),
     ] {
         let mut fixture = Fixture::start_with_database(current, false, None, lose_reply).await;
         let root = fixture.directory.path();
@@ -8049,6 +8050,9 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         std::fs::write(root.join("native-delivery-windows"), b"").unwrap();
         if lose_reply {
             std::fs::write(root.join("home/lose-native-reply"), b"").unwrap();
+        }
+        if no_reader {
+            std::fs::write(root.join("home/no-queue-reader"), b"").unwrap();
         }
         std::fs::write(&log, b"").unwrap();
         fixture.restart(current).await;
@@ -8123,8 +8127,8 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                         } else {
                             fields["event"] == "direct_delivery_outcome"
                                 && fields["route"] == route
-                                && fields["handed_off"] == true
-                                && fields["codex_queued"] == (provider == "codex")
+                                && fields["handed_off"] == !no_reader
+                                && fields["codex_queued"] == (provider == "codex" && !no_reader)
                         }
                     })
                 {
@@ -8136,7 +8140,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "Server should record a successful {route} handoff: {}",
+                "Server should record the {route} outcome: {}",
                 std::fs::read_to_string(&log).unwrap()
             )
         });
@@ -8149,12 +8153,21 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             None,
         )
         .await;
-        assert_eq!(delivery["result"]["notice_state"], "received");
+        assert_eq!(
+            delivery["result"]["notice_state"],
+            if no_reader { "pending" } else { "received" }
+        );
         assert_eq!(
             delivery["result"]["delivery_stage"],
-            if lose_reply { "started" } else { "handed_off" }
+            if no_reader {
+                "unknown"
+            } else if lose_reply {
+                "started"
+            } else {
+                "handed_off"
+            }
         );
-        if provider == "codex" && !lose_reply {
+        if provider == "codex" && !lose_reply && !no_reader {
             assert_eq!(delivery["result"]["notice_reason"], "codex_queued");
         } else {
             assert!(delivery["result"]["notice_reason"].is_null());
@@ -8359,6 +8372,14 @@ case "$*" in
         IFS= read -r queue
         case "$queue" in *'"method":"thread/queue/list"'*) ;; *) exit 1 ;; esac
         printf '%s\n' '{"id":5,"result":{"data":[]}}'
+        IFS= read -r queue || exit 0
+        ;;
+    esac
+    case "$queue" in
+      *'"method":"thread/read"'*'"includeTurns":false'*|*'"includeTurns":false'*'"method":"thread/read"'*)
+        status=active
+        if [ -f "$HOME/no-queue-reader" ]; then status=notLoaded; fi
+        printf '{"id":6,"result":{"thread":{"id":"%s","status":{"type":"%s"}}}}\n' "$thread" "$status"
         IFS= read -r queue || exit 0
         ;;
     esac

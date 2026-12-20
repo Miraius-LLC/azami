@@ -176,10 +176,29 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
     Accepted,
+    AwaitingPickup,
     FoundInHistory,
     Refused,
     Uncertain,
     EndpointUnavailable,
+}
+
+pub(super) async fn thread_is_active(
+    connection: &mut super::CodexConnection,
+    session: &str,
+) -> bool {
+    let mut request_id = 6;
+    let result = read(
+        connection,
+        &mut request_id,
+        "thread/read",
+        json!({"threadId": session, "includeTurns": false}),
+    )
+    .await;
+    result.is_some_and(|result| {
+        let thread = &result["thread"];
+        thread["id"] == session && thread["status"]["type"] == "active"
+    })
 }
 
 pub(super) enum SubmissionEvidence {

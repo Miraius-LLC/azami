@@ -112,6 +112,7 @@ fn render(catalog: &Catalog, key: &str, fields: &[(&str, &str)]) -> Option<Strin
 pub(super) enum DeliveryIssue {
     Window,
     Checking,
+    CodexAwaitingPickup,
     LegacyTimeout,
     TooLarge,
     Unconfirmed,
@@ -134,6 +135,7 @@ impl DeliveryIssue {
             | "Delivery cannot be checked until the recipient's Worker is updated."
             | "legacy_pending"
             | "awaiting_first_turn" => Self::Checking,
+            "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
             "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,
             "The previous delivery route could not accept the Message size." => Self::TooLarge,
             "Could not confirm delivery. The body may already be in the recipient's window."
@@ -150,6 +152,7 @@ impl DeliveryIssue {
         match self {
             Self::Window => "formation-delivery-reason-window",
             Self::Checking => "formation-delivery-reason-checking",
+            Self::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
             Self::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
             Self::TooLarge => "formation-delivery-reason-size",
             Self::Unconfirmed => "formation-delivery-reason-unconfirmed",
@@ -159,6 +162,9 @@ impl DeliveryIssue {
 
 pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'static str {
     match (issue, unknown) {
+        (Some(DeliveryIssue::CodexAwaitingPickup), _) => {
+            "formation-delivery-action-codex-awaiting-pickup"
+        }
         (Some(DeliveryIssue::Checking), _) => "formation-delivery-action-wait",
         (_, true) => "formation-delivery-action-confirm",
         (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
@@ -189,7 +195,11 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
     let unknown = notice.input_unknown
         || matches!(
             issue,
-            Some(DeliveryIssue::LegacyTimeout | DeliveryIssue::Unconfirmed)
+            Some(
+                DeliveryIssue::LegacyTimeout
+                    | DeliveryIssue::Unconfirmed
+                    | DeliveryIssue::CodexAwaitingPickup
+            )
         );
     let status = if notice.delivered {
         "cli-message-delivery-handed-off"
@@ -345,6 +355,25 @@ mod tests {
         for locale in ["en", "ja"] {
             let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
             assert!(rendered.contains("azami message list --sent"), "{rendered}");
+        }
+        notice.reason = "Codex queued the delivery but its start is unconfirmed.".into();
+        for (locale, reason, action) in [
+            (
+                "en",
+                "has not confirmed",
+                "reopen the original Codex conversation",
+            ),
+            (
+                "ja",
+                "読み始めたことは確認できていません",
+                "元の Codex の会話を開き直",
+            ),
+        ] {
+            let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert!(
+                rendered.contains(reason) && rendered.contains(action),
+                "{rendered}"
+            );
         }
         notice.input_unknown = false;
         notice.reason = "The previous delivery route could not accept the Message size.".into();

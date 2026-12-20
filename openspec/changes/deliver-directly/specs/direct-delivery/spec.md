@@ -117,8 +117,8 @@ told once with the reason.
 
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
-- **AND** matching evidence establishes handoff without a second submission
-- **AND** the Worker SHALL keep the outcome unknown without submitting input when no matching evidence is found
+- **AND** matching history or a start Receipt establishes pickup without a second submission
+- **AND** the Worker SHALL keep the outcome unknown without submitting input when evidence is missing or only the queue entry matches
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
 
@@ -141,10 +141,18 @@ told once with the reason.
 
 #### Scenario: Handoff and turn start are separate evidence
 
-- **WHEN** the native route accepts input
+- **WHEN** the native route accepts input and the delivery has the required pickup evidence
 - **THEN** the Message is marked handed off to the window
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
+
+#### Scenario: Codex accepts a queue entry without a confirmed reader
+
+- **WHEN** Codex accepts a delivery into the queue and its selected App Server did not confirm an active conversation before enqueue
+- **THEN** the Worker SHALL keep pickup unconfirmed until a matching start Receipt or conversation history confirms it
+- **AND** the sender's notice SHALL explain that pickup is unconfirmed and how to check the original conversation before resending
+- **AND** the Worker SHALL reconcile any further offer without submitting the input again
+- **AND** queue acceptance for an active conversation SHALL retain its separate queued status
 
 ### Requirement: Show how far each item got
 

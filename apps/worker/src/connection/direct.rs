@@ -63,6 +63,9 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("Codex did not confirm input.")]
     CodexUnconfirmed,
+    #[cfg(unix)]
+    #[error("Codex queued the delivery but its start is unconfirmed.")]
+    CodexAwaitingPickup,
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
     #[cfg(unix)]
@@ -86,7 +89,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         ) => AttemptOutcome::Retry,
         Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         #[cfg(unix)]
-        Err(DirectFailure::CodexUnconfirmed) => AttemptOutcome::CodexRetryUnconfirmed,
+        Err(DirectFailure::CodexUnconfirmed | DirectFailure::CodexAwaitingPickup) => {
+            AttemptOutcome::CodexRetryUnconfirmed
+        }
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         #[cfg(unix)]
         Err(DirectFailure::CodexRecheckOnReconnect) => AttemptOutcome::RecheckOnReconnect,
@@ -406,6 +411,11 @@ async fn submit_current(
         DirectInput::Unobserved => (
             DirectDeliveryRoute::Unspecified,
             Err(DirectFailure::AgentUnavailable),
+        ),
+        #[cfg(unix)]
+        DirectInput::CodexAwaitingPickup => (
+            DirectDeliveryRoute::SessionQueue,
+            Err(DirectFailure::CodexAwaitingPickup),
         ),
         #[cfg(unix)]
         DirectInput::CodexRecheckOnReconnect => (
