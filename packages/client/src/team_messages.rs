@@ -43,6 +43,8 @@ pub enum MessageCallError {
     Unknown,
     #[error("the Message outcome is unavailable")]
     OutcomeUnavailable,
+    #[error("the Message was not recorded")]
+    NotRecorded,
     #[error("the Message is not available to this reader")]
     NotFound,
     #[error("use the full Message ID")]
@@ -109,6 +111,12 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
             "message_announcement_response_too_large",
             5,
             Failure::AnnouncementResponseTooLarge,
+        ),
+        (
+            FailedPrecondition,
+            "message_not_recorded",
+            5,
+            Failure::NotRecorded,
         ),
         (NotFound, "message_not_found", 5, Failure::NotFound),
         (

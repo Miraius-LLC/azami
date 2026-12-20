@@ -535,7 +535,7 @@ async fn contract(storage: Storage) {
             .lookup_message(lead.scope(), &abandoned.unwrap())
             .await
             .unwrap(),
-        MessageOutcome::Unavailable
+        MessageOutcome::NotRecorded
     );
     let [foreign, _] = seed_team_with_name(
         &storage,
@@ -919,16 +919,23 @@ async fn contract(storage: Storage) {
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(
         storage
+            .lookup_message(member.scope(), &expired.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable,
+    );
+    assert_eq!(
+        storage
             .lookup_message(lead.scope(), &expired.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Unavailable
+        MessageOutcome::NotRecorded
     );
     assert_eq!(
         storage
             .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
             .await,
-        Err(MessageError::OutcomeUnavailable)
+        Err(MessageError::NotRecorded)
     );
     assert_eq!(
         storage
@@ -951,12 +958,12 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
-    assert_eq!(storage.sweep_messages().await.unwrap(), (1, 3));
+    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 3));
     assert_eq!(
         storage
             .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
             .await,
-        Err(MessageError::OutcomeUnavailable)
+        Err(MessageError::NotRecorded)
     );
     assert_eq!(
         storage
@@ -985,7 +992,7 @@ async fn contract(storage: Storage) {
         storage
             .submit_message(lead.scope(), &unused.command_id, "Seal first")
             .await,
-        Err(MessageError::OutcomeUnavailable)
+        Err(MessageError::NotRecorded)
     );
     let secret = "Bearer aSyntheticFixtureValue123456";
     let rejected = existing_prepare(&storage, &lead, route.clone(), secret).await;
@@ -1112,6 +1119,7 @@ async fn contract(storage: Storage) {
     // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
+    Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
 }
 
 async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
@@ -1201,6 +1209,91 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
         assert_eq!(&receipt.receipt.recipient.team, team);
         assert_eq!(receipt.receipt.recipient.member, peer.placement.seat.member);
     }
+}
+
+async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
+    const BODY: &str = "A Message whose commit is still in flight";
+    let node = "node-inflight-lookup";
+    worker(storage, node, 96).await;
+    let [sender, recipient] = seed_team(storage, "run:lookup-inflight", "owner", node, 96).await;
+    let preparation = existing_prepare(
+        storage,
+        &sender,
+        MessageRoute::OwnMember(recipient.placement.seat.member.clone()),
+        BODY,
+    )
+    .await;
+    let command = &preparation.command_id;
+    let mut expire = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut expire, |conn| {
+        sqlx::query("UPDATE azami_message_preparations SET deadline_ms = 1 WHERE command_id = $1")
+            .bind(command)
+            .execute(conn)
+    })
+    .unwrap();
+    expire.finish(Ok(())).await.unwrap();
+
+    // Stage the write as if its admission preceded expiry, while an ordinary read
+    // can still see only the expired preparation.
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let saved = super::preparation(&mut writer.0, command)
+        .await
+        .unwrap()
+        .unwrap();
+    let intent = decode_intent(&saved.intent).unwrap();
+    let event = NewLedgerEvent {
+        event_id: message_id(command),
+        occurred_at: 1,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(sender.binding.node_id.clone()),
+        command_id: Some(command.clone()),
+        causation_id: None,
+        event: RunEvent {
+            run: sender.team(),
+            transition: RunTransition::RecordMessage {
+                by: sender.placement.seat.member.clone(),
+            },
+        },
+    };
+    record_message(
+        &mut writer,
+        &event,
+        None,
+        MessageRecord {
+            command,
+            now: 1,
+            sender: SenderColumns::member(&intent.source.endpoint),
+            recipient: &intent.recipient.endpoint,
+            encoded: &saved.intent,
+            body: BODY.as_bytes(),
+            announcement: 0,
+        },
+    )
+    .await
+    .unwrap();
+    remove_preparation(&mut writer, command).await.unwrap();
+
+    let pool = match &storage.pool {
+        Pool::Sqlite(pool) => Pool::Sqlite(pool.clone()),
+        Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
+    };
+    let mut lookup_storage = Storage::from_pool(pool);
+    let (diagnostics, _records, mut acquisition_started) =
+        crate::writer_diagnostics::tests::recorder(4);
+    lookup_storage.writer_diagnostics = diagnostics;
+    let mut lookup = std::pin::pin!(lookup_storage.lookup_message(sender.scope(), command));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut lookup => panic!("lookup returned before the writer resolved: {result:?}"),
+            started = acquisition_started.recv() => assert!(started.is_some()),
+        }
+        writer.finish(Ok(())).await.unwrap();
+        let MessageOutcome::Recorded(receipt) = lookup.await.unwrap() else {
+            panic!("the waiting lookup must see the committed Message");
+        };
+        assert_eq!(receipt.receipt.id, event.event_id);
+    }).await.expect("lookup must acquire the writer fence and observe the committed result");
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
@@ -1623,10 +1716,7 @@ async fn announcement_contract(storage: &Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(submit(&limited).await, Err(MessageError::Capacity));
-    assert_eq!(
-        submit(&limited).await,
-        Err(MessageError::OutcomeUnavailable)
-    );
+    assert_eq!(submit(&limited).await, Err(MessageError::NotRecorded));
     let mut tx = storage.begin_ledger_write().await.unwrap();
     assert!(recorded(&mut tx.0, &limited).await.unwrap().is_none());
     assert!(preparation(&mut tx.0, &limited).await.unwrap().is_none());
@@ -1665,11 +1755,11 @@ async fn announcement_contract(storage: &Storage) {
             .lookup_operator_announcement(OWNER, &expired_during_submit)
             .await
             .unwrap(),
-        MessageOutcome::Unavailable
+        MessageOutcome::NotRecorded
     );
     assert_eq!(
         submit(&expired_during_submit).await,
-        Err(MessageError::OutcomeUnavailable)
+        Err(MessageError::NotRecorded)
     );
     let mut tx = storage.begin_ledger_read().await.unwrap().0;
     assert!(
@@ -1710,7 +1800,7 @@ async fn announcement_contract(storage: &Storage) {
         .await
         .unwrap();
     assert_eq!(submit(&stale).await, Err(MessageError::DestinationChanged));
-    assert_eq!(submit(&stale).await, Err(MessageError::OutcomeUnavailable));
+    assert_eq!(submit(&stale).await, Err(MessageError::NotRecorded));
     let MessageOutcome::Announcement(current) = storage
         .lookup_operator_announcement(OWNER, &id)
         .await
@@ -1741,13 +1831,14 @@ async fn announcement_contract(storage: &Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(
-        submit(&expired).await,
-        Err(MessageError::AnnouncementExpired)
+        storage
+            .lookup_operator_announcement("other-operator", &expired)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable,
     );
-    assert_eq!(
-        submit(&expired).await,
-        Err(MessageError::OutcomeUnavailable)
-    );
+    assert_eq!(submit(&expired).await, Err(MessageError::NotRecorded));
+    assert_eq!(submit(&expired).await, Err(MessageError::NotRecorded));
 
     for index in 0..32 {
         let name = (index % 2 == 0).then(|| TeamName::parse(&format!("cohort-{index}")).unwrap());
@@ -2133,13 +2224,13 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
     .await
     .expect("the rejected write must release its writer fence");
     assert_eq!(rejected, Err(MessageError::Capacity));
-    assert_eq!(delayed, Err(MessageError::OutcomeUnavailable));
+    assert_eq!(delayed, Err(MessageError::NotRecorded));
     assert_eq!(
         storage
             .lookup_message(lead.scope(), &cap.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Unavailable,
+        MessageOutcome::NotRecorded,
     );
     for _ in 0..20 {
         send(storage, lead, route.clone(), "Recent").await;
@@ -2164,7 +2255,7 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
         storage
             .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
             .await,
-        Err(MessageError::OutcomeUnavailable),
+        Err(MessageError::NotRecorded),
     );
     send(storage, lead, throttled_route, "Wait for capacity").await;
 }

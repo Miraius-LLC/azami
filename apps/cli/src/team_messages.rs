@@ -162,6 +162,7 @@ impl MessageFailure {
             Error::Conflict => ("ledger_command_conflict", false, 5),
             Error::Unknown => ("client_outcome_unknown", false, 9),
             Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
+            Error::NotRecorded => ("message_not_recorded", true, 5),
             Error::NotFound => ("message_not_found", false, 5),
             Error::FullIdRequired => ("message_full_id_required", false, 5),
             Error::BodyMissing => ("message_body_missing", false, 1),
@@ -203,6 +204,7 @@ impl MessageFailure {
             Error::Conflict => "cli-message-conflict",
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
+            Error::NotRecorded => "cli-message-not-recorded",
             Error::NotFound => "cli-message-not-found",
             Error::FullIdRequired if self.lookup => "cli-message-lookup-full-id-required",
             Error::FullIdRequired => "cli-message-full-id-required",
@@ -288,6 +290,22 @@ mod tests {
                 .terminal_report(Language::Japanese)
                 .message
                 .contains("保存期限前")
+        );
+    }
+
+    #[test]
+    fn confirmed_unrecorded_message_can_be_sent_again() {
+        let failure = message_failure(MessageCallError::NotRecorded, "azami message write --help");
+        let json = serde_json::to_value(failure.report()).unwrap();
+        assert_eq!(json["code"], "message_not_recorded");
+        assert_eq!(json["retry_safe"], true);
+        assert_eq!(json["exit_code"], 5);
+        assert!(failure.report().message.contains("Send it again."));
+        assert!(
+            failure
+                .terminal_report(Language::Japanese)
+                .message
+                .contains("記録されていません。送り直してください。")
         );
     }
 

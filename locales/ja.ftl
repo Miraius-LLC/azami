@@ -882,6 +882,7 @@ cli-message-team-address-advice = 別の Team への連絡は、自分の Team �
 cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
+cli-message-not-recorded = 記録されていません。送り直してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
 cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID を使い、元の Team または Operator モードを指定してください。
 cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。

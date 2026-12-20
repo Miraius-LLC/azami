@@ -380,7 +380,17 @@ impl Storage {
         let sender = Sender::Operator(operator.into());
         let outcome = super::lookup_outcome(&mut tx, command, &sender).await;
         tx.complete(outcome.is_ok()).await?;
-        outcome
+        let outcome = outcome?;
+        if outcome != MessageOutcome::NotRecorded {
+            return Ok(outcome);
+        }
+        let mut write = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let outcome = super::lookup_outcome(&mut write.0, command, &sender).await?;
+            super::settle_lookup(&mut write, command, outcome).await
+        }
+        .await;
+        finish(write, result, false).await
     }
 
     /// Consume admission under the writer fence and record the pinned audience.
@@ -429,14 +439,25 @@ impl Storage {
                 scope.confirm(&sender)?;
                 return Ok(Ok(recorded));
             }
-            let row = preparation(&mut tx.0, id)
-                .await?
-                .ok_or(MessageError::OutcomeUnavailable)?;
+            let Some(row) = preparation(&mut tx.0, id).await? else {
+                if super::close_unrecorded(&mut tx, id).await? {
+                    scope.confirm(&sender)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
+                return Err(MessageError::OutcomeUnavailable);
+            };
             if row.announcement != ROOT {
                 return Err(MessageError::OutcomeUnavailable);
             }
             let intent = decode(&row.intent)?;
             if intent.sender != sender {
+                return Err(MessageError::OutcomeUnavailable);
+            }
+            if database_time_ms(&mut tx).await? >= row.deadline_ms {
+                if super::close_unrecorded(&mut tx, id).await? {
+                    scope.confirm(&sender)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
                 return Err(MessageError::OutcomeUnavailable);
             }
             if intent.digest != digest {

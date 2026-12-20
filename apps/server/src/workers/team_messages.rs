@@ -323,6 +323,9 @@ impl WorkerTransport {
                     ..Default::default()
                 }))
             }
+            MessageOutcome::NotRecorded => {
+                return Err(message_error(MessageError::NotRecorded));
+            }
             MessageOutcome::Unavailable => {
                 return Err(message_error(MessageError::OutcomeUnavailable));
             }
@@ -418,6 +421,7 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::OutcomeUnavailable => {
             ConnectError::failed_precondition("message_outcome_unavailable")
         }
+        MessageError::NotRecorded => ConnectError::failed_precondition("message_not_recorded"),
         MessageError::NotFound => ConnectError::not_found("message_not_found"),
         MessageError::FullIdRequired => ConnectError::not_found("message_full_id_required"),
         MessageError::BodyMissing => ConnectError::data_loss("message_body_missing"),

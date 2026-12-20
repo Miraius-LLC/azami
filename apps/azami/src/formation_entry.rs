@@ -343,6 +343,7 @@ impl MessageSender<'_> {
                 return Ok(result);
             }
             Ok(MessageResult::Pending(_)) => {}
+            Err(Error::NotRecorded) => return Err(Error::NotRecorded),
             _ => return Err(Error::Unknown),
         }
         let intent = Intent::MessageWrite(digest);

@@ -78,6 +78,8 @@ pub enum MessageError {
     Conflict,
     #[error("the Message outcome could not be verified")]
     OutcomeUnavailable,
+    #[error("the Message was not recorded")]
+    NotRecorded,
     #[error("the Message could not be found")]
     NotFound,
     #[error("the abbreviated Message must be selected by full ID")]
@@ -145,6 +147,7 @@ pub enum MessageOutcome {
     Recorded(MessageWriteReceipt),
     Announcement(AnnouncementReceipt),
     Pending { remaining_ms: i64 },
+    NotRecorded,
     Unavailable,
 }
 
@@ -941,9 +944,13 @@ impl Storage {
                     notice,
                 )));
             }
-            let prepared = preparation(&mut tx.0, command)
-                .await?
-                .ok_or(MessageError::OutcomeUnavailable)?;
+            let Some(prepared) = preparation(&mut tx.0, command).await? else {
+                if close_unrecorded(&mut tx, command).await? {
+                    (scope.confirm_live)(&actor)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
+                return Err(MessageError::OutcomeUnavailable);
+            };
             if prepared.announcement != 0 {
                 return Err(MessageError::OutcomeUnavailable);
             }
@@ -953,6 +960,10 @@ impl Storage {
             }
             let now = database_time_ms(&mut tx).await?;
             if prepared.deadline_ms <= now {
+                if close_unrecorded(&mut tx, command).await? {
+                    (scope.confirm_live)(&actor)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
                 return Err(MessageError::OutcomeUnavailable);
             }
             if intent.digest != digest || recorded_range(tx.connection(), command).await?.is_some()
@@ -1058,7 +1069,8 @@ impl Storage {
         finish(tx, result, true).await?
     }
 
-    /// Inspect the current outcome without submitting or consuming a preparation.
+    /// Inspect the current outcome without submitting a Message.
+    /// Expired preparations may be closed under the writer fence.
     ///
     /// # Errors
     /// Returns an authority or storage error without revealing another outcome.
@@ -1067,24 +1079,21 @@ impl Storage {
         scope: MessageScope<'_>,
         command: &str,
     ) -> Result<MessageOutcome, MessageError> {
-        let mut tx = self.begin_ledger_read().await?.0;
-        let result = async {
-            let actor = match current_message_source(&mut tx, scope).await {
-                Ok(actor) => actor,
-                Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
-                Err(error) => return Err(error),
-            };
-            reject_changed_source(scope, &actor)?;
-            let sender = announcements::Sender::Member(actor.clone());
-            let outcome = lookup_outcome(&mut tx, command, &sender).await?;
-            if matches!(outcome, MessageOutcome::Unavailable) {
-                return Ok((outcome, None));
-            }
-            Ok((outcome, Some(actor)))
-        }
-        .await;
-        tx.complete(result.is_ok()).await?;
+        let mut read = self.begin_ledger_read().await?.0;
+        let result = lookup_member_outcome(&mut read, scope, command).await;
+        read.complete(result.is_ok()).await?;
         let (outcome, actor) = result?;
+        let (outcome, actor) = if outcome == MessageOutcome::NotRecorded {
+            let mut write = crate::ledger::ledger_write!(self).await?;
+            let result = async {
+                let (outcome, actor) = lookup_member_outcome(&mut write.0, scope, command).await?;
+                Ok((settle_lookup(&mut write, command, outcome).await?, actor))
+            }
+            .await;
+            finish(write, result, false).await?
+        } else {
+            (outcome, actor)
+        };
         if let Some(actor) = actor {
             (scope.confirm_live)(&actor)?;
         }
@@ -1114,6 +1123,59 @@ impl Storage {
         .await;
         finish(tx, result, false).await
     }
+}
+
+async fn lookup_member_outcome(
+    tx: &mut LedgerTransaction,
+    scope: MessageScope<'_>,
+    command: &str,
+) -> Result<(MessageOutcome, Option<MessagePlacement>), MessageError> {
+    let actor = match current_message_source(tx, scope).await {
+        Ok(actor) => actor,
+        Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
+        Err(error) => return Err(error),
+    };
+    reject_changed_source(scope, &actor)?;
+    let sender = announcements::Sender::Member(actor.clone());
+    let outcome = lookup_outcome(tx, command, &sender).await?;
+    let actor = (outcome != MessageOutcome::Unavailable).then_some(actor);
+    Ok((outcome, actor))
+}
+
+fn is_message_command_id(command: &str) -> bool {
+    command.strip_prefix("message-write-").is_some_and(|id| {
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
+// Only call after the writer checked the receipt and found no live preparation.
+// Retiring an expired row also makes the result final if the database clock moves back.
+async fn close_unrecorded(tx: &mut LedgerWriteTx, command: &str) -> Result<bool, MessageError> {
+    if !is_message_command_id(command) {
+        return Ok(false);
+    }
+    match recorded_range(tx.connection(), command).await {
+        Ok(None) => {
+            remove_preparation(tx, command).await?;
+            Ok(true)
+        }
+        Ok(Some(_)) | Err(LedgerError::CommandConflict) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn settle_lookup(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    outcome: MessageOutcome,
+) -> Result<MessageOutcome, MessageError> {
+    if outcome == MessageOutcome::NotRecorded && !close_unrecorded(tx, command).await? {
+        return Ok(MessageOutcome::Unavailable);
+    }
+    Ok(outcome)
 }
 
 async fn lookup_outcome(
@@ -1157,18 +1219,24 @@ async fn lookup_exact_outcome(
                 )));
             }
         }
-    } else if let Some(row) = preparation(tx, command).await? {
-        let matches = || announcements::matching_digest(row.announcement, &row.intent, sender);
-        let operator = matches!(sender, Sender::Operator(_));
-        if operator && matches()?.is_none() {
+        return Ok(MessageOutcome::Unavailable);
+    }
+    if let Some(row) = preparation(tx, command).await? {
+        if announcements::matching_digest(row.announcement, &row.intent, sender)?.is_none() {
             return Ok(MessageOutcome::Unavailable);
         }
         let remaining_ms = row.deadline_ms - transaction_time_ms(tx).await?;
-        if remaining_ms > 0 && (operator || matches()?.is_some()) {
+        if remaining_ms > 0 {
             return Ok(MessageOutcome::Pending { remaining_ms });
         }
     }
-    Ok(MessageOutcome::Unavailable)
+    // This is only a candidate in a read snapshot. Another transaction can
+    // have written a Message without committing it yet.
+    Ok(if is_message_command_id(command) {
+        MessageOutcome::NotRecorded
+    } else {
+        MessageOutcome::Unavailable
+    })
 }
 
 async fn close_submission(

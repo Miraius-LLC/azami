@@ -882,6 +882,7 @@ cli-message-team-address-advice = Ask your own Team's coordinator to contact ano
 cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
+cli-message-not-recorded = The Message was not recorded. Send it again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
 cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID from the send result with the original Team or Operator mode.
 cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.

@@ -2211,6 +2211,21 @@ async fn check_message_send(database: Option<&str>) {
         0
     );
     assert_eq!(trace.take().len(), 4);
+    let absent = format!("message-write-{}", "0".repeat(64));
+    let (exit, lookup) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "--team", TEAM, "--command-id", &absent],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(exit.code(), Some(5), "{lookup}");
+    assert_eq!(lookup["code"], "message_not_recorded");
+    assert_eq!(lookup["retry_safe"], true);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
     let (exit, outcome) = fixture
@@ -3087,7 +3102,9 @@ async fn check_announcement_entry(database: Option<&str>) {
         close,
     );
     assert!(!status.success(), "{result}");
-    assert_eq!(result["code"], "client_outcome_unknown");
+    assert_eq!(status.code(), Some(5), "{result}");
+    assert_eq!(result["code"], "message_not_recorded");
+    assert_eq!(result["retry_safe"], true);
     let original_id = timeout(Duration::from_secs(2), async {
         loop {
             if let Some(id) = trace.refused_command.lock().unwrap().take() {
@@ -3100,9 +3117,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     .unwrap();
     assert_eq!(
         result["next_commands"],
-        serde_json::json!([format!(
-            "azami message write --operator -c '{original_id}' </dev/null"
-        )])
+        serde_json::json!(["azami message write --help"])
     );
     assert_eq!(
         trace.take(),
@@ -3124,8 +3139,9 @@ async fn check_announcement_entry(database: Option<&str>) {
             true,
         )
         .await;
-    assert!(!status.success(), "{lookup}");
-    assert_eq!(lookup["code"], "message_outcome_unavailable");
+    assert_eq!(status.code(), Some(5), "{lookup}");
+    assert_eq!(lookup["code"], "message_not_recorded");
+    assert_eq!(lookup["retry_safe"], true);
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
     assert_eq!(count_messages().await, before);
 

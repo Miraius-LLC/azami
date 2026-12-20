@@ -108,22 +108,29 @@ closure with submission so a delayed submission cannot reopen a preparation.
 
 - **WHEN** a submission reuses the Command ID with a different body or pinned recipient
 - **THEN** the Server refuses without writing
-- **AND** a caller outside the original actor scope cannot distinguish a foreign receipt from a missing one
+- **AND** submission does not expose a foreign receipt or authorize another recorded write
 
 #### Scenario: Lose a submission or lose the response after rollback
 
 - **WHEN** a prepared submission never arrives or rolls back and the Server closes and removes the preparation without a committed receipt
 - **THEN** a late submission under the same Command ID cannot write
-- **AND** lookup reports an unavailable outcome without claiming that the Message was unsent
+- **AND** authorized lookup of the full server-generated Command ID confirms that the Message was not recorded
 
 #### Scenario: Find no conclusive receipt
 
 - **WHEN** lookup sees an open preparation
 - **THEN** it reports a pending outcome and offers only the same lookup
 
+#### Scenario: Confirm that a Message was not recorded
+
+- **WHEN** an authorized lookup of a full server-generated Command ID finds no record of the write and no open preparation under the writer fence
+- **THEN** the Server closes any matching expired preparation before returning `message_not_recorded`
+- **AND** the CLI reports that it is safe to send again with a fresh Command ID without issuing an automatic send
+- **AND** if an earlier writer commits before the lookup acquires the fence, the lookup returns the recorded outcome under that sender's authority
+
 #### Scenario: Look up an unavailable outcome
 
-- **WHEN** lookup finds no visible preparation or committed receipt
+- **WHEN** lookup cannot verify the original sender, record type, or absence of a committed write
 - **THEN** it reports the outcome as unavailable, makes clear that a commit remains possible, and ends automatic recovery
 - **AND** it tells the caller to confirm with the intended recipient through an existing authorized channel before deciding whether to send again and offers no resend command
 
