@@ -726,14 +726,15 @@ async fn serve_connection(
                 if reason.is_ok() {
                     stop_receipts.notify_one();
                     let finish_delivery = async {
-                        let (delivery, capacity) = tokio::join!(
+                        let (delivery, capacity, direct) = tokio::join!(
                             async {
                                 match completed {
                                     Some(result) => result,
                                     None => delivery.await,
                                 }
                             },
-                            settle_capacity_report(&mut capacity_report)
+                            settle_capacity_report(&mut capacity_report),
+                            direct_deliveries.drain_active(),
                         );
                         delivery
                             .or_else(|error| {
@@ -744,6 +745,7 @@ async fn serve_connection(
                                 }
                             })
                             .and(capacity)
+                            .and(direct)
                     };
                     return finish_delivery_interruption(
                         Ok(()),
@@ -767,7 +769,13 @@ async fn serve_connection(
             Ok(()),
             None,
             drain_connection(
-                settle_capacity_report(&mut capacity_report),
+                async {
+                    let (capacity, direct) = tokio::join!(
+                        settle_capacity_report(&mut capacity_report),
+                        direct_deliveries.drain_active(),
+                    );
+                    capacity.and(direct)
+                },
                 receipts,
                 renew,
             ),

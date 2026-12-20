@@ -1647,9 +1647,9 @@ async fn apply_action(
                     .await
                     .map_err(Failure::Service)?;
                 result.install_outcome = match (result.state.as_str(), result.pid) {
-                    ("running", Some(_)) => (result.managed.is_some()
-                        || result.selected_build_differs())
-                    .then_some(InstallOutcome::RestartRequired),
+                    ("running", Some(_)) => result
+                        .selected_build_differs()
+                        .then_some(InstallOutcome::RestartRequired),
                     ("not_loaded" | "stopped", _) => Some(InstallOutcome::LeftStopped),
                     _ => Some(InstallOutcome::Unconfirmed),
                 };
@@ -1689,10 +1689,10 @@ fn render_status(
         writeln!(output, "{}", message(outcome.message()))?;
     }
     if result.path_updated {
-        let guidance = if matches!(result.state.as_str(), "stopped" | "not_loaded" | "failed") {
-            "path-next-start"
-        } else {
+        let guidance = if result.state == "running" && result.pid.is_some() {
             "path-restart"
+        } else {
+            "path-next-start"
         };
         writeln!(output, "{}", message(guidance))?;
     }

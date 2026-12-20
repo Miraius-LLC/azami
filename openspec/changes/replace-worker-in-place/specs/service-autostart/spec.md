@@ -102,8 +102,9 @@ cooperative failure SHALL return to the previous image at most once.
 ### Requirement: Convert an owned legacy Worker registration during a planned restart
 
 Installing over a running legacy parent-child service SHALL leave that
-service active and report the planned restart procedure. At that
-restart, the same owned registration and enrollment SHALL start one
+service active. With a known build difference, install SHALL report the
+planned restart procedure. At that restart, the same owned registration
+and enrollment SHALL start one
 Worker process. The conversion SHALL use no compatibility child.
 Windows SHALL retain its foreground Worker behavior.
 

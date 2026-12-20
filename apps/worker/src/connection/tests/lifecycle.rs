@@ -409,9 +409,6 @@ async fn stopping_accepts_and_saves_a_receipt_from_the_draining_delivery() {
             let mut ack = [0; 6];
             peer.read_exact(&mut ack).await.unwrap();
             assert_eq!(&ack, crate::hook_receipts::DURABLE_ACK);
-            let mut reopened = ReceiptStore::open(directory.path(), origin).unwrap();
-            reopened.select_node("node").unwrap();
-            assert_eq!(reopened.load().unwrap(), [receipt.clone()]);
             Ok(())
         },
         async || {
@@ -426,6 +423,8 @@ async fn stopping_accepts_and_saves_a_receipt_from_the_draining_delivery() {
         },
     );
     assert_eq!(timeout(Duration::from_secs(3), run).await.unwrap(), Ok(()));
+    let reopened = ReceiptStore::open(directory.path(), origin).unwrap();
+    assert_eq!(reopened.load().unwrap(), [receipt]);
     server.await.unwrap();
 }
 

@@ -305,10 +305,7 @@ async fn legacy_worker_install_only_inspects_the_live_host() {
     let status = status.unwrap();
     assert_eq!(status.pid, Some(pid));
     assert_eq!(status.managed.unwrap().delivery_pid, Some(4321));
-    assert_eq!(
-        status.install_outcome,
-        Some(InstallOutcome::RestartRequired)
-    );
+    assert_eq!(status.install_outcome, None);
     assert!(manager.actions.borrow().is_empty());
 }
 
