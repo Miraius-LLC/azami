@@ -81,9 +81,8 @@ macro_rules! binding_histories_sql {
                  SELECT run_id FROM seat_keys
                  WHERE node IS NULL OR pane IS NULL OR (node = $1 AND pane = $2)
              )
-               AND (NOT $3 OR NOT EXISTS (
-                 SELECT 1 FROM azami_ledger_events AS ended
-                 WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'
+               AND (NOT $3 OR run_id NOT IN (
+                 SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended'
                ))
              ORDER BY run_id, sequence"
         )
