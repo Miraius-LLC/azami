@@ -161,7 +161,133 @@ pub struct RebindOutcome {
     pub continued: Vec<(TaskId, DeliveryId)>,
 }
 
+#[derive(Default)]
+pub struct ObservedWindowRebind {
+    pub moved: Vec<RebindOutcome>,
+    pub notices: Vec<azami_formation::message::MessageEndpoint>,
+}
+
 impl Storage {
+    /// Carry existing placements to the current conversation of a verified window.
+    ///
+    /// The observation guard is acquired after the writer and keeps the verified
+    /// generation and revision current until the Ledger decides the transaction.
+    ///
+    /// # Errors
+    /// Returns a rejected Worker credential or a Ledger error.
+    pub async fn rebind_observed_window<G: Send + 'static>(
+        &self,
+        destination: &SeatBinding,
+        (window, revision): (Option<&str>, &str),
+        (origin, credential): (&str, &[u8; 32]),
+        confirm: impl Future<Output = Option<G>> + Send,
+    ) -> Result<ObservedWindowRebind, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let seats = enrolled_seats::seats_before_window_change(&mut read.0, destination).await;
+        if read.finish(seats).await?.is_empty() {
+            return Ok(ObservedWindowRebind::default());
+        }
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let mut guard = None;
+        let result = async {
+            crate::workers::require_worker(&mut tx, &destination.node_id, origin, credential)
+                .await?;
+            let seats = enrolled_seats::seats_before_window_change(&mut tx.0, destination).await?;
+            let now = database_time_ms(&mut tx).await?;
+            let mut outcome = ObservedWindowRebind::default();
+            for seat in seats {
+                let team = RunId(seat.team_id.clone());
+                let member = MemberId(seat.member_id.clone());
+                let rows = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
+                let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+                let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                if run.is_ended()
+                    || run.seat_binding(&member) != Some(&seat.binding())
+                    || member_entry::placement_event_id(&rows, &member)
+                        != Some(&seat.placement_event_id)
+                {
+                    continue;
+                }
+                if window.is_none()
+                    || window != seat.window_id.as_deref()
+                    || !run.rebind_target_is_vacant(&member, destination)
+                {
+                    for task in &run.delivery_recovery_summaries() {
+                        let id = TaskId(task.task_id.clone());
+                        if task.state != "recovered"
+                            && run.task(&id).is_some_and(|state| {
+                                !state.is_closed() && state.task().member == member
+                            })
+                            && let Some(sender) = messages::direct::register_task_failure(
+                                &mut tx,
+                                &run,
+                                &id,
+                                DeliveryDeferralReason::BindingChanged,
+                            )
+                            .await?
+                        {
+                            outcome.notices.push(sender);
+                        }
+                    }
+                    continue;
+                }
+                let command = format!(
+                    "window-rebind-{}",
+                    hex::encode(Sha256::digest(seat.placement_event_id.as_bytes()))
+                );
+                let request = MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &seat.placement_event_id,
+                    destination,
+                    binding_revision: revision,
+                    command_id: &command,
+                    occurred_at: now,
+                };
+                let entry = worker_rebind_event(&request, &run, &rows);
+                let placement = entry.event_id.clone();
+                let continued = append_rebind(
+                    &mut tx,
+                    &request,
+                    entry,
+                    &SeatingActor::EnrolledWorker {
+                        node_id: destination.node_id.clone(),
+                    },
+                    &mut run,
+                    &rows,
+                    false,
+                )
+                .await?;
+                let marked = reference_query!(execute &mut tx, |conn| sqlx::query(
+                    "UPDATE azami_delivery_seats SET window_id = $1
+                     WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4"
+                ).bind(window).bind(&team.0).bind(&member.0).bind(placement).execute(conn))?;
+                if marked != 1 {
+                    return Err(LedgerError::SeatBindingChanged);
+                }
+                outcome.moved.push(RebindOutcome {
+                    projection: run,
+                    continued,
+                });
+            }
+            guard = confirm.await;
+            if guard.is_none() {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
+            Ok(outcome)
+        }
+        .await;
+        if let Some(guard) = guard {
+            let commit = result.is_ok();
+            let completion = finish_observed(guard, tx.0.complete(commit))
+                .await
+                .unwrap_or(Err(LedgerError::Write));
+            prepared_completion(result.map(|outcome| (outcome, false)), completion).0
+        } else {
+            tx.finish(result).await
+        }
+    }
+
     /// Reserve Ledger-wide unique references for one verified preview.
     /// # Errors
     /// Returns a Ledger write error when reservation fails.
@@ -652,6 +778,37 @@ pub(super) async fn append_rebind(
     }
     record_command_range(tx.connection(), request.command_id, request.run, &sequences).await?;
     Ok(continued)
+}
+
+pub(super) fn worker_rebind_event(
+    request: &MemberRebind<'_>,
+    run: &Run,
+    rows: &[LedgerEvent],
+) -> NewLedgerEvent {
+    let coordinator = &run.start_facts().definition.coordinator;
+    NewLedgerEvent {
+        event_id: format!("member-rebind:{}", request.command_id),
+        occurred_at: request.occurred_at,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(request.destination.node_id.clone()),
+        command_id: Some(request.command_id.into()),
+        causation_id: Some(request.previous_placement.into()),
+        event: RunEvent {
+            run: request.run.clone(),
+            transition: RunTransition::MemberRebound {
+                member: request.member.clone(),
+                previous_placement: request.previous_placement.into(),
+                coordinator_placement: run
+                    .occupant(coordinator)
+                    .and_then(|member| member_entry::placement_event_id(rows, member))
+                    .unwrap_or_default()
+                    .into(),
+                destination: request.destination.clone(),
+                binding_revision: request.binding_revision.into(),
+            },
+        },
+    }
 }
 
 fn recorded_rebind(

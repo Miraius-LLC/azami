@@ -59,12 +59,20 @@ impl Run {
 
     pub fn delivery_recovery_proof(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryProof> {
         let state = self.deliveries.get(delivery)?;
-        if state.input_abandoned || !state.receipts.is_empty() || state.deferred.is_none() {
+        if state.input_abandoned || !state.receipts.is_empty() {
             return None;
         }
         if state.input.is_none() {
-            return Some(DeliveryRecoveryProof::BeforeAdmission);
+            return (state.deferred.is_some()
+                || self.rebound_delivery_awaits_first_offer(delivery)
+                || (state.task.is_some()
+                    && state
+                        .offered_generation
+                        .as_ref()
+                        .is_some_and(|generation| state.fenced_generations.contains(generation))))
+            .then_some(DeliveryRecoveryProof::BeforeAdmission);
         }
+        state.deferred?;
         let (admission, details) = state.non_submission.as_ref()?;
         if admission.is_empty() || details.reason == DeliveryNonSubmissionReason::SessionMismatch {
             return None;
@@ -646,6 +654,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_fenced_offer_is_eligible_for_rebind_only_before_admission() {
+        let (mut run, delivery) = fixture();
+        let member = MemberId("lead".into());
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&delivery)
+        );
+        admit(&mut run, &delivery);
+        assert!(run.rebind_delivery_heads(&member).is_empty());
+    }
+
+    #[test]
     fn rebound_delivery_uses_only_definitive_head_evidence_and_keeps_late_receipts_separate() {
         for confirmed in [false, true] {
             let (mut run, original) = fixture();
@@ -863,7 +883,7 @@ mod tests {
             (DeliveryDeferralReason::PayloadTooLarge, false),
         ] {
             let (mut run, delivery) = fixture();
-            assert_eq!(run.delivery_recovery_proof(&delivery), None);
+            assert!(run.delivery_recovery_target(&delivery).is_none());
             apply(
                 &mut run,
                 RunTransition::DeferDelivery {

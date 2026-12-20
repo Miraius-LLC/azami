@@ -93,6 +93,18 @@ when the current observation verifies the seated session. This does not
 depend on formation notices or on a delivery subscription. Historical seats
 continue to use the existing exact-session observation path.
 
+When the authenticated Worker observes a different conversation in that same
+window, the Server records an ordinary Member rebind for each eligible Team.
+The Ledger verifies the previous placement and saved window, and the Worker
+generation and observation revision stay fixed through commit. The new
+conversation can obtain the existing Member's access after commit. Returning
+to an earlier conversation requires a fresh credential for the new placement.
+An ended Team or an occupied destination cannot move. With missing or changed
+window evidence, the existing placement stays put and outstanding undelivered
+Tasks use the existing sender notice. Only Tasks proven to have had no input
+can be offered again. A fenced offer without an input admission or a rebind
+successor still waiting for its first offer provides that proof.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. The delivery does not wait for that evidence.

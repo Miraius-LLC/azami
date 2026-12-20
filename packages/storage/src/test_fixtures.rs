@@ -75,6 +75,17 @@ pub async fn direct_report_fixture_url() -> String {
     .await
 }
 
+/// Create the automatic window rebind fixture in an isolated PostgreSQL schema.
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn observed_window_rebind_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_observed_window_rebind_fixture",
+        "CREATE SCHEMA azami_observed_window_rebind_fixture",
+    )
+    .await
+}
+
 async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
     use sqlx::Connection as _;
 
