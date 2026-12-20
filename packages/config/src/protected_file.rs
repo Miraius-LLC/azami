@@ -137,6 +137,27 @@ mod tests {
     use crate::{load_worker_trust, save_worker_trust};
 
     #[test]
+    fn rejected_reports_with_the_same_command_id_are_isolated_by_origin() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path().join("report-retries");
+        let save = |origin, body| crate::preserve_report_retry(&directory, origin, "same-id", body);
+        let first = save("https://one.example", b"first Result").unwrap();
+        let root = open_directory(&directory, false).unwrap().unwrap();
+        let lock_name = format!("{}.lock", first.file_stem().unwrap().to_str().unwrap());
+        let first_lock = lock_file(&root, &lock_name).unwrap();
+        let second = save("https://two.example", b"second Result").unwrap();
+        drop(first_lock);
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), b"first Result");
+        assert_eq!(fs::read(second).unwrap(), b"second Result");
+        assert_eq!(
+            save("https://ONE.example:443/", b"first Result").unwrap(),
+            first
+        );
+        assert!(save("https://one.example", b"conflicting body").is_err());
+    }
+
+    #[test]
     fn worker_trust_refuses_an_unsafe_replacement_symlinks_and_owner_mismatch() {
         let scratch = tempfile::tempdir().unwrap();
         let directory = scratch.path().join("worker-trust");

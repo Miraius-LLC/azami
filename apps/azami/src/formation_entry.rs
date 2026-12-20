@@ -746,6 +746,7 @@ fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
 
 fn preserve_report_retry(
     error: ClientError,
+    origin: Option<&str>,
     request: &azami_client::SubmitReportRequest,
     retry: String,
 ) -> Failure {
@@ -757,9 +758,11 @@ fn preserve_report_retry(
         azami_config::windows_worker_state_directory().map(|root| root.join("report-retries"));
     #[cfg(any(unix, windows))]
     let retry = directory
-        .and_then(|directory| {
+        .zip(origin)
+        .and_then(|(directory, origin)| {
             azami_config::preserve_report_retry(
                 &directory,
+                origin,
                 &request.command_id,
                 request.body.as_bytes(),
             )
@@ -770,7 +773,7 @@ fn preserve_report_retry(
             format!("{retry} < {quoted} && rm -- {quoted}")
         });
     #[cfg(not(any(unix, windows)))]
-    let _ = request;
+    let _ = (origin, request);
     Failure::ReportRetry {
         error,
         retry_command: retry,
@@ -1168,7 +1171,20 @@ pub(super) async fn dispatch_single_task(
         }
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
-            let budget_ms = configuration.resolve()?.unary_deadline_ms.value.get();
+            let settings = configuration.resolve()?;
+            let budget_ms = settings.unary_deadline_ms.value.get();
+            let configured_origin = settings
+                .server_url
+                .as_ref()
+                .map(|server| server.value.as_str());
+            let preserve_result =
+                |error, binding: &Option<MemberConnectionBinding>, request: &_, retry| {
+                    let origin = binding
+                        .as_ref()
+                        .map(|binding| binding.origin.as_str())
+                        .or(configured_origin);
+                    preserve_report_retry(error, origin, request, retry)
+                };
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
@@ -1212,7 +1228,7 @@ pub(super) async fn dispatch_single_task(
                         "result",
                         &request.command_id,
                     );
-                    preserve_report_retry(error, &request, retry)
+                    preserve_result(error, binding, &request, retry)
                 } else {
                     args.selection_failure(failure)
                 }
@@ -1265,7 +1281,7 @@ pub(super) async fn dispatch_single_task(
                             && kind == azami_client::ReportKind::Result
                             && report_seat_rejection(error) =>
                     {
-                        preserve_report_retry(error, &request, retry)
+                        preserve_result(error, binding, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,

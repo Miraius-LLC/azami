@@ -7506,16 +7506,54 @@ async fn check_member_rebind(database: Option<&str>) {
             .env("AZAMI_RETRY_FIXTURE_BODY", REPORT);
         shell
     };
-    let refused = shell(REVIEW_PANE, first_tmp.path())
-        .args([
-            "-c",
-            r#"printf '%s' "$AZAMI_RETRY_FIXTURE_BODY" | "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@""#,
-            "fixture",
-        ])
-        .args(WRITE)
-        .output()
-        .await
+    // Make contention with the old directory-wide lock deterministic.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&retries)
         .unwrap();
+    let shared_lock = std::fs::File::create_new(retries.join("write.lock")).unwrap();
+    shared_lock
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .unwrap();
+    shared_lock.try_lock().unwrap();
+    let reject = |write: &[&str], body| {
+        let mut command = shell(REVIEW_PANE, first_tmp.path());
+        command.env("AZAMI_RETRY_FIXTURE_BODY", body)
+            .args([
+                "-c",
+                r#"printf '%s' "$AZAMI_RETRY_FIXTURE_BODY" | "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@""#,
+                "fixture",
+            ])
+            .args(write);
+        command
+    };
+    let mut other_write = WRITE.to_vec();
+    *other_write.last_mut().unwrap() = "other-rejected-report";
+    let other_body = "Another Result from the displaced seat.";
+    let mut first = reject(WRITE, REPORT);
+    let mut other = reject(&other_write, other_body);
+    let (refused, other) = tokio::join!(first.output(), other.output());
+    let refused = refused.unwrap();
+    let other = other.unwrap();
+    drop(shared_lock);
+    assert!(!other.status.success(), "{other:?}");
+    let other: serde_json::Value = serde_json::from_slice(&other.stderr).unwrap();
+    let other_path = other["next_commands"][0]
+        .as_str()
+        .unwrap()
+        .split_once(" < ")
+        .expect("the concurrent refusal should supply its saved body")
+        .1
+        .split_once(" && ")
+        .unwrap()
+        .0;
+    assert_eq!(
+        std::fs::read_to_string(other_path.trim_matches('\'')).unwrap(),
+        other_body
+    );
+    assert_eq!(retry_count(), 2);
+    std::fs::remove_file(other_path.trim_matches('\'')).unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     let refused: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
     let retry = refused["next_commands"][0].as_str().unwrap();
@@ -7529,6 +7567,16 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(cleanup, format!("rm -- {path}"));
     let path = Path::new(path.trim_matches('\''));
     assert_eq!(path.parent(), Some(retries.as_path()));
+    assert_eq!(
+        path,
+        azami_config::preserve_report_retry(
+            &retries,
+            &fixture.origin,
+            "matrix-report",
+            REPORT.as_bytes()
+        )
+        .unwrap()
+    );
     assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
     assert_eq!(retry_count(), 1);
 
