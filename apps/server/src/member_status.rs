@@ -71,6 +71,7 @@ pub(crate) fn wire_overview(
                     .map(|task| {
                         Ok(wire::OpenTaskStatus {
                             task_id: task.task.0,
+                            summary: Some(task.summary),
                             has_result: task.has_result,
                             latest_report: task.latest_report.map(report).transpose()?.into(),
                             ..Default::default()

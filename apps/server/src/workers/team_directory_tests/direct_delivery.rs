@@ -16,6 +16,133 @@ use futures_util::StreamExt as _;
 use sha2::Sha256;
 
 #[tokio::test]
+async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
+    let fixture = Fixture::new().await;
+    let transport = &fixture.transport;
+    fixture.seed("a", "owner").await;
+    let team = RunId("a".into());
+    let principal = RunPrincipal::Operator {
+        operator_id: "owner".into(),
+    };
+    transport
+        .lifecycle
+        .rename_team(
+            &principal,
+            &team,
+            "name-closure-fixture",
+            2,
+            &azami_formation::TeamName::parse("closure-fixture").unwrap(),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut deliveries = transport
+        .connections
+        .subscribe("node", "generation")
+        .unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "a".into(),
+                            window_id: Some("closure-window".into()),
+                            session: ObservedSession {
+                                session_id: "a".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let command = azami_application::RunCommand {
+        run: &team,
+        command_id: "close-fixture",
+        occurred_at: 3,
+    };
+    let recipients = transport
+        .lifecycle
+        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+        .await
+        .unwrap()
+        .unwrap();
+    transport.push_direct_node("node", Some("a")).await;
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+            .await
+            .expect("the Worker received an offer")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(next().await.message.body, "Advance");
+
+    let (_, gate) = transport.connections.direct_gate("node").unwrap();
+    let held = gate.lock().await;
+    let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
+        &team,
+        command.command_id,
+        &recipients,
+        tokio::time::Instant::now(),
+        |_| Some("Correction".into()),
+    ));
+    assert!(futures_util::poll!(&mut refusal).is_pending());
+    // Queue a second holder behind withdrawal and ahead of correction dispatch.
+    let mut busy = std::pin::pin!(gate.lock());
+    assert!(futures_util::poll!(&mut busy).is_pending());
+    drop(held);
+    let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
+        .await
+        .expect("the refusal did not wait for the blocked correction dispatch");
+    assert_eq!(roles, ["lead"]);
+    let waiting = transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|notice| notice.body.as_str())
+            .collect::<Vec<_>>(),
+        ["Correction"],
+    );
+    drop(busy.await);
+
+    let withdrawn = next().await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(next().await.message.body, "Correction");
+}
+
+#[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
     direct_delivery("sqlite://:memory:", false).await;
 }

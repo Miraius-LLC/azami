@@ -16,7 +16,7 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Edit, Outcome, PaneState, Popup, Tab, label};
+use super::{Closure, Edit, Outcome, PaneState, Popup, Tab, label};
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
     terminal_screen::{Screen, clip, plain, wrap},
@@ -69,7 +69,7 @@ pub(super) async fn run(
                 continue;
             }
             if popup.tab == Tab::Picker
-                && (popup.review.is_some() || popup.addition.is_some())
+                && (popup.review.is_some() || popup.addition.is_some() || popup.closure.is_some())
                 && matches!(key.code, event::KeyCode::Char('c' | 'C'))
                 && ({
                     let (current_width, current_height) = terminal::size()?;
@@ -109,6 +109,9 @@ fn review_fits(popup: &Popup, width: u16, height: u16, extra_header_rows: u16) -
             width >= MIN_REVIEW_WIDTH
                 && intent.formation.roles.len() + intent.seats.len()
                     <= body_height(height, extra_header_rows).saturating_sub(2)
+        }) && popup.closure.as_ref().is_none_or(|closure| {
+            !matches!(closure, Closure::Review(review) if review.can_close())
+                || (width >= MIN_REVIEW_WIDTH && body_height(height, extra_header_rows) >= 9)
         }))
 }
 
@@ -208,6 +211,7 @@ pub(super) fn draw(
         && popup.edit.is_none()
         && popup.review.is_none()
         && popup.outcome.is_none()
+        && popup.closure.is_none()
         && popup.addition_result.is_none())
     .then(|| t(picker_controls(popup)));
     let control_rows = draft_controls.as_deref().map_or(2, |help| {
@@ -240,7 +244,7 @@ pub(super) fn draw(
             queue!(output, Print(text))?;
         }
     }
-    let pane_message = if popup.tab == Tab::Picker {
+    let pane_message = if popup.tab == Tab::Picker && popup.closure.is_none() {
         match &popup.outcome {
             Some(Outcome::Created { .. }) => None,
             Some(Outcome::Unknown(_)) => None,
@@ -249,7 +253,11 @@ pub(super) fn draw(
     } else {
         None
     };
-    if let Some(message) = popup.message.or(pane_message) {
+    if let Some(message) = popup
+        .message
+        .filter(|_| popup.closure.is_none())
+        .or(pane_message)
+    {
         let lines = wrap(&t(message), available);
         for (row, text) in lines.iter().take(3).enumerate() {
             queue!(
@@ -301,6 +309,118 @@ fn picker(
     width: u16,
     colors: &mut Vec<(usize, Color)>,
 ) -> (Vec<String>, String) {
+    if let Some(closure) = &popup.closure {
+        let mut lines = Vec::new();
+        let controls = match closure {
+            Closure::Review(review) => {
+                let status = &review.status;
+                lines.push(t("herdr-picker-close-review"));
+                lines.push(format!(
+                    "{}  {}",
+                    t("herdr-picker-name"),
+                    status.team_name.as_deref().unwrap_or(&status.run_id)
+                ));
+                lines.push(format!(
+                    "{}  {}",
+                    t("herdr-picker-close-seats"),
+                    status.seated_roles
+                ));
+                lines.push(t("herdr-picker-close-keeps-windows"));
+                let controls = if review.can_close() {
+                    lines.push(t("herdr-picker-close-announce"));
+                    "herdr-picker-close-confirm-help"
+                } else {
+                    let overview = status
+                        .member_overview
+                        .as_option()
+                        .expect("complete closure review");
+                    let working = overview
+                        .members
+                        .iter()
+                        .filter(|member| !member.open_tasks.is_empty())
+                        .count();
+                    lines.push(format!(
+                        "{}  {}",
+                        t("herdr-picker-close-open-members"),
+                        working
+                    ));
+                    lines.push(format!(
+                        "{}  {}",
+                        t("herdr-picker-close-open-tasks"),
+                        status.open_assignments
+                    ));
+                    if let Some(delivery) = &status.close_unresolved_input {
+                        lines.push(t("herdr-picker-close-input"));
+                        lines.push(delivery.clone());
+                    }
+                    for member in &overview.members {
+                        for task in &member.open_tasks {
+                            let summary = task.summary.as_deref().unwrap_or_default();
+                            let state = t(if task.has_result {
+                                "herdr-picker-close-result-open"
+                            } else {
+                                "herdr-picker-close-task-open"
+                            });
+                            lines.push(format!("{}  {}  ·  {state}", member.role_id, summary));
+                        }
+                    }
+                    if status.open_assignments != 0 {
+                        lines.push(t("herdr-picker-close-cancel-task"));
+                    }
+                    "herdr-picker-close-refresh-help"
+                };
+                if let Some(roles) = &review.previous_correction {
+                    lines.push(t("herdr-picker-close-seats-changed"));
+                    if !roles.is_empty() {
+                        lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                        lines.extend(roles.iter().cloned());
+                    }
+                }
+                controls
+            }
+            Closure::Unavailable => {
+                lines.push(t("herdr-picker-close-unavailable"));
+                "herdr-picker-close-refresh-help"
+            }
+            Closure::Finished(reported, roles) => {
+                lines.push(t("herdr-picker-close-finished"));
+                lines.push(t("herdr-picker-close-keeps-windows"));
+                if reported == &Some(false) {
+                    lines.push(t("herdr-picker-close-notice-replayed"));
+                } else if reported.is_none() {
+                    lines.push(t("herdr-picker-close-notice-unsupported"));
+                } else if !roles.is_empty() {
+                    lines.push(t("herdr-picker-close-unconfirmed"));
+                    lines.extend(roles.iter().cloned());
+                }
+                "herdr-picker-close-back-help"
+            }
+            Closure::Refused(reason, roles) => {
+                lines.push(t("herdr-picker-close-refused"));
+                if *reason != "herdr-picker-close-refused" {
+                    lines.push(t(reason));
+                }
+                if !roles.is_empty() {
+                    lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                    lines.extend(roles.iter().cloned());
+                }
+                "herdr-picker-close-refresh-help"
+            }
+            Closure::Unknown(command) => {
+                lines.push(t("herdr-picker-close-unknown"));
+                lines.push(command.clone());
+                "herdr-picker-close-back-help"
+            }
+        };
+        let lines = lines
+            .into_iter()
+            .flat_map(|line| wrap(&line, width))
+            .collect();
+        return (
+            review_window(lines, popup.review_scroll, height),
+            t(controls),
+        );
+    }
     if let Some(outcome) = &popup.outcome {
         return match outcome {
             Outcome::Created { result, .. } => (
@@ -687,6 +807,12 @@ fn picker_controls(popup: &Popup) -> &'static str {
         "herdr-picker-draft-help"
     } else if popup.team.as_ref().is_some_and(super::seats::Team::can_add) {
         "herdr-picker-add-help"
+    } else if popup
+        .team
+        .as_ref()
+        .is_some_and(super::seats::Team::is_coordinator)
+    {
+        "herdr-picker-close-only-help"
     } else if popup.seats.len() > 1 {
         "herdr-picker-seated-teams-help"
     } else {
