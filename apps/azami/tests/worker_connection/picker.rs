@@ -157,6 +157,24 @@ impl Popup {
     }
 
     fn frame_for(&mut self, expected: &str, budget: Duration) -> String {
+        self.wait_for_frame(expected, budget, |frame| frame.contains(expected))
+    }
+
+    fn ready_pane(&mut self, name: &str) {
+        self.wait_for_frame(name, Duration::from_secs(5), |frame| {
+            !frame.contains("Reading windows")
+                && frame
+                    .lines()
+                    .any(|row| row.contains(name) && row.contains("Ready"))
+        });
+    }
+
+    fn wait_for_frame(
+        &mut self,
+        expected: &str,
+        budget: Duration,
+        condition: impl Fn(&str) -> bool,
+    ) -> String {
         let deadline = Instant::now() + budget;
         let mut output = Vec::new();
         let mut buffer = [0; 8192];
@@ -189,7 +207,7 @@ impl Popup {
             let rendered = String::from_utf8_lossy(&output);
             if let Some(start) = rendered.rfind("\x1b[2J") {
                 let frame = terminal_text(&rendered[start..]);
-                if frame.contains(expected) && frame.contains("Esc") {
+                if condition(&frame) && frame.contains("Esc") {
                     return frame;
                 }
             }
@@ -200,12 +218,25 @@ impl Popup {
 fn terminal_text(frame: &str) -> String {
     let mut text = String::new();
     let mut input = frame.chars().peekable();
+    let mut row: Option<u16> = None;
     while let Some(ch) = input.next() {
         if ch == '\x1b' && input.next_if_eq(&'[').is_some() {
+            let mut arguments = String::new();
             for end in input.by_ref() {
                 if ('@'..='~').contains(&end) {
+                    if end == 'H' {
+                        let new_row = arguments
+                            .split(';')
+                            .next()
+                            .and_then(|value| value.parse().ok());
+                        if row != new_row {
+                            text.push('\n');
+                            row = new_row;
+                        }
+                    }
                     break;
                 }
+                arguments.push(end);
             }
         } else {
             text.push(ch);
@@ -634,7 +665,7 @@ pub(super) async fn exercise(
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
         change_addition_window(false);
         seated.press(b"r");
-        tokio::task::block_in_place(|| seated.frame("test desk"));
+        tokio::task::block_in_place(|| seated.ready_pane("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
         tokio::task::block_in_place(|| seated.frame("Review seats to add"));
         seated.press(b"c");
@@ -1055,7 +1086,7 @@ pub(super) async fn exercise_read_guards(
     changing.press(b"\x1b");
     tokio::task::block_in_place(|| changing.frame("Session changed"));
     changing.press(b"r");
-    tokio::task::block_in_place(|| changing.frame("verify desk"));
+    tokio::task::block_in_place(|| changing.ready_pane("verify desk"));
     changing.press(b"\x1b[D\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
     assert!(review.contains("verify  →  verify desk"), "{review}");

@@ -65,7 +65,7 @@ impl Style {
         background: Background::Terminal,
     };
 
-    pub const fn color_count(self) -> u16 {
+    pub(crate) const fn color_count(self) -> u16 {
         match self.depth {
             Depth::Plain => 0,
             Depth::Ansi16 => 16,

@@ -330,9 +330,9 @@ fn header(
             Tab::Settings => "herdr-picker-settings-connection",
         });
         canvas.text(
-            11,
+            17,
             1,
-            &shorten(&context, width / 2 - 8),
+            &shorten(&context, width / 2 - 14),
             Ink::Muted,
             Attribute::Reset,
         )?;
