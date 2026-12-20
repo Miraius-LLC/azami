@@ -9075,6 +9075,7 @@ pub mod hook_receipts {
             owner.select_node("other-node").unwrap();
             assert!(
                 ReceiptStore::read_direct_replay(&owner.node_directory().unwrap(), reference)
+                    .unwrap()
                     .is_none()
             );
             owner.select_node(node).unwrap();
