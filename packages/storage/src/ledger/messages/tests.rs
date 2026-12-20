@@ -4270,7 +4270,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 command("expired-reference"),
                 RebindAuthority::Owner("owner"),
                 Some(expired),
-                async |_| -> Result<((), Result<(), LedgerError>), LedgerError> {
+                async |_| -> Result<((), Result<Option<String>, LedgerError>), LedgerError> {
                     panic!("expired reference reached final verification")
                 }
             )
@@ -4292,7 +4292,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             command("confirmed-rebind"),
             authority,
             Some(reference),
-            async |_| Ok(((), Ok(()))),
+            async |_| Ok(((), Ok(None))),
         )
         .await
         .unwrap();
@@ -4963,6 +4963,39 @@ async fn continuation_contract(storage: Storage) {
         .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
         .await
         .unwrap();
+    let original_window = "window-a";
+    storage
+        .remember_direct_window("node", &a.pane_id, &a.session_id, original_window)
+        .await
+        .unwrap();
+    let body = "A direct offer waiting for the recipient";
+    let prepared = existing_prepare(&storage, &sender, MessageRoute::OwnCoordinator, body).await;
+    let direct = storage
+        .submit_direct_message(
+            sender.scope(),
+            &prepared.command_id,
+            body.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap();
+    let direct_id = format!("delivery:{}", direct.receipt.id);
+    let notice_id = format!("non-delivery:{direct_id}");
+    assert_eq!(
+        storage
+            .claim_direct_offer(
+                &direct_id,
+                "node",
+                original_window,
+                &a.session_id,
+                &lead.placement.seat.member,
+                "aabbccdd"
+            )
+            .await
+            .unwrap(),
+        Some(("aabbccdd".into(), false))
+    );
     let outgoing = existing_prepare(
         &storage,
         &lead,
@@ -5050,7 +5083,7 @@ async fn continuation_contract(storage: Storage) {
     let change = storage.commit_continuation(credential, &first, &plan, now, async || {
         committing.notify_one();
         finish.notified().await;
-        ((), Ok(()))
+        ((), Ok(Some(original_window.into())))
     });
     let competing = async {
         committing.notified().await;
@@ -5093,7 +5126,7 @@ async fn continuation_contract(storage: Storage) {
     );
     assert!(matches!(
         storage
-            .commit_continuation(credential, &old, &old_plan, now, async || ((), Ok(())))
+            .commit_continuation(credential, &old, &old_plan, now, async || ((), Ok(None)))
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
@@ -5118,6 +5151,17 @@ async fn continuation_contract(storage: Storage) {
             .count(),
         2
     );
+
+    let move_notices = async || {
+        storage
+            .waiting_direct_messages("node", Some(&sender_binding.pane_id))
+            .await
+            .unwrap()
+            .iter()
+            .filter(|row| row.delivery_id == notice_id)
+            .count()
+    };
+    assert_eq!(move_notices().await, 0, "continuation kept the window");
 
     let lead_id = MemberId("lead".into());
     let b_rows = storage.read_run_events(&team).await.unwrap();
@@ -5190,12 +5234,13 @@ async fn continuation_contract(storage: Storage) {
     assert_eq!(second_plan.source(), &b);
     let outcome = storage
         .commit_continuation(credential, &second, &second_plan, now, async || {
-            ((), Ok(()))
+            ((), Ok(Some("window-c".into())))
         })
         .await
         .unwrap();
     assert_eq!(outcome.teams.len(), 2);
     assert!(outcome.teams.iter().all(|team| team.moved));
+    assert_eq!(move_notices().await, 1, "continuation changed the window");
 
     let late = ContinuationUse {
         order: 4,
@@ -5216,7 +5261,7 @@ async fn continuation_contract(storage: Storage) {
     assert!(
         storage
             .commit_continuation(credential, &same, &same_plan, now, async || {
-                ((), Ok(()))
+                ((), Ok(None))
             })
             .await
             .unwrap()
@@ -5225,7 +5270,7 @@ async fn continuation_contract(storage: Storage) {
     );
     assert!(matches!(
         storage
-            .commit_continuation(credential, &late, &late_plan, now, async || ((), Ok(())))
+            .commit_continuation(credential, &late, &late_plan, now, async || ((), Ok(None)))
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
@@ -5260,7 +5305,7 @@ async fn continuation_contract(storage: Storage) {
         .unwrap();
     storage
         .commit_continuation(credential, &returned, &return_plan, now, async || {
-            ((), Ok(()))
+            ((), Ok(None))
         })
         .await
         .unwrap();

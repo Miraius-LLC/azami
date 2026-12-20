@@ -1253,7 +1253,7 @@ const MOVED_SEAT_REASON: &str = "The recipient's seat changed before delivery wa
 pub(in crate::ledger) async fn record_moved_message_notices(
     tx: &mut LedgerWriteTx,
     team: &RunId,
-    member: &MemberId,
+    member: Option<&MemberId>,
     window: Option<&str>,
 ) -> Result<(), LedgerError> {
     let now = database_time_ms(tx).await?;
@@ -1263,10 +1263,11 @@ pub(in crate::ledger) async fn record_moved_message_notices(
              SET outcome_ms = COALESCE(d.outcome_ms, $2), reason = $3,
                  input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-               AND d.offer_route = 'direct' AND d.member_id = $5
+               AND d.offer_route = 'direct' AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
                AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
                    AND m.expires_ms > $2 AND m.source_member IS NOT NULL
-                   AND m.source_operator IS NULL)
+                   AND m.source_operator IS NULL
+                       AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))
                AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
                    WHERE n.delivery_id = $4 || d.delivery_id)
                AND NOT EXISTS (
@@ -1281,7 +1282,7 @@ pub(in crate::ledger) async fn record_moved_message_notices(
         .bind(now)
         .bind(MOVED_SEAT_REASON)
         .bind(NON_DELIVERY_PREFIX)
-        .bind(&member.0)
+        .bind(member.map(|member| member.0.as_str()))
         .bind(window)
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
