@@ -16,3 +16,4 @@
 - [0014 — Keep checks and shipping outside Azami core](0014-keep-checks-and-shipping-outside-core.md)
 - [0015 — Own managed agent processes in Azami (proposed)](0015-own-managed-agent-processes.md)
 - [0016 — Native Windows Worker (proposed)](0016-native-windows-worker.md)
+- [0019 — Replace managed Workers in place (proposed)](0019-replace-workers-in-place.md)
