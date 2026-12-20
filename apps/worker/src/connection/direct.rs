@@ -21,6 +21,9 @@ use crate::{
     host::ObservationPayload,
 };
 
+#[cfg(unix)]
+use crate::delivery::DirectWindowError;
+
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
@@ -35,6 +38,9 @@ pub(super) enum AttemptOutcome {
 pub(super) enum DirectFailure {
     #[error("The delivery did not include a body.")]
     MissingBody,
+    #[cfg(unix)]
+    #[error(transparent)]
+    Window(DirectWindowError),
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
     #[error("The Worker could not identify the agent in the recipient's window.")]
@@ -53,6 +59,8 @@ pub(super) enum DirectFailure {
 
 fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
     match outcome {
+        #[cfg(unix)]
+        Err(DirectFailure::Window(DirectWindowError::Unavailable)) => AttemptOutcome::Retry,
         Err(
             DirectFailure::WindowUnavailable
             | DirectFailure::AgentUnavailable
@@ -164,7 +172,7 @@ async fn submit_body(
             crate::delivery::native_input::try_direct_input(
                 host,
                 agents,
-                &offer.delivery_id,
+                offer,
                 &target,
                 &text,
                 Instant::now() + budget,
@@ -210,6 +218,11 @@ async fn submit_current(
     #[cfg(not(unix))]
     let _ = terminal;
     match native.await {
+        #[cfg(unix)]
+        DirectInput::Window(error) => (
+            DirectDeliveryRoute::Unspecified,
+            Err(DirectFailure::Window(error)),
+        ),
         DirectInput::Unobserved => (
             DirectDeliveryRoute::Unspecified,
             Err(DirectFailure::AgentUnavailable),
@@ -250,6 +263,7 @@ pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<DirectWindow>>>);
 
 #[derive(Default)]
 struct DirectWindow {
+    id: Option<String>,
     uncertain: Mutex<HashSet<String>>,
 }
 
@@ -282,13 +296,16 @@ impl DirectWindows {
         }
     }
 
-    fn window(&self, target: &str) -> Arc<DirectWindow> {
-        self.0
-            .lock()
-            .unwrap()
-            .entry(target.into())
-            .or_default()
-            .clone()
+    fn window(&self, target: &str, id: Option<&str>) -> Arc<DirectWindow> {
+        let mut windows = self.0.lock().unwrap();
+        let window = windows.entry(target.into()).or_default();
+        if window.id.as_deref() != id {
+            *window = Arc::new(DirectWindow {
+                id: id.map(str::to_owned),
+                ..DirectWindow::default()
+            });
+        }
+        window.clone()
     }
 
     fn is_open(&self, attempt: &Attempt) -> bool {
@@ -338,7 +355,9 @@ impl DirectDeliveries {
         offer: Delivery,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
-        let window = self.windows.window(&offer.pane_id);
+        let window = self
+            .windows
+            .window(&offer.pane_id, offer.window_id.as_deref());
         if window
             .uncertain
             .lock()
@@ -488,6 +507,14 @@ mod tests {
         struct Terminal;
 
         impl WorkerHost for Terminal {
+            fn window_id_at<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                assert_eq!(target.0, "target");
+                Box::pin(std::future::ready(Ok(Some("current-window".into()))))
+            }
+
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
                 panic!("fallback must not look up a session")
             }
@@ -546,6 +573,7 @@ mod tests {
             delivery_id: "delivery".into(),
             action: azami_client::DeliveryAction::DirectHandOff.into(),
             pane_id: "target".into(),
+            window_id: Some("current-window".into()),
             expected_session_id: "previous".into(),
             short_reference: "1234abcd".into(),
             ..Default::default()
@@ -885,6 +913,43 @@ mod tests {
             .observe(&ObservationPayload::PaneRemoved("closed".into()));
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
+        assert!(deliveries.offers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_window_at_the_same_target_replaces_the_old_retry() {
+        let mut deliveries = DirectDeliveries::default();
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, retrying: bool, _| {
+            let attempted = attempted.clone();
+            async move {
+                assert!(!retrying);
+                let window = offer.window_id.unwrap();
+                attempted.send(window.clone()).unwrap();
+                Ok(if window == "old" {
+                    AttemptOutcome::Retry
+                } else {
+                    AttemptOutcome::Complete
+                })
+            }
+        };
+        let mut offer = Delivery {
+            delivery_id: "delivery".into(),
+            pane_id: "pane".into(),
+            window_id: Some("old".into()),
+            ..Default::default()
+        };
+        deliveries.push(offer.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "old");
+
+        offer.window_id = Some("new".into());
+        deliveries.push(offer, &submit);
+        while !deliveries.events.is_empty() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        assert_eq!(attempts.try_recv().unwrap(), "new");
+        assert!(attempts.try_recv().is_err());
         assert!(deliveries.offers.is_empty());
     }
 

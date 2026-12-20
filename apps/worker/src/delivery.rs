@@ -22,7 +22,20 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     Terminal,
     #[cfg(unix)]
+    Window(DirectWindowError),
+    #[cfg(unix)]
     Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
+}
+
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DirectWindowError {
+    #[error("The delivery did not identify its destination window.")]
+    MissingOfferIdentity,
+    #[error("The Worker could not identify the recipient's current window.")]
+    Unavailable,
+    #[error("The recipient's window changed before input.")]
+    Changed,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -878,7 +891,7 @@ pub mod native_input {
     pub(crate) async fn try_direct_input(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
-        delivery_id: &str,
+        offer: &Delivery,
         target: &TargetId,
         text: &str,
         deadline: Instant,
@@ -887,19 +900,20 @@ pub mod native_input {
         try_direct_input_with(
             host,
             agents,
-            delivery_id,
+            offer,
             target,
             text,
             deadline,
             (codex_queue, watch),
         )
         .await
+        .unwrap_or_else(DirectInput::Window)
     }
 
     async fn try_direct_input_with(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
-        delivery_id: &str,
+        offer: &Delivery,
         target: &TargetId,
         text: &str,
         deadline: Instant,
@@ -907,26 +921,33 @@ pub mod native_input {
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
         ),
-    ) -> DirectInput {
+    ) -> Result<DirectInput, DirectWindowError> {
         use azami_client::DirectDeliveryRoute as Route;
 
+        let expected_window = offer
+            .window_id
+            .as_deref()
+            .filter(|id| valid_window_id(id))
+            .ok_or(DirectWindowError::MissingOfferIdentity)?;
+        let verify_window = || verify_direct_window(host, target, expected_window, deadline);
         let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
-            return DirectInput::Unobserved;
+            return Ok(DirectInput::Unobserved);
         };
         let mut sessions = sessions
             .into_iter()
             .filter(|session| session.target == *target);
         let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
-            return DirectInput::Unobserved;
+            return Ok(DirectInput::Unobserved);
         };
         if identity.agent_label.is_empty() {
-            return DirectInput::Unobserved;
+            return Ok(DirectInput::Unobserved);
         }
         let Some(route) = agents
             .resolve(&identity.agent_label)
             .and_then(|agent| agent.native_routes.first())
         else {
-            return DirectInput::Terminal;
+            verify_window().await?;
+            return Ok(DirectInput::Terminal);
         };
         match route {
             NativeRoute::SessionQueue => {
@@ -938,14 +959,16 @@ pub mod native_input {
                         match queue_codex(
                             &endpoint,
                             &identity.id,
-                            delivery_id,
+                            &offer.delivery_id,
                             Submission {
                                 target,
                                 expected_session: &session,
                                 text,
                                 deadline,
                             },
-                            || !watch(&identity.id, Route::SessionQueue),
+                            (|| !watch(&identity.id, Route::SessionQueue), async {
+                                verify_window().await.map_err(DirectQueueError::Window)
+                            }),
                         )
                         .await
                         {
@@ -956,20 +979,58 @@ pub mod native_input {
                                 )
                             }
                             Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
-                            Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
+                            Err(DirectQueueError::BeforeInput(reason)) => {
+                                SubmissionOutcome::DefinitiveNonSubmission(reason)
+                            }
+                            Err(DirectQueueError::Window(reason)) => return Err(reason),
                         }
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
-                DirectInput::Native(Route::SessionQueue, outcome)
+                Ok(DirectInput::Native(Route::SessionQueue, outcome))
             }
             NativeRoute::SessionSocket => {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let outcome = submit_direct_claude(host, target, text, deadline, watch).await;
+                let outcome =
+                    submit_direct_claude(host, target, text, deadline, watch, verify_window())
+                        .await?;
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let outcome = SubmissionOutcome::Unavailable;
-                DirectInput::Native(Route::SessionSocket, outcome)
+                Ok(DirectInput::Native(Route::SessionSocket, outcome))
             }
+        }
+    }
+
+    enum DirectQueueError {
+        BeforeInput(NonSubmissionReason),
+        Window(DirectWindowError),
+    }
+
+    impl From<NonSubmissionReason> for DirectQueueError {
+        fn from(reason: NonSubmissionReason) -> Self {
+            Self::BeforeInput(reason)
+        }
+    }
+
+    fn valid_window_id(id: &str) -> bool {
+        !id.is_empty() && id.len() <= 256
+    }
+
+    async fn verify_direct_window(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+        expected: &str,
+        deadline: Instant,
+    ) -> Result<(), DirectWindowError> {
+        match until(deadline, host.window_id_at(target)).await {
+            Some(Ok(Some(id))) if valid_window_id(&id) => {
+                if id == expected {
+                    Ok(())
+                } else {
+                    Err(DirectWindowError::Changed)
+                }
+            }
+            _ => Err(DirectWindowError::Unavailable),
         }
     }
 
@@ -987,30 +1048,35 @@ pub mod native_input {
         text: &str,
         deadline: Instant,
         watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
-    ) -> SubmissionOutcome {
+        verify_window: impl Future<Output = Result<(), DirectWindowError>>,
+    ) -> Result<SubmissionOutcome, DirectWindowError> {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
 
         let Some(Ok((socket, identity))) =
             until(deadline, host.native_socket_with_identity(target)).await
         else {
-            return SubmissionOutcome::Unavailable;
+            return Ok(SubmissionOutcome::Unavailable);
         };
         let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
-            return SubmissionOutcome::Unavailable;
+            return Ok(SubmissionOutcome::Unavailable);
         };
-        if verified_claude_peer(&stream, socket.process_id).is_err()
-            || !watch(
-                &identity.id,
-                azami_client::DirectDeliveryRoute::SessionSocket,
-            )
-        {
-            return SubmissionOutcome::Unavailable;
+        if verified_claude_peer(&stream, socket.process_id).is_err() {
+            return Ok(SubmissionOutcome::Unavailable);
         }
         let payload = claude_payload(&identity.id, text);
-        match until(deadline, stream.write_all(payload.as_bytes())).await {
-            Some(Ok(())) => direct_handoff(),
-            _ => SubmissionOutcome::Uncertain,
+        verify_window.await?;
+        if !watch(
+            &identity.id,
+            azami_client::DirectDeliveryRoute::SessionSocket,
+        ) {
+            return Ok(SubmissionOutcome::Unavailable);
         }
+        Ok(
+            match until(deadline, stream.write_all(payload.as_bytes())).await {
+                Some(Ok(())) => direct_handoff(),
+                _ => SubmissionOutcome::Uncertain,
+            },
+        )
     }
 
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
@@ -2292,19 +2358,27 @@ pub mod native_input {
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
-        match queue_codex(endpoint, session, delivery_id, request, permit_expired).await {
+        match queue_codex(
+            endpoint,
+            session,
+            delivery_id,
+            request,
+            (permit_expired, async { Ok(()) }),
+        )
+        .await
+        {
             Ok(_) => SubmissionOutcome::Uncertain,
             Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
     }
 
-    async fn queue_codex(
+    async fn queue_codex<E: From<NonSubmissionReason>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
-        permit_expired: impl Fn() -> bool,
-    ) -> Result<codex::QueueReply, NonSubmissionReason> {
+        (permit_expired, verify_window): (impl Fn() -> bool, impl Future<Output = Result<(), E>>),
+    ) -> Result<codex::QueueReply, E> {
         let before_input = || {
             if Instant::now() >= request.deadline || permit_expired() {
                 NonSubmissionReason::DeadlineExpired
@@ -2319,10 +2393,10 @@ pub mod native_input {
         })
         .await;
         let Some(Some(mut connection)) = ready else {
-            return Err(before_input());
+            return Err(before_input().into());
         };
         let Ok(message_id) = correlation_token() else {
-            return Err(before_input());
+            return Err(before_input().into());
         };
         let queue = serde_json::json!({
             "id": 2,
@@ -2332,12 +2406,14 @@ pub mod native_input {
                 "input": [{"type": "text", "text": request.text, "text_elements": []}],
                 "clientUserMessageId": message_id,
             },
-        });
+        })
+        .to_string();
+        verify_window.await?;
         if Instant::now() >= request.deadline || permit_expired() {
-            return Err(before_input());
+            return Err(before_input().into());
         }
         let reply = until(request.deadline, async {
-            connection.send(&queue.to_string()).await?;
+            connection.send(&queue).await?;
             connection.reply(2).await
         })
         .await;
@@ -3066,7 +3142,16 @@ pub mod native_input {
             lookup_delay: Duration,
         }
 
+        const WINDOW: &str = "window";
+
         impl WorkerHost for Host {
+            fn window_id_at<'a>(
+                &'a self,
+                _target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(Some(WINDOW.into()))))
+            }
+
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
                 panic!("the native fixture uses the provider's read-only identity lookup")
             }
@@ -3277,6 +3362,7 @@ case "$#:$1:$2:$3" in
   *) exit 1 ;;
 esac
 IFS= read -r initialize || exit 1
+: > "$(dirname "$0")/initializing"
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r initialized || exit 1
 IFS= read -r request || exit 1
@@ -3304,6 +3390,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             let offer = Delivery {
                 action: DeliveryAction::DirectHandOff.into(),
                 expected_session_id: "previous-thread".into(),
+                window_id: Some(WINDOW.into()),
                 ..offer()
             };
             let text = "Complete message.\nSecond line.";
@@ -3312,7 +3399,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                 try_direct_input_with(
                     &host,
                     &agents,
-                    &offer.delivery_id,
+                    &offer,
                     &TargetId(offer.pane_id.clone()),
                     text,
                     Instant::now() + Duration::from_secs(5),
@@ -3328,13 +3415,46 @@ printf '%s\n' '{"id":2,"result":{}}'
                     ),
                 )
                 .await,
-                DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_))
+                Ok(DirectInput::Native(
+                    _,
+                    SubmissionOutcome::ConfirmedHandoff(_)
+                ))
             ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
             let request: serde_json::Value = serde_json::from_str(&transcript).unwrap();
             assert_eq!(request["params"]["threadId"], SESSION);
             assert_eq!(request["params"]["input"][0]["text"], text);
+        }
+
+        #[tokio::test]
+        async fn direct_codex_checks_window_after_initialization_before_sending() {
+            let directory = tempfile::tempdir().unwrap();
+            let endpoint = CodexQueue {
+                executable: queue_fixture(directory.path()),
+                socket: None,
+            };
+            let result = queue_codex(
+                &endpoint,
+                SESSION,
+                "direct-codex",
+                Submission {
+                    target: &TargetId("pane".into()),
+                    expected_session: &SessionId(SESSION.into()),
+                    text: "Do not send to the replacement.",
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+                (|| false, async {
+                    assert!(directory.path().join("initializing").exists());
+                    Err(DirectQueueError::Window(DirectWindowError::Changed))
+                }),
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(DirectQueueError::Window(DirectWindowError::Changed))
+            ));
+            assert!(!directory.path().join("transcript").exists());
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -3367,6 +3487,11 @@ printf '%s\n' '{"id":2,"result":{}}'
                 lookup_delay: Duration::ZERO,
             };
             let agents = AgentCatalog::bundled().unwrap();
+            let mut offer = Delivery {
+                delivery_id: "direct-claude".into(),
+                window_id: Some(WINDOW.into()),
+                ..Default::default()
+            };
             let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
             let read = async {
                 let (mut stream, _) = listener.accept().await.unwrap();
@@ -3379,7 +3504,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     try_direct_input(
                         &host,
                         &agents,
-                        "direct-claude",
+                        &offer,
                         &target,
                         text,
                         Instant::now() + Duration::from_secs(5),
@@ -3406,6 +3531,34 @@ printf '%s\n' '{"id":2,"result":{}}'
                 payload["message"]["content"],
                 format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
             );
+
+            offer.window_id = Some("closed-window".into());
+            let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    try_direct_input(
+                        &host,
+                        &agents,
+                        &offer,
+                        &target,
+                        text,
+                        Instant::now() + Duration::from_secs(5),
+                        |_, _| true,
+                    ),
+                    async {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut bytes = Vec::new();
+                        stream.read_to_end(&mut bytes).await.unwrap();
+                        bytes
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                DirectInput::Window(DirectWindowError::Changed)
+            ));
+            assert!(bytes.is_empty());
         }
 
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
