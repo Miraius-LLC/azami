@@ -85,6 +85,18 @@ installation unchanged.
 - **THEN** setup applies the plugin registration and its declared skill as one selected contribution
 - **AND** it reports any partial outcome and offers the relevant retry guidance
 
+#### Scenario: The plugin registers and skill installation fails
+
+- **WHEN** registration is confirmed and installation of the declared skill fails
+- **THEN** setup reports the registration and skill outcomes and marks the item incomplete
+- **AND** retry addresses the same plugin and reuses the confirmed matching registration
+
+#### Scenario: Manage a plugin after initial setup
+
+- **WHEN** the user names an available plugin to add or a managed plugin to remove
+- **THEN** setup limits the operation to the named plugin and its skill
+- **AND** a removal retry reconciles outstanding owned skill files while preserving local edits
+
 #### Scenario: Setup directs the user to the getting-started guide
 
 - **WHEN** setup reports the next step

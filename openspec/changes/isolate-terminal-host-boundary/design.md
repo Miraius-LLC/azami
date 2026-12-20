@@ -307,8 +307,9 @@ Availability discovery runs without writes. The plugin owns detection,
 manifest lookup and registration inspection. Core uses the availability
 and initial selection returned by the public contract. The plugin
 returns no item when it is unavailable. Defer any probe that can write,
-such as a plugin listing that creates a lock file, until apply. Keep core JSON results generic and attach
-returned plugin outcomes only to selected items. When there are no
+such as a plugin listing that creates a lock file, until apply. Keep
+core JSON results generic and attach returned plugin outcomes only to
+selected items. When there are no
 plugin items, complete setup successfully if the selected core steps
 succeed. A core failure continues to report its own diagnosis.
 
@@ -354,14 +355,45 @@ Setup complete.
   select a verified target and send a first Task.
 ```
 
-Run setup again to add an available plugin. Selecting its install action
-uses the same review, registration verification and skill installation.
-For a managed installation, the plugin stage also offers an explicit
-disable or remove action using the same declared item. Skipping it is
-distinct from removal. After the plugin confirms the change, reconcile
-its owned skill files through the shared installer, preserve edits and
-report partial failures so the action can be retried. Preserve the core
-Worker, role skills and hooks through those plugin changes.
+#### Add or remove a plugin after setup
+
+Proposed command forms for implementation:
+
+| Intent | Command | Scope |
+| --- | --- | --- |
+| Add or repair the Herdr integration | `azami setup --plugin herdr` | Review and apply the single declared integration and its skill, without running core setup again. |
+| Remove the managed Herdr integration | `azami setup --remove-plugin herdr` | Review removal of the managed registration and its owned skill. Use the existing ownership rules for registrations and skill files. |
+
+Core resolves the argument as a plugin ID supplied by composition and
+forwards the operation through the public contract. Core has no
+plugin-specific command or dispatch branch. The commands can use the
+existing `--yes` confirmation rule for unattended execution of the named
+operation. Later interactive setup offers these actions for available
+contributions, with removal shown for a managed installation. Clearing
+a preselected installation leaves existing registrations and skills
+unchanged.
+
+Registration and skill installation have separate outcomes within the
+selected item. If registration fails, skip skill installation and show
+the registration error. If registration succeeds and the skill step
+fails, report the overall item as incomplete. Show both outcomes and
+the retry command, for example:
+
+```text
+Herdr integration: enabled
+Herdr agent skill: could not update the agent's skill directory
+Setup incomplete.
+  Retry: azami setup --plugin herdr
+```
+
+Retry the same item against actual state: recognize a matching enabled
+registration and apply the missing bundle using existing ownership
+checks. If removal of a managed registration succeeds but skill cleanup
+fails, report the remaining effect and repeat
+`azami setup --remove-plugin herdr` to finish cleanup. Keep the plugin
+descriptor available for that operation, even after registration is
+gone. Report edited or unmanaged files as preserved. The Worker, role
+skills and hooks stay outside these plugin actions.
 
 Make `docs/getting-started.md` the CLI path for installation, enrollment,
 Worker setup and a first Task using verified CLI targets. Move
@@ -571,23 +603,35 @@ checks, then exercise the normal launch and Delivery entry points.
 Compare typed refusals, absence of input on refused paths, and unchanged
 Ledger state where the operation is rejected. The extraction checks and the Herdr-free behavior checks are future verification.
 
+### Prerequisite for enabling automatic Delivery
+
+| Change | Verification |
+| --- | --- |
+| Give the owned Delivery route a narrow core interface to the current verified launch and its revocation. Reuse the existing native owner, Worker generation, Server gate and typed Bind evidence. A temporary private adapter supplies the existing terminal facts through composition. Maintain one source of proof and the existing write boundary. | Exercise launch verification, the first reconnect snapshot and revocation during admission and response release. Check typed refusal without input or a new Ledger effect. Verify that the Delivery caller depends only on core evidence. |
+
+Connect the route through the core-owned provider connection and run
+the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md)
+qualification before stock retirement. Keep console and model turns,
+authorization, admission and correlated turn-start Receipts ordered on
+the core-owned provider connection. Verify no input before admission or
+duplicate input on a lost reply, refusal on withdrawal, expiry or
+ineligible ownership, reconciliation using the original identity, and
+existing eligible routes on mixed Nodes. If the route needs a concrete
+terminal adapter, has multiple sources of launch proof or misses
+withdrawal at admission, complete that part of the extraction first.
+
+### Must be complete before releasing v0.0.3
+
+The remaining work can proceed in small changes alongside automatic
+Delivery. Complete all rows and verify the end state before release.
+
 | Order | Change | Verification |
 | --- | --- | --- |
-| 1a. Before enabling automatic Task Delivery | Give the owned Delivery route a narrow core interface to the current verified launch and its revocation. Reuse the existing native owner, the Worker generation, the Server gate and the companion typed Bind evidence. A temporary private adapter supplies the existing terminal facts through composition. Maintain one source of proof, the existing write boundary and stock Codex rollout policy. | Exercise current launch verification, the first reconnect snapshot and revocation during admission and response release. Check typed refusal without input or a new Ledger effect. Verify that the Delivery caller depends only on core evidence. |
-| 2. Connect and qualify the owned Delivery route | Keep the new Delivery policy on the core-owned provider connection. Order console/model turns, authorization, admission and the correlated turn-start Receipt there. Follow the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md) for capability negotiation, qualification and stock retirement. | Verify no input before admission, no duplicate input on lost reply, refusal on withdrawal, expired lease or ineligible owner, reconciliation using the original identity, and the existing eligible routes on a mixed Node. Run that change's platform and workflow gates before retirement. |
-| 1b. Complete the owned-launch extraction independently | Move the remaining private rendezvous, OS verification and launch registry to the existing native Azami owners. Remove the temporary adapter as its consumers migrate. This move can follow route qualification if the 1a architecture and guarantees already hold. | Reuse Linux/macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check handshake and MCP tools, wrong peer or image, mismatched terminal or logon, PID reuse, dead owner/tool channel, relay cancellation and SQLite/PostgreSQL gate parity. An absent host cannot produce a host-backed launch. |
-| 3. After the owned route is connected | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise both setup transcripts, explicit selection and skip, unattended setup with the same default selection, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
-| 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
-| 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
-
-Stage 1a is the prerequisite for enabling automatic Delivery. Completing the mechanical moves in
-1b, moving Claude's host queries and migrating public commands can proceed
-after the owned route is connected. If the route still needs a concrete
-terminal adapter, has two sources of launch proof or cannot observe
-withdrawal at its existing admission boundary, finish that part of the
-extraction before enabling Delivery. Stock retirement still follows
-automatic Delivery qualification.
+| 1. Complete the owned-launch extraction | Move the remaining private rendezvous, OS verification and launch registry to the existing native Azami owners. Remove the temporary adapter as its consumers migrate. Once the Delivery prerequisite is in place, this move can proceed alongside Delivery qualification. | Reuse Linux/macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check handshake and MCP tools, wrong peer or image, mismatched terminal or logon, PID reuse, dead owner/tool channel, relay cancellation and SQLite/PostgreSQL gate parity. An absent host cannot produce a host-backed launch. |
+| 2. Move Claude observation and hooks | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
+| 3. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise interactive setup with Herdr available and selected by default, Herdr absent with no plugin stage, and Herdr available but cleared with no registration or skill changes or later plugin guidance. Run `--yes` with Herdr present and absent and compare effects and reported outcomes with the respective interactive defaults. Verify manifest lookup, picker actions, partial registration/skill failures and targeted add/remove retries. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 4. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
+| 5. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
 Move each data producer with its consumer or keep a one-step private
 conversion at composition during migration. Do not add a second source
