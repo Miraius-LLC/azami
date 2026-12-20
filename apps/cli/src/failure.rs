@@ -440,6 +440,12 @@ pub enum Failure {
         error: ClientError,
         retry_command: String,
     },
+    ResultSeatBindingChanged {
+        error: ClientError,
+        command_id: String,
+        inspect_command: String,
+        retry_command: String,
+    },
     ReportTooLarge {
         bytes: usize,
         retry_command: String,
@@ -1260,6 +1266,16 @@ impl Failure {
                 retry_command.as_str(),
                 error.exit_code(),
             ),
+            Self::ResultSeatBindingChanged {
+                error,
+                inspect_command,
+                ..
+            } => (
+                error.code(),
+                false,
+                inspect_command.as_str(),
+                error.exit_code(),
+            ),
             Self::ReportTooLarge { retry_command, .. } => {
                 ("report_body_too_large", false, retry_command.as_str(), 2)
             }
@@ -1895,6 +1911,23 @@ impl Failure {
                 "cli-error-report-body-size",
                 &[("bytes", MessageValue::Text(&bytes))],
             ).unwrap_or_else(|| format!("Report is {bytes} bytes. The limit is 64 KiB. Shorten the text before retrying with the same Command ID."));
+        }
+        if let Self::ResultSeatBindingChanged {
+            command_id,
+            retry_command,
+            ..
+        } = self
+        {
+            let command = crate::formation::escape_terminal_text(command_id, false);
+            let retry = crate::formation::escape_terminal_text(retry_command, false);
+            return crate::diagnostics::render(
+                language,
+                "cli-error-result-seat-binding-changed",
+                &[
+                    ("command", MessageValue::Text(&command)),
+                    ("retry", MessageValue::Text(&retry)),
+                ],
+            );
         }
         if let Self::RecordedOutput {
             summary_key,

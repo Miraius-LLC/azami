@@ -351,6 +351,11 @@ cli-error-source-formation-mismatch = --formation に元の Team の Formation �
 cli-error-ledger-event-kind-unavailable = サーバーはこの種類の Event をまだ記録できません。 { -cli-server-check-ready-location }
 cli-error-seating-plan-stale = 配席案を更新し、確認してから再送してください。
 cli-error-seat-binding-changed = ペインの紐付けが変わりました。配席案を更新して確認してください。
+cli-error-result-seat-binding-changed =
+    この依頼に使った Member の席を Server が確認できなくなったため、Result は拒否されました。
+    Task の Report 履歴を最後のページまで確認し、report:{ $command } を探してください。
+    未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
+    履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 cli-error-seat-identity-pending = エージェントのセッションを待っています。窓には入力を送らないでください。人にその窓で初回のやり取りをしてもらってから、配席を更新してください。
 cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）のセッションを待っています。窓には入力を送らないでください。人に各窓で初回のやり取りをしてもらってから、同じコマンドを再実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。

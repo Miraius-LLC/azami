@@ -351,6 +351,11 @@ cli-error-source-formation-mismatch = Use the source Team's Formation file with 
 cli-error-ledger-event-kind-unavailable = The server cannot yet record this kind of Event. { -cli-server-check-ready-location }
 cli-error-seating-plan-stale = Refresh and confirm the seating plan before submitting it again.
 cli-error-seat-binding-changed = The pane binding changed. Refresh and confirm the seating plan.
+cli-error-result-seat-binding-changed =
+    The Server refused this Result because it could no longer verify the Member seat for the request.
+    Check all pages of the Task's Report history for report:{ $command }.
+    If you confirm it is absent, run { $retry } with the original Result body on standard input.
+    If you cannot confirm the outcome from history, ask the coordinator to check Command ID { $command } before resubmitting.
 cli-error-seat-identity-pending = Waiting for the agent session. Do not send input to this pane. Ask a human to complete the first turn there, then refresh seating.
 cli-error-selected-seat-identity-pending = Waiting for agent sessions for { $seats } (Role @ pane). Do not send input to these panes. Ask a human to complete the first turn in each pane, then rerun the same command.
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
