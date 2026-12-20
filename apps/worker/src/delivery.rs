@@ -7586,7 +7586,7 @@ pub mod hook_receipts {
             Ok(true)
         }
 
-        fn node_directory(&self) -> io::Result<PathBuf> {
+        pub(crate) fn node_directory(&self) -> io::Result<PathBuf> {
             let node = self.node.as_deref().ok_or(io::ErrorKind::NotConnected)?;
             let path = self.root.join(hashed_path(node));
             check_private_path(&path, self.uid, true)?;
@@ -7618,7 +7618,7 @@ pub mod hook_receipts {
                 }) {
                     continue;
                 }
-                match self.read_record(&path) {
+                match Self::read_record(&path, self.uid) {
                     Ok(request) => {
                         if request.require_input_admission
                             && path.extension().is_some_and(|ext| ext == RECEIPT_EXTENSION)
@@ -7667,7 +7667,7 @@ pub mod hook_receipts {
             request: &RecordDeliveryReceiptRequest,
         ) -> io::Result<()> {
             let late = path.with_extension(LATE_RECEIPT_EXTENSION);
-            match self.read_record(&late) {
+            match Self::read_record(&late, self.uid) {
                 Ok(prior) if prior == *request => {}
                 Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -7681,8 +7681,42 @@ pub mod hook_receipts {
             File::open(self.node_directory()?)?.sync_all()
         }
 
-        fn read_record(&self, path: &Path) -> io::Result<RecordDeliveryReceiptRequest> {
-            let bytes = read_private_file(path, self.uid, MAX_SAVED_RECEIPT_BYTES)?;
+        /// Locate the host's existing spool without taking write ownership.
+        pub(crate) fn replay_directory(
+            data_directory: &Path,
+            origin: &str,
+            node: &str,
+        ) -> Option<PathBuf> {
+            let origin = azami_config::canonical_worker_origin(origin)?;
+            let uid = local_uid();
+            let base = data_directory.join("hook-receipts");
+            let root = base.join(hashed_path(&origin));
+            let directory = root.join(hashed_path(node));
+            for path in [&base, &root, &directory] {
+                check_private_path(path, uid, true).ok()?;
+            }
+            Some(directory)
+        }
+
+        /// Read only the saved start Receipt for this direct offer reference.
+        pub(crate) fn read_direct_replay(
+            directory: &Path,
+            reference: &str,
+        ) -> Option<RecordDeliveryReceiptRequest> {
+            let reference = azami_formation::ShortReference::parse(reference)?;
+            let key = directory.join(hashed_path(&format!("hook-turn-started:{reference}")));
+            let uid = local_uid();
+            [LATE_RECEIPT_EXTENSION, RECEIPT_EXTENSION]
+                .into_iter()
+                .find_map(|extension| {
+                    Self::read_record(&key.with_extension(extension), uid)
+                        .ok()
+                        .filter(|request| request.require_input_admission)
+                })
+        }
+
+        fn read_record(path: &Path, uid: u32) -> io::Result<RecordDeliveryReceiptRequest> {
+            let bytes = read_private_file(path, uid, MAX_SAVED_RECEIPT_BYTES)?;
             let record: ReceiptRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             let payload = serde_json::to_vec(&record.receipt).map_err(io::Error::other)?;
             let late_file = path
@@ -7716,7 +7750,7 @@ pub mod hook_receipts {
             } else {
                 RECEIPT_EXTENSION
             });
-            match self.read_record(&path) {
+            match Self::read_record(&path, self.uid) {
                 Ok(prior) if prior == *request => Ok(()),
                 Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -7750,7 +7784,7 @@ pub mod hook_receipts {
             let key = directory.join(hashed_path(&request.command_id));
             for extension in [RECEIPT_EXTENSION, LATE_RECEIPT_EXTENSION] {
                 let path = key.with_extension(extension);
-                match self.read_record(&path) {
+                match Self::read_record(&path, self.uid) {
                     Ok(saved) if same_receipt_evidence(&saved, request) => {}
                     Ok(_) => continue,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -8600,6 +8634,39 @@ pub mod hook_receipts {
             drop(store);
             let reopened = ReceiptStore::open(root.path(), origin).unwrap();
             assert!(reopened.load().unwrap().is_empty());
+        }
+
+        #[test]
+        fn direct_replay_reads_only_the_matching_receipt_without_taking_spool_ownership() {
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let node = "fixture-node";
+            let reference = "1234abcd";
+            let mut owner = ReceiptStore::open(root.path(), origin).unwrap();
+            owner.select_node(node).unwrap();
+            let receipt = request_from_report(HookReport {
+                delivery_id: Cow::Borrowed(reference),
+                session_id: Cow::Borrowed("session"),
+                correlation_token: Cow::Borrowed(reference),
+            })
+            .unwrap();
+            owner.save(&receipt).unwrap();
+
+            let directory = ReceiptStore::replay_directory(root.path(), origin, node).unwrap();
+            assert_eq!(
+                ReceiptStore::read_direct_replay(&directory, reference),
+                Some(receipt.clone())
+            );
+            assert!(ReceiptStore::read_direct_replay(&directory, "1234abce").is_none());
+            assert!(ReceiptStore::replay_directory(root.path(), origin, "other-node").is_none());
+            assert_eq!(owner.load().unwrap(), std::slice::from_ref(&receipt));
+
+            let path = directory
+                .join(hashed_path(&receipt.command_id))
+                .with_extension(LATE_RECEIPT_EXTENSION);
+            fs::write(&path, b"corrupt").unwrap();
+            assert!(ReceiptStore::read_direct_replay(&directory, reference).is_none());
+            assert_eq!(fs::read(path).unwrap(), b"corrupt");
         }
 
         #[test]
