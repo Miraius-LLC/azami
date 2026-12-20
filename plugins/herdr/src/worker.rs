@@ -468,23 +468,32 @@ impl WorkerHost for HerdrWorkerHost {
         deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
         Box::pin(async move {
-            use crate::observation::{SeatingNoticeWait, check_seating_screen};
+            use crate::observation::{SeatingNoticeWait, check_seating_screen, fresh_window_at};
 
+            let same_fresh_window = async || {
+                if fresh_window_at(&self.socket, target)
+                    .await
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(window_id)
+                {
+                    Ok(())
+                } else {
+                    Err(SeatingNoticeWait::WindowOrConversationChanged)
+                }
+            };
             let ready = async {
                 let foreground = crate::observation::foreground_processes(&self.socket, target)
                     .await
                     .map_err(|_| SeatingNoticeWait::WindowOrConversationChanged)?;
                 if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
-                    || crate::observation::fresh_window_at(&self.socket, target)
-                        .await
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        != Some(window_id)
                 {
                     return Err(SeatingNoticeWait::WindowOrConversationChanged);
                 }
-                check_seating_screen(&self.socket, target).await
+                same_fresh_window().await?;
+                check_seating_screen(&self.socket, target).await?;
+                same_fresh_window().await
             };
             if let Err(reason) = tokio::time::timeout_at(deadline.into(), ready)
                 .await
