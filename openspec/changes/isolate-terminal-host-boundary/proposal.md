@@ -10,14 +10,19 @@ and orders Delivery with the lifetime of an agent conversation.
 
 ## What Changes
 
+- Make the core vocabulary independent of terminal implementations.
+  Use verified targets and seats in the CLI, configuration, diagnostics,
+  skills, documentation, initial setup and Rust interfaces. Keep Herdr
+  names and pane conventions inside the plugin and one executable
+  composition boundary.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
   Task and Message commands, waiting, Results and `azami agent run codex`
   belong to Azami. A Member workflow without Herdr needs verified
   placement and caller evidence before those commands are available.
 - Move features that require Herdr into its adapter, including pane
   inventory, guarded pane actions, popup presentation, plugin
-  registration and Herdr-specific service discovery. Keep shared
-  command authorization and the primary setup and service flows in
+  registration and Herdr endpoint configuration. Keep shared command
+  authorization, general setup and the full Worker service lifecycle in
   Azami.
 - Put Herdr-specific agent guidance in a skill declared by the plugin.
   The core role skills describe the CLI workflow on its own. Apply the
@@ -39,14 +44,14 @@ None.
 
 ### Modified Capabilities
 
-None in this boundary proposal. The skill split uses the lifecycle
-described in ADR 0006. An implementation change owns any required
-capability amendments. Existing seat and Delivery guarantees remain
-acceptance criteria.
+This design records staged changes to command, configuration and
+diagnostic surfaces. The corresponding implementation changes own
+any required capability deltas. Use the skill lifecycle from ADR 0006
+and preserve existing seat and Delivery guarantees.
 
 ## Impact
 
 The affected code is in the bundled Herdr adapter, the public Rust plugin
-contract, the executable and the Worker. The plan uses existing crates
-and leaves terminal registration, configuration and release packaging in
-their current ownership.
+contract, the executable and the Worker. The plan uses existing crates and stages user-visible changes separately
+from extraction. Preserve recorded identities and the supported wire
+and Ledger contracts.

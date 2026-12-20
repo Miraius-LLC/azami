@@ -24,22 +24,79 @@ conversation, the Worker publication of verified launch evidence, and
 the Server control of placement. The current Herdr launch registry
 implements part of the latter two local responsibilities.
 
-## Goals and scope
+## End state
 
-Use one ownership question for each capability. Should it work when
-Herdr is absent? If it should, Azami owns the behavior and a CLI entry
-point or a CLI-owned service can use it without the plugin. If the
-feature requires Herdr itself, its implementation belongs in the
-plugin. The executable selects and wires bundled services at one
-composition boundary. The native agent, Worker and Server each retain
-their current role. The hook runtime in `packages/core` keeps its
-existing responsibility.
+| Owner | End state |
+| --- | --- |
+| Azami core | The CLI uses verified execution targets and authorized seats. Core owns the Worker service lifecycle, native agent supervision, local proof, seat and Delivery decisions, and durable state. Help, configuration, diagnostics, skills, docs and default setup apply in a CLI-only installation. |
+| Public contract | Opaque target and terminal-instance facts, optional host operations, scoped core commands for plugin UI, and declared setup assets. A CLI-owned launch can be a target regardless of its presentation. |
+| Herdr plugin | Maps panes to opaque target handles, observes its terminal, operates panes and renders its picker. Owns its manifest, connection configuration, setup instructions and skill. |
+| Single executable composition boundary | Chooses and wires an optional bundled adapter and supplies scoped services. The binary dependency declaration and its composition module form this boundary. Use neutral feature names on the core side. Concrete adapter types stay private to composition and the plugin. |
+| No plugin installed or built | Azami offers its core CLI, setup and service. Member operations become available after the independent CLI-owned launch has proved its seat. |
 
-The source extraction preserves the current CLI, wire and Ledger
-behavior. The Herdr-free Member workflow is the target that exposes
-misplaced dependencies. Enabling a new way to verify and use a Member
-seat requires a separate behavior change and qualification. Existing
-deployments retain their current checks while that work is pending.
+Core and the plugin depend on the public contract. Composition alone
+selects the concrete adapter. Outside composition, core code and its
+public surfaces have no Herdr names or pane assumptions. CLI commands
+and arguments, config and environment keys, error codes and recovery
+commands, localization, core skills, current core documentation and
+initial setup follow the same rule. A target is an eligible execution
+endpoint. A seat is an authorized placement. A terminal label is
+display data.
+
+Use one ownership question. Should the capability work without Herdr?
+Azami owns the capabilities that should, through CLI entry points or
+CLI-owned services. The plugin owns features that require Herdr.
+The hook runtime in `packages/core` keeps its existing responsibility.
+
+Change the source boundary and public surface in separate stages.
+Preserve authorization checks, recorded identities, wire
+compatibility and Ledger replay. Enable a new way to verify a Member
+seat after it has qualified.
+
+## Disposition of current leaks
+
+| Current item | Decision | End state |
+| --- | --- | --- |
+| `azami pane list`, `PaneCommand` and picker-view adaptation in the CLI | Generalize | Core exposes eligible execution targets and their status. Physical pane inventory, display labels and focus belong to plugin presentation. Use neutral target identifiers in core CLI and JSON. |
+| `team create --seat ROLE=MEMBER@PANE` and related Member add/move selectors | Generalize | The parser already accepts `ROLE=MEMBER@LABEL` and resolves observed pane labels. Keep the seat argument structure. Resolve a verified target selector through a fresh view. Map Herdr label shortcuts inside the plugin. Check the target, session, observation revision and placement at the existing write boundary. |
+| `delivery.allow_herdr` in config resolution and explain output | Remove | The audited value has no production Delivery consumer. Remove the stale field and explain output and document migration. Preserve route capability and input-admission checks. |
+| `LocalHerdr`, `local_herdr`, `NoPaneContext` and their guidance | Generalize | Report local observation failure and missing verified local context with neutral typed stages. Preserve top-level failure semantics and retry rules. A plugin can supply its own recovery instructions. |
+| `agent-runtime` `host_aliases.herdr` and `resolve_herdr_alias` | Move | The plugin translates terminal-reported aliases to canonical runtime ID values through the public contract. Core retains the catalog and verifies agent identity. Unknown aliases cannot satisfy a runtime check. |
+| `setup.rs` Herdr probe, manifest lookup, link/enable, labels and help | Move | Core owns enrollment, core skills, agent hooks, service setup and generic user approval. The plugin supplies its own opt-in setup, assets, skill and diagnostics. |
+| `worker_service.rs` provider precedence, `provider_snapshot` and `verify_provider` Herdr branches | Move | The plugin owns Herdr-specific connection settings and its associated endpoint probe. Core owns install, start, stop, restart, upgrade, status, logs and service artifacts. The core service can start without an optional terminal endpoint. |
+| Current core documentation, first-run defaults, locales, coordinator and Member skills | Generalize | Describe CLI workflows and verified targets. Move Herdr setup, popup, pane and terminal delivery instructions into plugin docs and skill. Keep historical evidence with its original commands outside current core guidance. |
+
+### User-visible transition
+
+These end-state names are proposals for implementation. Stage their
+public contracts and sunset legacy surfaces in an explicit release
+migration.
+
+| Current surface | Proposed end state | Compatibility treatment |
+| --- | --- | --- |
+| `azami pane list` and its structured results | `azami target list` with status and target references, usable in a CLI-only session | Document the command and JSON field changes. Limit any temporary branded or pane-oriented command alias to the composition boundary and set a removal milestone. Plugin UI lists its panes. |
+| `team create --seat ROLE=MEMBER@LABEL`, `member add` and `member move` | Keep the command names and separators; `TARGET` selects an eligible endpoint from the current target list | The plugin can translate existing pane labels during migration. Ambiguous labels provide no authority. Keep the original seating intent and Command ID for reconciliation of already submitted commands. |
+| `delivery.allow_herdr`, `worker.provider_socket` and its environment override when used for Herdr | Drop the unused Delivery key. Move Herdr endpoint selection to plugin-scoped configuration; base Worker service can omit the adapter | Explain how to remove the unused key and carry forward the effective endpoint, including invocation overrides and saved service plans. Report an unconverted provider selection during migration. It cannot silently select another endpoint. |
+| `local_herdr` JSON stage and pane-specific recovery text | A neutral local observation stage and recovery guidance for a verified target, with plugin-specific hints where relevant | Treat the stage value and affected JSON fields as a public compatibility change. Keep the timeout, unavailable and authority distinctions. |
+| Herdr steps in default `azami setup`, core docs and role skills | Core defaults are CLI-only. Herdr installation, help and skill are opt-in through the plugin | Keep currently enabled installations and explicit selection. Refresh unchanged owned skills through the existing explicit update. Preserve local edits. |
+
+### Existing RPCs and stored history
+
+Use neutral types and names for new core interfaces. Convert existing
+RPC and event shapes at transport and storage boundaries. Legacy
+`pane_id` fields encode opaque target IDs there; decoding them grants
+no authority or terminal semantics. Preserve field tags and supported
+JSON and replay contracts until the documented retirement policy
+applies. Preserve published migration histories, Bind payloads and
+stored Command digests. Carry existing session bindings byte for byte
+while needed for an authorized legacy read or Receipt.
+
+Transport and storage mappings use fields, evidence types and event
+versions. They do not parse Herdr names to infer ownership or Delivery
+authority. Any temporary parsing of a Herdr-branded user command or
+key stays in composition or the plugin. Migrate current callers that
+distinguish stock routes through terminal-specific session syntax to
+typed route and launch evidence before the final boundary check.
 
 ## Responsibility by symbol
 
@@ -73,7 +130,7 @@ code and declarations.
 | Observation | Herdr endpoint discovery, pane inventory, foreground process and terminal-instance facts, ordered changes and gaps | Worker validates native process, conversation and seat evidence. |
 | Terminal actions | Pane focus, opening or splitting panes, and guarded terminal input through supported Herdr commands | Core decides Delivery authority and reconciles its outcome. |
 | Formation picker | Popup presentation, terminal controls, focused-pane context and shortcuts | Core supplies authorized inventory, preview, apply and lookup operations. |
-| Setup and service integration | Herdr executable and manifest discovery, registration and enablement, provider socket selection and readiness probe | Core owns enrollment, service planning and supervision, user approval and common diagnostics. |
+| Plugin setup and connection settings | Herdr executable and manifest discovery, registration, enablement, endpoint selection and probe | Core owns enrollment, the entire Worker service plan and lifecycle, user approval and common diagnostics. |
 | Agent guidance | Declare and supply a dedicated Herdr skill with pane workflow and terminal-specific caveats | Core owns CLI role guidance and performs managed installation and removal using the plugin's declaration. |
 
 ## Herdr-free CLI workflow
@@ -107,7 +164,7 @@ It does not require a separate trait for each operation.
 ```rust
 struct ForegroundProcess {
     terminal: TerminalInstance,
-    pane: TargetId,
+    target: TargetId,
     process: ProcessInstance,
 }
 
@@ -120,17 +177,20 @@ trait WorkerHost: Send + Sync {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
     fn foreground<'a>(
         &'a self,
-        pane: &'a TargetId,
+        target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<ForegroundProcess>, HostUnavailable>>;
     fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
 }
 ```
 
 `TerminalInstance` identifies the observed live terminal incarnation.
-It changes on replacement even when the path and pane ID are reused.
+It changes on replacement even when a path and host handle are reused.
 `ProcessBirth` is an opaque equality key from an OS process observation.
-A PID by itself cannot establish continuity. Preserve pane upserts,
-removals and the subscription's explicit gap/disconnect outcome. A
+A PID by itself cannot establish continuity. Preserve target upserts,
+removals and the subscription's explicit gap/disconnect outcome.
+Use `TargetObservation` at the public boundary. The Herdr adapter
+keeps its pane identity and maps it to an opaque target handle. A
+CLI-owned launch does not create a synthetic pane. A
 terminal without a positive observation for a required check returns
 unsupported, missing or unavailable through the existing typed
 diagnostic path. A label, a cached snapshot or an absent capability
@@ -178,7 +238,7 @@ types. The executable supplies the implementations.
 | --- | --- |
 | Popup operations | Supply sanitized settings and inventories, a Team creation preview, confirmation of the exact reviewed draft, and lookup by the original Command ID through a scoped handle. The existing core CLI/Member path captures the authorized actor, verifies the source and targets, and builds the RPCs. The popup renders values and selects targets. It receives neither credentials nor a general RPC or command runner. |
 | Optional setup contribution | A discover/inspect operation and an apply operation for a reviewed step, with structured outcome and retry guidance. The Herdr implementation locates its manifest, invokes Herdr and handles its own settings and diagnostics. Core controls selection, confirmation, enrollment and common output. |
-| Optional service provider contribution | A resolved provider selection and a readiness check for that selection. Let Herdr interpret its socket environment and precedence, validate its invoking pane and report status, and let the service manager retain the approved plan, private paths and lifecycle. If no adapter is selected, the plan has no terminal endpoint and the service can still run with core capabilities. |
+| Optional adapter connection settings | The plugin resolves and checks its own connection settings and reports availability. Core persists the approved plugin-scoped selection alongside its service plan and retains the private paths, process ownership and lifecycle. A plan can omit the adapter and still run the core service. |
 
 Within Herdr, keep the popup context, tabs, keyboard bindings, workspace
 labels, display choices and plugin asset handling. Keep generic Team
@@ -393,7 +453,9 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | 1. Before connecting automatic Task Delivery | Extract the common foreground query and move owned rendezvous, OS verification, launch registry and verifier out of Herdr. Inject the host through composition. Attach verified launches to the existing Worker report inside Azami. Move only the owned launcher, MCP and Worker call sites needed for this connection. Preserve stock Codex rollout policy. | Existing Linux and macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check initial handshake and MCP tools, wrong peer or image, mismatched pane or logon, PID reuse, dead owner/tool channel, old generation in the first reconnect snapshot, Prepare/Execute and response release after loss. Check cancellation of the relay and unchanged Server gate outcomes on SQLite and PostgreSQL. Use an empty host fixture to confirm that missing terminal facts cannot produce a Herdr-backed launch. |
 | 2. Connect Delivery through the qualified owned route | Land the owned boundary alongside current Delivery work before enabling the route. Keep the new Delivery policy on the core-owned provider connection. Order console/model turns, authorization, admission and the correlated turn-start Receipt there. Terminal presentation continues through its host contract. Follow the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md) for capability negotiation, qualification and stock retirement. | Verify no input before admission, no duplicate input on lost reply, refusal on withdrawal, expired lease or ineligible owner, reconciliation using the original identity, and the existing eligible routes on a mixed Node. Run that change's platform and workflow gates before retirement. |
 | 3. After the owned route is connected | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 4. Finish composition cleanup | Move remaining Herdr naming, picker actions, setup, service-specific configuration and the declared skill to the plugin and composition boundary. Remove transitional helpers and the provider-neutral callers' concrete imports. | Exercise setup and manifest lookup, picker actions and shutdown for Herdr. Verify that a disabled link installs no supplement, enable installs it for selected agents, remove takes only verified owned files out of discovery, and retries, edited files, disabled provider preferences and direct Herdr changes follow the same rules. Check that the core skills still work without Herdr and contain no plugin skill name. |
+| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise setup, manifest lookup and picker actions. Verify enable, disable and uninstall of the plugin skill, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
+| 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
 Move each data producer with its consumer or keep a one-step private
 conversion at composition during migration. Do not add a second source
@@ -401,19 +463,34 @@ of live authority. Leave existing time budgets, ordering and wire IDs
 in place. A fallback to display text would change security and release
 behavior.
 
-## Dependency checks and replacement
+## Boundary checks and replacement
 
-Keep the existing `DEPENDENCY_RULES` checks for all target, optional
-and development edges. They already enforce the Herdr-to-plugin and
-Worker-to-public-contract direction. The executable has an unrestricted
-row and the checker cannot see module-level imports or domain knowledge
-embedded in a public trait. After conversion, add a narrow check in the
-existing workspace checks for concrete `azami_plugin_herdr` paths in
-non-composition production modules of the executable. Include qualified
-paths and re-exports in the check. Keep the composition exports typed as
-public terminal handles or callbacks. Review public contract changes for
-agent, Server and Ledger semantics. The terminal fixture in stage 4
-checks substitution at the actual native workflow entry point.
+Keep `DEPENDENCY_RULES` for workspace edges, including development,
+optional and platform-specific dependencies. Add a content check to
+the existing workspace check. At the end state, reject the
+case-insensitive substring `herdr` in core paths and authored
+content, including qualified imports and re-exports, comments,
+diagnostic IDs, locale resources, CLI help and JSON fields, config
+and environment keys, templates, core skills, and current core docs
+and setup materials. Scan tracked core test sources and golden
+output as well. Move adapter-specific fixtures into plugin or
+composition integration tests. The only exemption on the core side
+is the single composition boundary with its concrete dependency
+declaration and wiring. Scope the check to core-owned surfaces;
+the plugin's own docs and historical records are separate. The
+allowance is for the boundary's exact files, with no per-line
+suppressions or directory-wide exceptions for native core callers.
+
+Keep the report informational for the unmigrated slices during
+extraction. Make each completed slice fail on introduction or
+reintroduction of the term, then require the full check when the
+last migration slices land. Use a separate command-surface fixture
+for the plugin-free build to reject pane-only commands, config,
+user-facing field names and assumptions in the core workflow.
+Compatibility field labels within approved historical codecs do
+not become vocabulary in new core DTOs or user-facing output.
+The fixture tests core-authored data; user-supplied labels remain
+opaque and are displayed safely.
 
 ### Build and run with the plugin excluded
 
@@ -445,7 +522,7 @@ coverage. These checks are planned.
 
 To replace Herdr, implement pane inventory, foreground and incarnation
 queries, guarded terminal operations, and installation/presentation hooks
-for the other terminal. Select that implementation in composition and
+for the other terminal. Keep the Worker service lifecycle in core. Select that implementation in composition and
 qualify the required evidence and input capabilities on each OS. The
 existing native provider, MCP, Worker observation publisher, seat and
 Delivery code remain reusable. A terminal that cannot prove foreground
