@@ -345,10 +345,13 @@ impl ObservationReports {
 }
 
 /// The optional terminal adapter and ordered native launch changes.
-pub type ObservationSources = (
-    Option<Box<dyn WorkerHost>>,
-    Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
-);
+#[derive(Default)]
+pub struct ObservationSources {
+    /// Terminal-backed observations.
+    pub terminal: Option<Box<dyn WorkerHost>>,
+    /// Verified launch changes from the independent native source.
+    pub independent: Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
+}
 
 /// A verified native launch change, scoped to the connection that established it.
 pub enum IndependentLaunchChange {
@@ -364,7 +367,21 @@ pub enum IndependentLaunchChange {
 }
 
 // Reserve this namespace before either source publishes, including after a process restart.
-const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
+const NATIVE_LAUNCH_TARGET_PREFIX: &str = "cli:";
+
+fn terminal_target_allowed(id: &str) -> bool {
+    if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
+        return true;
+    }
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Important,
+        format_args!(
+            "Worker rejected a terminal observation using the reserved target ID prefix \
+             {NATIVE_LAUNCH_TARGET_PREFIX:?}"
+        ),
+    );
+    false
+}
 
 type AdapterPoll =
     HostFuture<'static, Result<(WorkerObservations, Option<ObservationChange>), ContinuityLost>>;
@@ -569,7 +586,7 @@ impl MixedObservations {
                 let panes = observations
                     .current_panes()
                     .expect("fresh adapter snapshot")
-                    .filter(|pane| !pane.target.0.starts_with(NATIVE_LAUNCH_TARGET_PREFIX))
+                    .filter(|pane| terminal_target_allowed(&pane.target.0))
                     .map(|pane| (pane.target.0.clone(), project(pane)))
                     .collect();
                 if self.adapter == panes {
@@ -579,7 +596,7 @@ impl MixedObservations {
                 Some(self.snapshot())
             }
             Some(ObservationChange::PaneUpdated(pane))
-                if !pane.target.0.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) =>
+                if terminal_target_allowed(&pane.target.0) =>
             {
                 let observed = project(&pane);
                 if self.adapter.get(&pane.target.0) == Some(&observed) {
@@ -588,10 +605,11 @@ impl MixedObservations {
                 self.adapter.insert(pane.target.0, observed.clone());
                 Some(ObservationPayload::PaneUpdated(Box::new(observed)))
             }
-            Some(ObservationChange::PaneRemoved(target)) => self
-                .adapter
-                .remove(&target.0)
-                .map(|_| ObservationPayload::PaneRemoved(target.0)),
+            Some(ObservationChange::PaneRemoved(target)) if terminal_target_allowed(&target.0) => {
+                self.adapter
+                    .remove(&target.0)
+                    .map(|_| ObservationPayload::PaneRemoved(target.0))
+            }
             Some(_) => None,
         }
     }
@@ -772,8 +790,9 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_worker_preserves_the_legacy_id_from_a_delayed_adapter() {
-        let legacy = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
-        let native = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let legacy = "w1:p1";
+        let native = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let unclaimed = "cli:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
         let adapter = pane(legacy, "shell");
         let updated = PaneObservation {
             label: Some("updated".into()),
@@ -783,7 +802,11 @@ mod tests {
         sender.send(independent_launch(0x1a)).await.unwrap();
         let mut reports = mixed_reports(
             subscription(
-                vec![adapter.clone(), pane(native, "shell")],
+                vec![
+                    adapter.clone(),
+                    pane(native, "shell"),
+                    pane(unclaimed, "shell"),
+                ],
                 [
                     Ok(ObservationChange::PaneUpdated(adapter)),
                     Ok(ObservationChange::PaneRemoved(TargetId(native.into()))),
@@ -804,10 +827,10 @@ mod tests {
             panic!("expected the legacy adapter row to join the native view");
         };
         assert_eq!(mixed.len(), 2);
-        assert_eq!(mixed[0].pane_id, legacy);
-        assert_eq!(mixed[0].session.session_id, format!("session-{legacy}"));
+        assert_eq!(mixed[1].pane_id, legacy);
+        assert_eq!(mixed[1].session.session_id, format!("session-{legacy}"));
         assert_eq!(first[0].pane_id, native);
-        assert_eq!(mixed[1], first[0]);
+        assert_eq!(mixed[0], first[0]);
 
         let update = reports.next_report().await.unwrap();
         assert_eq!(update.sequence, 3);

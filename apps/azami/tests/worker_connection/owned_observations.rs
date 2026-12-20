@@ -344,12 +344,12 @@ impl WorkerHost for ReconnectingAdapter {
 
 #[tokio::test]
 async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes() {
-    use azami_worker::IndependentLaunchChange;
+    use azami_worker::{IndependentLaunchChange, ObservationSources};
 
     const LAUNCH: [u8; 16] = [3; 16];
-    let native_id = format!("native-launch:{}", "03".repeat(16));
+    let native_id = format!("cli:{}", "03".repeat(16));
     let native_session = format!("owned:codex:{}", "03".repeat(16));
-    let legacy_id = "cli:04040404040404040404040404040404";
+    let legacy_id = "w1:p4";
     let legacy_session = "adapter-session";
     let fixture = ServerFixture::new("mixed-observations");
     let _server = fixture.start().await;
@@ -378,7 +378,10 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
     let worker = azami_worker::run_connection_with_observation_sources(
         &client,
         timing,
-        (Some(Box::new(adapter)), Some(independent)),
+        ObservationSources {
+            terminal: Some(Box::new(adapter)),
+            independent: Some(independent),
+        },
         async {
             let _ = done.await;
         },
@@ -401,6 +404,17 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             connection_generation: generation,
             task_delivery_supported: false,
         })
+    };
+    let start = |name: &str, initial_seats| StartRunRequest {
+        team_name: name.into(),
+        command_id: name.into(),
+        formation_toml: concat!(
+            "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n",
+            "[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+        )
+        .into(),
+        initial_seats,
+        ..Default::default()
     };
     let check = async {
         let generation = generations.recv().await.unwrap();
@@ -461,12 +475,27 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         assert_eq!(updated.panes.len(), 2);
 
         changes.send(Err(ContinuityLost::Gap)).unwrap();
-        let _ = changes.send(Ok(ObservationChange::PaneRemoved(TargetId(
-            native_id.clone(),
-        ))));
-        let _ = changes.send(Ok(ObservationChange::PaneRemoved(TargetId(
-            legacy_id.into(),
-        ))));
+        changes
+            .send(Ok(ObservationChange::PaneUpdated(pane(
+                &native_id,
+                "delayed-conflict",
+            ))))
+            .unwrap();
+        changes
+            .send(Ok(ObservationChange::PaneUpdated(pane(
+                legacy_id, "delayed",
+            ))))
+            .unwrap();
+        changes
+            .send(Ok(ObservationChange::PaneRemoved(TargetId(
+                native_id.clone(),
+            ))))
+            .unwrap();
+        changes
+            .send(Ok(ObservationChange::PaneRemoved(TargetId(
+                legacy_id.into(),
+            ))))
+            .unwrap();
         let independent_only = picker_when(&operator, |view| {
             view.panes.len() == 1 && view.panes[0].pane.pane_id == native_id
         })
@@ -476,6 +505,28 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             original
         );
         changes.closed().await;
+        let original_review = SeatAdd {
+            target: original.clone(),
+            ..seat(&independent_only, &native_id, "review")
+        };
+        let seated_during_gap = operator
+            .start_run(start("adapter-gap", vec![original_review]))
+            .await
+            .unwrap();
+        let storage = azami_storage::Storage::open_ledger(
+            &fixture.database_url,
+            azami_storage::MigrationMode::Explicit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            storage
+                .read_run_events(&RunId(seated_during_gap.run_id))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
 
         let (changes, updates) = mpsc::unbounded_channel();
         snapshots
@@ -516,24 +567,24 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         assert_eq!(refreshed.session_id, native_session);
         assert_ne!(refreshed.binding_revision, original.binding_revision);
         assert_eq!(seat(&both, legacy_id, "lead").target, refreshed_adapter);
-        let start = |review| StartRunRequest {
-            team_name: "mixed-observations".into(),
-            command_id: "mixed-observations".into(),
-            formation_toml: concat!(
-                "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n",
-                "[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+        let start_after_reconnect = |review| {
+            start(
+                "mixed-observations",
+                vec![seat(&both, legacy_id, "lead"), review],
             )
-            .into(),
-            initial_seats: vec![seat(&both, legacy_id, "lead"), review],
-            ..Default::default()
         };
         let mut conflicting = seat(&both, &native_id, "review");
         let mut target = conflicting.target.into_option().unwrap();
         target.session_id = "other-conflict".into();
         conflicting.target = target.into();
-        assert!(operator.start_run(start(conflicting)).await.is_err());
+        assert!(
+            operator
+                .start_run(start_after_reconnect(conflicting))
+                .await
+                .is_err()
+        );
         operator
-            .start_run(start(seat(&both, &native_id, "review")))
+            .start_run(start_after_reconnect(seat(&both, &native_id, "review")))
             .await
             .unwrap();
         drop(changes);

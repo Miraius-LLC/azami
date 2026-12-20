@@ -85,7 +85,10 @@ pub async fn run_connection_with_host(
     run_connection_with_observation_sources(
         client,
         timing,
-        (host, None),
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         on_connected,
         deliver,
@@ -153,7 +156,10 @@ pub async fn run_connection_with_input_gate_and_receipts(
     run_connection_inner(
         client,
         timing,
-        (host, None),
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (on_connected, |_| {}),
         async |_, gate, offer| deliver(gate, offer).await,
@@ -199,7 +205,10 @@ pub async fn run_connection_with_worker_and_receipts_observed(
     run_connection_inner(
         client,
         timing,
-        (host, None),
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -279,7 +288,10 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     run_connection_inner(
         client,
         timing,
-        (host, None),
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         shutdown,
         (on_connected, observe),
         deliver,
@@ -304,7 +316,10 @@ pub async fn run_foreground_worker(
     let result = run_connections(
         client,
         timing,
-        (host, None),
+        ObservationSources {
+            terminal: host,
+            ..Default::default()
+        },
         stop,
         (on_connected, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
@@ -329,7 +344,10 @@ pub async fn run_managed_connection(
     run_connections(
         client,
         timing,
-        (Some(host), None),
+        ObservationSources {
+            terminal: Some(host),
+            ..Default::default()
+        },
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -433,7 +451,10 @@ struct Outage {
 async fn run_connections(
     client: &Client,
     timing: WorkerTiming,
-    (mut host, mut independent): ObservationSources,
+    ObservationSources {
+        terminal: mut host,
+        mut independent,
+    }: ObservationSources,
     shutdown: impl Future<Output = ()>,
     (mut on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     mut deliver: impl AsyncFnMut(
