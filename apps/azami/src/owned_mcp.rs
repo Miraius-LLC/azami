@@ -42,29 +42,8 @@ pub(super) struct OwnedSeat {
 }
 
 impl OwnedSeat {
-    pub(super) fn verified(
-        worker: Client,
-        pane_id: String,
-        session_id: String,
-        generation: String,
-        selection: FormationEntryActor,
-        (live, verifier, read_placement): (watch::Receiver<bool>, Verifier, bool),
-    ) -> Self {
-        Self::checked(
-            worker,
-            pane_id,
-            session_id,
-            generation,
-            selection,
-            (live, read_placement),
-            move || {
-                let verifier = verifier.clone();
-                Box::pin(async move { verifier.verify().await })
-            },
-        )
-    }
-
-    fn checked(
+    /// Share one live launch and foreground check across tools and Delivery.
+    pub(super) fn checked(
         worker: Client,
         pane_id: String,
         session_id: String,
@@ -620,36 +599,6 @@ fn write_frame<'a, W: tokio::io::AsyncWrite + Unpin + Send, T: serde::Serialize>
         output.write_all(&frame).await?;
         output.flush().await
     }
-}
-
-#[cfg(unix)]
-type Verifier = azami_plugin_herdr::OwnedLaunchVerifier;
-#[cfg(windows)]
-type Verifier = azami_plugin_herdr::windows_owned::OwnedLaunchVerifier;
-
-/// Dispatch over the exact stream whose peer the Worker already verified.
-#[cfg(windows)]
-pub(crate) async fn serve_verified(
-    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-    worker: Client,
-    pane_id: String,
-    session_id: String,
-    generation: String,
-    selection: FormationEntryActor,
-    (live, verifier): (watch::Receiver<bool>, Verifier),
-) -> std::io::Result<()> {
-    serve_seat(
-        stream,
-        &OwnedSeat::verified(
-            worker,
-            pane_id,
-            session_id,
-            generation,
-            selection,
-            (live, verifier, false),
-        ),
-    )
-    .await
 }
 
 #[cfg(test)]

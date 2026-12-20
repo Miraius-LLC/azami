@@ -63,7 +63,7 @@ without waiting for A2 or changing what existing installations do.
 
 ## 2. Preserve the owned Delivery boundary and extract runtime code
 
-- [ ] **2.1 Complete or confirm the owned route bridge.** Compare landed
+- [x] **2.1 Complete or confirm the owned route bridge.** Compare landed
   A2 with the design prerequisite before enabling the route. Keep its
   existing verified launch, revocation, negotiated generation, typed
   Bind evidence and Server gate. Close any missing dependency edge
