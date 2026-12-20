@@ -526,10 +526,10 @@ impl LedgerReaderLease {
         finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
     ) -> Result<(), LedgerError> {
         attempt.stage = RenewalStage::AcquireTransaction;
-        let mut transaction = self
-            .storage
-            .begin_ledger_write_with(|error, progress| attempt.acquisition_error(error, progress))
-            .await?;
+        let mut transaction = crate::ledger::ledger_write!(self.storage, |error, progress| {
+            attempt.acquisition_error(error, progress)
+        })
+        .await?;
         attempt.stage = RenewalStage::UpdateRegistration;
         let outcome = async {
             const RENEW: &str = "UPDATE azami_ledger_readers SET expires_at = $1
@@ -573,7 +573,7 @@ impl LedgerReaderLease {
             .local_deadline
             .write()
             .map_err(|_| LedgerError::Write)? = None;
-        let mut transaction = self.storage.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self.storage).await?;
         let outcome = async {
             const RETIRE: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
             match transaction.connection() {
@@ -605,7 +605,7 @@ async fn advertise(
     let requested_at = Instant::now();
     let readable = serde_json::to_string(readable).map_err(|_| LedgerError::Write)?;
     progress("begin_write_transaction");
-    let mut transaction = storage.begin_ledger_write().await?;
+    let mut transaction = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         progress("check_active_event_versions");
         let unsupported: bool = match transaction.connection() {
@@ -687,7 +687,10 @@ async fn advertise(
         Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
     };
     Ok(LedgerReaderLease {
-        storage: Storage::from_pool(pool),
+        storage: Storage::from_pool_with_writer_diagnostics(
+            pool,
+            storage.writer_diagnostics.clone(),
+        ),
         id,
         local_deadline: RwLock::new(Some(local_deadline)),
     })

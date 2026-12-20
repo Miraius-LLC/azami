@@ -182,7 +182,7 @@ impl Storage {
                 transaction.finish(result).await
             }
             MemberEntryAccess::WriterFence => {
-                let mut transaction = self.begin_ledger_write().await?;
+                let mut transaction = crate::ledger::ledger_write!(self).await?;
                 let result = check(&mut transaction.0).await;
                 transaction.finish(result).await
             }
@@ -519,7 +519,7 @@ impl Storage {
         scope: MemberReadScope<'_>,
     ) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
         let mut transaction = match scope.proof_access {
-            Some(MemberEntryAccess::WriterFence) => self.begin_ledger_write().await?.0,
+            Some(MemberEntryAccess::WriterFence) => crate::ledger::ledger_write!(self).await?.0,
             _ => self.begin_ledger_read().await?.0,
         };
         let result = checked_member_read_history(&mut transaction, run, scope)
@@ -603,7 +603,7 @@ impl Storage {
         confirm: impl FnOnce(Option<(MemberPlacement, RecordedMemberCommand)>) -> Result<T, LedgerError>
         + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(
                 &mut transaction,

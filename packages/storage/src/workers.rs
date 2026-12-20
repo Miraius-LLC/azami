@@ -124,8 +124,7 @@ impl Storage {
         authority: Option<&[u8; 32]>,
     ) -> Result<bool, WorkerRegistryError> {
         let lifetime_ms = i64::try_from(lifetime.as_millis()).map_err(|_| WorkerRegistryError)?;
-        let mut transaction = self
-            .begin_ledger_write()
+        let mut transaction = crate::ledger::ledger_write!(self)
             .await
             .map_err(|_| WorkerRegistryError)?;
         let result = async {
@@ -169,8 +168,7 @@ impl Storage {
         pairing_digest: &[u8; 32],
         worker_digest: &[u8; 32],
     ) -> Result<WorkerPairingOutcome, WorkerRegistryError> {
-        let mut transaction = self
-            .begin_ledger_write()
+        let mut transaction = crate::ledger::ledger_write!(self)
             .await
             .map_err(|_| WorkerRegistryError)?;
         let result = async {
@@ -315,8 +313,7 @@ impl Storage {
         node_id: &str,
         authority: Option<&[u8; 32]>,
     ) -> Result<bool, WorkerRegistryError> {
-        let mut transaction = self
-            .begin_ledger_write()
+        let mut transaction = crate::ledger::ledger_write!(self)
             .await
             .map_err(|_| WorkerRegistryError)?;
         let result = async {

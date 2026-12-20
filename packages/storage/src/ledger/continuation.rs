@@ -209,7 +209,7 @@ impl Storage {
         occurred_at: i64,
         confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
     ) -> Result<ContinuationOutcome, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             authenticate(&mut tx.0, credential, use_event).await?;
             let intent = use_event.recorded_intent()?;

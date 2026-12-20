@@ -1,3 +1,4 @@
+use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
@@ -59,17 +60,33 @@ fn connection_failure(error: sqlx::Error) -> ConnectionFailure {
     }
 }
 
-pub(super) async fn migrate(
+pub(super) async fn migrate_diagnosed(
     pool: &SqlitePool,
     deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    migrate_with(pool, &MIGRATIONS, deadline).await
+    migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await
 }
 
+#[cfg(test)]
+async fn migrate(pool: &SqlitePool, deadline: Option<Instant>) -> Result<(), MigrationFailure> {
+    migrate_diagnosed(pool, deadline, &WriterDiagnostics::default()).await
+}
+
+#[cfg(test)]
 pub(crate) async fn migrate_with(
     pool: &SqlitePool,
     migrations: &Migrator,
     deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    migrate_with_diagnostics(pool, migrations, deadline, &WriterDiagnostics::default()).await
+}
+
+async fn migrate_with_diagnostics(
+    pool: &SqlitePool,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
     let connection =
@@ -79,7 +96,7 @@ pub(crate) async fn migrate_with(
         connection,
         restore_busy_timeout: None,
     };
-    let result = lease.migrate(migrations, deadline).await;
+    let result = lease.migrate(migrations, deadline, diagnostics).await;
     lease.finish(result, deadline).await
 }
 
@@ -125,6 +142,7 @@ impl MigrationConnection {
         &mut self,
         migrations: &Migrator,
         deadline: Option<Instant>,
+        diagnostics: &WriterDiagnostics,
     ) -> Result<(), MigrationFailure> {
         let failed = |error| {
             if not_a_database(&error) {
@@ -147,9 +165,12 @@ impl MigrationConnection {
         .await?;
 
         // Hold the file's write lock throughout inspection and migration.
-        let mut transaction = compatibility::within_startup(deadline, async {
-            self.connection
-                .begin_with("BEGIN IMMEDIATE")
+        let (mut transaction, writer) = compatibility::within_startup(deadline, async {
+            diagnostics
+                .acquire(
+                    writer_entry!(),
+                    self.connection.begin_with("BEGIN IMMEDIATE"),
+                )
                 .await
                 .map_err(failed)
         })
@@ -167,9 +188,15 @@ impl MigrationConnection {
         });
         // Finish commit or rollback once started so its outcome is known.
         match result {
-            Ok(()) => transaction.commit().await.map_err(failed),
+            Ok(()) => writer
+                .complete(true, transaction.commit())
+                .await
+                .map_err(failed),
             Err(failure) => {
-                transaction.rollback().await.map_err(failed)?;
+                writer
+                    .complete(false, transaction.rollback())
+                    .await
+                    .map_err(failed)?;
                 Err(failure)
             }
         }

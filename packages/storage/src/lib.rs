@@ -16,6 +16,7 @@ mod sqlite;
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
+mod writer_diagnostics;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
@@ -84,6 +85,7 @@ impl Backend {
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
+    writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
 }
@@ -128,8 +130,19 @@ impl Storage {
     }
 
     fn from_pool(pool: Pool) -> Self {
+        Self::from_pool_with_writer_diagnostics(
+            pool,
+            writer_diagnostics::WriterDiagnostics::start(),
+        )
+    }
+
+    fn from_pool_with_writer_diagnostics(
+        pool: Pool,
+        writer_diagnostics: writer_diagnostics::WriterDiagnostics,
+    ) -> Self {
         Self {
             pool,
+            writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
         }
@@ -184,8 +197,12 @@ impl Storage {
 
     async fn migrate_before(&self, deadline: Option<Instant>) -> Result<(), StorageError> {
         match &self.pool {
-            Pool::Postgres(pool) => postgres::migrate(pool, deadline).await,
-            Pool::Sqlite(pool) => sqlite::migrate(pool, deadline).await,
+            Pool::Postgres(pool) => {
+                postgres::migrate_diagnosed(pool, deadline, &self.writer_diagnostics).await
+            }
+            Pool::Sqlite(pool) => {
+                sqlite::migrate_diagnosed(pool, deadline, &self.writer_diagnostics).await
+            }
         }
         .map_err(|failure| StorageError::Migrate(self.backend(), failure))
     }

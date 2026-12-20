@@ -11,7 +11,18 @@ use sqlx::{
 };
 use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 
+use crate::writer_diagnostics::WriterHold;
 use crate::{Backend, Pool, Storage};
+
+macro_rules! ledger_write {
+    ($storage:expr) => {
+        $storage.begin_named_ledger_write($crate::writer_diagnostics::writer_entry!())
+    };
+    ($storage:expr, $map_error:expr) => {
+        $storage.begin_ledger_write_with($crate::writer_diagnostics::writer_entry!(), $map_error)
+    };
+}
+pub(crate) use ledger_write;
 
 pub(super) mod event_registry;
 pub mod managed_restart;
@@ -70,25 +81,37 @@ pub(crate) enum LedgerConnection<'a> {
     Postgres(&'a mut PgConnection),
 }
 
-enum LedgerTransaction {
+enum DatabaseTransaction {
     Sqlite(Transaction<'static, Sqlite>),
     Postgres(Transaction<'static, Postgres>),
 }
 
+struct LedgerTransaction {
+    database: DatabaseTransaction,
+    writer: Option<WriterHold>,
+}
+
 impl LedgerTransaction {
     fn connection(&mut self) -> LedgerConnection<'_> {
-        match self {
-            Self::Sqlite(transaction) => LedgerConnection::Sqlite(transaction),
-            Self::Postgres(transaction) => LedgerConnection::Postgres(transaction),
+        match &mut self.database {
+            DatabaseTransaction::Sqlite(transaction) => LedgerConnection::Sqlite(transaction),
+            DatabaseTransaction::Postgres(transaction) => LedgerConnection::Postgres(transaction),
         }
     }
 
     async fn complete(self, commit: bool) -> Result<(), LedgerError> {
-        match (self, commit) {
-            (Self::Sqlite(transaction), true) => transaction.commit().await,
-            (Self::Sqlite(transaction), false) => transaction.rollback().await,
-            (Self::Postgres(transaction), true) => transaction.commit().await,
-            (Self::Postgres(transaction), false) => transaction.rollback().await,
+        let Self { database, writer } = self;
+        let finish = async move {
+            match (database, commit) {
+                (DatabaseTransaction::Sqlite(transaction), true) => transaction.commit().await,
+                (DatabaseTransaction::Sqlite(transaction), false) => transaction.rollback().await,
+                (DatabaseTransaction::Postgres(transaction), true) => transaction.commit().await,
+                (DatabaseTransaction::Postgres(transaction), false) => transaction.rollback().await,
+            }
+        };
+        match writer {
+            Some(writer) => writer.complete(commit, finish).await,
+            None => finish.await,
         }
         .map_err(|_| LedgerError::Write)
     }
@@ -141,51 +164,88 @@ impl LedgerWriteTx {
 
 impl Storage {
     pub(crate) async fn begin_ledger_read(&self) -> Result<LedgerReadTx, LedgerError> {
-        let transaction = match &self.pool {
+        let database = match &self.pool {
             Pool::Sqlite(pool) => {
-                LedgerTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
+                DatabaseTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
             }
-            Pool::Postgres(pool) => LedgerTransaction::Postgres(
+            Pool::Postgres(pool) => DatabaseTransaction::Postgres(
                 pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                     .await
                     .map_err(|_| LedgerError::Read)?,
             ),
         };
-        Ok(LedgerReadTx(transaction))
+        Ok(LedgerReadTx(LedgerTransaction {
+            database,
+            writer: None,
+        }))
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) async fn begin_ledger_write(&self) -> Result<LedgerWriteTx, LedgerError> {
-        self.begin_ledger_write_with(|_, _| LedgerError::Write)
+        self.begin_named_ledger_write("test_fixture").await
+    }
+
+    pub(crate) async fn begin_named_ledger_write(
+        &self,
+        entry: &'static str,
+    ) -> Result<LedgerWriteTx, LedgerError> {
+        self.begin_ledger_write_with(entry, |_, _| LedgerError::Write)
             .await
     }
 
     async fn begin_ledger_write_with(
         &self,
+        entry: &'static str,
         mut acquire_error: impl FnMut(&sqlx::Error, WriterAcquisitionFailure) -> LedgerError + Send,
     ) -> Result<LedgerWriteTx, LedgerError> {
-        let transaction = match &self.pool {
-            Pool::Sqlite(pool) => LedgerTransaction::Sqlite(
-                pool.begin_with("BEGIN IMMEDIATE")
+        let (database, writer) = match &self.pool {
+            Pool::Sqlite(pool) => {
+                // As with Pool::begin_with, the transaction owns the checked-out connection.
+                // Check it out before timing BEGIN IMMEDIATE so pool wait is excluded.
+                let connection = pool
+                    .acquire()
                     .await
-                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?,
-            ),
+                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
+                let (transaction, writer) = self
+                    .writer_diagnostics
+                    .acquire(
+                        entry,
+                        Transaction::begin(
+                            connection,
+                            Some(sqlx::SqlStr::from_static("BEGIN IMMEDIATE")),
+                        ),
+                    )
+                    .await
+                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
+                (DatabaseTransaction::Sqlite(transaction), writer)
+            }
             Pool::Postgres(pool) => {
                 let mut transaction = pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
                     .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
-                if let Err(error) = crate::postgres::lock_ledger_writer(&mut transaction).await {
-                    acquire_error(&error, WriterAcquisitionFailure::RollingBack);
-                    transaction
-                        .rollback()
-                        .await
-                        .map_err(|_| LedgerError::Write)?;
-                    return Err(acquire_error(&error, WriterAcquisitionFailure::Finished));
-                }
-                LedgerTransaction::Postgres(transaction)
+                let writer = match self
+                    .writer_diagnostics
+                    .acquire(entry, crate::postgres::lock_ledger_writer(&mut transaction))
+                    .await
+                {
+                    Ok(((), writer)) => writer,
+                    Err(error) => {
+                        acquire_error(&error, WriterAcquisitionFailure::RollingBack);
+                        transaction
+                            .rollback()
+                            .await
+                            .map_err(|_| LedgerError::Write)?;
+                        return Err(acquire_error(&error, WriterAcquisitionFailure::Finished));
+                    }
+                };
+                (DatabaseTransaction::Postgres(transaction), writer)
             }
         };
-        Ok(LedgerWriteTx(transaction))
+        Ok(LedgerWriteTx(LedgerTransaction {
+            database,
+            writer: Some(writer),
+        }))
     }
 }
 
@@ -195,9 +255,11 @@ pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, Ledg
 }
 
 async fn transaction_time_ms(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
-    match tx {
-        LedgerTransaction::Sqlite(transaction) => event_registry::database_time(transaction).await,
-        LedgerTransaction::Postgres(transaction) => {
+    match &mut tx.database {
+        DatabaseTransaction::Sqlite(transaction) => {
+            event_registry::database_time(transaction).await
+        }
+        DatabaseTransaction::Postgres(transaction) => {
             sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
                 .fetch_one(&mut **transaction)
                 .await
@@ -212,7 +274,7 @@ pub(crate) async fn require_active(
     kind: &str,
     version: i64,
 ) -> Result<(), LedgerError> {
-    if let LedgerTransaction::Sqlite(transaction) = &mut tx.0 {
+    if let DatabaseTransaction::Sqlite(transaction) = &mut tx.0.database {
         return event_registry::require_active(transaction, kind, version).await;
     }
     if !ledger_event_is_active(tx.connection(), kind, version).await? {
@@ -513,7 +575,7 @@ impl Storage {
             return Ok(result.sequences[0]);
         }
         let transition = &entry.event.transition;
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if matches!(
                 transition,
@@ -1101,7 +1163,7 @@ impl Storage {
         {
             return Err(LedgerError::InvalidCommand);
         }
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut transaction, node_id, origin, digest).await?;
             let replay = recorded_range(transaction.connection(), command)
@@ -1350,7 +1412,7 @@ impl Storage {
         digest: [u8; 32],
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<Run>, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             require_current_role_actor(&mut transaction, run, actor, binding).await?;
             let Some(range) = recorded_range(transaction.connection(), command).await? else {
@@ -1507,7 +1569,7 @@ impl Storage {
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
         let run = snapshot.id().clone();
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             crate::workers::require_worker(&mut transaction, node, origin, worker_digest).await?;
             const CURRENT_SEQUENCE: &str =
@@ -1585,7 +1647,7 @@ impl Storage {
     ) -> Result<Option<String>, LedgerError> {
         let (node, generation) = worker;
         let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             if let Some((origin, digest)) = credential {
                 crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
@@ -1720,7 +1782,7 @@ impl Storage {
             expected_session_id,
             bind_event_id,
         } = binding;
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             if let Some((origin, digest)) = credential {
                 crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
@@ -2028,7 +2090,7 @@ impl Storage {
         generation: &str,
         confirm_paused: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<bool, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             require_active(
                 &mut transaction,
@@ -2100,7 +2162,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<Task>, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
             crate::workers::require_worker(&mut transaction, node, credential.0, credential.1)
@@ -3157,7 +3219,7 @@ async fn append_command_with_admission(
     }
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
-    let mut transaction = storage.begin_ledger_write().await?;
+    let mut transaction = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         if let Some(admission) = &admission {
             admit_member_write_in_transaction(&mut transaction, admission).await?;
