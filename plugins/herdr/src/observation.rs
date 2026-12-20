@@ -1177,47 +1177,33 @@ pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let snapshot = read_snapshot::<SessionSnapshot>(socket)
-        .await
-        .map_err(|_| HostUnavailable)?;
-    let mut panes = snapshot
-        .panes
-        .into_iter()
-        .filter(|pane| pane.pane_id == target.0);
-    if let Some(mut pane) = panes.next() {
-        if panes.next().is_some() {
-            return Err(HostUnavailable);
-        }
-        if pane
-            .agent_session
-            .as_ref()
-            .is_some_and(|session| session.agent == "codex")
-        {
-            let observation = pane
-                .clone()
-                .into_observation()
-                .map_err(|_| HostUnavailable)?;
-            if let Some(owner) = prove_window_session(
+    let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    if let Some(pane) = panes.remove(&target.0)
+        && let Some(session) = &pane.session
+        && let Some(agent) = session.agent_label.as_deref()
+        && agent != "claude"
+    {
+        let binding = if agent == "codex" {
+            // A process-bound observation takes precedence over a hook report.
+            prove_window_session(
                 socket,
-                &observation,
+                &pane,
                 None,
                 Instant::now() + Duration::from_millis(150),
             )
             .await
-                && let Some(session) = &mut pane.agent_session
-                && let Ok([_, _, id]) = serde_json::from_str::<[String; 3]>(&owner.0)
-            {
-                session.value = id;
-                session.source = "herdr:codex".into();
-            }
-        }
-        let identities = native_identities(SessionSnapshot { panes: vec![pane] })?;
-        if identities
-            .iter()
-            .any(|identity| identity.agent_label != "claude")
-        {
-            return Ok(identities);
-        }
+            .unwrap_or_else(|| session.id.clone())
+        } else {
+            session.id.clone()
+        };
+        let [_, agent_label, id] =
+            serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
+        return Ok(vec![NativeSessionIdentity {
+            target: pane.target,
+            binding,
+            agent_label,
+            id,
+        }]);
     }
     Ok(crate::worker::resolve_claude(socket, target)
         .await
@@ -2227,6 +2213,105 @@ mod tests {
                     .unwrap();
             assert_eq!(result.is_some(), verified);
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
+        use std::process::Stdio;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = directory.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let foreground = "00000000-0000-0000-0000-000000000001";
+        let child = "00000000-0000-0000-0000-000000000002";
+        let rollout = sessions.join(format!("rollout-fixture-{foreground}.jsonl"));
+        let mut terminal = tokio::process::Command::new("/usr/bin/script");
+        let shell = r#"exec 3>>"$ROLLOUT"; echo "foreground=$$"; read -r line"#;
+        #[cfg(target_os = "macos")]
+        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", shell]);
+        #[cfg(target_os = "linux")]
+        terminal.args(["-q", "-c", shell, "/dev/null"]);
+        let mut terminal = terminal
+            .env("SHELL", "/bin/sh")
+            .env("CODEX_HOME", directory.path())
+            .env("ROLLOUT", rollout)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(terminal.stdout.take().unwrap()).lines();
+        let pid = timeout(Duration::from_secs(3), async {
+            while let Some(line) = output.next_line().await.unwrap() {
+                if let Some(pid) = line.trim().strip_prefix("foreground=") {
+                    return pid.parse::<u32>().unwrap();
+                }
+            }
+            panic!("the foreground process did not start");
+        })
+        .await
+        .unwrap();
+
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let target = TargetId("pane".into());
+        let serve = async {
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                match request["method"].as_str() {
+                    Some("session.snapshot") => reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({
+                            "pane_id":"pane", "terminal_id":"terminal",
+                            "agent_session":{"agent":"codex", "source":"herdr:codex", "kind":"id", "value":child}
+                        })],
+                    ).await,
+                    Some("pane.process_info") => send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type":"pane_process_info", "process_info":{
+                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":pid}]
+                        }}
+                    })).await,
+                    _ => panic!("unexpected request: {request}"),
+                }
+            }
+        };
+        let check = async {
+            let mut panes = snapshot(&socket).await.unwrap();
+            verify_window_rebinds(
+                &socket,
+                &mut panes,
+                &BTreeMap::new(),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+            let observed = panes.remove(&target.0).unwrap().session.unwrap();
+            assert_eq!(
+                observed.id,
+                session_binding("herdr:codex", "codex", foreground)
+            );
+            assert!(!observed.window_rebind_verified);
+            let native = native_sessions_at(&socket, &target).await.unwrap();
+            assert_eq!(native.len(), 1);
+            assert_eq!(native[0].id, foreground);
+            assert_eq!(native[0].binding, observed.id);
+        };
+        tokio::select! {
+            check = timeout(Duration::from_secs(3), check) => check.unwrap(),
+            () = serve => unreachable!(),
+        }
+        let mut input = terminal.stdin.take().unwrap();
+        input.write_all(b"done\n").await.unwrap();
+        assert!(
+            timeout(Duration::from_secs(3), terminal.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
     }
 
     #[cfg(target_os = "linux")]

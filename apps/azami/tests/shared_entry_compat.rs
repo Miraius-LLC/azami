@@ -7477,22 +7477,36 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.contains("立て直した席"));
     assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
-    let retries = fixture.directory.path().join("result-retries");
-    std::fs::create_dir(&retries).unwrap();
-    let retry_count = || std::fs::read_dir(&retries).unwrap().count();
-    let shell = |pane| {
+    let home = fixture.directory.path().canonicalize().unwrap();
+    let retries = home.join("home/.local/state/azami/report-retries");
+    let retry_count = || {
+        std::fs::read_dir(&retries)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "txt")
+            })
+            .count()
+    };
+    let first_tmp = tempfile::tempdir_in(&home).unwrap();
+    let other_tmp = tempfile::tempdir_in(&home).unwrap();
+    let shell = |pane, tmp: &Path| {
         let mut shell = fixture_command(fixture.directory.path(), Path::new("/bin/sh"));
         shell
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("PATH", "/usr/bin:/bin")
-            .env("TMPDIR", &retries)
+            .env("TMPDIR", tmp)
             .env("HERDR_PANE_ID", pane)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
             .env("AZAMI_RETRY_FIXTURE_BINARY", binary)
             .env("AZAMI_RETRY_FIXTURE_BODY", REPORT);
         shell
     };
-    let refused = shell(REVIEW_PANE)
+    let refused = shell(REVIEW_PANE, first_tmp.path())
         .args([
             "-c",
             r#"printf '%s' "$AZAMI_RETRY_FIXTURE_BODY" | "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@""#,
@@ -7514,11 +7528,12 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(command.contains("-c 'matrix-report'"), "{refused}");
     assert_eq!(cleanup, format!("rm -- {path}"));
     let path = Path::new(path.trim_matches('\''));
+    assert_eq!(path.parent(), Some(retries.as_path()));
     assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
     assert_eq!(retry_count(), 1);
 
     let command = format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#);
-    let failed_retry = shell(REVIEW_PANE)
+    let failed_retry = shell(REVIEW_PANE, other_tmp.path())
         .args(["-c", &command])
         .output()
         .await
@@ -7529,7 +7544,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(retry_count(), 1);
     assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
 
-    let retried = shell(SUCCESSOR_PANE)
+    let retried = shell(SUCCESSOR_PANE, other_tmp.path())
         .args(["-c", &command])
         .output()
         .await

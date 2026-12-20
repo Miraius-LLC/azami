@@ -60,6 +60,38 @@ pub use worker_deployment::{
     windows_worker_state_directory, windows_worker_trust_path,
 };
 
+/// Retain one rejected Result per Command ID for a later CLI retry.
+///
+/// # Errors
+/// Returns an error if local protected storage is unavailable or the saved
+/// Result for this Command ID has a different body.
+#[cfg(any(unix, windows))]
+pub fn preserve_report_retry(
+    directory: &Path,
+    command_id: &str,
+    body: &[u8],
+) -> Result<PathBuf, CredentialError> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+
+    let root = protected_file::open_directory(directory, true)?
+        .ok_or(CredentialError::MissingDirectory)?;
+    let _lock = protected_file::lock_file(&root, "write.lock")?;
+    let name = format!("{}.txt", hex::encode(Sha256::digest(command_id.as_bytes())));
+    if let Some(file) = protected_file::open_file(&root, &name)? {
+        let mut saved = Vec::new();
+        file.take(body.len() as u64 + 1)
+            .read_to_end(&mut saved)
+            .map_err(|_| CredentialError::FileOperation)?;
+        if saved != body {
+            return Err(CredentialError::FileOperation);
+        }
+    } else {
+        protected_file::write_file(&root, &name, body)?;
+    }
+    Ok(directory.join(name))
+}
+
 const SCHEMA_VERSION: i64 = 1;
 
 /// A decoded file and the path that supplied it.
