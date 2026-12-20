@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use azami_formation::{
-    Run, RunEvent, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
-    SeatingPlanError, is_reserved_member_id,
+    Run, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError,
+    is_reserved_member_id,
 };
 
 use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, read_run_events_through, v1};
@@ -62,7 +62,7 @@ pub(super) struct SeatingPreconditions<'a> {
 pub(super) async fn validate_seating(
     transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
-    history: &[RunEvent],
+    current: Option<&Run>,
     mut preconditions: SeatingPreconditions<'_>,
 ) -> Result<(), LedgerError> {
     match &entries[0].event.transition {
@@ -73,7 +73,7 @@ pub(super) async fn validate_seating(
             seats,
             ..
         } if preconditions.expected_revision.is_none()
-            && history.is_empty()
+            && current.is_none()
             && seats.checked_add(1) == Some(entries.len()) =>
         {
             let authorized = match (preconditions.actor, source_run) {
@@ -113,14 +113,8 @@ pub(super) async fn validate_seating(
             actor_binding,
             ..
         } => {
-            super::require_current_role_actor(
-                transaction,
-                &entries[0].event.run,
-                preconditions.actor,
-                actor_binding.as_ref(),
-            )
-            .await?;
-            let run = Run::replay(history).map_err(|_| LedgerError::InvalidEvent)?;
+            let run = current.ok_or(LedgerError::InvalidEvent)?;
+            super::check_current_role_actor(run, preconditions.actor, actor_binding.as_ref())?;
             let count = roles.len();
             let [_, header, seats @ ..] = entries else {
                 return Err(LedgerError::InvalidCommand);
@@ -162,7 +156,7 @@ pub(super) async fn validate_seating(
         RunTransition::SeatingPlanApplied { entries: count }
             if count.checked_add(1) == Some(entries.len()) =>
         {
-            let run = Run::replay(history).map_err(|_| LedgerError::InvalidEvent)?;
+            let run = current.ok_or(LedgerError::InvalidEvent)?;
             if !run.can_manage_seating(preconditions.actor) {
                 return Err(LedgerError::RunActorRequired);
             }

@@ -255,7 +255,7 @@ pub(super) async fn read_member_placements_inspecting(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
     active_only: bool,
-    inspect: impl FnMut(Run, &mut Vec<LedgerEvent>, &[MemberPlacement], &[MemberPlacement]) + Send,
+    inspect: impl FnMut(Run, &[LedgerEvent], &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     read_placements(transaction, query, credential, active_only, None, inspect).await
 }
@@ -291,7 +291,7 @@ async fn read_placements(
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
     mut directory: Option<&mut Vec<Run>>,
-    mut inspect: impl FnMut(Run, &mut Vec<LedgerEvent>, &[MemberPlacement], &[MemberPlacement]) + Send,
+    mut inspect: impl FnMut(Run, &[LedgerEvent], &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
         transaction.connection(),
@@ -303,11 +303,7 @@ async fn read_placements(
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     let all_active = directory.is_some();
-    let visit = |history: &mut Vec<LedgerEvent>| {
-        let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-        #[cfg(test)]
-        super::messages::tests::record_replay(history.len());
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let mut project = |run: Run, history: &[LedgerEvent]| {
         let preferred_start = placements.len();
         let other_start = unpreferred.len();
         for role in run.effective_roles() {
@@ -372,22 +368,42 @@ async fn read_placements(
         }
         Ok(())
     };
-    let connection = transaction.connection();
-    if all_active {
-        visit_active_directory_histories(connection, visit).await?;
+    if !all_active
+        && transaction.writer_history.is_some()
+        && let Some(team) = query.team
+        && query.team_name.is_none()
+    {
+        let history = transaction.current_writer_history(team).await?;
+        if let Some(run) = &history.run
+            && !(active_only && run.is_ended())
+        {
+            project(run.clone(), &history.rows)?;
+        }
     } else {
-        visit_member_histories(
-            connection,
-            query.binding,
-            query.team,
-            query.team_name,
-            active_only
-                || (query.team.is_none()
-                    && query.team_name.is_none()
-                    && !query.allow_ended_coordinator),
-            visit,
-        )
-        .await?;
+        let visit = |history: &mut Vec<LedgerEvent>| {
+            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+            #[cfg(test)]
+            super::messages::tests::record_replay(history.len());
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            project(run, history)
+        };
+        let connection = transaction.connection();
+        if all_active {
+            visit_active_directory_histories(connection, visit).await?;
+        } else {
+            visit_member_histories(
+                connection,
+                query.binding,
+                query.team,
+                query.team_name,
+                active_only
+                    || (query.team.is_none()
+                        && query.team_name.is_none()
+                        && !query.allow_ended_coordinator),
+                visit,
+            )
+            .await?;
+        }
     }
     if placements.is_empty()
         || placements.first().is_some_and(|first| {
