@@ -3983,28 +3983,24 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     );
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "replay count fixture uses a disposable long-history Ledger"]
-fn sqlite_prepared_write_replays_history_once() {
-    run_message_contract(|| async {
-        let url = std::env::var("AZAMI_REPLAY_FIXTURE_SQLITE_URL").unwrap();
-        Box::pin(prepared_write_replays_history_once(
-            Storage::connect(&url).await.unwrap(),
-        ))
-        .await;
-    });
+async fn sqlite_prepared_write_replays_history_once() {
+    let url = std::env::var("AZAMI_REPLAY_FIXTURE_SQLITE_URL").unwrap();
+    Box::pin(prepared_write_replays_history_once(
+        Storage::connect(&url).await.unwrap(),
+    ))
+    .await;
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "replay count fixture requires a dedicated disposable database"]
-fn postgres_prepared_write_replays_history_once() {
-    run_message_contract(|| async {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-        Box::pin(prepared_write_replays_history_once(
-            Storage::connect(&url).await.unwrap(),
-        ))
-        .await;
-    });
+async fn postgres_prepared_write_replays_history_once() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    Box::pin(prepared_write_replays_history_once(
+        Storage::connect(&url).await.unwrap(),
+    ))
+    .await;
 }
 
 async fn prepared_write_replays_history_once(storage: Storage) {
@@ -4184,7 +4180,6 @@ async fn prepared_write_replays_history_once(storage: Storage) {
                 credential: seat.scope().credential,
                 consume: &consume,
                 confirm_live: &|| Err(LedgerError::MemberObservationUnavailable),
-                commit_gate: None,
                 record_outcome: &observe_outcome,
             };
             let proposed = entry(label, seat, transition);
