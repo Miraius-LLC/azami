@@ -1,0 +1,21 @@
+Baseline revision: 4ed5798dbcb2b8e759f4bc19ec905204f3b7f3c7
+Release executable SHA-256: 48339cc5e0970bb6e4d60818584fefe3eda0c52d4005824af047cc0d14479d17
+Attempt 1: fixture exited 1 before measurement. The HTTP helper shadowed its imported module.
+Attempt 2: exploratory, exit 0 in 8 s. Managed PSS in KiB by role 13137+19247 and 12647+19308; standalone 14776 and 14400. Single-process gap hooks failed in both runs. Managed hooks had no diagnostic, but their timing relative to child exit was uncontrolled.
+Attempt 3: gated on the new child's first snapshot. Shared queue admitted immediately; payload exit 0 in 11 s.
+{"sample": 1, "mode": "managed", "pss_kib_by_role": [12725, 19377], "before_hook": {"ms": 3.5, "diagnostic": ""}}
+{"sample": 1, "mode": "managed", "activation": "activated", "activation_ms_including_hook_samples": 1738.6, "during_hooks": [{"ms": 3.0, "diagnostic": ""}, {"ms": 3.1, "diagnostic": ""}, {"ms": 2.7, "diagnostic": ""}], "durable_in_gap": 3, "failed_candidate": "child_unavailable", "old_child_stayed": true}
+{"sample": 1, "mode": "managed", "provider_resnapshot_ms": 507.1, "after_hook": {"ms": 2.8, "diagnostic": ""}}
+{"sample": 1, "mode": "managed", "snapshot_after_server_ready_ms": 154.5}
+{"sample": 2, "mode": "standalone", "pss_kib_by_role": [14684], "before_hook": {"ms": 3.3, "diagnostic": ""}}
+{"sample": 2, "mode": "standalone", "during_hooks": [{"ms": 2.2, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-0: Worker receipt socket not found"}, {"ms": 2.4, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-1: Worker receipt socket not found"}, {"ms": 1.6, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-2: Worker receipt socket not found"}], "durable_in_gap": 0, "fallback_snapshot_ms": 1534.8, "candidate_exit": 42}
+{"sample": 2, "mode": "standalone", "provider_resnapshot_ms": 507.9, "after_hook": {"ms": 4.0, "diagnostic": ""}}
+{"sample": 2, "mode": "standalone", "snapshot_after_server_ready_ms": 127.2}
+{"sample": 3, "mode": "standalone", "pss_kib_by_role": [14673], "before_hook": {"ms": 4.5, "diagnostic": ""}}
+{"sample": 3, "mode": "standalone", "during_hooks": [{"ms": 2.1, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-0: Worker receipt socket not found"}, {"ms": 2.2, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-1: Worker receipt socket not found"}, {"ms": 2.0, "diagnostic": "Hook receipt not acknowledged for Delivery fixture-gap-2: Worker receipt socket not found"}], "durable_in_gap": 0, "fallback_snapshot_ms": 1534.8, "candidate_exit": 42}
+{"sample": 3, "mode": "standalone", "provider_resnapshot_ms": 506.5, "after_hook": {"ms": 3.4, "diagnostic": ""}}
+{"sample": 3, "mode": "standalone", "snapshot_after_server_ready_ms": 76.7}
+{"sample": 4, "mode": "managed", "pss_kib_by_role": [12794, 19311], "before_hook": {"ms": 4.0, "diagnostic": ""}}
+{"sample": 4, "mode": "managed", "activation": "activated", "activation_ms_including_hook_samples": 1745.6, "during_hooks": [{"ms": 3.4, "diagnostic": ""}, {"ms": 2.6, "diagnostic": ""}, {"ms": 2.9, "diagnostic": ""}], "durable_in_gap": 3, "failed_candidate": "child_unavailable", "old_child_stayed": true}
+{"sample": 4, "mode": "managed", "provider_resnapshot_ms": 507.9, "after_hook": {"ms": 3.5, "diagnostic": ""}}
+{"sample": 4, "mode": "managed", "snapshot_after_server_ready_ms": 103.5}

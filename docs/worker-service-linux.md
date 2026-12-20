@@ -69,13 +69,17 @@ and verify that the new build can reuse the existing Ledger.
 entry or a development build. `--working-directory` and the existing
 `azami worker --config /absolute/worker.toml install` placement are supported.
 Selected version comes from the file's `--version`; running version comes
-from the host startup record validated against the actual PID and process
-start time. Status also reports the Worker delivery process when the service
-connection is available. The service supervises the Worker process and
-keeps the receipt socket open during a supported application replacement.
-A legacy single-process Worker needs an explicit `azami worker restart`
-once to enter this mode. See the [managed replacement contract](worker-service.md#replace-a-development-build)
-for admission and receipt behavior.
+from the startup record validated against the actual PID and process
+start time. A previous parent/child service can still report the separate
+delivery PID through its read-only status.
+
+### Convert the parent/child Worker once
+
+For the one-time conversion, `azami worker install` leaves a running
+service active. Run `azami worker restart` to drain active input and
+accepted Receipts before stopping. Verify the same Node
+and a single service PID. The existing registration, hook path and
+spool are reused. New hooks can be interrupted in this planned stop/start.
 
 Restart checks ownership and requests a non-blocking systemd stop. After
 that request returns, it polls for an inactive process with a 30-second
@@ -87,11 +91,12 @@ CLI polling window. The unit sets `SendSIGKILL=no`.
 A timeout preserves files and starts no replacement. Explicit restart resets
 only this unit's failed state before starting it; there is no automatic retry
 loop or invocation of `systemctl restart` that could bypass the CLI checks.
-The managed host keeps its receipt listener open until its delivery child
-exits, including when a service stop request times out.
 A manually running Worker is not stopped or duplicated.
 
 To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
+
+See [Receipt during a Worker outage](worker-service.md#receipt-during-a-worker-outage)
+for the hook deadline and how to check the original Message after a restart.
 
 ## Failures and logs
 

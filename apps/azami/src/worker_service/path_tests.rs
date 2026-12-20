@@ -179,8 +179,9 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     .unwrap();
     assert_eq!(result.plan, Some(plan.clone()));
     assert_eq!(result.pid, None);
+    assert_eq!(result.install_outcome, Some(InstallOutcome::LeftStopped));
     assert!(
-        result
+        !result
             .next_commands
             .iter()
             .any(|command| command == "azami worker restart")
@@ -364,7 +365,12 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
             let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
             interrupted.write_all(b"{").unwrap();
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                owned(&paths, &manager)
+                    .unwrap()
+                    .0
+                    .unwrap()
+                    .worker_plan()
+                    .environment,
                 plan.environment
             );
 
@@ -376,7 +382,12 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
             assert_eq!(result.plan, Some(plan.clone()));
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                owned(&paths, &manager)
+                    .unwrap()
+                    .0
+                    .unwrap()
+                    .worker_plan()
+                    .environment,
                 plan.environment
             );
 

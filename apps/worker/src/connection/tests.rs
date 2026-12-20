@@ -29,66 +29,37 @@ fn a_reader_gate_defers_one_receipt_with_a_bounded_backoff() {
 }
 
 #[tokio::test]
-async fn a_full_hook_receipt_queue_pauses_intake_until_a_receipt_settles() {
+async fn hook_intake_applies_independent_capacity_after_receiving_each_receipt() {
     let slot = HookReceiptQueue::default();
-    for id in 0..MAX_PENDING_RECEIPTS {
-        slot.push(RecordDeliveryReceiptRequest {
-            command_id: id.to_string(),
-            ..Default::default()
-        });
-    }
-    let (received, mut observed) = tokio::sync::oneshot::channel();
-    let mut received = Some(received);
-    let (diagnostic, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
-    let intake = crate::diagnostics::with_sink(
-        move |priority, line| diagnostic.send((priority, line)).unwrap(),
-        slot.collect(
-            async || {
-                if let Some(received) = received.take() {
-                    received.send(()).unwrap();
-                    return Ok(RecordDeliveryReceiptRequest {
-                        command_id: "next".into(),
-                        ..Default::default()
-                    }
-                    .into());
-                }
-                pending().await
-            },
-            Duration::from_millis(1),
-        ),
+    let receipt = |id: usize, late| RecordDeliveryReceiptRequest {
+        command_id: id.to_string(),
+        require_input_admission: late,
+        ..Default::default()
+    };
+    let limit = MAX_PENDING_RECEIPTS;
+    let mut incoming = (0..limit)
+        .map(|id| receipt(id, false))
+        .chain([receipt(limit, false), receipt(0, false)])
+        .chain((0..limit).map(|id| receipt(id, true)))
+        .chain([receipt(limit, true)]);
+    let intake = slot.collect(
+        async || match incoming.next() {
+            Some(request) => Ok(request.into()),
+            None => Err(ClientError::InvalidConfiguration),
+        },
+        Duration::ZERO,
     );
-    tokio::pin!(intake);
-    for _ in 0..2 {
-        tokio::select! {
-            biased;
-            result = &mut intake => panic!("intake stopped: {result:?}"),
-            () = std::future::ready(()) => {}
-        }
-        slot.settled.notify_one();
-    }
-    let (priority, line) = diagnostics.try_recv().unwrap();
-    assert_eq!(priority, Priority::Routine);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
-        serde_json::json!({"event": "hook_receipt_intake_waiting", "reason": "queue_full"})
-    );
-    assert!(diagnostics.try_recv().is_err());
-    assert_eq!(
-        observed.try_recv(),
-        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    );
-
-    slot.pending.lock().unwrap().pop_front().unwrap();
-    slot.settled.notify_one();
-    tokio::select! {
-        biased;
-        result = &mut intake => panic!("intake stopped: {result:?}"),
-        result = &mut observed => result.unwrap(),
-        () = std::future::ready(()) => panic!("intake did not resume"),
-    }
+    assert_eq!(intake.await, Err(ClientError::InvalidConfiguration));
     let pending = slot.pending.lock().unwrap();
-    assert_eq!(pending.len(), MAX_PENDING_RECEIPTS);
-    assert_eq!(pending.back().unwrap().request.command_id, "next");
+    for late in [false, true] {
+        assert!(
+            pending
+                .iter()
+                .filter(|item| item.request.require_input_admission == late)
+                .map(|item| item.request.command_id.clone())
+                .eq((0..limit).map(|id| id.to_string()))
+        );
+    }
 }
 
 fn handoff_gate() -> DeliveryInputGate {
@@ -158,22 +129,28 @@ async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
             async |_, _, _| panic!("shutdown must not send input"),
             (
                 true,
-                async || {
+                async |stop: &Notify| {
                     let Some(request_stop) = request_stop.take() else {
-                        return pending().await;
+                        stop.notified().await;
+                        return Ok(None);
                     };
                     request_stop.send(()).unwrap();
                     match delivery_id {
-                        Some(delivery_id) => Ok(RecordDeliveryReceiptRequest {
-                            receipt: azami_client::DeliveryReceipt {
-                                delivery_id: delivery_id.into(),
+                        Some(delivery_id) => Ok(Some(
+                            RecordDeliveryReceiptRequest {
+                                receipt: azami_client::DeliveryReceipt {
+                                    delivery_id: delivery_id.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
                                 ..Default::default()
                             }
                             .into(),
-                            ..Default::default()
+                        )),
+                        None => {
+                            stop.notified().await;
+                            Ok(None)
                         }
-                        .into()),
-                        None => pending().await,
                     }
                 },
                 |diagnostic| diagnostics.push(diagnostic),
@@ -366,6 +343,68 @@ async fn a_reader_gate_holds_the_receipt_for_retry() {
 }
 
 #[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_failed_local_settle_retries_without_submitting_the_receipt_again() {
+    use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    store.select_node("worker").unwrap();
+    let directory = store.node_directory().unwrap();
+    let saved_directory = directory.with_extension("saved");
+    let request = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:fixture".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: "fixture".into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: "fixture-session".into(),
+            token_digest: vec![3; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    store.save(&request).unwrap();
+    let receipts = HookReceiptQueue::from_store(store);
+    let stop = Notify::new();
+    let submitted = Notify::new();
+    let forwarding = forward_receipts(&stop, &receipts, async |candidate| {
+        assert_eq!(candidate, request);
+        std::fs::rename(&directory, &saved_directory).unwrap();
+        std::fs::write(&directory, b"temporarily unavailable").unwrap();
+        submitted.notify_one();
+        Ok(())
+    });
+    let repair = async {
+        submitted.notified().await;
+        assert_eq!(receipts.pending.lock().unwrap()[0].settled, Some(false));
+        std::fs::remove_file(&directory).unwrap();
+        std::fs::rename(&saved_directory, &directory).unwrap();
+        sleep(READER_GATE_INITIAL_DELAY * 2).await;
+        assert!(receipts.pending.lock().unwrap().is_empty());
+        assert!(
+            receipts
+                .store
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .load()
+                .unwrap()
+                .is_empty()
+        );
+        stop.notify_one();
+    };
+    let (result, ()) = tokio::join!(forwarding, repair);
+    assert_eq!(result, Ok(()));
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
     use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
@@ -391,7 +430,7 @@ async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
         ..Default::default()
     };
     store.save(&request).unwrap();
-    let receipts = HookReceiptQueue::from_store(store).unwrap();
+    let receipts = HookReceiptQueue::from_store(store);
     let stop = Notify::new();
     stop.notify_one();
     forward_receipts(&stop, &receipts, async |_| {

@@ -178,7 +178,7 @@ pub fn report_discard(prompt_id: &str, reason: &'static str) {
     );
 }
 
-/// Only verified provider identities are relayed to an authenticated delivery child.
+/// Verified provider identities are submitted on their authenticated generation.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedContinuationUse {
@@ -205,16 +205,6 @@ impl VerifiedContinuationUse {
         &self.prompt
     }
 
-    /// Wait for the managed relay only while this observation is fresh.
-    pub async fn relay_until(self, sender: &tokio::sync::mpsc::Sender<Self>, deadline: Instant) {
-        let prompt = self.prompt.clone();
-        match timeout_at(deadline, sender.send(self)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => report_discard(&prompt, "relay_closed"),
-            Err(_) => report_discard(&prompt, "relay_wait_expired"),
-        }
-    }
-
     /// Compare the observed revision and local launch on this generation.
     /// A possibly committed action is reconciled through the read-only operation.
     pub async fn submit(self, worker: &ConnectedWorker, provider: &dyn WorkerHost) {
@@ -223,7 +213,7 @@ impl VerifiedContinuationUse {
         }
         let Some(remaining) = suspend_aware_now().and_then(|now| self.expires.checked_sub(now))
         else {
-            report_discard(&self.prompt, "relay_evidence_expired");
+            report_discard(&self.prompt, "prompt_evidence_expired");
             return;
         };
         let prompt = self.prompt.clone();
@@ -450,66 +440,6 @@ mod tests {
             verified.recv().await.is_none(),
             "expired evidence cannot be forwarded"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn continuation_evidence_waits_for_relay_capacity_until_its_original_deadline() {
-        let queue = ContinuationIngress::default();
-        let host = Arc::new(Host {
-            delayed: Notify::new(),
-        });
-        let (sender, mut receiver) = mpsc::channel(1);
-        for (suffix, free_capacity) in [("1", true), ("2", false)] {
-            let reserved = sender.reserve().await.unwrap();
-            let prompt = format!("20000000-0000-4000-8000-00000000000{suffix}");
-            let report = HookUseReport::from_prompt(
-                "20000000-0000-4000-8000-000000000000",
-                prompt.clone(),
-                "fixture prompt",
-            )
-            .unwrap();
-            let (peer, mut hook) = UnixStream::pair().unwrap();
-            let (diagnostics, mut logged) = mpsc::unbounded_channel::<String>();
-            let (waiting, blocked) = tokio::sync::oneshot::channel();
-            crate::diagnostics::with_sink(
-                move |_, line| {
-                    let _ = diagnostics.send(line);
-                },
-                async {
-                    let sender = sender.clone();
-                    queue.receive(
-                        report,
-                        peer,
-                        host.clone(),
-                        "generation".into(),
-                        |evidence, deadline| async move {
-                            waiting.send(()).unwrap();
-                            evidence.relay_until(&sender, deadline).await;
-                        },
-                    );
-                    let mut ack = [0; 6];
-                    hook.read_exact(&mut ack).await.unwrap();
-                    assert_eq!(&ack, b"heard\n");
-                    blocked.await.unwrap();
-                    assert!(receiver.try_recv().is_err());
-                    assert!(logged.try_recv().is_err());
-                    if free_capacity {
-                        drop(reserved);
-                        let evidence = receiver.recv().await.unwrap();
-                        assert_eq!(evidence.prompt_id(), prompt);
-                        assert_eq!(evidence.generation, "generation");
-                    } else {
-                        tokio::time::advance(OBSERVATION_WINDOW + Duration::from_millis(1)).await;
-                        let line = logged.recv().await.unwrap();
-                        assert!(line.contains("relay_wait_expired"));
-                        assert!(line.contains(&prompt));
-                        drop(reserved);
-                        assert!(receiver.try_recv().is_err());
-                    }
-                },
-            )
-            .await;
-        }
     }
 
     #[tokio::test]

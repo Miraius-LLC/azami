@@ -168,6 +168,8 @@ enum Outcome {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Unconfirmed,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    RestartRequired,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Deferred,
     Failed,
     Unavailable,
@@ -188,6 +190,8 @@ impl Outcome {
             Self::Running => "running",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Unconfirmed => "unconfirmed",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::RestartRequired => "install-restart-required",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Deferred => "deferred",
             Self::Failed => "failed",
@@ -223,11 +227,13 @@ impl Applied {
         let outcome = observed.outcome(status.install_outcome);
         Self {
             outcome,
-            next_command: matches!(
-                outcome,
-                Outcome::LeftStopped | Outcome::NotRunning | Outcome::Unconfirmed
-            )
-            .then(|| "azami worker status".into()),
+            next_command: match outcome {
+                Outcome::RestartRequired => Some("azami worker restart".into()),
+                Outcome::LeftStopped | Outcome::NotRunning | Outcome::Unconfirmed => {
+                    Some("azami worker status".into())
+                }
+                _ => None,
+            },
             worker_status: Some(observed),
         }
     }
@@ -242,11 +248,12 @@ struct WorkerStatus {
 
 impl WorkerStatus {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn outcome(&self, install_outcome: Option<crate::managed_worker::InstallOutcome>) -> Outcome {
-        use crate::managed_worker::InstallOutcome;
+    fn outcome(&self, install_outcome: Option<crate::worker_service::InstallOutcome>) -> Outcome {
+        use crate::worker_service::InstallOutcome;
         match install_outcome {
             Some(InstallOutcome::LeftStopped) => Outcome::LeftStopped,
             Some(InstallOutcome::Unconfirmed) => Outcome::Unconfirmed,
+            Some(InstallOutcome::RestartRequired) => Outcome::RestartRequired,
             _ if !self.loaded
                 || matches!(self.state.as_str(), "not_loaded" | "stopped" | "failed") =>
             {
@@ -1045,7 +1052,7 @@ fn bundled_manifest() -> Option<PathBuf> {
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::WorkerStatus;
-    use crate::managed_worker::InstallOutcome;
+    use crate::worker_service::InstallOutcome;
 
     #[test]
     fn worker_install_status_keeps_stopped_and_unconfirmed_distinct() {
@@ -1057,6 +1064,7 @@ mod tests {
         for (installer, expected) in [
             (InstallOutcome::LeftStopped, "left-stopped"),
             (InstallOutcome::Unconfirmed, "unconfirmed"),
+            (InstallOutcome::RestartRequired, "install-restart-required"),
         ] {
             assert_eq!(status.outcome(Some(installer)).key(), expected);
         }

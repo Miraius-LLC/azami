@@ -1058,8 +1058,7 @@ cli-error-task-close-input-unresolved =
     入力の予約期限と猶予期間が終わっても結果が不明なら、Team のコーディネーターは azami team abandon-input --help の手順で記録できます。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
-cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
-cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。
+cli-service-install-restart-required = Worker は稼働中です。更新するには azami worker restart を実行してください。Worker は進行中の入力と受理済みの Receipt の処理を終えてから停止します。
 cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
 cli-service-install-left-stopped = Worker は停止したままです。
 
@@ -1294,6 +1293,7 @@ cli-setup-register-complete = この Server には両方の役割が登録済み
 cli-setup-register-resuming = 登録を再開
 cli-setup-not-applicable = この環境では利用できません
 cli-setup-left-stopped = インストール済み・停止のまま
+cli-setup-install-restart-required = Worker は稼働中。更新するには計画的な再起動が必要
 cli-setup-unconfirmed = Worker サービスの状態を確認できません
 cli-setup-review-language-override = 今回は選んだ言語で表示し、config.toml に保存します。次回は AZAMI_LANG が優先されます。
 cli-setup-service-status = Worker サービスの状態

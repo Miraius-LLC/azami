@@ -9,11 +9,8 @@ pub mod continuation;
 mod delivery;
 pub mod diagnostics;
 mod host;
-pub mod managed_connection;
 mod member_credentials;
 mod observations;
-#[cfg(unix)]
-pub mod receipt_host;
 
 pub use catalog::product_catalog;
 #[cfg(windows)]
@@ -21,7 +18,7 @@ pub use connection::run_foreground_worker;
 pub use connection::{
     WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
     run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,
-    run_connection_with_worker_and_receipts_observed, run_managed_connection,
+    run_connection_with_worker_and_receipts_observed,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,

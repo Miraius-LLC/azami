@@ -91,37 +91,43 @@ To switch development builds, follow the
 Verify that the replacement can reuse the existing Ledger. Start the
 matching server before restarting Workers or resuming CLI sessions.
 
-When the service supports switching the Worker without a full restart, it
-keeps the receipt socket open, pauses new deliveries, and lets the old
-Worker finish. The server must confirm that any pending sends can safely
-be offered again. The replacement forwards Receipts saved during the
-switch, which can finish even if the installer disconnects. An unexpected
-Worker exit does not start another copy. When available, status shows
-separate PIDs for the service supervisor and the Worker handling delivery.
+### Convert the parent/child Worker once
 
-An older single-process registration needs an explicit `azami worker restart`
-once the matching components are staged. This restart stops the receipt listener.
-Keep old hook executables available as long
-as the installed hook configuration invokes them.
+For the one-time conversion from a parent/child service, `azami worker
+install` leaves the running service active. It reports the need for a
+planned restart when it can confirm that the selected build differs.
+Run `azami worker restart` to drain active input and accepted Receipts
+before stopping. Verify the
+same Node and a single service PID. The existing registration, hook path
+and spool are reused. New hooks can be interrupted during this planned
+stop/start. Keep old hook executables available while the installed hook
+configuration still invokes them.
 
 Restart checks the executable, sends SIGTERM to the owned job, waits up to
 30 seconds for exit, then starts it once. The launchctl startup request has a
 20-second limit, allowing for launchd's default ten-second spawn throttle. A timeout leaves the registration
 and files intact and starts no replacement. There is no force-kill option.
-The managed host keeps its receipt listener open until its delivery child
-exits, including when a service stop request times out.
-Status separates the selected executable's `--version` from the current
-host's small `running-build.json` startup record. Log retention does not
-remove this record. The service supervisor keeps its build when the Worker process changes.
-Missing or invalid startup evidence is
-`unknown`; it is never replaced with the selected executable's version.
+Status distinguishes the selected executable's `--version` and the
+startup record of the running service. A registered older host can
+still report a separate delivery PID through its read-only status.
 
-Process state, Herdr availability, and server connection are separate.
-Managed delivery readiness reflects the last verified control handshake.
-Use the existing Worker diagnostics and your normal Formation workflow to
-confirm ongoing end-to-end operation.
+### Receipt during a Worker outage
 
-To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
+During `azami worker restart`, the Receipt hook retries a missing or
+refused socket within its existing 900 ms budget while the restart
+command holds the private endpoint's restart marker. A missing or refused
+socket returns immediately when the marker is unlocked or absent.
+The hook submits at most once per connection. The Worker acknowledges
+intake after saving the Receipt locally.
+
+A hook that exhausts its budget reports that the Receipt was not
+acknowledged and lets the provider continue. If the hook never
+connected, the Receipt was not stored. The Server retains the original
+Message and Delivery reference. An offer interrupted before a conclusive
+outcome stays unknown until evidence confirms it. Check
+`azami message list --sent` for the original Message. Reconciliation
+looks for the original input or Receipt and can leave the outcome
+unknown when evidence is unavailable.
 
 ## Logs and removal
 

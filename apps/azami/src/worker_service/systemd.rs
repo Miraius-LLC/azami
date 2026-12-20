@@ -286,6 +286,9 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
+    let restart_marker = azami_worker::hook_receipts::mark_managed_restart(&socket)
+        .ok()
+        .flatten();
     if job.is_some() {
         stop(paths, manager).await?;
     }
@@ -299,7 +302,9 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
-    wait_started(paths, manager).await
+    wait_started(paths, manager).await?;
+    super::finish_receipt_restart(&socket, restart_marker).await;
+    Ok(())
 }
 pub(super) async fn uninstall(
     paths: &Paths,
@@ -358,6 +363,7 @@ pub(super) fn journal_command(paths: &Paths) -> String {
 
 // Startup identity needs verified files, not another user-bus connection.
 // Status independently obtains the actual manager PID before trusting the record.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn validate_managed_start(paths: &Paths) -> Result<Manifest, Error> {
     struct FilesOnly;
     impl Manager for FilesOnly {
@@ -390,7 +396,7 @@ pub(crate) fn managed_start() -> Result<Option<()>, Error> {
     if paths.state != state {
         return Err(Error::ConfigurationInvalid);
     }
-    validate_managed_start(&paths)?;
+    super::apply_saved_launch_path(&validate_managed_start(&paths)?)?;
     MANAGED.set(paths).map_err(|_| Error::OperationFailed)?;
     Ok(Some(()))
 }

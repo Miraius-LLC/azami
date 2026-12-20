@@ -52,9 +52,9 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod managed_claude;
+mod legacy_worker_status;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod managed_worker;
+mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
@@ -62,10 +62,6 @@ fn main() -> ExitCode {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = managed_claude::internal_invocation() {
         return code;
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if managed_worker::probe_invocation() {
-        return ExitCode::SUCCESS;
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
@@ -2914,42 +2910,6 @@ async fn run_worker(
                     .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?
                     .to_owned()
             };
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
-                let provider = host
-                    .clone()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                let notices = worker_notices::WorkerNotices::new(json, language);
-                return worker_output
-                    .run(&notices, async {
-                        managed_worker::run_child(
-                            token,
-                            receipt_data_directory,
-                            &with_display_name(client),
-                            timing,
-                            provider,
-                            (shutdown, |event| notices.observe(event)),
-                            deliver,
-                        )
-                        .await
-                        .map_err(|error| {
-                            if matches!(
-                                error,
-                                managed_worker::Error::Transport(
-                                    ClientError::RemoteAuthenticationRejected
-                                )
-                            ) {
-                                return Failure::WorkerSavedCredentialRejected;
-                            }
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Cause,
-                                format_args!("Managed delivery child failed: {error}"),
-                            );
-                            Failure::Service(azami_cli::ServiceFailure::OperationFailed)
-                        })
-                    })
-                    .await;
-            }
             #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
@@ -2981,55 +2941,38 @@ async fn run_worker(
                     worker_failure(ClientError::InvalidConfiguration)
                 })?
             };
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(plan) = worker_service::managed_plan().map_err(Failure::Service)? {
-                build_identity::log("worker");
-                let notices = worker_notices::WorkerNotices::new(json, language);
-                return worker_output
-                    .run(&notices, async {
-                        managed_worker::run_host(
-                            plan,
-                            &receipt_socket,
-                            hook_listener,
-                            receipt_store,
-                            origin.value.as_str(),
-                            host.clone(),
-                            shutdown,
-                        )
-                        .await
-                        .map_err(|error| {
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Cause,
-                                format_args!("Managed Worker host failed: {error}"),
-                            );
-                            Failure::Service(azami_cli::ServiceFailure::OperationFailed)
-                        })
-                    })
-                    .await;
-            }
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
             #[cfg(unix)]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
-            let receive_receipt = async || {
-                #[cfg(unix)]
+            #[cfg(unix)]
+            let receive_receipt = async |stop: &tokio::sync::Notify| {
                 loop {
                     use azami_worker::hook_receipts::{
-                        LocalHookReport, ReceiptIntake, validate_intake,
+                        HOOK_RECEIPT_BUDGET, LocalHookReport, ReceiptIntake, validate_intake,
                     };
 
-                    let (report, mut peer) = hook_listener
-                        .receive_hook(hook_deadline)
+                    let Some((report, mut peer, deadline)) = hook_listener
+                        .receive_hook_until(hook_deadline.min(HOOK_RECEIPT_BUDGET), stop)
                         .await
-                        .map_err(hook_accept_error)?;
+                        .map_err(hook_accept_error)?
+                    else {
+                        return Ok(None);
+                    };
                     match report {
                         LocalHookReport::Receipt(request) => {
-                            if let Ok(request) =
-                                validate_intake(host.as_deref(), *request, hook_deadline, &peer)
-                                    .await
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if let Ok(Ok(request)) = tokio::time::timeout_at(
+                                deadline,
+                                validate_intake(host.as_deref(), *request, remaining, &peer),
+                            )
+                            .await
                             {
-                                return Ok(ReceiptIntake::from_peer(request, peer));
+                                return Ok(Some(ReceiptIntake::from_peer_until(
+                                    request, peer, deadline,
+                                )));
                             }
                         }
                         LocalHookReport::Use(report) => {
@@ -3037,12 +2980,18 @@ async fn run_worker(
                             if let Some(session) = report.observed_session()
                                 && let Some(pid) = hook_listener.receipt_peer_pid(&peer)
                             {
-                                local_host
-                                    .refresh_local_terminal(session.to_owned(), pid)
-                                    .await;
+                                let _ = tokio::time::timeout_at(
+                                    deadline,
+                                    local_host.refresh_local_terminal(session.to_owned(), pid),
+                                )
+                                .await;
                             }
                             if report.observation_only() {
-                                azami_worker::hook_receipts::acknowledge_use(&mut peer).await;
+                                let _ = tokio::time::timeout_at(
+                                    deadline,
+                                    azami_worker::hook_receipts::acknowledge_use(&mut peer),
+                                )
+                                .await;
                                 continue;
                             }
 
@@ -3071,13 +3020,23 @@ async fn run_worker(
                                         }
                                     },
                                 );
+                            } else {
+                                let reason = if host.is_none() {
+                                    "provider_unavailable"
+                                } else {
+                                    "worker_generation_unavailable"
+                                };
+                                azami_worker::continuation::report_discard(
+                                    report.prompt_id(),
+                                    reason,
+                                );
                             }
                         }
                     }
                 }
-                #[cfg(not(unix))]
-                std::future::pending().await
             };
+            #[cfg(not(unix))]
+            let receive_receipt = async || std::future::pending().await;
             #[cfg(unix)]
             let run_connection =
                 azami_worker::hook_receipts::run_connection_with_persistent_receipts_and_connect;
