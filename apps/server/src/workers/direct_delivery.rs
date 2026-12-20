@@ -691,6 +691,12 @@ impl DirectDispatcher {
                     }
                 };
                 message.pane_id.clone_from(pane);
+                let action = if retransmission && task_body.is_some() {
+                    // Older Workers already treat a Reconcile offer as read-only.
+                    DeliveryAction::Reconcile
+                } else {
+                    DeliveryAction::DirectHandOff
+                };
                 if let Some(body) = task_body {
                     message.body = body;
                 } else if let Some(report) = &message.report {
@@ -715,7 +721,7 @@ impl DirectDispatcher {
                 self.connections.send_direct(
                     node,
                     generation,
-                    wire_offer(message, session, reference, retransmission),
+                    wire_offer(message, session, reference, retransmission, action),
                 );
             } else {
                 let notice = async {
@@ -789,6 +795,7 @@ fn wire_offer(
     session: &str,
     short_reference: String,
     retransmission: bool,
+    action: DeliveryAction,
 ) -> Delivery {
     let operator_sender = item.source_team.is_empty() && item.message_id.starts_with("message:");
     Delivery {
@@ -799,7 +806,7 @@ fn wire_offer(
         expected_session_id: session.into(),
         window_id: item.window_id,
         purpose: DeliveryPurpose::TeamMessage.into(),
-        action: DeliveryAction::DirectHandOff.into(),
+        action: action.into(),
         short_reference,
         retransmission,
         message: Message {
