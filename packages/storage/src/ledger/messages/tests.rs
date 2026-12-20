@@ -2365,7 +2365,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         OWNER,
         None,
         digest,
-        usize::MAX,
+        UNOBSERVED_AUDIENCE,
     )
     .await
     .unwrap();
