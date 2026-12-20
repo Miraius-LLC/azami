@@ -4270,7 +4270,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 command("expired-reference"),
                 RebindAuthority::Owner("owner"),
                 Some(expired),
-                async |_| -> Result<((), Result<(), LedgerError>), LedgerError> {
+                async |_| -> Result<((), Result<Option<String>, LedgerError>), LedgerError> {
                     panic!("expired reference reached final verification")
                 }
             )
@@ -4292,7 +4292,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             command("confirmed-rebind"),
             authority,
             Some(reference),
-            async |_| Ok(((), Ok(()))),
+            async |_| Ok(((), Ok(None))),
         )
         .await
         .unwrap();

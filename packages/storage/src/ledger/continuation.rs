@@ -535,6 +535,13 @@ async fn apply(
                 .into_iter()
                 .map(|(task, delivery)| (task.0, delivery.0))
                 .collect();
+                super::messages::direct::record_moved_message_notices(
+                    tx,
+                    &team,
+                    Some(&member),
+                    destination.window_id.as_deref(),
+                )
+                .await?;
                 carried.push(Placement {
                     event,
                     team: placement.team.clone(),
