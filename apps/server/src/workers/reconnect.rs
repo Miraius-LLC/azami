@@ -76,15 +76,19 @@ impl WorkerTransport {
             )?
         };
         if request.lookup {
-            let _observations = self.connections.create_observations.read().await;
-            if current_revision().is_none() {
+            let Some(revision) = current_revision() else {
                 return Ok(response(Outcome::CannotConfirm));
-            }
+            };
             let recorded = self
                 .storage
                 .recorded_reconnect((origin, &digest), &request.command_id, &destination)
                 .await
                 .map_err(rebind_error)?;
+            // A writer can hold the Ledger connection while waiting for observations.
+            let _observations = self.connections.create_observations.read().await;
+            if current_revision().as_ref() != Some(&revision) {
+                return Ok(response(Outcome::CannotConfirm));
+            }
             return Ok(recorded.map_or_else(|| response(Outcome::CannotConfirm), outcome));
         }
         let mut sources = BTreeMap::new();
