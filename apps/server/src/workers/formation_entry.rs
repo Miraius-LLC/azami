@@ -378,12 +378,16 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
         Route::TeamList => MemberEntryAccess::ActiveDirectory,
+        // Task creation and reporting revalidate the prepared placement in
+        // the transaction that appends the Event.
         Route::TeamShow
         | Route::MessageRead
         | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
+        | Route::TaskCreate
         | Route::TaskRead
+        | Route::TaskWrite
         | Route::TaskWait
         | Route::TaskWaitOpen => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
