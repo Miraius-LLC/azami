@@ -341,6 +341,11 @@ layout. Settings SHALL remain read-only.
 - **AND** available window navigation, selection, review, closure, place, refresh, tab and exit keys appear in that order
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
+#### Scenario: Refresh reaches its deadline with partial information
+
+- **WHEN** some observations or Team details have arrived and another read reaches the deadline
+- **THEN** the Picker shows the information it read and tells the user to press R to refresh
+
 #### Scenario: Display window evidence
 
 - **WHEN** the existing observation identifies an agent, activity or machine label
