@@ -152,7 +152,7 @@ enum ToChild {
     Receipt {
         attempt: u64,
         generation: String,
-        receipt: ReceiptPayload,
+        receipt: Box<ReceiptPayload>,
     },
     Continuation(Box<VerifiedContinuationUse>),
     Reconnect {
@@ -1020,7 +1020,7 @@ async fn forward_one(
         .send(&ToChild::Receipt {
             attempt,
             generation: generation.clone(),
-            receipt: ReceiptPayload::from_request(claim.request())?,
+            receipt: Box::new(ReceiptPayload::from_request(claim.request())?),
         })
         .await?;
     let outcome = timeout(Duration::from_secs(5), async {
