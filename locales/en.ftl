@@ -4,6 +4,7 @@ worker-task-delivery =
     Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
+    When waiting for a reply or signal, end your turn without sleeping or polling.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
