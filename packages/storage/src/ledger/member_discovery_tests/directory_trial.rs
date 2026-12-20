@@ -89,6 +89,9 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
         let mut tx = storage.begin_ledger_write().await.unwrap();
         let member = MemberId("member".into());
         let run = RunId(id.clone());
+        let operator = SeatingActor::Operator {
+            operator_id: owner.into(),
+        };
         for offset in 0..total - 2 {
             let number = offset / 3;
             let delivery = DeliveryId(format!("{id}-notice-{number}"));
@@ -115,22 +118,27 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
             } else {
                 RunTransition::RecordMessage { by: member.clone() }
             };
+            let event_id = match &transition {
+                RunTransition::RegisterMessageNotice { delivery, .. } => delivery.0.clone(),
+                _ => format!("{id}-row-{offset}"),
+            };
+            let lifecycle_actor = matches!(transition, RunTransition::End).then_some(&operator);
             let entry = NewLedgerEvent {
-                event_id: format!("{id}-row-{offset}"),
+                event_id,
                 command_id: None,
                 occurred_at: 2,
                 source_at: None,
                 actor: LedgerActor::default(),
-                node_id: None,
+                node_id: (offset < evidence).then(|| seat.node_id.clone()),
                 causation_id: None,
                 event: RunEvent {
                     run: run.clone(),
                     transition,
                 },
             };
-            append(tx.connection(), &entry, None, None, None)
+            append(tx.connection(), &entry, lifecycle_actor, None, None)
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| panic!("fixture {id}, Event {offset}: {error}"));
         }
         tx.finish(Ok(())).await.unwrap();
     }
