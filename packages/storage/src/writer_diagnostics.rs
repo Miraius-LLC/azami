@@ -225,9 +225,19 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn assert_cancelled_acquisition(receiver: &mpsc::Receiver<Record>, entry: &str) {
+    #[test]
+    fn cancelled_writer_acquisition_is_reported_as_a_lower_bound() {
+        let (diagnostics, receiver, _) = recorder(1);
+        let mut waiting = Timer::new(diagnostics, writer_entry!(), Phase::Acquire);
+        waiting.started_at -= SLOW_WRITER_THRESHOLD;
+        drop(waiting);
+
         let cancelled = receiver.try_recv().unwrap();
-        assert!(cancelled.entry.ends_with(entry));
+        assert!(
+            cancelled
+                .entry
+                .ends_with("::cancelled_writer_acquisition_is_reported_as_a_lower_bound")
+        );
         assert_eq!(
             (cancelled.phase, cancelled.outcome),
             (Phase::Acquire, Outcome::Cancelled)
