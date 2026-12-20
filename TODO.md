@@ -27,9 +27,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    For owned Members, normal Worker replacement must preserve verified
    ownership without reseating. Test and record lost-continuity recovery
    separately from acceptance.
-4. [ ] Run one full working day across repositories and machines. Close when
-   people use the Azami workflow without workarounds and record the outcome.
-   Record any issue that prevented completing the day.
+4. [ ] Close when people complete a full working day across repositories
+   and machines without workarounds after the release Ledger schema and
+   terminal plugin boundary are fixed and the release cutover is complete.
+   Record the outcome on that build and Ledger.
 5. [ ] Run the complete Azami workflow without Herdr. Close when a build
    that excludes the Herdr plugin creates a Team, seats a coordinator and a
    Member, and finishes a Task from the CLI, and the workspace check rejects
@@ -58,13 +59,24 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   both owned Codex Delivery stages pass, the coordinator migration is
   qualified, and the capability transition and release guidance are ready.
   [Owned Member stage 3](openspec/changes/own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
-- [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
+- [ ] Close when reoffer, Message notice and recovery scans use fewer
+  repeated reads on the current Ledger with equivalent results on SQLite
+  and PostgreSQL. See the [release order](docs/roadmap/v0-0-3.md#ledger-work-and-cutover).
+- [ ] Close when the separate Delivery evidence table meets the recorded
+  read target, write limits and restore checks on isolated fresh Ledgers
+  on both backends, or the decision to ship the verified single-table
+  schema is recorded.
+- [ ] Close when one [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md)
+  verifies the chosen destination, a matching-build restore, matching
+  Server, Worker and CLI builds, and code enrollment on the new origin.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
 - [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
 - [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.
 
 ## Later releases
 
+- [ ] Close when measurements of the v0.0.3 Ledger support a later-release
+  decision on incremental replay that reads only changes since a prior read.
 - [ ] Close when the v0.0.3 stable tag becomes the plugin compatibility baseline and the temporary [comparison override](docs/release.md) is removed.
 
 - [ ] Track zbus 6 support in the Linux Secret Service provider. Close when the provider moves to zbus 6 and the three RustSec ignores can be removed.
