@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -8,7 +8,8 @@ use azami_client::{
 };
 use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
-    ContinuityLost, HostUnavailable, ObservationChange, PaneObservation, WorkerHost, WorkerProvider,
+    ContinuityLost, HostFuture, HostUnavailable, ObservationChange, PaneObservation, TargetId,
+    WorkerHost, WorkerProvider, worker::OwnedLaunch,
 };
 
 use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
@@ -53,7 +54,8 @@ pub enum ObservationPayload {
 
 /// Produces one sequence of reports for an authenticated connection generation.
 pub struct ObservationReports {
-    host: Arc<dyn WorkerHost>,
+    host: Option<Arc<dyn WorkerHost>>,
+    mixed: Option<MixedObservations>,
     observations: Option<WorkerObservations>,
     connection_generation: Arc<str>,
     catalog: Arc<AgentCatalog>,
@@ -78,7 +80,8 @@ impl ActiveHost {
     ) -> (Arc<dyn WorkerHost>, ObservationReports) {
         let host: Arc<dyn WorkerHost> = self.host.into();
         let reports = ObservationReports {
-            host: Arc::clone(&host),
+            host: Some(Arc::clone(&host)),
+            mixed: None,
             observations: Some(self.observations),
             connection_generation,
             catalog,
@@ -92,16 +95,34 @@ impl ActiveHost {
 
 impl ObservationReports {
     pub(crate) fn supports_owned_observations(&self) -> bool {
-        self.host.supports_owned_observations()
+        self.mixed.is_some()
+            || self
+                .host
+                .as_ref()
+                .is_some_and(|host| host.supports_owned_observations())
     }
 
-    pub(crate) fn for_host(
+    #[cfg(test)]
+    fn for_host(
         host: Box<dyn WorkerHost>,
         connection_generation: Arc<str>,
         catalog: Arc<AgentCatalog>,
     ) -> Self {
+        Self::for_sources(Some(host), None, connection_generation, catalog)
+    }
+
+    pub(crate) fn for_sources(
+        host: Option<Box<dyn WorkerHost>>,
+        independent: Option<(
+            tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+            WorkerTiming,
+        )>,
+        connection_generation: Arc<str>,
+        catalog: Arc<AgentCatalog>,
+    ) -> Self {
         Self {
-            host: host.into(),
+            host: host.map(Arc::from),
+            mixed: independent.map(|(receiver, timing)| MixedObservations::new(receiver, timing)),
             observations: None,
             connection_generation,
             catalog,
@@ -225,6 +246,12 @@ impl ObservationReports {
             self.sequence = 0;
             self.snapshot = Some(SnapshotSource::FreshSubscription);
             self.backoff_before_snapshot = false;
+            if let Some(mixed) = &mut self.mixed {
+                mixed.adapter.clear();
+                mixed.independent.clear();
+                mixed.adapter_poll = None;
+                mixed.retry = mixed.timing.reconnect_initial_delay;
+            }
         }
     }
 
@@ -238,7 +265,17 @@ impl ObservationReports {
     /// The server projection checks report order and handles identical retries.
     pub async fn next_report(&mut self) -> Result<ObservationReport, ContinuityLost> {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
-        let payload = if let Some(source) = self.snapshot {
+        let payload = if let Some(mixed) = &mut self.mixed {
+            let snapshot = self.snapshot.take().is_some();
+            mixed
+                .next_payload(
+                    self.host.as_ref(),
+                    &self.catalog,
+                    &self.connection_generation,
+                    snapshot,
+                )
+                .await
+        } else if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
             if matches!(source, SnapshotSource::FreshSubscription)
                 || observations
@@ -247,9 +284,11 @@ impl ObservationReports {
                     .is_none()
             {
                 *observations = Some(
-                    WorkerObservations::subscribe(self.host.as_ref())
-                        .await
-                        .map_err(|_| ContinuityLost::Disconnected)?,
+                    WorkerObservations::subscribe(
+                        self.host.as_deref().ok_or(ContinuityLost::Disconnected)?,
+                    )
+                    .await
+                    .map_err(|_| ContinuityLost::Disconnected)?,
                 );
             }
             let observations = observations.as_ref().ok_or(ContinuityLost::Gap)?;
@@ -303,6 +342,274 @@ impl ObservationReports {
             payload,
         })
     }
+}
+
+/// The optional terminal adapter and ordered native launch changes.
+pub type ObservationSources = (
+    Option<Box<dyn WorkerHost>>,
+    Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
+);
+
+/// A verified native launch change, scoped to the connection that established it.
+pub enum IndependentLaunchChange {
+    /// Publish or refresh the launch supplied by the native verifier.
+    Upsert(OwnedLaunch),
+    /// Withdraw one launch in the specified Worker generation.
+    Remove {
+        /// Identifier of the launch that ended.
+        id: [u8; 16],
+        /// The Worker generation that registered it.
+        connection_generation: Arc<str>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationSource {
+    Adapter,
+    Independent,
+}
+
+type AdapterPoll =
+    HostFuture<'static, Result<(WorkerObservations, Option<ObservationChange>), ContinuityLost>>;
+
+struct MixedObservations {
+    owners: BTreeMap<String, ObservationSource>,
+    adapter: BTreeMap<String, ObservedPane>,
+    independent: BTreeMap<String, ObservedPane>,
+    receiver: Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
+    // A native event must not cancel a read that may already have consumed a
+    // terminal update. Poll the same future until it finishes or the generation ends.
+    adapter_poll: Option<AdapterPoll>,
+    retry: Duration,
+    timing: WorkerTiming,
+}
+
+impl MixedObservations {
+    fn new(
+        receiver: tokio::sync::mpsc::Receiver<IndependentLaunchChange>,
+        timing: WorkerTiming,
+    ) -> Self {
+        Self {
+            owners: BTreeMap::new(),
+            adapter: BTreeMap::new(),
+            independent: BTreeMap::new(),
+            receiver: Some(receiver),
+            adapter_poll: None,
+            retry: timing.reconnect_initial_delay,
+            timing,
+        }
+    }
+
+    fn claim(&mut self, id: &str, source: ObservationSource) -> bool {
+        *self.owners.entry(id.to_owned()).or_insert(source) == source
+    }
+
+    fn snapshot(&self) -> ObservationPayload {
+        let mut panes: Vec<_> = self
+            .adapter
+            .values()
+            .chain(self.independent.values())
+            .cloned()
+            .collect();
+        panes.sort_unstable_by(|left, right| left.pane_id.cmp(&right.pane_id));
+        ObservationPayload::Snapshot(panes)
+    }
+
+    fn native_change(
+        &mut self,
+        change: IndependentLaunchChange,
+        catalog: &AgentCatalog,
+        generation: &str,
+    ) -> Option<ObservationPayload> {
+        let (id, launch) = match change {
+            IndependentLaunchChange::Upsert(launch)
+                if launch.connection_generation.as_ref() == generation =>
+            {
+                (launch.id, Some(launch))
+            }
+            IndependentLaunchChange::Remove {
+                id,
+                connection_generation,
+            } if connection_generation.as_ref() == generation => (id, None),
+            _ => return None,
+        };
+        let id = format!("cli:{}", hex::encode(id));
+        if let Some(launch) = launch {
+            if !self.claim(&id, ObservationSource::Independent) {
+                return None;
+            }
+            let pane = observed_pane(
+                &PaneObservation {
+                    target: TargetId(id.clone()),
+                    label: None,
+                    session: None,
+                },
+                catalog,
+                false,
+                None,
+                Some(launch),
+                generation,
+            );
+            if self.independent.get(&id) == Some(&pane) {
+                return None;
+            }
+            self.independent.insert(id, pane.clone());
+            Some(ObservationPayload::PaneUpdated(Box::new(pane)))
+        } else {
+            self.independent
+                .remove(&id)
+                .map(|_| ObservationPayload::PaneRemoved(id))
+        }
+    }
+
+    async fn next_payload(
+        &mut self,
+        host: Option<&Arc<dyn WorkerHost>>,
+        catalog: &AgentCatalog,
+        generation: &str,
+        snapshot: bool,
+    ) -> ObservationPayload {
+        if self.adapter_poll.is_none() {
+            self.adapter_poll =
+                host.map(|host| subscribe_adapter(Arc::clone(host), Duration::ZERO));
+        }
+        if snapshot {
+            // Consume only the messages already queued at the snapshot boundary.
+            let queued = self
+                .receiver
+                .as_ref()
+                .map_or(0, tokio::sync::mpsc::Receiver::len);
+            for _ in 0..queued {
+                let Some(change) = self
+                    .receiver
+                    .as_mut()
+                    .and_then(|receiver| receiver.try_recv().ok())
+                else {
+                    break;
+                };
+                self.native_change(change, catalog, generation);
+            }
+            if self
+                .receiver
+                .as_ref()
+                .is_some_and(|receiver| receiver.is_closed() && receiver.is_empty())
+            {
+                self.receiver = None;
+                self.independent.clear();
+            }
+            return self.snapshot();
+        }
+
+        loop {
+            tokio::select! {
+                result = async {
+                    match &mut self.adapter_poll {
+                        Some(poll) => poll.await,
+                        None => pending().await,
+                    }
+                } => {
+                    match result {
+                        Ok((mut observations, change)) => {
+                            let payload = self.adapter_change(&observations, change, catalog, generation);
+                            self.adapter_poll = Some(Box::pin(async move {
+                                let change = observations.next_change().await?;
+                                Ok((observations, Some(change)))
+                            }));
+                            if let Some(payload) = payload {
+                                return payload;
+                            }
+                        }
+                        Err(_) => {
+                            let retry = self.retry;
+                            self.retry = next_retry_delay(retry, self.timing.reconnect_max_delay);
+                            self.adapter_poll = host.map(|host| subscribe_adapter(Arc::clone(host), retry));
+                            if !self.adapter.is_empty() {
+                                self.adapter.clear();
+                                return self.snapshot();
+                            }
+                        }
+                    }
+                }
+                change = async {
+                    match &mut self.receiver {
+                        Some(receiver) => receiver.recv().await,
+                        None => pending().await,
+                    }
+                } => {
+                    if let Some(change) = change {
+                        if let Some(payload) = self.native_change(change, catalog, generation) {
+                            return payload;
+                        }
+                    } else {
+                        self.receiver = None;
+                        if !self.independent.is_empty() {
+                            self.independent.clear();
+                            return self.snapshot();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn adapter_change(
+        &mut self,
+        observations: &WorkerObservations,
+        change: Option<ObservationChange>,
+        catalog: &AgentCatalog,
+        generation: &str,
+    ) -> Option<ObservationPayload> {
+        let project = |pane: &PaneObservation| {
+            observed_pane(
+                pane,
+                catalog,
+                observations.continuity_only(&pane.target),
+                observations.qualified_foreground_process(&pane.target),
+                observations.owned_launch(&pane.target),
+                generation,
+            )
+        };
+        match change {
+            None => {
+                self.retry = self.timing.reconnect_initial_delay;
+                let panes = observations
+                    .current_panes()
+                    .expect("fresh adapter snapshot")
+                    .filter(|pane| self.claim(&pane.target.0, ObservationSource::Adapter))
+                    .map(|pane| (pane.target.0.clone(), project(pane)))
+                    .collect();
+                if self.adapter == panes {
+                    return None;
+                }
+                self.adapter = panes;
+                Some(self.snapshot())
+            }
+            Some(ObservationChange::PaneUpdated(pane))
+                if self.claim(&pane.target.0, ObservationSource::Adapter) =>
+            {
+                let observed = project(&pane);
+                self.adapter.insert(pane.target.0, observed.clone());
+                Some(ObservationPayload::PaneUpdated(Box::new(observed)))
+            }
+            Some(ObservationChange::PaneRemoved(target)) => self
+                .adapter
+                .remove(&target.0)
+                .map(|_| ObservationPayload::PaneRemoved(target.0)),
+            Some(_) => None,
+        }
+    }
+}
+
+fn subscribe_adapter(host: Arc<dyn WorkerHost>, delay: Duration) -> AdapterPoll {
+    Box::pin(async move {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let observations = WorkerObservations::subscribe(host.as_ref())
+            .await
+            .map_err(|_| ContinuityLost::Disconnected)?;
+        Ok((observations, None))
+    })
 }
 
 pub(crate) fn foreground_launch((pid, start): (u32, std::num::NonZeroU64)) -> Option<String> {

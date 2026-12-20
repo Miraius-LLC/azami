@@ -295,3 +295,256 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
     .unwrap();
     server.abort();
 }
+
+type PaneChanges = mpsc::UnboundedReceiver<Result<ObservationChange, ContinuityLost>>;
+type AdapterSnapshots = mpsc::UnboundedReceiver<(Vec<PaneObservation>, PaneChanges)>;
+
+struct ReconnectingAdapter {
+    first: std::sync::atomic::AtomicBool,
+    snapshots: tokio::sync::Mutex<AdapterSnapshots>,
+}
+
+struct AdapterUpdates(PaneChanges);
+
+impl ObservationUpdates for AdapterUpdates {
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+        Box::pin(async {
+            self.0
+                .recv()
+                .await
+                .unwrap_or(Err(ContinuityLost::Disconnected))
+        })
+    }
+}
+
+impl WorkerHost for ReconnectingAdapter {
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        Box::pin(async {
+            if self.first.swap(false, Ordering::Relaxed) {
+                return Err(HostUnavailable);
+            }
+            let (panes, updates) = self
+                .snapshots
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or(HostUnavailable)?;
+            Ok(ObservationSubscription {
+                initial: ObservationSnapshot { panes },
+                updates: Box::new(AdapterUpdates(updates)),
+            })
+        })
+    }
+
+    fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        panic!("observation must not submit input")
+    }
+}
+
+#[tokio::test]
+async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes() {
+    use azami_worker::IndependentLaunchChange;
+
+    const LAUNCH: [u8; 16] = [3; 16];
+    let native_id = format!("cli:{}", "03".repeat(16));
+    let native_session = format!("owned:codex:{}", "03".repeat(16));
+    let legacy_id = "cli:04040404040404040404040404040404";
+    let legacy_session = "adapter-session";
+    let fixture = ServerFixture::new("mixed-observations");
+    let _server = fixture.start().await;
+    let enrolled = fixture.enroll_worker().await;
+    let operator =
+        Client::new(&fixture.origin, 2_000, Credential::Client(OPERATOR.into())).unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        2_000,
+        Credential::Worker(enrolled.credential),
+    )
+    .unwrap();
+    let (snapshots, receive_snapshots) = mpsc::unbounded_channel();
+    let adapter = ReconnectingAdapter {
+        first: std::sync::atomic::AtomicBool::new(true),
+        snapshots: tokio::sync::Mutex::new(receive_snapshots),
+    };
+    let (native, independent) = mpsc::channel(8);
+    let (ready, mut generations) = mpsc::unbounded_channel();
+    let (stop, done) = oneshot::channel();
+    let timing = azami_config::WorkerTiming {
+        heartbeat_interval_ms: NonZeroU64::new(500).unwrap(),
+        reconnect_initial_delay: Duration::from_millis(25),
+        reconnect_max_delay: Duration::from_millis(100),
+    };
+    let worker = azami_worker::run_connection_with_observation_sources(
+        &client,
+        timing,
+        (Some(Box::new(adapter)), Some(independent)),
+        async {
+            let _ = done.await;
+        },
+        |worker| ready.send(Arc::<str>::from(worker.generation())).unwrap(),
+        async |_| panic!("observation must not submit input"),
+    );
+    let pane = |id: &str, session: &str| PaneObservation {
+        target: TargetId(id.into()),
+        label: None,
+        session: Some(SessionObservation {
+            id: SessionId(session.into()),
+            agent_label: None,
+            activity: None,
+        }),
+    };
+    let launch = |id, generation| {
+        IndependentLaunchChange::Upsert(OwnedLaunch {
+            id,
+            provider: OwnedLaunchProvider::Codex,
+            connection_generation: generation,
+            task_delivery_supported: false,
+        })
+    };
+    let check = async {
+        let generation = generations.recv().await.unwrap();
+        native
+            .send(launch(LAUNCH, generation.clone()))
+            .await
+            .unwrap();
+        let first = picker_when(&operator, |view| {
+            view.panes
+                .iter()
+                .any(|row| row.pane.pane_id == native_id && row.binding_revision.is_some())
+        })
+        .await;
+        let original = seat(&first, &native_id, "review").target;
+        assert_eq!(original.session_id, native_session);
+        assert_eq!(first.panes.len(), 1);
+
+        let (changes, updates) = mpsc::unbounded_channel();
+        snapshots
+            .send((
+                vec![
+                    pane(&native_id, "conflict"),
+                    pane(legacy_id, legacy_session),
+                ],
+                updates,
+            ))
+            .unwrap();
+        let initial = picker_when(&operator, |view| {
+            view.panes.iter().any(|row| row.pane.pane_id == legacy_id)
+        })
+        .await;
+        assert_eq!(initial.panes.len(), 2);
+        assert_eq!(seat(&initial, &native_id, "review").target, original);
+        assert_eq!(
+            seat(&initial, legacy_id, "lead").target.session_id,
+            legacy_session
+        );
+
+        native
+            .send(launch([4; 16], generation.clone()))
+            .await
+            .unwrap();
+        changes
+            .send(Ok(ObservationChange::PaneUpdated(pane(
+                &native_id,
+                "other-conflict",
+            ))))
+            .unwrap();
+        changes
+            .send(Ok(ObservationChange::PaneUpdated(pane(
+                legacy_id,
+                "adapter-updated",
+            ))))
+            .unwrap();
+        let updated = picker_when(&operator, |view| {
+            view.panes.iter().any(|row| {
+                row.pane.pane_id == legacy_id && row.pane.session.session_id == "adapter-updated"
+            })
+        })
+        .await;
+        assert_eq!(seat(&updated, &native_id, "review").target, original);
+        assert_eq!(updated.panes.len(), 2);
+
+        changes.send(Err(ContinuityLost::Gap)).unwrap();
+        let _ = changes.send(Ok(ObservationChange::PaneRemoved(TargetId(
+            native_id.clone(),
+        ))));
+        let _ = changes.send(Ok(ObservationChange::PaneRemoved(TargetId(
+            legacy_id.into(),
+        ))));
+        let independent_only = picker_when(&operator, |view| {
+            view.panes.len() == 1 && view.panes[0].pane.pane_id == native_id
+        })
+        .await;
+        assert_eq!(
+            seat(&independent_only, &native_id, "review").target,
+            original
+        );
+        changes.closed().await;
+
+        let (changes, updates) = mpsc::unbounded_channel();
+        snapshots
+            .send((vec![pane(legacy_id, legacy_session)], updates))
+            .unwrap();
+        let recovered = picker_when(&operator, |view| {
+            view.panes.iter().any(|row| row.pane.pane_id == legacy_id)
+        })
+        .await;
+        assert_eq!(seat(&recovered, &native_id, "review").target, original);
+        let old_adapter = seat(&recovered, legacy_id, "lead").target;
+
+        let _replacement = client.connect_observing_worker(report()).await.unwrap();
+        let replacement_generation = generations.recv().await.unwrap();
+        assert_ne!(generation, replacement_generation);
+        changes.closed().await;
+        native.send(launch(LAUNCH, generation)).await.unwrap();
+        let (changes, updates) = mpsc::unbounded_channel();
+        snapshots
+            .send((vec![pane(legacy_id, legacy_session)], updates))
+            .unwrap();
+        let new_adapter_only = picker_when(&operator, |view| {
+            view.panes.len() == 1 && view.panes[0].pane.pane_id == legacy_id
+        })
+        .await;
+        let refreshed_adapter = seat(&new_adapter_only, legacy_id, "lead").target;
+        assert_eq!(refreshed_adapter.session_id, legacy_session);
+        assert_ne!(
+            refreshed_adapter.binding_revision,
+            old_adapter.binding_revision
+        );
+        native
+            .send(launch(LAUNCH, replacement_generation))
+            .await
+            .unwrap();
+        let both = picker_when(&operator, |view| view.panes.len() == 2).await;
+        let refreshed = seat(&both, &native_id, "review").target;
+        assert_eq!(refreshed.session_id, native_session);
+        assert_ne!(refreshed.binding_revision, original.binding_revision);
+        assert_eq!(seat(&both, legacy_id, "lead").target, refreshed_adapter);
+        let start = |review| StartRunRequest {
+            team_name: "mixed-observations".into(),
+            command_id: "mixed-observations".into(),
+            formation_toml: concat!(
+                "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n",
+                "[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+            )
+            .into(),
+            initial_seats: vec![seat(&both, legacy_id, "lead"), review],
+            ..Default::default()
+        };
+        let mut conflicting = seat(&both, &native_id, "review");
+        conflicting.target.session_id = "other-conflict".into();
+        assert!(operator.start_run(start(conflicting)).await.is_err());
+        operator
+            .start_run(start(seat(&both, &native_id, "review")))
+            .await
+            .unwrap();
+        drop(changes);
+        stop.send(()).unwrap();
+    };
+    timeout(Duration::from_secs(30), async {
+        let (result, ()) = tokio::join!(worker, check);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}
