@@ -71,6 +71,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | worker | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
 | 2026-12-18 | check | Compare SSD and APFS RAM-backed SQLite test Ledgers | Declined | RAM shortened the four tests by 4.1% in paired median and increased median end-to-end time from 0.485 s to 2.211 s. | [Record](../check/sqlite-test-ramdisk.md#results) |
 | 2026-12-18 | check | Count SQLite sync work on SSD under production load | Declined | Both SSD passes counted 1,380 fsync calls and zero full or data-only syncs, with aggregate sync shares below 8%. | [Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up) |
 | 2026-12-16 | storage | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
@@ -200,6 +201,7 @@ No recorded trials.
 
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
+- **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))

@@ -24,6 +24,12 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
 | 2026-12-15 | Latency | Measure the private Message notice queue | Adopted | Three slots cut the median paired four-Message burst by 2.69 s outbound and 2.98 s inbound, with each notice enqueued once. | [Record](../worker/message-notice-burst.md#preregistration) |
 
+## Declined
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Memory | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
+
 ## On hold
 
 | Date | Category | Title | Decision | Reason | Details |
@@ -46,6 +52,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
