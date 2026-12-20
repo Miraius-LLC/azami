@@ -1,5 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -15,6 +19,7 @@ use azami_plugin::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -693,14 +698,55 @@ async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes,
 }
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
+    let namespace = window_namespace(socket);
+    let snapshot = read_snapshot(socket).await?;
+    let namespace = namespace.filter(|before| window_namespace(socket).as_ref() == Some(before));
     let mut panes = Panes::new();
-    for pane in read_snapshot(socket).await?.panes {
+    for pane in snapshot.panes {
         let key = pane.pane_id.clone();
-        if panes.insert(key, pane.into_observation()?).is_some() {
+        let mut observation = pane.into_observation()?;
+        if let Some(namespace) = &namespace
+            && let Some(terminal) = observation.window_id.take()
+        {
+            let mut digest = Sha256::new();
+            digest.update(namespace);
+            digest.update(terminal.as_bytes());
+            observation.window_id = Some(hex::encode(digest.finalize()));
+        } else {
+            observation.window_id = None;
+        }
+        if panes.insert(key, observation).is_some() {
             return Err(ContinuityLost::Gap);
         }
     }
     Ok(panes)
+}
+
+fn window_namespace(socket: &Path) -> Option<[u8; 32]> {
+    let path = socket.canonicalize().ok()?;
+    let metadata = path.metadata().ok()?;
+    if !metadata.file_type().is_socket() {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"herdr window v1");
+    digest.update(metadata.dev().to_be_bytes());
+    digest.update(metadata.ino().to_be_bytes());
+    digest.update(metadata.ctime().to_be_bytes());
+    digest.update(metadata.ctime_nsec().to_be_bytes());
+    digest.update(path.as_os_str().as_bytes());
+    Some(digest.finalize().into())
+}
+
+pub(crate) async fn window_id_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    Ok(snapshot(socket)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0)
+        .and_then(|pane| pane.window_id))
 }
 
 async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
@@ -856,6 +902,7 @@ struct SessionSnapshot {
 #[derive(Deserialize)]
 struct Pane {
     pane_id: String,
+    terminal_id: Option<String>,
     label: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
@@ -900,6 +947,7 @@ impl Pane {
         });
         Ok(PaneObservation {
             target: TargetId(self.pane_id),
+            window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             label: self.label,
             session,
         })
@@ -1112,6 +1160,41 @@ mod tests {
 
     async fn serve_snapshot(listener: &UnixListener, pane: Value) {
         serve_panes(listener, vec![pane]).await;
+    }
+
+    #[tokio::test]
+    async fn window_identity_tracks_the_terminal_and_named_session() {
+        async fn observed_window(listener: &UnixListener, path: &Path, session: &str) -> String {
+            let publish = async {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({
+                        "pane_id": "w1:p1",
+                        "terminal_id": "terminal",
+                        "agent_session": {
+                            "agent": "codex", "source": "herdr:codex", "kind": "id", "value": session,
+                        },
+                    })],
+                )
+                .await;
+            };
+            let target = TargetId("w1:p1".into());
+            let (identity, ()) = tokio::join!(window_id_at(path, &target), publish);
+            identity.unwrap().unwrap()
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let first_path = directory.path().join("first.sock");
+        let second_path = directory.path().join("second.sock");
+        let first = UnixListener::bind(&first_path).unwrap();
+        let second = UnixListener::bind(&second_path).unwrap();
+        let expected = observed_window(&first, &first_path, "original").await;
+        assert_eq!(observed_window(&first, &first_path, "new").await, expected);
+        assert_ne!(
+            observed_window(&second, &second_path, "original").await,
+            expected
+        );
     }
 
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
@@ -1492,6 +1575,7 @@ mod tests {
                     name.clone(),
                     PaneObservation {
                         target: TargetId(name),
+                        window_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             id: SessionId("A".into()),

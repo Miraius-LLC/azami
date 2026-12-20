@@ -193,6 +193,13 @@ impl WorkerHost for HerdrWorkerHost {
         ))
     }
 
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(crate::observation::window_id_at(&self.socket, target))
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn member_binding_at<'a>(
         &'a self,

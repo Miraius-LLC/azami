@@ -202,6 +202,7 @@ mod discovery_tests {
     fn pane(session: &str) -> PaneObservation {
         PaneObservation {
             target: TargetId("pane".into()),
+            window_id: None,
             label: None,
             session: Some(SessionObservation {
                 id: SessionId(session.into()),

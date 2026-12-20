@@ -383,6 +383,7 @@ mod tests {
     fn pane(id: &str, agent: &str) -> PaneObservation {
         PaneObservation {
             target: TargetId(id.into()),
+            window_id: None,
             label: Some("window".into()),
             session: Some(SessionObservation {
                 id: SessionId(format!("session-{id}")),
