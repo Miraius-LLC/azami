@@ -1,15 +1,19 @@
-//! Bind a Codex launch to live local endpoints and its Herdr pane.
+//! Verify a Unix owned launch against local processes and terminal facts.
 
 use std::{
     collections::{BTreeMap, HashMap},
     io::ErrorKind,
     num::NonZeroU64,
     os::unix::fs::MetadataExt as _,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use azami_plugin::{HostUnavailable, TargetId, worker::OwnedLaunch};
+use azami_plugin::{
+    HostFuture, HostUnavailable, TargetId,
+    unix_process::{process_stamp, worker_effective_uid},
+    worker::{OwnedLaunch, TerminalForeground},
+};
 use rustix::process::{Pid, getsid};
 use tokio::{
     io::AsyncWriteExt as _,
@@ -18,15 +22,18 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::worker::{HerdrWorkerHost, process_stamp, worker_effective_uid};
-
-pub(crate) type PaneLaunches = BTreeMap<String, OwnedLaunch>;
+pub(super) type PaneLaunches = BTreeMap<String, OwnedLaunch>;
+pub(super) type Foreground = Arc<
+    dyn Fn(TargetId) -> HostFuture<'static, Result<TerminalForeground, HostUnavailable>>
+        + Send
+        + Sync,
+>;
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
 const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
-pub(crate) struct Launches {
-    pub(crate) executable: OnceLock<(u64, u64)>,
+pub(super) struct Launches {
+    executable: (u64, u64),
+    foreground: Foreground,
     panes: watch::Sender<PaneLaunches>,
     // One registration per live launcher. A disconnected owner cannot return
     // with the same process, even if it still knows the old launch ID.
@@ -34,7 +41,20 @@ pub(crate) struct Launches {
 }
 
 impl Launches {
-    pub(crate) fn subscribe(&self) -> watch::Receiver<PaneLaunches> {
+    pub(super) fn new(
+        executable: &std::fs::File,
+        foreground: Foreground,
+    ) -> Result<Self, HostUnavailable> {
+        let file = executable.metadata().map_err(|_| HostUnavailable)?;
+        Ok(Self {
+            executable: (file.dev(), file.ino()),
+            foreground,
+            panes: watch::Sender::default(),
+            used: Mutex::default(),
+        })
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<PaneLaunches> {
         self.panes.subscribe()
     }
 
@@ -218,59 +238,52 @@ impl Peers {
     }
 }
 
-/// Recheck the same process chain and Herdr foreground at a tool boundary.
+/// Recheck the same process chain and terminal foreground at a tool boundary.
 #[derive(Clone)]
-pub struct OwnedLaunchVerifier {
-    socket: Arc<std::path::PathBuf>,
+pub(super) struct OwnedLaunchVerifier {
+    foreground: Foreground,
     pane: TargetId,
     peers: Peers,
-    herdr: (u32, NonZeroU64),
+    instance: (u32, NonZeroU64),
+}
+
+async fn foreground_instance(
+    foreground: &Foreground,
+    pane: &TargetId,
+    owner: u32,
+) -> Result<(u32, NonZeroU64), HostUnavailable> {
+    let facts = timeout(CHECK_BUDGET, foreground(pane.clone()))
+        .await
+        .map_err(|_| HostUnavailable)??;
+    if !facts.pids.contains(&owner) {
+        return Err(HostUnavailable);
+    }
+    Ok(facts.instance)
 }
 
 impl OwnedLaunchVerifier {
-    pub async fn verify(&self) -> bool {
-        timeout(
-            CHECK_BUDGET,
-            crate::observation::verified_foreground(&self.socket, &self.pane, self.peers.owner.pid),
-        )
-        .await
-        .is_ok_and(|result| result.ok() == Some(self.herdr))
+    pub(super) async fn verify(&self) -> bool {
+        foreground_instance(&self.foreground, &self.pane, self.peers.owner.pid)
+            .await
+            .is_ok_and(|instance| instance == self.instance)
             && self.peers.current()
     }
 }
 
-impl HerdrWorkerHost {
-    /// Enable the owned observation subscription when starting the local relay.
-    ///
-    /// A managed child supplies the enrolled host's verified installed image.
-    /// Foreground Workers supply their current executable.
-    ///
-    /// # Errors
-    /// The executable could not be identified or the relay was already enabled.
-    pub fn enable_owned_observations(
-        &self,
-        executable: &std::fs::File,
-    ) -> Result<(), HostUnavailable> {
-        let file = executable.metadata().map_err(|_| HostUnavailable)?;
-        self.owned
-            .executable
-            .set((file.dev(), file.ino()))
-            .map_err(|_| HostUnavailable)
-    }
-
+impl Launches {
     /// Publish a Codex launch while both private peer connections remain live.
     ///
     /// The relay supplies its launcher connection and the connection accepted
     /// from the MCP adapter after initialization on the provider's stdio.
     /// The launch ID and provider PID are claims until the kernel peer,
-    /// process ancestry, session and Herdr foreground checks agree.
+    /// process ancestry, session and terminal foreground checks agree.
     /// After its ACK, the dispatcher is the only tool stream reader. It
     /// must keep its work within the dispatch future. Loss of the owner
     /// drops that future and closes its stream.
     ///
     /// # Errors
     /// The selected pane, process chain or connections could not be verified.
-    pub async fn track_owned_codex<F>(
+    pub(super) async fn track_owned_codex<F>(
         &self,
         pane: &TargetId,
         launch: OwnedLaunch,
@@ -283,22 +296,15 @@ impl HerdrWorkerHost {
     where
         F: std::future::Future<Output = ()> + Send,
     {
-        let launches = &self.owned;
-        let executable = *launches.executable.get().ok_or(HostUnavailable)?;
         let (provider_pid, provider_image) = provider;
-        let peers = Peers::read(&owner, provider_pid, &tool, executable, provider_image)
+        let peers = Peers::read(&owner, provider_pid, &tool, self.executable, provider_image)
             .ok_or(HostUnavailable)?;
-        let herdr = timeout(
-            CHECK_BUDGET,
-            crate::observation::verified_foreground(&self.socket, pane, peers.owner.pid),
-        )
-        .await
-        .map_err(|_| HostUnavailable)??;
+        let instance = foreground_instance(&self.foreground, pane, peers.owner.pid).await?;
         let verifier = OwnedLaunchVerifier {
-            socket: Arc::clone(&self.socket),
+            foreground: Arc::clone(&self.foreground),
             pane: pane.clone(),
             peers,
-            herdr,
+            instance,
         };
         if !peers.current()
             || [&owner, &tool].into_iter().any(|socket| {
@@ -309,7 +315,7 @@ impl HerdrWorkerHost {
         {
             return Err(HostUnavailable);
         }
-        let registration = launches.publish(pane, launch, peers.owner, peers.uid)?;
+        let registration = self.publish(pane, launch, peers.owner, peers.uid)?;
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await
@@ -351,7 +357,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::HerdrWorkerProvider;
+    use azami_plugin_herdr::HerdrWorkerProvider;
 
     #[test]
     fn owned_process_fixture() {
@@ -378,7 +384,10 @@ mod tests {
         }
         assert!(
             std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "owned::tests::owned_process_fixture"])
+                .args([
+                    "--exact",
+                    "owned_worker::unix::tests::owned_process_fixture"
+                ])
                 .env("OWNED_TEST_TOOL_PROCESS", "1")
                 .status()
                 .unwrap()
@@ -389,7 +398,10 @@ mod tests {
     fn provider(path: &Path, other_session: bool) -> Child {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", "owned::tests::owned_process_fixture"])
+            .args([
+                "--exact",
+                "owned_worker::unix::tests::owned_process_fixture",
+            ])
             .env("OWNED_TEST_TOOL_SOCKET", path)
             .stdout(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -397,6 +409,14 @@ mod tests {
             command.env("OWNED_TEST_OTHER_SESSION", "1");
         }
         command.spawn().unwrap()
+    }
+
+    fn different_birth(birth: NonZeroU64) -> NonZeroU64 {
+        if birth.get() == 1 {
+            NonZeroU64::new(2).unwrap()
+        } else {
+            NonZeroU64::MIN
+        }
     }
 
     #[tokio::test]
@@ -438,11 +458,17 @@ mod tests {
             }
         });
         let host = Arc::new(HerdrWorkerProvider::new(herdr_path).host(None).unwrap());
-        host.enable_owned_observations(
-            &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
-        )
-        .unwrap();
-        let mut observations = host.owned.subscribe();
+        let launches = Arc::new(
+            Launches::new(
+                &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
+                Arc::new(move |pane| {
+                    let host = Arc::clone(&host);
+                    Box::pin(async move { host.terminal_foreground(&pane).await })
+                }),
+            )
+            .unwrap(),
+        );
+        let mut observations = launches.subscribe();
         for (pane, other_session, wrong_image) in [
             ("adjacent", false, false),
             ("verified", true, false),
@@ -463,34 +489,35 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let (mut owner, worker) = UnixStream::pair().unwrap();
-            let host = Arc::clone(&host);
+            let launches = Arc::clone(&launches);
             let (exchanged, exchange) = tokio::sync::oneshot::channel();
             let (revocation, revoked) = tokio::sync::oneshot::channel();
             let mut task = tokio::spawn(async move {
-                host.track_owned_codex(
-                    &TargetId(pane.into()),
-                    OwnedLaunch {
-                        provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
-                        id: [1; 16],
-                        connection_generation: "generation".into(),
-                        task_delivery_supported: false,
-                    },
-                    (provider_pid, image),
-                    worker,
-                    tool,
-                    async move |mut owner, mut tool, live, verifier| {
-                        assert!(*live.borrow());
-                        assert!(verifier.verify().await);
-                        assert!(revocation.send((live, verifier)).is_ok());
-                        let mut request = [0; 7];
-                        tool.read_exact(&mut request).await.unwrap();
-                        assert_eq!(&request, b"request");
-                        tool.write_all(b"reply").await.unwrap();
-                        exchanged.send(()).unwrap();
-                        let _ = owner.read_u8().await;
-                    },
-                )
-                .await
+                launches
+                    .track_owned_codex(
+                        &TargetId(pane.into()),
+                        OwnedLaunch {
+                            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                            id: [1; 16],
+                            connection_generation: "generation".into(),
+                            task_delivery_supported: false,
+                        },
+                        (provider_pid, image),
+                        worker,
+                        tool,
+                        async move |mut owner, mut tool, live, verifier| {
+                            assert!(*live.borrow());
+                            assert!(verifier.verify().await);
+                            assert!(revocation.send((live, verifier)).is_ok());
+                            let mut request = [0; 7];
+                            tool.read_exact(&mut request).await.unwrap();
+                            assert_eq!(&request, b"request");
+                            tool.write_all(b"reply").await.unwrap();
+                            exchanged.send(()).unwrap();
+                            let _ = owner.read_u8().await;
+                        },
+                    )
+                    .await
             });
             if pane == "verified" && !other_session && !wrong_image {
                 tokio::select! {
@@ -504,6 +531,13 @@ mod tests {
                     .unwrap();
                 let (mut live, verifier) = revoked.await.unwrap();
                 assert!(*live.borrow());
+                // Exercise a reused PID with an older stamp without relying on PID wraparound.
+                let mut replaced_terminal = verifier.clone();
+                replaced_terminal.instance.1 = different_birth(replaced_terminal.instance.1);
+                assert!(!replaced_terminal.verify().await);
+                let mut replaced_tool = verifier.clone();
+                replaced_tool.peers.tool.birth = different_birth(replaced_tool.peers.tool.birth);
+                assert!(!replaced_tool.verify().await);
                 foreground.store(false, Ordering::SeqCst);
                 assert!(!verifier.verify().await);
                 drop(owner);
@@ -512,6 +546,7 @@ mod tests {
                 observations.changed().await.unwrap();
             } else {
                 assert!(task.await.unwrap().is_err());
+                assert_eq!(owner.read(&mut [0]).await.unwrap(), 0);
             }
             assert!(observations.borrow().is_empty());
             assert!(

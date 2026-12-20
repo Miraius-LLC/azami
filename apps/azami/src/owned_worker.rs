@@ -9,10 +9,13 @@ use std::{
 
 use crate::owned_mcp::Stream;
 use azami_plugin::TargetId;
-#[cfg(unix)]
-use azami_plugin_herdr::HerdrWorkerHost;
 #[cfg(windows)]
-use azami_plugin_herdr::windows_owned::WindowsOwnedHost as HerdrWorkerHost;
+use azami_plugin_herdr::windows_owned::WindowsOwnedHost as LaunchHost;
+#[cfg(unix)]
+use unix::Launches as LaunchHost;
+
+#[cfg(unix)]
+mod unix;
 use serde::Deserialize;
 #[cfg(unix)]
 use serde::Serialize;
@@ -381,19 +384,24 @@ pub(super) fn socket_path(receipt: &Path) -> PathBuf {
 pub(super) fn start_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
-    host: Arc<HerdrWorkerHost>,
+    terminal: (
+        impl FnOnce(watch::Receiver<unix::PaneLaunches>) -> Result<(), azami_plugin::HostUnavailable>,
+        unix::Foreground,
+    ),
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
 ) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
-    host.enable_owned_observations(executable).ok()?;
-    Some(dispatch(listener, host, worker, generation, deliveries))
+    let (enable_observations, foreground) = terminal;
+    let launches = Arc::new(LaunchHost::new(executable, foreground).ok()?);
+    enable_observations(launches.subscribe()).ok()?;
+    Some(dispatch(listener, launches, worker, generation, deliveries))
 }
 
 #[cfg(windows)]
 pub(super) fn start_windows_dispatch(
-    host: Arc<HerdrWorkerHost>,
+    host: Arc<LaunchHost>,
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
 ) -> io::Result<JoinSet<()>> {
@@ -409,7 +417,7 @@ type Listener = azami_plugin_herdr::windows_owned::OwnedListener;
 
 fn dispatch(
     listener: Listener,
-    host: Arc<HerdrWorkerHost>,
+    host: Arc<LaunchHost>,
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
@@ -470,7 +478,7 @@ async fn read_hello(socket: &mut Stream) -> io::Result<Hello> {
 async fn attach(
     mut stream: Stream,
     pending: &Senders,
-    host: &HerdrWorkerHost,
+    host: &LaunchHost,
     worker: azami_client::Client,
     mut generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
@@ -582,7 +590,7 @@ async fn attach(
                     let pane = pane.clone();
                     let epoch = epoch.clone();
                     #[cfg(unix)]
-                    let dispatch = async move |owner, stream, live, verifier: azami_plugin_herdr::OwnedLaunchVerifier| {
+                    let dispatch = async move |owner, stream, live, verifier: unix::OwnedLaunchVerifier| {
                         let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
                         let seat = Arc::new(crate::owned_mcp::OwnedSeat::checked(
                             worker,

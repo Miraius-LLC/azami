@@ -2969,7 +2969,7 @@ async fn run_worker(
                             (
                                 native_host,
                                 |receipt, executable, host, worker, generation| {
-                                    owned_worker::start_dispatch(
+                                    start_unix_owned_dispatch(
                                         receipt,
                                         executable,
                                         host,
@@ -3075,7 +3075,7 @@ async fn run_worker(
                 .and_then(std::fs::File::open)
                 .ok()
                 .and_then(|executable| {
-                    owned_worker::start_dispatch(
+                    start_unix_owned_dispatch(
                         &receipt_socket,
                         &executable,
                         native_host,
@@ -3326,6 +3326,32 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
         });
     }
     Ok(deadline)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_unix_owned_dispatch(
+    receipt: &Path,
+    executable: &std::fs::File,
+    host: std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>,
+    worker: Client,
+    generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
+    deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
+) -> Option<tokio::task::JoinSet<()>> {
+    let terminal = std::sync::Arc::clone(&host);
+    owned_worker::start_dispatch(
+        receipt,
+        executable,
+        (
+            move |observations| host.enable_owned_observations(observations),
+            std::sync::Arc::new(move |pane| {
+                let terminal = std::sync::Arc::clone(&terminal);
+                Box::pin(async move { terminal.terminal_foreground(&pane).await })
+            }),
+        ),
+        worker,
+        generation,
+        deliveries,
+    )
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {

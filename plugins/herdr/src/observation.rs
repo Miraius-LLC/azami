@@ -6,7 +6,9 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::NativeRouteRejection;
+use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::worker::{NativeRouteRejection, TerminalForeground};
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
@@ -29,6 +31,8 @@ const SNAPSHOT_ATTEMPTS: usize = 8;
 const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type PaneLaunches = BTreeMap<String, azami_plugin::worker::OwnedLaunch>;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClaudeLaunch {
@@ -296,7 +300,7 @@ pub(crate) async fn observe_with_launches(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] owned: Option<
-        tokio::sync::watch::Receiver<crate::owned::PaneLaunches>,
+        tokio::sync::watch::Receiver<PaneLaunches>,
     >,
 ) -> Result<ObservationSubscription, HostUnavailable> {
     subscribe(
@@ -313,7 +317,7 @@ async fn subscribe(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mut owned: Option<
-        tokio::sync::watch::Receiver<crate::owned::PaneLaunches>,
+        tokio::sync::watch::Receiver<PaneLaunches>,
     >,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
@@ -373,9 +377,9 @@ struct Updates {
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    owned: Option<tokio::sync::watch::Receiver<crate::owned::PaneLaunches>>,
+    owned: Option<tokio::sync::watch::Receiver<PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    reported_owned: crate::owned::PaneLaunches,
+    reported_owned: PaneLaunches,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     claude: ClaudeReconciliation,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -983,32 +987,30 @@ pub(crate) async fn stamped_foreground(
             return None;
         }
         let pid = u32::try_from(peer.pid()?).ok()?;
-        let (start, _) = crate::worker::process_stamp(pid, uid)?;
+        let (start, _) = process_stamp(pid, uid)?;
         Some(HerdrPeer { uid, pid, start })
     });
     let processes = query_foreground(&mut wire, target).await?;
     let peer = peer.filter(|peer| {
-        crate::worker::process_stamp(peer.pid, peer.uid)
-            .is_some_and(|(current, _)| current == peer.start)
+        process_stamp(peer.pid, peer.uid).is_some_and(|(current, _)| current == peer.start)
     });
     Ok((processes, peer))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn verified_foreground(
+pub(crate) async fn terminal_foreground(
     socket: &Path,
     target: &TargetId,
-    owner: u32,
-) -> Result<(u32, std::num::NonZeroU64), HostUnavailable> {
-    let uid = crate::worker::worker_effective_uid().ok_or(HostUnavailable)?;
+) -> Result<TerminalForeground, HostUnavailable> {
+    let uid = worker_effective_uid().ok_or(HostUnavailable)?;
     let (processes, peer) = stamped_foreground(socket, target, uid)
         .await
         .map_err(|_| HostUnavailable)?;
     let peer = peer.ok_or(HostUnavailable)?;
-    if !processes.iter().any(|process| process.pid == owner) {
-        return Err(HostUnavailable);
-    }
-    Ok((peer.pid, peer.start))
+    Ok(TerminalForeground {
+        instance: (peer.pid, peer.start),
+        pids: processes.into_iter().map(|process| process.pid).collect(),
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1185,7 +1187,6 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_evicted_live_launch_leaves_reconnect_history_incomplete() {
-        use crate::worker::{process_stamp, worker_effective_uid};
         use azami_plugin::worker::{ReconnectDestination, ReconnectRejection, ReconnectSource};
 
         let target = TargetId("pane".into());

@@ -576,6 +576,9 @@ dependencies = [
 [[package]]
 name = "azami-plugin"
 version = "0.0.3-dev"
+dependencies = [
+ "proc_pidinfo",
+]
 
 [[package]]
 name = "azami-plugin-herdr"
