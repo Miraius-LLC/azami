@@ -386,8 +386,10 @@ async fn sweep_expired_messages(storage: &Storage) -> ! {
         match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages()).await {
             Ok(Ok((0, 0))) => {}
             Ok(Ok((sealed, deleted))) => tracing::debug!(sealed, deleted, "Expired Messages swept"),
-            Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
-            Err(_) => tracing::warn!("Expired Message cleanup reached its deadline"),
+            Ok(Err(error)) => tracing::warn!(%error, "Could not complete Message cleanup"),
+            Err(_) => tracing::warn!(
+                "Message cleanup reached its deadline; completed expiry stays committed"
+            ),
         }
     }
 }

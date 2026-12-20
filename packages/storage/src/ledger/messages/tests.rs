@@ -4574,6 +4574,229 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
 }
 
 #[tokio::test]
+async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "WITH RECURSIVE ordinal(n) AS (
+                 VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $1
+             )
+             INSERT INTO azami_continuation_notices
+                 (command_id, delivery_id, team_id, member_id, node_id, deadline_ms,
+                  state, affected_member, moved)
+             SELECT 'command:' || n, 'delivery:' || n, 'run:expired', 'target',
+                    'node', 1, 'pending', 'target', FALSE FROM ordinal",
+        )
+        .bind(CLEANUP_BATCH + 1)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    for expected in [1, 0] {
+        storage.sweep_messages().await.unwrap();
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        let pending = query!(&mut read, |conn| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM azami_continuation_notices WHERE state = 'pending'",
+            )
+            .fetch_one(conn)
+        })
+        .unwrap();
+        read.finish(Ok(())).await.unwrap();
+        assert_eq!(pending, expected);
+    }
+}
+
+#[tokio::test]
+async fn message_expiry_commits_even_when_notice_history_cannot_be_replayed() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "sweep-isolation-node";
+    worker(&storage, node, 47).await;
+    let [sender, recipient] =
+        seed_team(&storage, "run:sweep-isolation", "sweep-owner", node, 47).await;
+    let route = MessageRoute::OwnMember(recipient.placement.seat.member.clone());
+    let expired = send(&storage, &sender, route.clone(), "Expire this body").await;
+    send(&storage, &sender, route, "Keep this notice pending").await;
+    let command = expired.id.strip_prefix("message:").unwrap();
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET expires_ms = 1 WHERE command_id = $1")
+            .bind(command)
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE command_id = $1")
+            .bind(command)
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "INSERT INTO azami_ledger_events
+             (event_id, run_id, event_type, schema_version, occurred_at, transition)
+             VALUES ('unreadable-notice-history', $1, 'message_recorded', 1, 5, '{}')",
+        )
+        .bind(&sender.team().0)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    assert!(storage.sweep_messages().await.is_err());
+
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let swept = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, i32>("SELECT body_swept FROM azami_messages WHERE command_id = $1")
+            .bind(command)
+            .fetch_one(conn)
+    })
+    .unwrap();
+    let state = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM azami_message_notices WHERE command_id = $1",
+        )
+        .bind(command)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!((swept, state.as_str()), (1, "expired"));
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_message_sweep_does_not_hold_the_writer_while_history_is_blocked() {
+    use crate::ledger::member_discovery_tests::counted_rows;
+    use sqlx::Connection as _;
+    use std::time::Duration;
+
+    const EVENTS: usize = 6_300;
+    const TEAMS: usize = 3;
+    const NODE: &str = "message-sweep-writer-node";
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, NODE, 48).await;
+    let mut expired_command = String::new();
+    for index in 0..TEAMS {
+        let team_id = format!("run:message-sweep-writer-{index}");
+        let [sender, recipient] = seed_team(&storage, &team_id, "sweep-owner", NODE, 48).await;
+        let route = MessageRoute::OwnMember(recipient.placement.seat.member.clone());
+        send(&storage, &sender, route.clone(), "Keep this notice pending").await;
+        if index == 0 {
+            let expired = send(&storage, &sender, route, "Expire this body").await;
+            expired_command = expired.id.strip_prefix("message:").unwrap().into();
+        }
+        let team = sender.team();
+        let fill =
+            i64::try_from(EVENTS - storage.read_run_events(&team).await.unwrap().len()).unwrap();
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query(
+                "WITH RECURSIVE ordinal(n) AS (
+                     VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $2
+                 )
+                 INSERT INTO azami_ledger_events
+                     (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                 SELECT $1 || '-event-' || n, $1, 'message_recorded', 1, 5,
+                        '{\"message_recorded\":{\"by\":\"worker\"}}' FROM ordinal",
+            )
+            .bind(&team.0)
+            .bind(fill)
+            .execute(conn)
+        })
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    }
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET expires_ms = 1 WHERE command_id = $1")
+            .bind(&expired_command)
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE command_id = $1")
+            .bind(&expired_command)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut blocker = connection.begin().await.unwrap();
+    sqlx::query("LOCK TABLE azami_ledger_events IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages()));
+    let prove_progress = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let blocked = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM pg_locks WHERE relation = 'azami_ledger_events'::regclass
+                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                        AND NOT granted
+                    )",
+                )
+                .fetch_one(&mut *blocker)
+                .await
+                .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the sweep must reach the blocked history query");
+        let started = std::time::Instant::now();
+        let result =
+            tokio::time::timeout(Duration::from_secs(1), storage.begin_ledger_write()).await;
+        println!(
+            "notice_sweep competing_writer_us={} acquired={}",
+            started.elapsed().as_micros(),
+            result.is_ok()
+        );
+        let mut writer = result
+            .expect("history replay still holds the Ledger writer")
+            .unwrap();
+        let swept = query!(&mut writer, |conn| {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT body_swept FROM azami_messages WHERE command_id = $1",
+            )
+            .bind(&expired_command)
+            .fetch_one(conn)
+        })
+        .unwrap();
+        assert_eq!(swept, 1, "history replay cannot delay body expiry");
+        writer.finish(Ok(())).await.unwrap();
+    };
+    tokio::select! {
+        early = &mut sweep => panic!("sweep returned before history was released: {early:?}"),
+        () = prove_progress => {}
+    }
+    blocker.rollback().await.unwrap();
+    let (result, replays, rows) = sweep.await;
+    assert_eq!(result.unwrap(), (0, 1));
+    assert_eq!((replays, rows), (TEAMS, TEAMS * EVENTS));
+    println!("notice_sweep cold_replays={replays} cold_rows={rows}");
+    let (result, replays, rows) = counted_rows(storage.sweep_messages()).await;
+    assert_eq!(result.unwrap(), (0, 0));
+    assert_eq!((replays, rows), (0, 0));
+    println!("notice_sweep warm_replays={replays} warm_rows={rows}");
+}
+
+#[tokio::test]
 #[ignore = "structural trial uses a disposable long-history Ledger"]
 async fn sqlite_idle_message_notice_replays() {
     let directory = tempfile::tempdir().unwrap();

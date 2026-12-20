@@ -629,7 +629,10 @@ pub(super) async fn admit(
 // Keep only facts derived from an exact committed Team sequence. The pending
 // tables, clock and Worker registration are read in each caller's transaction.
 #[derive(Default)]
-pub(crate) struct NoticeHistory(std::sync::Mutex<HashMap<DeliveryId, CachedNotice>>);
+pub(crate) struct NoticeHistory {
+    facts: std::sync::Mutex<HashMap<DeliveryId, CachedNotice>>,
+    sweep_after: std::sync::Mutex<(String, String)>,
+}
 
 const NOTICE_HISTORY_LIMIT: usize = 512;
 
@@ -677,7 +680,7 @@ impl NoticeHistory {
         team: &RunId,
         sequence: Option<i64>,
     ) -> Option<NoticeFacts> {
-        let history = self.0.lock().expect("Message notice history");
+        let history = self.facts.lock().expect("Message notice history");
         let entry = history.get(delivery)?;
         (&entry.team == team && Some(entry.sequence) == sequence).then(|| entry.facts.clone())
     }
@@ -692,7 +695,7 @@ impl NoticeHistory {
         let Some(sequence) = sequence else {
             return;
         };
-        let mut history = self.0.lock().expect("Message notice history");
+        let mut history = self.facts.lock().expect("Message notice history");
         // An older snapshot may finish after a newer one. Prefer the newer result.
         if let Some(existing) = history.get(delivery)
             && &existing.team == team
@@ -728,105 +731,156 @@ async fn notice_time(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
     transaction_time_ms(tx).await
 }
 
-pub(super) async fn sweep(
+/// Expire a bounded number of pending notices independently of history replay.
+pub(super) async fn expire(
     tx: &mut LedgerWriteTx,
     now: i64,
-    history: &NoticeHistory,
+    limit: i64,
 ) -> Result<(), LedgerError> {
-    write!(
-        tx,
-        |c| sqlx::query(
-            "UPDATE azami_message_notices SET state = 'expired'
-         WHERE state = 'pending' AND deadline_ms <= $1"
-        )
-        .bind(now)
-        .execute(c),
-        LedgerError::Write
-    )?;
-    write!(
-        tx,
-        |db| {
-            sqlx::query(
-                "UPDATE azami_continuation_notices SET state = 'expired'
-             WHERE state = 'pending' AND deadline_ms <= $1",
-            )
-            .bind(now)
-            .execute(db)
-        },
-        LedgerError::Write
-    )?;
-    let pending = db!(
-        tx,
-        |c| {
-            sqlx::query_as::<_, (String, String, String, Option<i64>)>(
-            "WITH pending AS (
-               SELECT delivery_id, team_id, node_id FROM azami_message_notices WHERE state = 'pending'
-               UNION ALL
-               SELECT delivery_id, team_id, node_id FROM azami_continuation_notices WHERE state = 'pending'
-             )
-             SELECT delivery_id, team_id, node_id,
-               (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = pending.team_id)
-             FROM pending ORDER BY team_id"
-        )
-        .fetch_all(c)
-        },
-        LedgerError::Read
-    )?;
-    let mut current = None::<Run>;
-    for (delivery, team, node, sequence) in pending {
-        let delivery = DeliveryId(delivery);
-        let team = RunId(team);
-        let facts = match history.get(&delivery, &team, sequence) {
-            Some(facts) => facts,
-            None => {
-                if current.as_ref().is_none_or(|run| run.id() != &team) {
-                    current = Some(load_reoffer_run(tx, &team).await?);
-                }
-                let facts =
-                    NoticeFacts::read(current.as_ref().expect("loaded notice Team"), &delivery);
-                history.remember(&delivery, &team, sequence, facts.clone());
-                facts
-            }
-        };
-        if !facts.current_destination || !node_available(&mut tx.0, &node).await? {
-            set_disposition(tx, &delivery, "suppressed").await?;
-        } else if facts.outcome_recorded {
-            set_disposition(tx, &delivery, "admitted").await?;
-        }
-    }
-    Ok(())
-}
-
-async fn set_disposition(
-    tx: &mut LedgerWriteTx,
-    delivery: &DeliveryId,
-    state: &str,
-) -> Result<(), LedgerError> {
-    let changed = write!(
-        tx,
-        |c| {
-            sqlx::query(
-        "UPDATE azami_message_notices SET state = $1 WHERE delivery_id = $2 AND state = 'pending'"
-    ).bind(state).bind(&delivery.0).execute(c)
-        },
-        LedgerError::Write
-    )?;
-    if changed == 0 {
+    for table in ["azami_message_notices", "azami_continuation_notices"] {
+        let sql = format!(
+            "UPDATE {table} SET state = 'expired' WHERE delivery_id IN (
+                SELECT delivery_id FROM {table} WHERE state = 'pending' AND deadline_ms <= $1
+                ORDER BY deadline_ms, delivery_id LIMIT $2
+            )"
+        );
         write!(
             tx,
-            |db| {
-                sqlx::query(
-                    "UPDATE azami_continuation_notices SET state = $1
-                 WHERE delivery_id = $2 AND state = 'pending'",
-                )
-                .bind(state)
-                .bind(&delivery.0)
-                .execute(db)
-            },
+            |conn| sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(now)
+                .bind(limit)
+                .execute(conn),
             LedgerError::Write
         )?;
     }
     Ok(())
+}
+
+const NOTICE_SWEEP_BATCH: i64 = 16;
+
+#[derive(FromRow)]
+struct SweepCandidate {
+    delivery_id: String,
+    team_id: String,
+    continuation: bool,
+    sequence: Option<i64>,
+    node_available: bool,
+}
+
+/// Reconcile one page of live notices. The writer checks the Team sequence
+/// again before applying decisions from the read snapshot.
+pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
+    let history = &storage.notice_history;
+    let (after_team, after_delivery) = history
+        .sweep_after
+        .lock()
+        .expect("Notice sweep cursor")
+        .clone();
+    let mut read = storage.begin_ledger_read().await?;
+    let plan = async {
+        let now = notice_time(&mut read.0).await?;
+        let rows = db!(
+            read,
+            |conn| sqlx::query_as::<_, SweepCandidate>(
+                "WITH pending AS (
+                    SELECT delivery_id, team_id, node_id, FALSE AS continuation
+                    FROM azami_message_notices WHERE state = 'pending' AND deadline_ms > $1
+                    UNION ALL
+                    SELECT delivery_id, team_id, node_id, TRUE AS continuation
+                    FROM azami_continuation_notices WHERE state = 'pending' AND deadline_ms > $1
+                ), page AS (
+                    SELECT * FROM pending WHERE (team_id, delivery_id) > ($2, $3)
+                    ORDER BY team_id, delivery_id LIMIT $4
+                )
+                SELECT delivery_id, team_id, continuation,
+                    (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = page.team_id) AS sequence,
+                    EXISTS (SELECT 1 FROM azami_worker_registrations w WHERE w.node_id = page.node_id
+                            AND w.worker_digest IS NOT NULL AND NOT w.revoked) AS node_available
+                FROM page ORDER BY team_id, delivery_id"
+            )
+            .bind(now)
+            .bind(&after_team)
+            .bind(&after_delivery)
+            .bind(NOTICE_SWEEP_BATCH)
+            .fetch_all(conn),
+            LedgerError::Read
+        )?;
+        // Advance before replay so a slow or unreadable Team cannot permanently
+        // pin the sweep to one page. A later pass wraps and revisits it.
+        let cursor = rows
+            .last()
+            .filter(|_| rows.len() == NOTICE_SWEEP_BATCH as usize)
+            .map(|row| (row.team_id.clone(), row.delivery_id.clone()))
+            .unwrap_or_default();
+        *history.sweep_after.lock().expect("Notice sweep cursor") = cursor;
+
+        let mut current = None::<Run>;
+        let mut changes = Vec::new();
+        for row in rows {
+            let delivery = DeliveryId(row.delivery_id.clone());
+            let team = RunId(row.team_id.clone());
+            let facts = match history.get(&delivery, &team, row.sequence) {
+                Some(facts) => facts,
+                None => {
+                    if current.as_ref().is_none_or(|run| run.id() != &team) {
+                        current = Some(load_reoffer_run_from(read.connection(), &team).await?);
+                    }
+                    let facts =
+                        NoticeFacts::read(current.as_ref().expect("loaded notice Team"), &delivery);
+                    history.remember(&delivery, &team, row.sequence, facts.clone());
+                    facts
+                }
+            };
+            if !facts.current_destination || !row.node_available || facts.outcome_recorded {
+                changes.push((row, facts));
+            }
+        }
+        Ok(changes)
+    }
+    .await;
+    let changes = read.finish(plan).await?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    let mut writer = crate::ledger::ledger_write!(storage).await?;
+    let result = async {
+        let now = database_time_ms(&mut writer).await?;
+        for (row, facts) in changes {
+            let table = if row.continuation {
+                "azami_continuation_notices"
+            } else {
+                "azami_message_notices"
+            };
+            let sql = format!(
+                "UPDATE {table} AS notice SET state = CASE
+                    WHEN NOT $1 OR NOT EXISTS (
+                        SELECT 1 FROM azami_worker_registrations w WHERE w.node_id = notice.node_id
+                        AND w.worker_digest IS NOT NULL AND NOT w.revoked
+                    ) THEN 'suppressed'
+                    WHEN $2 THEN 'admitted'
+                    ELSE state END
+                WHERE delivery_id = $3 AND team_id = $4 AND state = 'pending'
+                  AND deadline_ms > $5
+                  AND $6 = (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = notice.team_id)"
+            );
+            write!(
+                writer,
+                |conn| sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(facts.current_destination)
+                    .bind(facts.outcome_recorded)
+                    .bind(row.delivery_id)
+                    .bind(row.team_id)
+                    .bind(now)
+                    .bind(row.sequence)
+                    .execute(conn),
+                LedgerError::Write
+            )?;
+        }
+        Ok(())
+    }
+    .await;
+    writer.finish(result).await
 }
 
 /// An eligible, body-free notice for a worker generation.
