@@ -13,6 +13,72 @@ use std::{collections::HashSet, future::Future, pin::Pin, sync::atomic::Ordering
 use super::registry::DirectWindow;
 
 impl WorkerTransport {
+    pub(super) async fn notice_lost_windows(
+        &self,
+        node: &str,
+        generation: &str,
+        sequence: u64,
+        windows: Vec<String>,
+    ) {
+        let Some(render) = self.window_task_notice_renderer else {
+            return;
+        };
+        for window in &windows {
+            let finish = |keep| {
+                self.connections
+                    .finish_window_loss(node, generation, sequence, window, keep);
+            };
+            let confirm = || async {
+                let guard = self.connections.create_observations.read().await;
+                let absent = self
+                    .connections
+                    .with_active_projection(node, |current_generation, projection| {
+                        if generation == current_generation {
+                            projection.window_still_absent(sequence, window)
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .unwrap_or(Some(false));
+                if absent == Some(true) {
+                    return Some(guard);
+                }
+                // Release the claim before another snapshot can settle an
+                // unidentified pane and make this window eligible again.
+                finish(absent.is_none());
+                None
+            };
+            if confirm().await.is_none() {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                let pause = self.before_window_notice_write.lock().unwrap().clone();
+                if let Some(pause) = pause {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    if pause.send((window.clone(), release)).is_ok() {
+                        let _ = wait.await;
+                    }
+                }
+            }
+            let result = self
+                .storage
+                .record_window_task_notices(node, window, confirm(), render)
+                .await;
+            finish(false);
+            match result {
+                Ok(recipients) => {
+                    for recipient in recipients {
+                        self.push_direct_to(&recipient).await;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Could not record a window loss notice");
+                }
+            }
+        }
+    }
+
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.

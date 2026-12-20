@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | protocol | Observation request size for a window move | Adopted | One complete layout report confirms removals without depending on delta order. | [Record](../protocol/window-move-observation-size.md) |
 | 2026-12-21 | storage | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
 | 2026-12-21 | storage | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
 | 2026-12-21 | storage | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |

@@ -1131,7 +1131,8 @@ async fn run_command(
             let mut config =
                 azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
                     .map_err(|error| log_server_failure(error, None, None))?
-                    .with_report_header(render_direct_report_header);
+                    .with_report_header(render_direct_report_header)
+                    .with_window_task_notice_renderer(team_messages::window_task_notice);
             config.set_formation_notice_renderer(formation_copy::for_server);
             let config_path = config.deployment_file();
             let command = if config.database_url_from_environment() {

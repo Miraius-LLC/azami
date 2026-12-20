@@ -1339,3 +1339,6 @@ cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
 
 direct-report-progress = Task { $task } | { $member } | 途中経過
 direct-report-result = Task { $task } | { $member } | 結果 | { $close }
+
+formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
+formation-notice-member-window-missing-more = 、ほか { $remaining } 件

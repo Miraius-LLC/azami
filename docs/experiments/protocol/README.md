@@ -8,7 +8,12 @@ Experiments for the wire contracts in `packages/protocol`.
 
 - [Worker connection wire compatibility](worker-connection-wire.md)
 - [Worker observation report wire contract](worker-observation-wire.md)
+- [Observation request size for a window move](window-move-observation-size.md)
 
 <!-- Generated topic decisions -->
 
-No rows generated from trial front matter in this area. See the record list above for earlier measurements.
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Size | Observation request size for a window move | Adopted | One complete layout report confirms removals without depending on delta order. | [Record](../protocol/window-move-observation-size.md) |

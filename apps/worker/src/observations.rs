@@ -44,6 +44,12 @@ impl WorkerObservations {
             .is_ok_and(|updates| updates.continuity_only(target))
     }
 
+    pub(crate) fn window_layout_changed(&self) -> bool {
+        self.updates
+            .as_ref()
+            .is_ok_and(|updates| updates.window_layout_changed())
+    }
+
     pub(crate) fn foreground_claude_launch(
         &self,
         target: &TargetId,
