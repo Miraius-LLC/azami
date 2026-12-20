@@ -414,8 +414,8 @@ pub(super) async fn record_window(
         WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4
           AND NOT EXISTS (
               SELECT 1 FROM azami_delivery_seats AS occupied
-              WHERE occupied.node_id = seat.node_id AND occupied.placement_event_id <> seat.placement_event_id
-                AND (occupied.window_id = $1 OR occupied.pane_id = seat.pane_id)
+              WHERE occupied.node_id = seat.node_id AND occupied.window_id = $1
+                AND occupied.placement_event_id <> seat.placement_event_id
           )";
     macro_rules! update {
         ($conn:expr) => {
