@@ -740,6 +740,21 @@ async fn direct_delivery(url: &str, failures: bool) {
             .is_err(),
         "replacing the conversation must not cause a new input"
     );
+    let fresh = send("run:b", "Fresh input to the replacement conversation").await;
+    let fresh_offer = next(&mut unrelated).await;
+    assert_eq!(fresh_offer.message.message_id, fresh);
+    assert_eq!(fresh_offer.expected_session_id, "cleared-conversation");
+    assert!(!fresh_offer.retransmission);
+    report(
+        "unrelated",
+        &fresh_offer.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
     observe(
         "unrelated",
         3,

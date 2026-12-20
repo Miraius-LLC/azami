@@ -3878,6 +3878,29 @@ done
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
+                let endpoint = CodexQueue {
+                    executable: PathBuf::new(),
+                    socket: Some(path.clone()),
+                };
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let reconcile = || {
+                    submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        delivery,
+                        Some(delivery),
+                        false,
+                        Submission {
+                            target: &target,
+                            expected_session: &session,
+                            text: &text,
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        },
+                        (|| false, async || Ok(()), Some(reference)),
+                    )
+                };
+                assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
                 let listener = tokio::net::UnixListener::bind(&path).unwrap();
                 let server = async {
                     let (stream, _) = listener.accept().await.unwrap();
@@ -3918,28 +3941,8 @@ done
                     }
                     assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
                 };
-                let endpoint = CodexQueue {
-                    executable: PathBuf::new(),
-                    socket: Some(path),
-                };
-                let target = TargetId("pane".into());
-                let session = SessionId(SESSION.into());
-                let submit = submit_codex::<NonSubmissionReason, _>(
-                    &endpoint,
-                    SESSION,
-                    delivery,
-                    Some(delivery),
-                    false,
-                    Submission {
-                        target: &target,
-                        expected_session: &session,
-                        text: &text,
-                        deadline: Instant::now() + Duration::from_secs(5),
-                    },
-                    (|| false, async || Ok(()), Some(reference)),
-                );
                 let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                    tokio::join!(submit, server)
+                    tokio::join!(reconcile(), server)
                 })
                 .await
                 .unwrap();
