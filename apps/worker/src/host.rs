@@ -859,6 +859,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_only_source_rejects_reserved_ids_and_keeps_legacy_cli_ids() {
+        let legacy = "cli:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let reserved = "native-launch:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+        let original = pane(legacy, "shell");
+        let updated = PaneObservation {
+            label: Some("updated".into()),
+            ..original.clone()
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
+            vec![original, pane(reserved, "shell")],
+            [
+                Ok(ObservationChange::PaneUpdated(pane(reserved, "shell"))),
+                Ok(ObservationChange::PaneUpdated(updated)),
+                Ok(ObservationChange::PaneRemoved(TargetId(reserved.into()))),
+                Ok(ObservationChange::PaneRemoved(TargetId(legacy.into()))),
+            ],
+        )]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+
+        let (logged, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+        crate::diagnostics::with_sink(move |_, message| logged.send(message).unwrap(), async {
+            let snapshot = reports.next_report().await.unwrap();
+            assert_eq!(snapshot.sequence, 1);
+            assert!(
+                matches!(snapshot.payload, ObservationPayload::Snapshot(panes)
+                    if panes.len() == 1 && panes[0].pane_id == legacy)
+            );
+
+            let update = reports.next_report().await.unwrap();
+            assert_eq!(update.sequence, 2);
+            assert!(
+                matches!(update.payload, ObservationPayload::PaneUpdated(pane)
+                    if pane.pane_id == legacy && pane.label.as_deref() == Some("updated"))
+            );
+
+            let removal = reports.next_report().await.unwrap();
+            assert_eq!(removal.sequence, 3);
+            assert!(
+                matches!(removal.payload, ObservationPayload::PaneRemoved(id)
+                    if id == legacy)
+            );
+        })
+        .await;
+        for _ in 0..3 {
+            assert!(
+                diagnostics
+                    .try_recv()
+                    .unwrap()
+                    .contains("reserved target ID prefix \"native-launch:\"")
+            );
+        }
+        assert!(diagnostics.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn pending_native_report_discards_buffered_update_after_sender_closes() {
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender.send(independent_launch(1)).await.unwrap();
+        let mut reports = ObservationReports::for_sources(
+            None,
+            Some((
+                receiver,
+                azami_config::WorkerDeployment::default().resolve().unwrap(),
+            )),
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let initial = reports.next_report().await.unwrap();
+        assert_eq!(initial.sequence, 1);
+        assert!(
+            matches!(initial.payload, ObservationPayload::Snapshot(panes)
+            if panes.len() == 1 && panes[0].session.owned_launch.launch_id == "01".repeat(16))
+        );
+
+        let mut report = std::pin::pin!(reports.next_report());
+        // Poll through the initial closure check and stop at the empty receive.
+        std::future::poll_fn(|context| {
+            assert!(report.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        sender.try_send(independent_launch(2)).unwrap();
+        drop(sender);
+
+        let withdrawal = report.await.unwrap();
+        assert_eq!(withdrawal.sequence, 2);
+        assert!(
+            matches!(withdrawal.payload, ObservationPayload::Snapshot(panes)
+            if panes.is_empty())
+        );
+    }
+
+    #[tokio::test]
     async fn owned_observation_uses_only_the_verified_pane_and_withdraws_on_loss() {
         use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
 

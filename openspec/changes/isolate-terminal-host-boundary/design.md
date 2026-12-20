@@ -263,10 +263,12 @@ as `w1:p1`. The Azami v0.0.1 and v0.0.2 release trees contain no adapter
 publication in the reserved namespace. This reservation applies before
 either source answers, so it needs neither subscription ordering nor
 persisted reservations.
-Reject and log adapter claims in the reserved space without changing
-the current record or revision. Only the owning source can update or
-withdraw each target. Send at most one record per ID to the Server,
-whose snapshot projection indexes observations by ID.
+The shared terminal subscription rejects and logs adapter claims in
+the reserved space whether the adapter runs alone or alongside the
+CLI source. It passes through legacy adapter IDs beginning with `cli:`
+unchanged. Only the owning source can update or withdraw each target.
+Send at most one record per ID to the Server, whose snapshot projection
+indexes observations by ID.
 
 Local verification can publish its first snapshot even when an
 optional adapter cannot connect. An adapter gap, disconnect or
