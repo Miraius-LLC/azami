@@ -20,6 +20,7 @@ for the source format.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | cli | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
 | 2026-12-21 | cli | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/picker-staged-opening.md) |
+| 2026-12-21 | cli | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/tcp-nodelay-routine-reads.md) |
 | 2026-12-21 | protocol | Observation request size for a window move | Adopted | One complete layout report confirms removals without depending on delta order. | [Record](../protocol/window-move-observation-size.md) |
 | 2026-12-21 | storage | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
 | 2026-12-21 | storage | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
@@ -90,7 +91,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-21 | cli | Measure TCP_NODELAY on routine HTTPS reads | On hold | The isolated HTTPS reads shed one or two 40 ms waits. The rollout-path comparison is pending. | [Record](../cli/tcp-nodelay-routine-reads.md) |
 | 2026-12-21 | server | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-21 | server | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
 | 2026-12-21 | server | Compare cold and warm reads with exact Event vector capacity | On hold | Cold and warm read-time differences stayed inside the baseline width and the response bytes matched. | [Record](../server/exact-history-capacity.md#reads) |
@@ -213,7 +213,6 @@ No recorded trials.
 
 ## Revisit conditions
 
-- **Measure TCP_NODELAY on routine HTTPS reads** — Validate the same read matrix on the deployed path before treating the isolated result as an operational latency improvement. ([Record](../cli/tcp-nodelay-routine-reads.md))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
 - **Compare cold and warm reads with exact Event vector capacity** — Repeat the matched read workload if ordinary latency variation obscures the result. ([Record](../server/exact-history-capacity.md#reads))

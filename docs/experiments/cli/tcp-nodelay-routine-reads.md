@@ -3,9 +3,8 @@ date = "2026-12-21"
 topic = "cli"
 trial_kind = "latency"
 title = "Measure TCP_NODELAY on routine HTTPS reads"
-status = "On hold"
-reason = "The isolated HTTPS reads shed one or two 40 ms waits. The rollout-path comparison is pending."
-revisit_when = "Validate the same read matrix on the deployed path before treating the isolated result as an operational latency improvement."
+status = "Adopted"
+reason = "After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive."
 +++
 
 # TCP_NODELAY on routine HTTPS reads
@@ -123,27 +122,52 @@ Database log timestamps have millisecond resolution; the recorded
 durations are a cross-check for a long query in the command window,
 not proof that every logged event belonged to that RPC.
 
+### Deployed CLI comparison
+
+The patch entered the deployed environment at 06:13 JST on
+December 21, 2026 as `01035c36`. On one macOS client, the operator
+alternated the old CLI `72d95cee` and new CLI `01035c36` for 16
+invocations per CLI and operation. Both used the same updated Server
+`01035c36`, so this comparison isolates the CLI side of the change.
+All reads succeeded. The available output is a timing summary.
+
+| Operation | Old CLI p50 / p90 (ms) | New CLI p50 / p90 (ms) |
+| --- | ---: | ---: |
+| Member list | 180 / 479 | 29 / 328 |
+| Member show | 85 / 255 | 42 / 277 |
+| Task list | 117 / 496 | 34 / 268 |
+| Message list | 122 / 543 | 29 / 396 |
+
+One-minute host load varied from 7.21 to 9.90 during the crossover.
+The p50 fell for each read. The p90 ranged from 255–543 ms with
+the old CLI and 268–396 ms with the new CLI, with Member show
+moving upward. The load variation and cohort size leave the tail
+effect inconclusive. The Server-side contribution was outside the
+crossover. Separate 20-run summaries collected before and after
+deployment are retained as context. Their starting one-minute
+loads were 8.47 and 16.11, so they are excluded from the comparison.
+See the [crossover summary](fixtures/tcp-nodelay-routine-reads/deployed-client-crossover.txt),
+[pre-deployment summary](fixtures/tcp-nodelay-routine-reads/deployed-before.txt),
+and [post-deployment summary](fixtures/tcp-nodelay-routine-reads/deployed-after.txt).
+
 ## Decision
 
-The product patch is suitable for review and the before/after
-measurement on the deployed path. The fixture shows 41–82 ms less
+The patch is adopted. The isolated fixture shows 41–82 ms less
 median latency and one or two additional loopback TCP packets per
 command. The shared client connector covers Worker connections too.
 The TLS acceptor sets the option on the accepted TCP stream before
 TLS. No new application requests or changes to authentication,
-redirect handling, or Delivery logic are involved. The deployed
-benefit and packet cost depend on where TLS terminates, the workload
-and the operating systems.
+redirect handling, or Delivery logic are involved. Deployed packet
+counts and tail latency remain unqualified.
 
 ## Revisit conditions
 
-Repeat with the same authorized read scopes and the same deployed
-path before and after installing the candidate. Keep percentile
-sample counts and operational load together. If the pre-SYN tail
-recurs, correlate the CLI authority observation and local scheduling
-within that interval before changing another stage. Establish the
-remaining authenticated request overhead before proposing a
-single-request protocol.
+To qualify the tail, repeat the CLI crossover under matched load and
+keep percentile sample counts and operational load together. If the
+pre-SYN tail recurs, correlate the CLI authority observation and local
+scheduling within that interval before changing another stage.
+Establish the remaining authenticated request overhead before proposing
+a single-request protocol.
 
 ## Verification
 
@@ -151,5 +175,5 @@ Both release builds and the packet fixture exited zero. Candidate
 client and Server library tests passed with 67 and 109 successes.
 The standard opt-in client microbenchmark and ten PostgreSQL CI
 library cases were ignored by that test command. The HTTPS fixture
-above used PostgreSQL 19 separately. Neither production nor a
-workspace-wide check was part of this run.
+above used PostgreSQL 19 separately. The deployed comparison exercised
+read-only commands. A workspace-wide check was outside this record.
