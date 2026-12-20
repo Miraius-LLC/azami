@@ -14,9 +14,7 @@ command = ["sh", "open.sh"]
 [[panes]]
 id = "picker"
 title = "Azami"
-placement = "popup"
-width = "80%"
-height = "75%"
+placement = "overlay"
 command = ["azami", "herdr-picker-popup"]
 
 [[actions]]
