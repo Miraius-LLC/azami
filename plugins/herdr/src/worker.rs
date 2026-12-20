@@ -2095,6 +2095,11 @@ mod tests {
             SubmissionOutcome::Unavailable
         );
         assert_eq!(
+            host.submit_to_window(request(Instant::now() + Duration::from_secs(5)), "window")
+                .await,
+            SubmissionOutcome::Unavailable
+        );
+        assert_eq!(
             host.submit(request(Instant::now())).await,
             SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
         );

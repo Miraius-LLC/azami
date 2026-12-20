@@ -1164,7 +1164,14 @@ mod tests {
 
     #[tokio::test]
     async fn window_identity_tracks_the_terminal_and_named_session() {
+        use azami_plugin::worker::{ProviderSettings, WorkerHost, WorkerProvider};
+        use std::num::NonZeroU64;
+
         async fn observed_window(listener: &UnixListener, path: &Path, session: &str) -> String {
+            let host = crate::worker::HerdrWorkerProvider::new(path.to_path_buf())
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let host: Arc<dyn WorkerHost> = Arc::from(host);
             let publish = async {
                 let (mut wire, request) = accept_snapshot(listener).await;
                 reply_snapshot(
@@ -1181,7 +1188,7 @@ mod tests {
                 .await;
             };
             let target = TargetId("w1:p1".into());
-            let (identity, ()) = tokio::join!(window_id_at(path, &target), publish);
+            let (identity, ()) = tokio::join!(WorkerHost::window_id_at(&host, &target), publish);
             identity.unwrap().unwrap()
         }
         let directory = tempfile::tempdir().unwrap();

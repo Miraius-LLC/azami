@@ -1,11 +1,12 @@
 use azami_plugin::{
-    ContinuityLost, HookRegistry, HostFuture, HostUnavailable, ObservationChange,
+    ContinuityLost, HandoffEvidence, HookRegistry, HostFuture, HostUnavailable, ObservationChange,
     ObservationSnapshot, ObservationSubscription, ObservationUpdates, PaneObservation, Plugin,
     ProviderSettings, ServerStarted, ServerStartedCallback, Submission, SubmissionOutcome,
     TargetId, WorkerHost, WorkerProvider,
 };
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 struct ExistingPlugin;
@@ -62,6 +63,7 @@ impl WorkerHost for TestHost {
                 initial: ObservationSnapshot {
                     panes: vec![PaneObservation {
                         target: TargetId("pane".into()),
+                        window_id: Some("window".into()),
                         label: Some("Terminal".into()),
                         session: None,
                     }],
@@ -73,6 +75,21 @@ impl WorkerHost for TestHost {
 
     fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         Box::pin(async { SubmissionOutcome::Unavailable })
+    }
+
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        assert_eq!(submission.target.0, "pane");
+        assert_eq!(expected_window_id, "window");
+        Box::pin(async {
+            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                receipt_id: None,
+                observed_at: None,
+            })
+        })
     }
 }
 
@@ -100,9 +117,10 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 #[test]
 fn worker_can_use_a_provider_through_the_public_contract() {
     let provider: &dyn WorkerProvider = &TestProvider;
-    let host = provider
+    let host: Arc<dyn WorkerHost> = provider
         .activate(ProviderSettings::new(NonZeroU64::new(75).unwrap()))
-        .unwrap();
+        .unwrap()
+        .into();
     let mut observed = ready(host.observe()).unwrap();
     let target = &observed.initial.panes[0].target;
     assert_eq!(
@@ -121,4 +139,16 @@ fn worker_can_use_a_provider_through_the_public_contract() {
         deadline: std::time::Instant::now(),
     }));
     assert_eq!(result, SubmissionOutcome::Unavailable);
+    let window = observed.initial.panes[0].window_id.as_deref().unwrap();
+    let result = ready(WorkerHost::submit_to_window(
+        &host,
+        Submission {
+            target,
+            expected_session: &azami_plugin::SessionId("session".into()),
+            text: "hello",
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+        },
+        window,
+    ));
+    assert!(matches!(result, SubmissionOutcome::ConfirmedHandoff(_)));
 }
