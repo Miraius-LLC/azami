@@ -45,16 +45,20 @@ async fn direct_delivery(url: &str, failures: bool) {
         fixture.seed(team, "owner").await;
     }
     let connect = |generation: &str| {
+        let mut capabilities = vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ];
+        if !matches!(generation, "generation" | "old-worker") {
+            capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY.into());
+        }
         fixture.transport.connections.connect(
             "node",
             generation,
             WorkerResources::default(),
-            vec![
-                WORKER_OBSERVATIONS_CAPABILITY.into(),
-                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
-                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            ],
+            capabilities,
         );
         // Use only the live subscription. No recovery or periodic scanner is running.
         fixture
@@ -459,6 +463,22 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert_eq!(disconnected.notice_state, "pending");
     assert_eq!(disconnected.delivery_stage.as_deref(), Some("unknown"));
 
+    let mut old = connect("old-worker");
+    observe(
+        "old-worker",
+        1,
+        "run:b",
+        "new-conversation",
+        "recipient-window",
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), old.next())
+            .await
+            .is_err(),
+        "an old Worker must not receive an offer it can treat as permission to resubmit"
+    );
+    drop(old);
     let mut replacement = connect("replacement");
     observe(
         "replacement",
@@ -690,6 +710,11 @@ async fn direct_delivery(url: &str, failures: bool) {
     // Its conversation can even report the seat's original session identifier.
     drop(replacement);
     let mut unrelated = connect("unrelated");
+    fixture
+        .transport
+        .direct_dispatch
+        .fail_next_missing_window_notice
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     observe("unrelated", 1, "run:b", "run:b", "unrelated-window").await;
     let notices = [next(&mut unrelated).await, next(&mut unrelated).await];
     assert!(notices.iter().all(|notice| {

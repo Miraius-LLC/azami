@@ -99,9 +99,13 @@ can dequeue the input before the prompt hook finishes and before the user
 message appears in history. Empty or idle observations leave the outcome
 unknown. A matching start hook can also confirm input from the original
 conversation after a Worker replacement. Only an existing, definitive
-pre-input failure can follow the ordinary input retry path. Update Workers
-before relying on this behavior during a replacement. Older Workers can
-interpret a reconciliation offer as permission to resubmit after two idle reads.
+pre-input failure can follow the ordinary input retry path. A fresh
+reference for a different conversation in the same window supersedes that
+local retry. Replace the Server before the Workers. The Server holds
+reconciliation offers until the connected Worker advertises read-only direct
+reconciliation. Initial offers remain available during the staggered
+replacement. An older Server can mark a definitively unsent offer as a
+retransmission, so the new Worker must use the updated Server.
 When the protected Codex endpoint is unavailable, the Worker keeps the
 original Delivery, window, thread, and reference without the body. An existing
 Worker heartbeat can check whether that endpoint accepts connections again.

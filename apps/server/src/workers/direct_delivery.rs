@@ -291,6 +291,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    pub(super) fail_next_missing_window_notice: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     pub(super) seat_retry_gate: tokio::sync::Mutex<()>,
 }
 
@@ -574,21 +576,32 @@ impl DirectDispatcher {
                     wire_offer(message, session, reference, retransmission),
                 );
             } else {
-                match self
-                    .storage
-                    .record_direct_window_unavailable(
-                        &message.delivery_id,
-                        node,
-                        &message.pane_id,
-                        window,
-                        windows.is_none(),
-                    )
-                    .await
-                {
+                let notice = async {
+                    #[cfg(test)]
+                    if self
+                        .state
+                        .fail_next_missing_window_notice
+                        .swap(false, Ordering::Relaxed)
+                    {
+                        return Err(azami_storage::messages::MessageError::Storage);
+                    }
+                    self.storage
+                        .record_direct_window_unavailable(
+                            &message.delivery_id,
+                            node,
+                            &message.pane_id,
+                            window,
+                            windows.is_none(),
+                        )
+                        .await
+                }
+                .await;
+                match notice {
                     Ok(Some(recipient)) => notices.push(recipient),
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::debug!(%error, "Could not record a missing delivery window")
+                        tracing::debug!(%error, "Could not record a missing delivery window");
+                        failed = true;
                     }
                 }
             }
