@@ -409,3 +409,20 @@ cost has no separate CPU evidence.
 
 The disposable PostgreSQL instance stopped. Source, database data,
 and build artifacts were removed. The original outputs were retained.
+
+## Routine Member read follow-up
+
+Compare `a7c98f86` and the candidate using the same Member CLI fixture
+and a disposable PostgreSQL 19 database per arm. Seed a Team with
+37,700 inert Message Events and a Task with a Result. Warm the Team,
+then issue `team show`, `task list`, `task read`, `team list`, and
+`task close` in that order, using the existing verified pane and Worker.
+Count PostgreSQL statements and Event rows decoded in each RPC.
+Report Prepare separately from Execute and report transaction exchanges
+separately from SELECT, DML, and other SQL statements. The primary
+criterion is that a warm command decodes no unchanged history for
+the targeted read stages. A second run appending one committed Event
+between requests checks visibility and suffix reads. SQLite and
+PostgreSQL contract tests compare authorization and results against full
+replay across reseating, Team end, eviction, and invalid history. This
+follow-up measures work counts only.
