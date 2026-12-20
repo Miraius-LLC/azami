@@ -1065,6 +1065,16 @@ pub mod native_input {
         }
         let payload = claude_payload(&identity.id, text);
         verify_window.await?;
+        let Some(Ok((current, observed))) =
+            until(deadline, host.native_socket_with_identity(target)).await
+        else {
+            return Ok(SubmissionOutcome::Unavailable);
+        };
+        if current != socket || observed != identity {
+            return Ok(SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::SessionMismatch,
+            ));
+        }
         if !watch(
             &identity.id,
             azami_client::DirectDeliveryRoute::SessionSocket,
@@ -3459,6 +3469,66 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
+        async fn direct_claude_checks_the_session_after_connecting_before_writing() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: true,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let (accepted, connected) = tokio::sync::oneshot::channel();
+            let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    submit_direct_claude(
+                        &host,
+                        &target,
+                        "body",
+                        Instant::now() + Duration::from_secs(5),
+                        |_, _| panic!("the changed session must be refused before marking input"),
+                        async {
+                            connected.await.unwrap();
+                            Ok(())
+                        },
+                    ),
+                    async {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        accepted.send(()).unwrap();
+                        let mut bytes = Vec::new();
+                        stream.read_to_end(&mut bytes).await.unwrap();
+                        bytes
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome.unwrap(),
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            );
+            assert!(bytes.is_empty());
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
         async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
@@ -3471,7 +3541,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                 socket: Some(NativeSocket {
                     path: socket,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::new(1).unwrap(),
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -4042,7 +4112,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -4765,7 +4835,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -4843,7 +4913,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     let socket = NativeSocket {
                         path,
                         process_id: std::process::id(),
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         process_generation: std::num::NonZeroU64::MIN,
                         #[cfg(target_os = "macos")]
                         identity: identity.clone(),
@@ -4950,6 +5020,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path: directory.path().join("missing.sock"),
                 process_id: std::process::id(),
+                process_generation: std::num::NonZeroU64::MIN,
             };
             let host = Host {
                 agent: "claude",
@@ -5015,7 +5086,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path,
                 process_id: std::process::id(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 process_generation: std::num::NonZeroU64::MIN,
                 #[cfg(target_os = "macos")]
                 identity: identity.clone(),
@@ -5108,7 +5179,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {

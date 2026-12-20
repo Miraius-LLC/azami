@@ -520,7 +520,7 @@ pub struct NativeSocket {
     pub path: PathBuf,
     pub process_id: u32,
     /// Kernel-supplied process generation. Omit the socket if it cannot be read.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub process_generation: NonZeroU64,
     /// Session observed for this process generation and pane by the provider.
     #[cfg(target_os = "macos")]

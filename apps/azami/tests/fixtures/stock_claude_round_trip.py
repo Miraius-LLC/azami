@@ -24,7 +24,7 @@ root = Path(sys.argv[1]).resolve()
 azami = Path(sys.argv[2]).resolve()
 claude = Path(os.environ["AZAMI_TEST_STOCK_CLAUDE_BINARY"]).resolve()
 mode = sys.argv[3]
-with_plugin = mode != "plain"
+with_plugin = mode in ("herdr", "mixed")
 project = root / "project"
 project.mkdir()
 config = root / "home/.claude"
@@ -188,6 +188,8 @@ def launch(role):
     pid, fd = pty.fork()
     if pid == 0:
         local_environment = environment | {"AZAMI_FIXTURE_ROLE": role}
+        if mode == "restart" and role == "reviewer":
+            local_environment["CLAUDE_CONFIG_DIR"] = str(root / "alternate-claude")
         if in_plugin(role):
             local_environment["HERDR_PANE_ID"] = role
         os.chdir(project)
@@ -221,7 +223,9 @@ def records():
 
 
 def registration(pid):
-    file = config / "sessions" / f"{pid}.json"
+    review_pid = children.get("reviewer", (None, None))[0]
+    home = root / "alternate-claude" if mode == "restart" and pid == review_pid else config
+    file = home / "sessions" / f"{pid}.json"
     if not file.exists():
         return {}
     try:
@@ -328,6 +332,11 @@ def stop_plugin(server):
 
 
 plugin = None
+if mode == "restart":
+    alternate = root / "alternate-claude"
+    alternate.mkdir()
+    for name in (".claude.json", "settings.json"):
+        (alternate / name).write_bytes((config / name).read_bytes())
 try:
     leader = launch("leader")
     reviewer = launch("reviewer")
@@ -343,7 +352,10 @@ try:
     original = registration(reviewer)["sessionId"]
     lead = registration(leader)["sessionId"]
     for turn in (("one",) if with_plugin else ("one", "two")):
-        if turn == "two":
+        if turn == "two" and mode == "restart":
+            (root / "restart-worker").touch()
+            wait_for(lambda: (root / "worker-restarted").exists(), seconds=18)
+        if turn == "two" and mode != "restart":
             os.write(children["reviewer"][1], b"\x03")
             time.sleep(0.3)
             os.write(children["reviewer"][1], b"/clear")
@@ -358,8 +370,11 @@ try:
         for role, marker, session in [("reviewer", incoming, current), ("leader", reply, lead)]:
             entries = matches(role, marker, session)
             assert len(entries) == 1 and bodies[marker] in entries[0][4], (role, marker, len(entries))
-        if turn == "two":
+        if turn == "two" and mode != "restart":
             assert not matches("reviewer", incoming, original)
+        if turn == "two" and mode == "restart":
+            assert current == original
+            print("restart: separate Claude profile recovered before another hook", flush=True)
         print(f"{turn}: full input 1, turn hook 1, full reply 1, ledger handoffs 2", flush=True)
     if mode == "mixed":
         stop_plugin(plugin)

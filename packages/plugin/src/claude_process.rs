@@ -10,6 +10,29 @@ pub fn claude_process_config(pid: u32) -> Option<PathBuf> {
     claude_process_environment(pid, |entries| claude_config_from_environment(entries))?
 }
 
+/// Recover a configuration only for a process in this Worker's home.
+pub fn claude_process_config_in_home(pid: u32, home: &Path) -> Option<PathBuf> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    claude_process_environment(pid, |entries| {
+        let entries: Vec<_> = entries.collect();
+        let matching = entries
+            .iter()
+            .filter_map(|entry| entry.strip_prefix(b"HOME="))
+            .any(|value| {
+                let candidate = Path::new(OsStr::from_bytes(value));
+                candidate == home
+                    || (candidate.is_absolute()
+                        && candidate.canonicalize().ok().as_deref() == Some(home))
+            });
+        if matching {
+            claude_config_from_environment(entries)
+        } else {
+            None
+        }
+    })?
+}
+
 #[cfg(target_os = "linux")]
 /// Read a process environment for local provider identification.
 pub fn claude_process_environment<T>(
@@ -310,4 +333,28 @@ pub fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std:
         .checked_mul(1_000_000)
         .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
         .and_then(std::num::NonZeroU64::new)
+}
+
+/// Enumerate process IDs without reading their environments.
+#[cfg(target_os = "macos")]
+pub fn process_ids() -> Vec<u32> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system.processes().keys().map(|pid| pid.as_u32()).collect()
+}
+
+/// Enumerate process IDs without reading their environments.
+#[cfg(target_os = "linux")]
+pub fn process_ids() -> Vec<u32> {
+    let Ok(directory) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    directory
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
 }

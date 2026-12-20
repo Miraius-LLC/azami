@@ -285,6 +285,30 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::bin/azami",
         "worker_service::tests::integrated_worker_identity_survives_log_retention",
     ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_without_terminal_plugin",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_with_terminal_plugin",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_with_both_terminal_sources",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_after_worker_restart",
+    ),
+    (
+        "azami-worker",
+        "claude::terminal::tests::live_terminal_identity_survives_foreground_process_replacement",
+    ),
+    (
+        "azami-worker",
+        "claude::plain::tests::measure_thirty_terminal_routes",
+    ),
     ("azami-storage", POSTGRES_PREFLIGHT),
     (
         "azami::cli_smoke",

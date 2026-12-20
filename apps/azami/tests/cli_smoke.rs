@@ -6447,7 +6447,7 @@ mod worker_connection {
                 azami_plugin::worker::NativeSocket {
                     path: self.path.clone(),
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: Self::identity(),

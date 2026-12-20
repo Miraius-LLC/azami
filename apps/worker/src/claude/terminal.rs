@@ -14,6 +14,11 @@ pub(super) struct TerminalWindow {
 }
 
 impl TerminalWindow {
+    /// Check whether this process still has a controlling terminal.
+    pub(super) fn attached(pid: u32, uid: u32) -> bool {
+        terminal_groups(pid, uid).is_some()
+    }
+
     /// Read a local foreground process's terminal and its session leader.
     pub(super) fn foreground(pid: u32, uid: u32) -> Option<Self> {
         let stamp = process_stamp(pid, uid)?.0;

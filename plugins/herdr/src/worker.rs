@@ -942,7 +942,7 @@ impl ClaudeObservation {
                 .path
                 .ok_or(NativeRouteRejection::SocketMissing)?,
             process_id: self.foreground.pid,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             process_generation: self.foreground.generation,
             #[cfg(target_os = "macos")]
             identity: self.identity,

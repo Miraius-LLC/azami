@@ -8849,6 +8849,13 @@ async fn stock_claude_round_trip_with_both_terminal_sources() {
 }
 
 #[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated real Claude Code fixture"]
+async fn stock_claude_round_trip_after_worker_restart() {
+    stock_claude_round_trip("restart").await;
+}
+
+#[cfg(target_os = "macos")]
 async fn stock_claude_round_trip(mode: &str) {
     let script = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_FIXTURE")
         .expect("set AZAMI_TEST_STOCK_CLAUDE_FIXTURE to the isolated terminal fixture");
@@ -8874,7 +8881,7 @@ async fn stock_claude_round_trip(mode: &str) {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    if mode != "plain" {
+    if matches!(mode, "herdr" | "mixed") {
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
             while !socket.exists() {
@@ -8889,17 +8896,20 @@ async fn stock_claude_round_trip(mode: &str) {
         .expect("isolated terminal plugin endpoint");
     }
     register_worker(&fixture, &operator).await;
-    let mut worker = fixture_command(path, binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .args(["--json", "worker", "start"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(
-            std::fs::File::create(path.join("worker.log")).unwrap(),
-        ))
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let start_worker = || {
+        fixture_command(path, binary)
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .args(["--json", "worker", "start"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(
+                std::fs::File::create(path.join("worker.log")).unwrap(),
+            ))
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut worker = start_worker();
     let mut last_view = String::new();
     let (seats, windows) = timeout(Duration::from_secs(28), async {
         loop {
@@ -8980,6 +8990,50 @@ async fn stock_claude_round_trip(mode: &str) {
         .await
         .unwrap();
     std::fs::write(path.join("seated"), "").unwrap();
+    if mode == "restart" {
+        timeout(Duration::from_secs(15), async {
+            while !path.join("restart-worker").exists() {
+                assert!(terminals.try_wait().unwrap().is_none());
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("terminal fixture requests Worker restart");
+        let previous = operator.read_picker_view(Default::default()).await.unwrap();
+        let revisions: Vec<_> = previous
+            .panes
+            .iter()
+            .map(|pane| pane.binding_revision.clone())
+            .collect();
+        stop(&mut worker).await;
+        worker = start_worker();
+        timeout(Duration::from_secs(12), async {
+            loop {
+                assert!(
+                    worker.try_wait().unwrap().is_none(),
+                    "restarted Worker exited"
+                );
+                let current = operator.read_picker_view(Default::default()).await.unwrap();
+                let current_windows = current
+                    .panes
+                    .iter()
+                    .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
+                    .collect::<std::collections::HashMap<_, _>>();
+                if current_windows == windows
+                    && current.panes.iter().all(|pane| {
+                        pane.binding_revision.is_some()
+                            && !revisions.contains(&pane.binding_revision)
+                    })
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the same windows were discovered by the new Worker before any input");
+        std::fs::write(path.join("worker-restarted"), "").unwrap();
+    }
     if mode == "mixed" {
         let plain = windows
             .iter()

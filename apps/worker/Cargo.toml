@@ -40,5 +40,8 @@ azami-i18n = { path = "../../packages/i18n" }
 [lints]
 workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["resource"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -100,10 +100,8 @@ impl ClaudeHost {
         Ok((socket, identity))
     }
 
-    async fn plugin_session(&self, session: &str) -> bool {
-        let Ok(identities) = self.plain.identities().await else {
-            return true;
-        };
+    fn plugin_session(&self, session: &str) -> bool {
+        let identities = self.plain.identities();
         !self
             .windows
             .project_native(identities)
@@ -169,7 +167,7 @@ impl WorkerHost for ClaudeHost {
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(async move {
-            let mut identities = self.windows.project_native(self.plain.identities().await?);
+            let mut identities = self.windows.project_native(self.plain.identities());
             if let Some(terminal) = &self.terminal
                 && let Ok(plugin) = terminal.native_sessions().await
             {
@@ -299,7 +297,7 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
         Box::pin(async move {
             match &self.terminal {
-                Some(terminal) if self.plugin_session(session).await => {
+                Some(terminal) if self.plugin_session(session) => {
                     terminal.capture_claude_hook_caller(session, peer_pid).await
                 }
                 _ => Ok(None),
@@ -320,7 +318,7 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, Result<(), HostUnavailable>> {
         Box::pin(async move {
             match &self.terminal {
-                Some(terminal) if self.plugin_session(session).await => {
+                Some(terminal) if self.plugin_session(session) => {
                     terminal.record_claude_clear(session, caller).await
                 }
                 _ => Ok(()),
@@ -335,7 +333,7 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
         Box::pin(async move {
             match &self.terminal {
-                Some(terminal) if self.plugin_session(session).await => {
+                Some(terminal) if self.plugin_session(session) => {
                     terminal
                         .verify_foreground_claude_prompt(session, caller)
                         .await
