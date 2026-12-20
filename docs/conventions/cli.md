@@ -673,8 +673,8 @@ appears when a name is available. Duplicate names are allowed, and
 A coordinator can use `azami team list` from their verified seat to record
 another Team's immutable ID. The listed coordinator Node ID identifies a
 machine. For future communication, a Team ID is an unambiguous destination,
-including for Teams named `coordinator` or `member`. The messaging feature will
-resolve the destination Team's current coordinator.
+including for Teams named `coordinator` or `member`. A private Message to
+that Team resolves its current coordinator.
 
 Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan

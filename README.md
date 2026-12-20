@@ -24,7 +24,7 @@ reusable Formation file defines team roles and work defaults.
 
 ## Quick start
 
-1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
+1. [Install a compatible Azami build](docs/getting-started.md#install-azami). Then [register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Assign two agent panes to Team roles](docs/getting-started.md#seat-the-panes).
 3. [Send one Task and receive the Result](docs/getting-started.md#send-one-task-and-read-the-result).
@@ -77,20 +77,9 @@ for direct TLS acceptance by database and placement.
 A Formation file defines Roles and names the coordinator in TOML. Check it
 in with your project so the team can review and reuse the definition.
 
-### A minimal example
-
-This file defines one role and names it as the coordinator. See the
-[Formation file guide](docs/formation-file.md) for additional Roles,
-suggested Task settings, and validation rules.
-
-```toml
-version = 1
-id = "solo-review"
-coordinator = "lead"
-
-[[roles]]
-id = "lead"
-```
+Start with the [minimal Formation file](docs/formation-file.md#minimal-example).
+The same guide covers additional Roles, suggested Task settings, and
+validation rules.
 
 See the [documentation index](docs/README.md) for more guides and design references.
 
