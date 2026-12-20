@@ -1186,7 +1186,7 @@ mod tests {
     #[test]
     fn an_evicted_live_launch_leaves_reconnect_history_incomplete() {
         use crate::worker::{process_stamp, worker_effective_uid};
-        use azami_plugin::worker::{ReconnectDestination, ReconnectRejection};
+        use azami_plugin::worker::{ReconnectDestination, ReconnectRejection, ReconnectSource};
 
         let target = TargetId("pane".into());
         let uid = worker_effective_uid().unwrap();
@@ -1222,6 +1222,14 @@ mod tests {
             claude: (pid, start),
             herdr: (uid, pid, start),
         };
+        assert_eq!(
+            launches
+                .reconnect_sources(&old_destination)
+                .unwrap()
+                .into_iter()
+                .find(|(binding, _)| binding == &old),
+            Some((old, ReconnectSource::Alive))
+        );
         let pane = PaneObservation {
             target: target.clone(),
             label: None,
