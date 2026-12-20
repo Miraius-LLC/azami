@@ -1093,6 +1093,92 @@ async fn contract(storage: Storage) {
     // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
+    Box::pin(prepare_entry_message_with_multiple_teams(&storage)).await;
+}
+
+async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
+    const OWNER: &str = "replay-candidate-owner";
+    let [lead, peer] = seed_team(storage, "run:replay-candidate-a", OWNER, "node-a", 1).await;
+    let alternate = RunId("run:replay-candidate-b".into());
+    let last = RunId("run:replay-candidate-c".into());
+    for team in [&alternate, &last] {
+        let seats = [&lead, &peer].map(|seat| Seat {
+            placement: MemberPlacement {
+                seat: ActiveMemberSeat {
+                    run: team.clone(),
+                    ..seat.placement.seat.clone()
+                },
+                event_id: format!("{}-{}", team.0, seat.placement.seat.role.0),
+                ..seat.placement.clone()
+            },
+            binding: seat.binding.clone(),
+            digest: seat.digest,
+        });
+        seed_team_seats(storage, team, OWNER, None, &seats).await;
+    }
+
+    let first = lead.team();
+    let body = "A message for the selected Team";
+    for (scope, chosen, candidates, histories) in [
+        (None, None, 3, 3),
+        (None, Some(&first), 3, 4),
+        (None, Some(&last), 3, 4),
+        (Some(&first), Some(&first), 1, 1),
+    ] {
+        REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+        let result = storage
+            .prepare_entry_message(
+                crate::MemberEntryQuery {
+                    binding: &lead.binding,
+                    team: scope,
+                    team_name: None,
+                    authorize: None,
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                lead.scope().credential,
+                MessageEntryIntent::Fresh(
+                    MessageRoute::OwnMember(peer.placement.seat.member.clone()).into(),
+                ),
+                Sha256::digest(body.as_bytes()).into(),
+                |placements| {
+                    assert_eq!(placements.len(), candidates);
+                    let selected = chosen.ok_or("ambiguous senders")?;
+                    let placement = placements
+                        .into_iter()
+                        .find(|placement| &placement.seat.run == selected)
+                        .expect("the explicitly selected sender is among the verified seats");
+                    Ok((placement, ()))
+                },
+                |placement, (), command, announcement| {
+                    assert_eq!(Some(&placement.seat.run), chosen);
+                    assert!(!announcement);
+                    Ok(command)
+                },
+            )
+            .await
+            .unwrap();
+        let sample = REPLAY_SAMPLE.take().unwrap();
+        assert_eq!(sample.histories, histories);
+        assert_eq!(sample.rows, histories * 3);
+        if let Some(team) = chosen {
+            let receipt = storage
+                .submit_message(
+                    MessageScope {
+                        team,
+                        ..lead.scope()
+                    },
+                    &result.unwrap(),
+                    body,
+                )
+                .await
+                .unwrap();
+            assert_eq!(&receipt.receipt.recipient.team, team);
+            assert_eq!(receipt.receipt.recipient.member, peer.placement.seat.member);
+        } else {
+            assert_eq!(result, Err("ambiguous senders"));
+        }
+    }
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {

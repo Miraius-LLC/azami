@@ -701,7 +701,8 @@ impl Storage {
                 MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
             );
             let mut owners = std::collections::HashMap::new();
-            let mut sources = std::collections::HashMap::new();
+            let mut source = None;
+            let mut multiple_sources = false;
             let placements = super::member_entry::read_member_placements_inspecting(
                 &mut tx.0,
                 query,
@@ -716,8 +717,14 @@ impl Storage {
                                 owners.insert(placement.event_id.clone(), owner.to_owned());
                             }
                         }
-                    } else if matches!(intent, MessageEntryIntent::Fresh(_)) {
-                        sources.insert(team.id().clone(), (team, std::mem::take(history)));
+                    } else if matches!(intent, MessageEntryIntent::Fresh(_)) && !multiple_sources {
+                        // Retain the replay only while there is one matching Team.
+                        if source.is_some() {
+                            source = None;
+                            multiple_sources = true;
+                        } else {
+                            source = Some((team, std::mem::take(history)));
+                        }
                     }
                 },
             )
@@ -751,9 +758,15 @@ impl Storage {
                     (id, true)
                 }
                 MessageEntryIntent::Fresh(address) => {
-                    let (team, history) = sources
-                        .remove(&actor.endpoint.team)
-                        .ok_or(MessageError::Source)?;
+                    let (team, history) = match source {
+                        Some((team, history)) if team.id() == &actor.endpoint.team => {
+                            (team, history)
+                        }
+                        _ if multiple_sources => load_team(&mut tx.0, &actor.endpoint.team)
+                            .await?
+                            .ok_or(MessageError::Source)?,
+                        _ => return Err(MessageError::Source),
+                    };
                     let id =
                         reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
                             .await?

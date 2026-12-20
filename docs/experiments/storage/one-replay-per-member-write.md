@@ -96,7 +96,7 @@ outcomes. Whole-history counts were identical within each condition.
 
 | Operation | A replays / Event rows | B replays / Event rows |
 | --- | ---: | ---: |
-| Message Prepare, same Team by role | 2 / 40,000 | 1 / 20,000 |
+| Message Prepare, same Team by Member ID | 2 / 40,000 | 1 / 20,000 |
 | Message Prepare, same Team by name | 3 / 60,000 | 1 / 20,000 |
 | Prepared Task creation | 2 / 40,000 | 1 / 20,000 |
 | Prepared Result | 2 / 40,000 | 1 / 20,000 |
@@ -108,12 +108,12 @@ difference for that operation.
 
 | Backend | Operation | A median | B median | Paired decrease | A/A spread |
 | --- | --- | ---: | ---: | ---: | ---: |
-| SQLite | Message Prepare by role | 1,010.43 | 601.20 | 438.16 | 232.32 |
+| SQLite | Message Prepare by Member ID | 1,010.43 | 601.20 | 438.16 | 232.32 |
 | SQLite | Message Prepare by name | 1,627.57 | 657.20 | 909.10 | 188.55 |
 | SQLite | Task creation | 1,032.68 | 613.04 | 408.54 | 302.54 |
 | SQLite | Result | 1,012.85 | 664.99 | 327.11 | 302.94 |
 | SQLite | Task close | 992.09 | 586.35 | 382.08 | 71.92 |
-| PostgreSQL | Message Prepare by role | 387.09 | 207.64 | 168.11 | 83.39 |
+| PostgreSQL | Message Prepare by Member ID | 387.09 | 207.64 | 168.11 | 83.39 |
 | PostgreSQL | Message Prepare by name | 635.95 | 192.57 | 449.27 | 449.32 |
 | PostgreSQL | Task creation | 407.95 | 205.02 | 204.59 | 128.49 |
 | PostgreSQL | Result | 379.08 | 193.19 | 180.49 | 559.44 |
