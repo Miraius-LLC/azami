@@ -43,6 +43,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | On hold | The isolated HTTPS reads shed one or two 40 ms waits. The rollout-path comparison is pending. | [Record](../cli/tcp-nodelay-routine-reads.md) |
 | 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/all-commands-census.md#results) |
 | 2026-12-16 | Latency | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/all-commands-census.md#range-only) |
 | 2026-12-16 | Latency | Compare explicit and targetless Task wait reads | On hold | An immediate match used fewer reads, while idle wait decoded more rows and latency was not measured. | [Record](../cli/open-task-wait-cost.md) |
@@ -65,6 +66,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 ## Revisit conditions
 
+- **Measure TCP_NODELAY on routine HTTPS reads** — Validate the same read matrix on the deployed path before treating the isolated result as an operational latency improvement. ([Record](../cli/tcp-nodelay-routine-reads.md))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/all-commands-census.md#results))
 - **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/all-commands-census.md#stopped-fixtures))
 - **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/all-commands-census.md#stopped-fixtures))
