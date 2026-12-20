@@ -1342,11 +1342,7 @@ pub(super) async fn exercise_disband(
         .then(|| Popup::open(fixture, socket, if missing { "ja" } else { "en" }));
     if let Some(popup) = &mut popup {
         tokio::task::block_in_place(|| {
-            popup.frame(if missing {
-                "D チーム解散"
-            } else {
-                "D close Team"
-            })
+            popup.frame(if missing { "D 解散" } else { "D close Team" })
         });
         popup.press(b"d");
         if case == Disband::Ready {

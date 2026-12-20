@@ -453,14 +453,18 @@ fn footer(
             }
             "←→" if draft && !popup.seats.is_empty() => team
                 .zip(focused.and_then(|pane| pane.binding.as_ref()))
-                .is_some_and(|(team, binding)| team.selected(binding).is_some()),
+                .is_some_and(|(team, binding)| {
+                    team.selected(binding)
+                        .is_some_and(|role| team.status.vacant_role_ids.iter().any(|id| id == role))
+                }),
             "↑↓" if draft => popup.visible().nth(1).is_some(),
             _ => true,
         })
         .collect();
     shortcuts.sort_by_key(|(key, _)| match *key {
         "C" | "D" | "Enter" => 0,
-        _ => 1,
+        "R" | "Tab" => 1,
+        _ => 2,
     });
     canvas.text(
         2,

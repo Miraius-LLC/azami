@@ -1299,8 +1299,8 @@ herdr-picker-session-changed-help = 窓と Server で確認できる会話が一
 herdr-picker-repo-unverified = リポジトリを確認できません
 herdr-picker-repo-unverified-help = リポジトリを確認できない窓があります。L で表示、R で更新できます。
 
-herdr-picker-add-help = Esc 閉じる  L 場所  ↑↓ 窓  Space 選択  ←→ 役割  N 役割名  Enter 確認  D チーム解散  R 更新  T チーム  Tab 切替
-herdr-picker-close-only-help = D チーム解散  T チーム  R 更新  Esc 閉じる
+herdr-picker-add-help = Esc 閉じる  L 場所  ↑↓ 窓  Space 選択  ←→ 役割  N 役割名  Enter 確認  D 解散  R 更新  T チーム  Tab 切替
+herdr-picker-close-only-help = D 解散  T チーム  R 更新  Esc 閉じる
 herdr-picker-close-review = チーム解散の確認
 herdr-picker-close-seats = 外す席の数
 herdr-picker-close-keeps-windows = 会話と窓はそのまま残り、席だけが外れます。
