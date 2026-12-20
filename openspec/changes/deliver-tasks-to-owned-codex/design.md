@@ -47,89 +47,113 @@ the only writer to provider stdin. The MCP adapter continues to serve
 only the two Member tools. An owner without the qualified exchange
 continues to work manually.
 
-The current console reader hands the owner complete lines. It cannot
-distinguish idle from an unsubmitted draft. Read editing events and own
-the draft in the existing foreground loop, including paste, edit and
-cancel. Qualify the same behavior on each terminal before advertising
-the route. While a draft is nonempty, a paste or edit is in progress, a
-human line is pending, a turn is starting or running, or an approval or
-question is outstanding, defer the Delivery through the existing
-pre-input deferral and readiness recovery. Preserve the draft and
-interaction. The first key or paste observed before final admission to
-stdio wins over the automatic input. A human action after an automatic
-turn has begun uses the normal turn controls. Never steer a running turn
-or answer an approval as a side effect of Delivery.
+The owner uses the selected console mode below to determine whether local
+input is busy. A draft, paste, pending human prompt, starting or running
+turn, or outstanding approval or question blocks automatic input. Preserve
+the interaction and defer through existing CheckRecovery and readiness
+rules. Keep one request in flight. There is no separate prompt queue.
 
-The readiness reply is a hint. Process input events, provider events and
-lifetime cancellation in the same owner loop and repeat the idle and
-identity checks immediately before the first provider write. A last-moment
-change is a definitive non-submission only if no provider bytes were
-attempted. Keep one request in flight and use the existing Server recovery
-budget for deferred work. There is no separate prompt queue.
+### Console input mode (decision pending)
+
+The current reader sees complete lines. It cannot infer a draft from
+silence. The contract below applies to whichever mode is chosen. Keep
+this decision independent of the Delivery and Receipt changes.
+
+| Mode | Work and risk |
+| --- | --- |
+| Edit inside the owned client | Largest. Reuse terminal key events, with a small editor for partial input, paste, delete and cancel. Must prove first-key ordering, draft preservation and rendering on three OSes. Defer history search and rich editing. |
+| Enter an explicit typing mode | Medium. Suspend Delivery before handing the terminal to normal OS line editing, then resume after submit or cancel. A visible mode and an atomic handoff are essential. A key received outside typing mode must not silently create an untracked draft. |
+| Dedicated automatic pane with a separate input window | Smallest. The automatic pane displays work and handles approval, denial, interruption and exit. Use a separate manual pane for human prompts. Confirm that users accept a separate conversation and no transfer of its draft or turn state. |
+
+Start the technical fixture in a dedicated automatic pane with no human
+prompt entry. This isolates the Delivery contract and does not select the
+installed UI. If a mode allows drafts on that pane, qualify real typing,
+editing, paste and cancellation without losing the draft. For the separate
+window option, verify that Delivery cannot touch the manual window's draft
+and that the automatic pane clearly shows replies, approvals and the
+result of an interruption.
 
 ### Carry the existing permit to the write
 
-The Server selects this route only for current typed owned Codex
-evidence, an eligible open Task and its exact placement, and positive
-support from the current Worker generation. Add one negotiated owned
-Delivery capability so an observation-only Worker, old owner or manual
-route cannot receive a reservation it cannot handle. Preserve the
-existing routes for other panes on the same Node, and keep the stock
-Codex route available until its separate retirement.
+Require two positive signals: the current Worker generation negotiated
+owned Delivery, and the exact typed launch observation and revision prove
+that the live owner negotiated the local Delivery exchange. The second
+signal is local evidence from the verified channel, not a runtime label
+or a Node-wide default. Use one predicate for reservation and
+CheckRecovery. At Begin, recheck it and the exact open Task, placement,
+launch, pane and generation inside the existing writer fence. Missing
+support leaves that pane manual without retaining capacity. No new
+readiness push channel or durable readiness flag is needed.
 
 Reuse reservation, Bind and Begin with the original Delivery ID and one
-input admission. Check the exact launch, pane, placement and generation
-at the existing Server input admission fence. A replacement or
-withdrawal ordered first prevents admission. Keep the provider thread ID
+input admission. When cancellation, reassignment or withdrawal is ordered
+before Begin, refuse the old attempt. Begin ordered first grants the
+original bounded permit. A remote change or disconnect that the owner has
+not observed cannot retroactively withdraw it. A locally observed loss
+before the first write prevents submission. Keep the provider thread ID
 inside the owner and use the opaque owned session identity on the wire.
-Add an explicit owned route and typed evidence only where needed to
-validate admission, non-submission and Receipt provenance, using the
-existing RPCs and additive protocol evolution.
+Use additive route, evidence and capability fields on existing RPCs.
 
-The Worker passes only the original permit's identity and the
-conservative expiry on the host's suspend-aware time base over the
-verified channel. The owner checks the same live launch and Worker
-generation, and the original expiry at the write boundary, including
-after a wake or a write-readiness wait. There is no reset of the budget
-at the local hop. EOF, withdrawal, a newer launch, lease expiry or a
-missing clock rejects pending input. An input that may already have
-crossed the boundary before loss remains an admitted attempt. A remote
-disconnect that has not yet been observed cannot retroactively cancel
-that attempt. Keep the existing lease as the bound on an unobserved
-transport failure. A partial frame or an uncertain write is never
-retried and the owner stops further provider writes on that stream.
+Pass the original permit identity and conservative absolute expiry on the
+host's suspend-aware clock over the verified channel. While waiting for
+the first write to become possible, keep the owner loop available for
+keys, paste, approvals, provider events and disconnects. Process actionable
+events already ready at that boundary before the first write attempt.
+Recheck idle state, live ownership, the original generation and absolute
+expiry after waking or gaining write readiness. A blocking write-all or a
+buffer that continues after expiry cannot serve as the admission boundary.
+
+Consume each admission once in the owner, immediately before the first
+write attempt. Duplicate permit frames or lost acknowledgements neither
+reopen it nor start a new frame. A definitive non-submission closes that
+admission without trying to write and prevents any late copy from using
+it. Keep the closed/consumed decision for as long as the admission can
+be presented on that launch; the original expiry and lifetime bound the
+state. Once a write has been attempted, only finish that one frame while
+the permitted stream remains live within its deadline. Close the provider
+stream on expiry or loss after possible bytes, and record the outcome
+as unknown. Never start a second frame to recover it. A missing owner
+reply, expired lease or lost Begin response alone provides no evidence
+of non-submission.
 
 ### Confirm the turn and reconcile loss
 
-Use the successful `turn/start` response for the exact JSON-RPC request
-to bind its provider turn ID. Match `turn/started` for that turn ID and
-owned thread on the same stdio connection. Accept either arrival order,
-within the sole outstanding start, and ignore stale, foreign or
-duplicate frames. Require both pieces in the first version. A write
-success, a start response alone, terminal output and a hook from outside
-this owner do not establish an owned turn-start Receipt. Qualify the
-exact provider version and orderings before enabling the route.
+Bind the matching `turn/start` response and `turn/started` notification to
+the same request, provider turn ID and owned thread. Keep the request ID
+and the notification candidate independently of interactive turn state
+through display, completion or interruption until the correlation
+deadline. Accept either frame order. Contradictory IDs, stale and foreign
+frames, and missing evidence cannot produce a turn-start Receipt. The
+sole outstanding start is scoped to the one owned connection.
 
-Have the verified owner relay bounded accepted-turn evidence to the
-Worker. Persist it in the existing Receipt spool before acknowledging
-it locally, then use the existing Receipt upload and retry with its
-original Command ID. Extend the existing provenance to distinguish the
-owned route from a native hook. Bind evidence to the admitted Delivery
-ID, generation, opaque session and admission event. Store only the
-correlation and supported provenance needed for reconciliation. Check
-Event version compatibility and old-reader refusal explicitly if stored
-payloads change. Late valid evidence can settle that exact admission
-only. It never revives a seat or crosses onto a replacement Ledger.
+Display and route matching provider requests through the ordinary
+interactive turn controls while evidence is pending. A same-thread
+approval that arrives before its turn identity can be verified waits in
+the existing bounded interaction path. Release it to the normal human
+approval UI when its thread and turn are confirmed. Preserve explicit
+denial and interruption, and close on lifetime loss. Receipt correlation
+cannot swallow a valid approval or convert it into automatic consent.
 
-A lost offer without admission uses existing recovery, subject to the
-replacement-generation fence. A permitted attempt with positively
-established non-submission uses the existing definitive non-submission
-report and successor rules when the same current Task and placement
-qualify. Missing replies or Receipts, ambiguous provider errors, and
-launch loss after a possible write are unknown outcomes. Do not repeat
-them, even for the same provider ID on a new launch. Reconcile with saved
-evidence for the original attempt or retain the existing manual
-reconciliation path. Keep delivery status separate from Task completion.
+Relay the evidence over the verified owner exchange. Persist it in the
+existing Receipt spool before acknowledging it to the owner. The spool
+keeps the original Delivery, Bind, admission ID and generation,
+placement, route, evidence, and Receipt Command ID. Authenticate the
+upload on the current Worker generation. The current transport only
+carries evidence for the old admission. Match it against the stored
+owned Bind/admission and its original placement; never revive a seat.
+Separate the typed owned-provider provenance from agent-hook provenance.
+Each route rejects the other's evidence. Verify Event payload versioning
+and reader compatibility when the stored representation changes.
+
+After spool persistence, replay the original Receipt across a Worker
+replacement or lost upload acknowledgement, recording it once. Loss
+before persistence without surviving proof leaves the outcome unknown.
+A lost offer before admission follows the existing replacement fence.
+Only a positively closed, non-submitted admission qualifies for an
+existing successor when the Task and destination still qualify. Missing
+responses, ambiguous provider errors, partial writes and lost launches
+after possible input remain unknown. A late valid Receipt reconciles
+only its original admission on its original Ledger.
 
 ### Share behavior and qualify platform prerequisites
 
@@ -148,34 +172,99 @@ a platform, leave that route manual and hold its automatic claim.
 
 ## Rollout and scope
 
-Deliver the idle Task path, non-submission and unknown recovery, and
-matched turn-start evidence first. Leave automatic general Messages and
-cancellation notices, active-turn steering, detached sessions,
-Antigravity delivery, and restoration of a lost launch for later.
+### Stage A: automatic Task Delivery
 
-The stock Codex retirement change in owned Member stage 3.1 affects
-Server admission and the registry, picker observations, rebind and
-placement recovery, Prepare/Execute and the capability declaration.
-Review its positive retirement negotiation (`worker.owned-codex`) and
-late-Receipt fence together with this design. The new Delivery capability
-does not activate retirement. Keep retirement disabled while building
-and qualifying this route. After qualification, apply the separate
-retirement gate, finish the admitted legacy work on its original Ledger
-and verify mixed Nodes before switching. Keep the existing fresh-Ledger
-cutover and qualifications for other providers.
+Qualify the first Task on an already seated owned launch on Linux,
+macOS and Windows while keeping stock routes available. The smallest
+implementation slice is one idle, empty-thread owned Codex on Linux,
+with a scripted stdio provider, ordinary Picker seating, the existing
+Worker permit, one correlated Receipt and a Result. Use the existing
+Linux clock first. Extend the same contract to the installed provider,
+macOS and Windows before calling Stage A complete.
+
+Share only the typed ownership checks and valid late-Receipt tests from
+owned Member stage 3.1 before rollout. Its current registry and
+observation changes can exclude stock outright and start rejecting old
+Workers at negotiation. Split that behavior out and land the
+stock-rejecting delta last, after Stage B. The new Delivery negotiation
+does not activate any retirement behavior. This needs no temporary
+activation command or configuration.
+
+### Stage B: workflow parity before stock retirement
+
+- **Questions and answers.** Keep one Task open. The Member asks the
+  coordinator a question and the coordinator replies through existing
+  two-way Message delivery and authorized read/write. Extend the scoped
+  owned tools only for the needed operations and return the original
+  Task's Result after the reply wakes the idle conversation. Preserve
+  the Progress-based workflow or document the equivalent Message path.
+  Reuse the current Message type and notification lifecycle. There is
+  no new Q&A record and no Task created for the answer.
+- **Cancellation.** Use the existing Task cancellation reason and notice.
+  An idle owner can receive it through the qualified route. A running
+  turn or unresolved approval keeps the reason pending for the next
+  eligible input and the coordinator can see pending, deferred or
+  unknown delivery. Keep the reason available in the authorized Task
+  view. Receiving a notice does not prove that work stopped. Keep
+  interruption and approval under human control.
+- **Restart.** Decouple machine and Codex restart from routine service
+  replacement. On a fresh launch, use explicit authorized reseating and
+  identify the original open Task and retained Messages on the same
+  Ledger. Continue unsent work only after the existing fences or
+  definitive non-submission prove that it can safely be offered at the
+  authorized destination. If rebind requires a follow-on recovery
+  change, qualify it before retirement. Keep unknown effects in
+  reconciliation. A fresh-Ledger cutover first reconciles on the old
+  Ledger and explicitly hands over unfinished work. Resuming an old
+  provider conversation is outside this version.
+- **Service replacement.** Reference the existing
+  [owned Member stage 3.2](../own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
+  and [release replacement check](../../../docs/roadmap/v0-0-3.md#completion-criteria)
+  for verified Worker and Server continuity without intervention. Run
+  that common acceptance once, with in-flight owned Delivery included.
+  Stage A covers fail-closed launch loss and original-admission
+  reconciliation. It does not provide a continuity transfer.
+
+Keep Stage B and the coordinator migration decision as gates before
+retiring stock seats. Defer arbitrary active-turn steering, detached
+sessions, Antigravity automatic Delivery and old thread resumption.
+
+### Codex coordinator migration (decision pending)
+
+The current quickstart starts a stock Codex coordinator. The owned
+client qualifies as a Member only in Stage A. Compare the following
+options before merging stock retirement.
+
+| Option | Cost and trade-off |
+| --- | --- |
+| Retain the existing Codex coordinator workflow | Lowest immediate user disruption. Keep the full legacy coordinator flow and its supporting code wherever it is qualified. Carry its support and compatibility burden, including creation and role-bound authorization, past retirement of other stock paths. |
+| Build a successor before retiring stock | Largest. Qualify owned coordinator authority and the full command workflow, or qualify a supported alternative and obtain explicit acceptance of a provider change. This delays retirement and requires its own authorization and migration work. |
+| Limit retirement to stock Codex Members (recommended for review) | Keep the existing qualified coordinator path explicitly restricted to that role, including the vacancy-to-coordinator entry. It needs a role-specific gate at seating, discovery, credential issuance and use, command admission and Delivery, plus regressions preventing Member access through that exception. If the role or live binding cannot be proved, keep retirement blocked. |
+
+The third option avoids requiring a provider change while narrowing
+the legacy surface. It is a recommendation, pending maintainer decision.
+Before retiring any affected path, prove Team creation, seating, Task
+creation, bidirectional Messages, cancellation, Result read and close
+from the chosen coordinator workflow. Keep upgrades and runtime help
+aligned with the selected option.
+
+## Stage A estimate
+
+The following counts cover Stage A only, including generated bindings
+and targeted tests. They exclude Stage B, common service continuity
+qualification, and stock retirement. Count a shared file once.
 
 | Area | Expected files |
 | --- | ---: |
-| Owner interaction, verified relay and platform qualification fixtures | 6–9 |
-| Worker routing, clock and shared permit/Receipt recovery | 4–7 |
-| Server target and admission gates, protocol bindings and Ledger evidence | 6–9 |
-| Release and operator documentation | 2–3 |
+| Owner, relay and focused fixtures | 4–6 |
+| Worker, permit clock and Receipt forwarding | 4–6 |
+| Server, protocol bindings and Ledger evidence | 6–8 |
+| Qualification records and user documentation | 1–2 |
 
-Estimate 18–28 distinct files including tests and generated bindings,
-counting shared files once. Likely overlaps with stage 3.1 include
-`apps/server/src/workers.rs`, `apps/server/src/workers/registry.rs`,
+Estimate 15–22 files for the delivery contract and dedicated-mode
+fixture. An explicit installed typing mode may add 1–3 files or an
+owner-managed editor 4–7, depending on existing terminal reuse.
+Stage 3.1 overlaps include `apps/server/src/workers.rs`,
+`apps/server/src/workers/registry.rs`,
 `apps/server/src/observations.rs`, the Server owned tests,
 `packages/protocol/src/lib.rs` and `packages/storage/src/ledger.rs`.
-Keep the shared predicate and legacy late-Receipt tests in one place.
-The installed console, suspend and provider evidence trials can change
-this estimate before implementation.

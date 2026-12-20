@@ -2,50 +2,66 @@
 
 - [ ] 1.1 Check the installed Codex App Server schema and a disposable
   stdio fixture on Linux, macOS and Windows. Start a fresh thread with
-  zero prompts and test response-before-notification and the reverse.
-  Prove exact request/thread/turn correlation and reject late, mismatched
-  or uncorrelated frames. Keep provider permissions and approval visible.
-- [ ] 1.2 Establish owner-controlled console editing, including partial
-  input, paste, deletion and cancel. Verify one-time start arbitration
-  and the same-logon transport on Windows. Qualify the safe Windows
-  suspend-aware clock with two processes and a sleep/resume, including
-  suspension after Begin and while the owner waits to write. Readiness,
-  clock or transport failures leave the route manual.
+  zero prompts. Cover response-before-notification and the reverse,
+  including approval, interruption or completion before the start
+  response. Verify exact request/thread/turn correlation and reject wrong
+  IDs or either missing frame. Preserve valid human approvals.
+- [ ] 1.2 Prototype the contract in a dedicated automatic pane. Before
+  installed acceptance, record the chosen console mode and verify its
+  real terminal behavior, including typing, editing, paste and cancel
+  wherever drafts are allowed. Verify readiness waits yield to pending
+  keys, paste, approvals and EOF. Qualify the same-logon Windows
+  transport and a safe suspend-aware clock across two processes. Cover
+  sleep after Begin and while waiting to write.
 
-## 2. Connect the existing Delivery lifecycle
+## 2. Stage A: connect the existing Delivery lifecycle
 
-- [ ] 2.1 Add the negotiated route and verified owner exchange. Reuse
-  reservation, Bind, Begin and existing deferral and recovery. Check
-  the original lease and exact current launch, placement and Worker
-  generation. Exercise human input both before and after the last
-  eligible write boundary, pending approvals, replacement, disconnect,
-  expired permits, and old or manual peers with no accidental authority.
-  Verify a deferred Task starts while idle without a coordinator nudge.
-- [ ] 2.2 Record correlated turn-start evidence through the existing
-  Receipt spool and original Command ID. Cover a lost response, lost
-  Receipt ACK, partial write, definite non-submission, replacement
-  generation, late and duplicate evidence. Assert no second provider
-  input after an ambiguous attempt and preserve recovery of the original
-  admission. Verify stored evidence compatibility on SQLite and
-  PostgreSQL.
-- [ ] 2.3 Exercise eligible owned and stock Codex beside Claude Code and
-  manual panes. Verify ineligible targets consume no retained offer
-  capacity and old peers cannot obtain the new permit or write its
-  Receipt provenance. Keep the stock retirement gate separate.
+- [ ] 2.1 Negotiate Worker and exact live owner capability. Share the
+  reservation and CheckRecovery predicate, and recheck it with the exact
+  placement and generation at Begin. Exercise mixed old and new launches,
+  repeated native IDs and same-pane replacement. Verify ineligible
+  targets retain no offer capacity. Keep stock routes available.
+- [ ] 2.2 Count actual provider input frames. Assert zero when draft,
+  paste, approval, EOF or an expired permit wins before the first write,
+  including after suspend. Replay a permit after losing the first ACK,
+  and after a verified non-submission, and verify it cannot open a
+  second write. Exercise a partial frame and loss at the write boundary.
+  Cover cancellation or reassignment ordered before and after Begin.
+- [ ] 2.3 Persist correlated evidence through the existing Receipt spool.
+  Cover loss before persistence, Worker replacement and replay after
+  persistence with a lost upload ACK, duplicate evidence, and a late
+  Receipt on its original Ledger. Validate current upload authentication
+  separately from original admission evidence on SQLite and PostgreSQL.
+  Reject both directions of a hook/owned provenance mismatch. Reoffer
+  only with verified non-submission through existing recovery.
+- [ ] 2.4 On installed qualified Linux, macOS and standard-user Windows
+  11 x64, seat a fresh owned pane from a separate coordinator before
+  its first prompt. Assign a Task and verify one automatic turn, one
+  correlated Receipt, Task list and Result, then coordinator read and
+  close. Verify a deferred Task starts when idle without a user nudge.
+  Check stock Codex and Claude Code traffic alongside manual panes.
 
-## 3. Verify the user workflow and unlock retirement
+## 3. Stage B: qualify workflow parity
 
-- [ ] 3.1 On installed qualified builds for Linux, macOS and standard-user
-  Windows 11 x64, open and seat a new owned pane before its first prompt.
-  From a separate coordinator seat, create a Task. Verify one provider
-  turn and correlated Receipt, assigned Task list and Result, then
-  coordinator read and close without a human prompt to wake the pane.
-- [ ] 3.2 Exercise draft/turn/approval interference, owner and Worker
-  loss and replacement, and receipt reconciliation with the same
-  workflow. Verify pending or unknown state is visible and no duplicate
-  input occurs. Record normal replacement and the separate loss of
-  continuity case.
-- [ ] 3.3 Document the scope of automatic and manual delivery in the
-  installed workflow. Only after owned Delivery passes, complete
+- [ ] 3.1 Keep the Task open while the Member asks a question and the
+  coordinator answers through existing Messages. The reply wakes the
+  idle owned conversation, which reports the Result for the same Task.
+  Verify normal coordinator read and close. Verify Progress guidance
+  or its documented Message equivalent.
+- [ ] 3.2 Verify cancellation reasons reach idle owners and remain
+  visible and pending during a running turn or approval. Check
+  coordinator visibility of pending, deferred and unknown outcomes.
+  Verify a notice neither approves nor interrupts an active turn.
+- [ ] 3.3 Restart the machine and Codex separately. Reseat the new
+  launch using existing authorization. Recover the same open Task and
+  its Messages. Continue only work proven unsent, with no replay of an
+  unknown outcome. Check old-Ledger reconciliation in the cutover
+  rehearsal. Include an in-flight owned Delivery in the common planned
+  Worker and Server replacement checks defined by
   [owned Member stage 3](../own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
-  and validate legacy retirement and mixed-Node behavior.
+  and the [roadmap](../../../docs/roadmap/v0-0-3.md#completion-criteria).
+- [ ] 3.4 Obtain the coordinator migration decision and qualify the
+  approved workflow from Team creation and seating to Task, Messages,
+  cancellation, read and close. Document the installed console mode and
+  automatic/manual behavior. Land stock rejection last, within the
+  approved role scope, after Stages A and B pass.

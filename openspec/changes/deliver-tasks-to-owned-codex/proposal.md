@@ -16,9 +16,12 @@ the migration preserves automatic work intake.
   ongoing interaction.
 - Reuse each Delivery's admission, Receipt and recovery lifecycle. Keep
   ambiguous submission outcomes visible without repeating input.
-- Keep stock Codex retirement independently gated until the new route
-  has passed qualification. Preserve qualified native routes on mixed
-  Nodes and the manual Task workflow.
+- Stage A qualifies automatic Task Delivery while preserving stock
+  Codex, manual work and qualified routes on mixed Nodes. Stage B covers
+  Messages on the same Task, cancellation notices and restart recovery.
+- Land stock rejection after both stages pass and the approved
+  coordinator migration qualifies. Decide the installed console mode
+  separately from the first Delivery fixture.
 
 ## Capabilities
 

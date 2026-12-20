@@ -2,61 +2,88 @@
 
 ### Requirement: Deliver a Task to a live owned Codex conversation
 
-Azami SHALL make a Task eligible for automatic Delivery once its assignee
-is seated on a verified, connected owned Codex launch that supports input
-and turn-start evidence. It SHALL use the existing Delivery and one input
-admission at the current placement. The owner SHALL submit to its exact
-thread over the verified stdio connection.
+Azami SHALL require a negotiated Worker capability and a matching
+capability from the verified owner of the exact live launch and revision
+for automatic Task Delivery. It SHALL apply both at reservation and
+recovery and recheck them at input admission for the current placement.
+The owner SHALL send to the exact thread on its verified connection.
 
 #### Scenario: Deliver the first Task without human input
 
-- **GIVEN** an idle owned Codex conversation is seated as a Member before its first prompt
+- **GIVEN** an eligible idle owned Codex conversation seated as a Member before its first prompt
 - **WHEN** the coordinator assigns a Task to that Member
 - **THEN** the Delivery starts one turn without a prompt or per-Task action from the user
 - **AND** the conversation can read the Task and submit a Result through the existing owned tools
 
-#### Scenario: Defer while the owner is busy
+#### Scenario: Check the local interaction at the first write boundary
 
-- **WHEN** a draft, edit, pending human input, starting or running turn, or unresolved provider approval or question is present
-- **THEN** Azami preserves the interaction and defers automatic input through the existing Delivery lifecycle
-- **AND** it does not inject input into that turn or answer the approval
+- **WHEN** automatic input waits for write readiness
+- **THEN** the owner handles ready local input, provider requests and withdrawal before it attempts the first write
+- **AND** it rechecks ownership, idle state and the original suspend-aware deadline at the write boundary
+- **AND** it preserves a draft, active turn or pending approval and defers through the existing Delivery lifecycle
 
-#### Scenario: Lose authority before writing
+#### Scenario: Order a placement change against admission
 
-- **WHEN** the connection, launch or placement is invalidated before its applicable admission boundary, or its input permit expires before submission
-- **THEN** Azami sends no provider input under that authority
-- **AND** a repeated provider thread ID does not authorize a replacement launch
+- **WHEN** cancellation, reassignment or withdrawal is ordered before input admission
+- **THEN** Azami refuses the old attempt
+- **AND** a later remote change leaves any unobserved portion of an existing permit bounded by its original deadline
+- **AND** locally observed loss before writing prevents submission
+
+#### Scenario: Replace the owner or Worker generation
+
+- **WHEN** the current generation or launch lacks either positive capability, including a replacement with the same thread ID
+- **THEN** the target stays manual, holds no retained offer capacity for the attempt, and receives no permit
 
 ### Requirement: Confirm the owned turn and preserve uncertain outcomes
 
-Azami SHALL accept a turn-start Receipt for this route only when the
-verified owner correlates an accepted turn-start notification with the
-exact admitted request, provider turn and owned thread. It SHALL retain
-the original Delivery, admission and Receipt command identity for
-reconciliation through the existing lifecycle.
+The owner SHALL consume each admission at most once at the first write
+attempt or close it with verified non-submission. Azami SHALL accept
+a turn-start Receipt only from an accepted response and matching
+turn-start notification for the admitted request, turn and thread.
+It SHALL retain that correlation through turn completion or interruption
+until the correlation deadline and preserve normal human approval.
 
-#### Scenario: Record correlated start evidence once
+#### Scenario: Record correlated evidence once
 
-- **WHEN** the accepted response and matching turn-start notification establish the turn on the admitted launch
+- **WHEN** the matching response and notification arrive in either order
 - **THEN** Azami durably records one turn-start Receipt with owned-provider provenance
-- **AND** later duplicate evidence or replay cannot add another Receipt or authorize new input
+- **AND** neither a duplicate permit nor a lost ACK authorizes a second provider input
 
 #### Scenario: Lose the response after a possible submission
 
-- **WHEN** input might have reached the provider and positive evidence is missing
-- **THEN** Azami keeps the original attempt uncertain without sending the Task again
-- **AND** only verified non-submission can make it eligible for the existing successor recovery rules
+- **WHEN** the stream fails or the permit expires after possible input and positive evidence is missing
+- **THEN** Azami terminates the attempted frame on that stream and retains an unknown outcome
+- **AND** only verified non-submission can qualify for existing successor recovery
 
-### Requirement: Qualify automatic owned Codex Delivery before retiring stock seats
+#### Scenario: Reconcile evidence on a new uploading generation
 
-Azami SHALL preserve existing eligible Delivery routes until automatic
-owned Codex Delivery is qualified and the separate stock Codex retirement
-gate passes. An unqualified owned target SHALL remain manual. Verified
-evidence from an already admitted old Delivery SHALL reconcile only that
-admission on its original Ledger.
+- **WHEN** a current authenticated Worker uploads spooled evidence for an earlier admitted input
+- **THEN** Azami verifies the original Delivery, Bind, admission ID and generation, placement, evidence route and Receipt Command ID against the original Ledger
+- **AND** a replay adds no second Receipt and grants no new input authority
+- **AND** hook evidence cannot prove owned input, and owned evidence cannot prove hook-based input
 
-#### Scenario: Serve mixed routes before enabling retirement
+### Requirement: Preserve the owned Codex workflow before retiring stock seats
 
-- **WHEN** automatic owned Codex Delivery is unavailable or still being qualified
-- **THEN** eligible stock and Claude Code routes remain available under their existing authority
-- **AND** a manual owned target receives no input permit or automatic Receipt
+Azami SHALL preserve eligible stock and other native routes through
+qualification of automatic owned Codex Task Delivery, same-Task Messages,
+cancellation and restart recovery. Stock retirement SHALL follow the
+approved coordinator migration and role scope. An unqualified owned
+target SHALL remain manual.
+
+#### Scenario: Continue a Task after a question
+
+- **WHEN** the assigned Member asks a question by Message and the coordinator replies
+- **THEN** the reply can wake the eligible idle conversation without a human prompt
+- **AND** the Member can report a Result for the original Task through its authorized scope
+
+#### Scenario: Cancel while the conversation is busy
+
+- **WHEN** a Task is cancelled with a reason during a turn or approval
+- **THEN** the reason remains available to the Member and the coordinator can see the pending, deferred or unknown Delivery outcome
+- **AND** the notice does not interrupt the turn or answer the approval
+
+#### Scenario: Reseat after a machine or provider restart
+
+- **WHEN** a new launch replaces the old conversation
+- **THEN** it needs an authorized seat before recovering the original Task and its Messages
+- **AND** only work proven unsent can continue through the existing admission and recovery rules

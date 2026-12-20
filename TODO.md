@@ -44,9 +44,12 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   on Linux, macOS and Windows. Close when the first Task starts a turn
   without a human prompt and produces one correlated Receipt, and an
   uncertain attempt cannot send input twice.
-- [ ] Retire stock Codex seating after automatic owned Codex Delivery is
-  qualified, the capability transition and mixed-Node deferral checks
-  pass, and the release guidance is ready.
+- [ ] Qualify [owned Codex workflow parity](openspec/changes/deliver-tasks-to-owned-codex/tasks.md#3-stage-b-qualify-workflow-parity).
+  Close when a Member can ask and receive an answer on the same Task,
+  cancellation reasons stay visible, and restart preserves safe recovery.
+- [ ] Retire stock Codex seating within the approved role scope after
+  both owned Codex Delivery stages pass, the coordinator migration is
+  qualified, and the capability transition and release guidance are ready.
   [Owned Member stage 3](openspec/changes/own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
 - [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.

@@ -243,9 +243,10 @@ and the Claude attachment cases remain open in their respective work.
 
 ## 3. Retire the stock Codex path and qualify the release
 
-Enable retirement only after
-[automatic Task Delivery to owned Codex](../deliver-tasks-to-owned-codex/tasks.md)
-has passed qualification.
+Land and enable stock rejection last, after both stages of
+[owned Codex Delivery](../deliver-tasks-to-owned-codex/tasks.md) and the
+coordinator migration have passed. Apply only the approved role scope.
+Typed ownership checks and late-Receipt tests can land earlier.
 
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks
   activation while it can present legacy terminal observations. Retire
@@ -263,7 +264,9 @@ has passed qualification.
   Verify valid late evidence for an already admitted old attempt is recorded
   once on its original Ledger without reviving input or authority. Verify
   capacity release and eligible Delivery and Receipts. Qualify normal Worker
-  replacement with owner continuity and no intervention. A separate
+  replacement with owner continuity and no intervention, including a Task
+  Delivery in flight. This is the shared Worker acceptance for both
+  changes. A separate
   lost-continuity test requires withdrawal and explicit reseating. It
   cannot pass the normal replacement release check.
 - [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
