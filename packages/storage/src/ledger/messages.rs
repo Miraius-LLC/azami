@@ -542,6 +542,26 @@ async fn projected_destination(
     Err(MessageError::DestinationUnavailable)
 }
 
+async fn member_selector(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    selector: &MemberId,
+) -> Result<CurrentSeat, MessageError> {
+    if let Some(seat) = current_member_seat(tx, team, selector).await? {
+        return Ok(seat);
+    }
+    let mut matching = None;
+    for seat in current_team_seats(tx, team).await? {
+        if seat.role(tx).await?.0 == selector.0 {
+            if matching.is_some() {
+                return Err(MessageError::DestinationUnavailable);
+            }
+            matching = Some(seat);
+        }
+    }
+    matching.ok_or(MessageError::DestinationUnavailable)
+}
+
 async fn named_message_team(
     tx: &mut LedgerTransaction,
     source: &RunId,
@@ -688,24 +708,42 @@ async fn reserve_message(
     address: MessageDestination,
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
-    let (route, name) = match address {
+    let (route, name, recipient) = match address {
         MessageDestination::AllCoordinators { .. } => {
             return Err(MessageError::DestinationUnavailable);
         }
-        MessageDestination::Route(route) => (route, None),
+        MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
+            let team = &actor.endpoint.team;
+            let seat = member_selector(&mut tx.0, team, &selector).await?;
+            let member = MemberId(seat.member_id.clone());
+            if member == actor.endpoint.member
+                && message_team_start(&mut tx.0, team).await?.0 != actor.role
+            {
+                return Err(MessageError::DestinationUnavailable);
+            }
+            let placement = member_placement(&mut tx.0, &seat).await?;
+            let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
+            (MessageRoute::OwnMember(member), None, recipient)
+        }
+        MessageDestination::Route(route) => {
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
+            (route, None, recipient)
+        }
         MessageDestination::TeamName(name) => {
             let (target, allocation_event_id) =
                 named_message_team(&mut tx.0, &actor.endpoint.team, &name).await?;
+            let route = MessageRoute::TeamCoordinator(target);
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
-                MessageRoute::TeamCoordinator(target),
+                route,
                 Some(PinnedName {
                     name,
                     allocation_event_id,
                 }),
+                recipient,
             )
         }
     };
-    let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
     let recipient_endpoint = recipient.endpoint.clone();
     let (command_id, deadline_ms) =
         reserve_preparation(tx, SenderColumns::member(&actor.endpoint), 0, |id| {

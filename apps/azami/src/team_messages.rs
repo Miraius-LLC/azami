@@ -412,7 +412,7 @@ async fn send(
         body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
         ..Default::default()
     };
-    let (actor, command_id, result) = formation_entry::send_message(team, draft, body.into_bytes())
+    let sent = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
             Failure::MemberConnection(ClientError::MemberBinding(
@@ -425,7 +425,20 @@ async fn send(
                 None,
             ),
             error => message_seat_failure(error),
-        })?;
+        });
+    let (actor, command_id, result) = match sent {
+        Err(Failure::Message(mut failure))
+            if args.destination.as_deref() == Some("member")
+                && matches!(failure.error, MessageCallError::DestinationUnavailable) =>
+        {
+            if let Some((scope, candidates)) = message_recipient_candidates(team).await {
+                failure.next = format!("azami member list --team={}", quote_shell_word(&scope));
+                failure.candidates = candidates;
+            }
+            return Err(Failure::Message(failure));
+        }
+        result => result?,
+    };
     let recovery = lookup_command(&actor.run, &command_id);
     let result = result.map_err(|error| match error {
         MessageCallError::Connection(
@@ -444,6 +457,44 @@ async fn send(
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
+}
+
+#[cfg(unix)]
+async fn message_recipient_candidates(
+    team: Option<&str>,
+) -> Option<(String, Vec<(String, String)>)> {
+    use azami_client::formation_entry::Intent;
+    use formation_entry::{ContextViews, contexts};
+
+    let mut binding = None;
+    let team = match team {
+        Some(team) => team.to_owned(),
+        None => {
+            let own = contexts(None, Intent::MemberShow, &mut binding)
+                .await
+                .ok()??;
+            let [actor] = own.actors.as_slice() else {
+                return None;
+            };
+            actor.run.clone()
+        }
+    };
+    let prepared = contexts(Some(&team), Intent::MemberList, &mut binding)
+        .await
+        .ok()??;
+    let ContextViews::Status(rows) = prepared.views else {
+        return None;
+    };
+    let [status] = rows.as_slice() else {
+        return None;
+    };
+    let candidates = status
+        .message_recipients
+        .recipients
+        .iter()
+        .map(|row| (row.member_id.clone(), row.role_id.clone()))
+        .collect();
+    Some((status.run_id.clone(), candidates))
 }
 
 #[cfg(unix)]
@@ -610,6 +661,7 @@ fn write_failure(
         error,
         next: next.into(),
         lookup: false,
+        candidates: Vec::new(),
     })
 }
 
@@ -636,6 +688,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         error,
         next: next.into(),
         lookup: true,
+        candidates: Vec::new(),
         team_address: false,
     })
 }

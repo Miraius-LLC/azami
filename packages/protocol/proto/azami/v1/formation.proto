@@ -1296,9 +1296,16 @@ message ReadRunStatusResponse {
   optional string communication_tag = 35;
 }
 
-// A verified Member's recipient IDs in the selected Team.
+// A verified Member's recipients in the selected Team.
 message MessageRecipients {
   repeated string member_ids = 1;
+  repeated MessageRecipient recipients = 2;
+}
+
+message MessageRecipient {
+  string member_id = 1;
+  string role_id = 2;
+  optional string window_label = 3;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.

@@ -658,8 +658,10 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
 same-Team only. `member show coordinator` reads the current seat.
-From a seated pane, `member list --team TEAM` lists Message recipient IDs in
-that active Team. It includes no seat details or Task information.
+From a seated pane, `member list --team TEAM` lists each Message recipient's
+Member ID, Role ID, and current window label when available. The JSON retains
+`message_recipient_ids` and adds `message_recipients` with `member_id`,
+`role_id` and `window_label`.
 
 Authorized seat details show any configured Worker display name beside the
 Node ID. In JSON, `seat.node_id` stays the same and `seat.node_display_name`
@@ -698,8 +700,8 @@ check the ledger and backup before trying again. Expired bodies are displayed
 as expired. Unavailable Message IDs use the separate `message_not_found` code.
 
 Use `azami message write coordinator` for the current Team's coordinator,
-`azami message write member --member MEMBER_ID` for a Member on the same Team,
-or `azami message write TEAM_ID` as coordinator to contact another Team's
+`azami message write member ROLE` for a Member on the same Team, or
+`azami message write TEAM_ID` as coordinator to contact another Team's
 coordinator. Write the private body on standard input. Use `--team` to select
 your own verified seat when needed. Use `azami message read` for the latest
 received Message, `azami message read --history` for the paged inbox,
@@ -707,6 +709,11 @@ or `azami message read MESSAGE_ID` for an exact read. Repeating a history
 page can show the same Messages again. Use the returned page token to reach
 older Messages. Expired Messages show their metadata. Reading can place the
 body in your terminal or agent transcript.
+
+For example, use `azami message write member lead` when the coordinator's
+Role is `lead`. A current exact Member ID takes precedence over a matching
+Role ID. A vacant or ambiguous Role cannot receive a Message. Use the
+recipient list to find the intended Member ID.
 
 Use `azami message list --sent` to see the latest 20 recipients of Messages
 sent from your current Member seat. An announcement has one row per recipient.

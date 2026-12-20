@@ -659,7 +659,8 @@ cli-command-team-abandon-input = Record an unknown Delivery input outcome after 
 cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
-cli-member-message-recipients = Message recipient IDs
+cli-member-message-recipients = Message recipients (Member | Role | Window)
+cli-message-recipient-candidates = Available recipients (Member | Role)
 
 cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 

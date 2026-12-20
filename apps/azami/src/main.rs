@@ -1742,11 +1742,25 @@ async fn write_member_contexts(
         }
         if message_recipients_only {
             let ids = &status.message_recipients.member_ids;
+            let recipients = &status.message_recipients.recipients;
             if json {
-                values.push(serde_json::json!({
+                let mut value = serde_json::json!({
                     "team_id": actor.run,
                     "message_recipient_ids": ids,
-                }));
+                });
+                if !recipients.is_empty() {
+                    value["message_recipients"] = serde_json::json!(
+                        recipients
+                            .iter()
+                            .map(|row| serde_json::json!({
+                                "member_id": row.member_id,
+                                "role_id": row.role_id,
+                                "window_label": row.window_label,
+                            }))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                values.push(value);
             } else {
                 writeln!(
                     terminal,
@@ -1759,8 +1773,25 @@ async fn write_member_contexts(
                     actor.run.escape_debug()
                 )
                 .map_err(Failure::OutputFailed)?;
-                for id in ids {
-                    writeln!(terminal, "{}", id.escape_debug()).map_err(Failure::OutputFailed)?;
+                if recipients.is_empty() {
+                    for id in ids {
+                        writeln!(terminal, "{}", id.escape_debug())
+                            .map_err(Failure::OutputFailed)?;
+                    }
+                }
+                for row in recipients {
+                    write!(
+                        terminal,
+                        "{} | {}",
+                        row.member_id.escape_debug(),
+                        row.role_id.escape_debug()
+                    )
+                    .map_err(Failure::OutputFailed)?;
+                    if let Some(label) = &row.window_label {
+                        write!(terminal, " | {}", label.escape_debug())
+                            .map_err(Failure::OutputFailed)?;
+                    }
+                    writeln!(terminal).map_err(Failure::OutputFailed)?;
                 }
             }
             continue;

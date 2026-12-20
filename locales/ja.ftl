@@ -659,7 +659,8 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入�
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
-cli-member-message-recipients = メッセージの宛先に使える Member ID
+cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
+cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
