@@ -7375,7 +7375,6 @@ pub mod hook_receipts {
         root: PathBuf,
         uid: u32,
         node: Option<String>,
-        origin: String,
         _lock: File,
     }
 
@@ -7559,13 +7558,8 @@ pub mod hook_receipts {
                 root,
                 uid,
                 node,
-                origin,
                 _lock: lock,
             })
-        }
-
-        pub(crate) fn scope(&self) -> (&str, Option<&str>) {
-            (&self.origin, self.node.as_deref())
         }
 
         /// Select the Node authenticated by the current Worker connection.
@@ -7591,12 +7585,6 @@ pub mod hook_receipts {
             let path = self.root.join(hashed_path(node));
             check_private_path(&path, self.uid, true)?;
             Ok(path)
-        }
-
-        pub(crate) fn check_writable(&self) -> io::Result<()> {
-            let file = tempfile::NamedTempFile::new_in(self.node_directory()?)?;
-            file.as_file().sync_all()?;
-            file.close()
         }
 
         pub(crate) fn load(&self) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
