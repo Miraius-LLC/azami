@@ -304,8 +304,7 @@ impl RunLifecycle {
             command,
             generation,
             reason,
-            non_submission,
-            None,
+            (non_submission, None),
             confirm_connection,
         )
         .await
@@ -321,8 +320,10 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         generation: &str,
         reason: DeliveryDeferralReason,
-        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
-        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
+        (non_submission, check_route): (
+            Option<DeliveryNonSubmissionReport<'_>>,
+            Option<azami_storage::DeliveryRouteCheck<'_>>,
+        ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
@@ -334,8 +335,7 @@ impl RunLifecycle {
                 (node_id, generation),
                 reason,
                 command.occurred_at,
-                (non_submission, credential),
-                check_route,
+                (non_submission, credential, check_route),
                 confirm_connection,
             )
             .await?

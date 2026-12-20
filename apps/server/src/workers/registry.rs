@@ -361,9 +361,13 @@ impl WorkerConnections {
     fn stock_cutover_qualified(&self) -> bool {
         // Stage B and the coordinator migration must qualify before cutover.
         #[cfg(test)]
-        return self.test_stock_cutover.load(Ordering::Acquire);
+        {
+            self.test_stock_cutover.load(Ordering::Acquire)
+        }
         #[cfg(not(test))]
-        false
+        {
+            false
+        }
     }
 
     // Called under the Worker admission lock shared with generation publication.

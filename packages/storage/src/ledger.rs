@@ -1613,8 +1613,7 @@ impl Storage {
             worker,
             reason,
             occurred_at,
-            (non_submission, None),
-            None,
+            (non_submission, None, None),
             confirm_connection,
         )
         .await
@@ -1630,8 +1629,7 @@ impl Storage {
         worker: (&str, &str),
         reason: DeliveryDeferralReason,
         occurred_at: i64,
-        (non_submission, credential): WorkerDeferralEvidence<'_>,
-        check_route: Option<DeliveryRouteCheck<'_>>,
+        (non_submission, credential, check_route): WorkerDeferralEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let (node, generation) = worker;
@@ -3096,6 +3094,7 @@ type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
 type WorkerDeferralEvidence<'a> = (
     Option<DeliveryNonSubmissionReport<'a>>,
     Option<WorkerCredential<'a>>,
+    Option<DeliveryRouteCheck<'a>>,
 );
 
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
@@ -6399,8 +6398,7 @@ async fn worker_delivery_fence_contract(url: &str) {
                     (&binding.node_id, "legacy-generation"),
                     reason,
                     3,
-                    (None, Some((origin, &digest))),
-                    None,
+                    (None, Some((origin, &digest)), None),
                     || panic!("an inactive Event must not confirm the connection"),
                 )
                 .await,
@@ -6483,8 +6481,7 @@ async fn worker_delivery_fence_contract(url: &str) {
                 (&binding.node_id, "old"),
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 2,
-                (None, credential),
-                None,
+                (None, credential, None),
                 || Ok(()),
             )
             .await,
@@ -6592,8 +6589,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::PayloadTooLarge,
             3,
-            (None, credential),
-            None,
+            (None, credential, None),
             || Ok(()),
         )
     };
@@ -6628,8 +6624,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             reason,
             3,
-            (None, credential),
-            None,
+            (None, credential, None),
             || Ok(()),
         )
     };
@@ -6667,8 +6662,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::CodexThreadMissing,
             3,
-            (None, credential),
-            None,
+            (None, credential, None),
             || Ok(()),
         )
         .await

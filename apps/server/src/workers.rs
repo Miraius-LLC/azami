@@ -1675,11 +1675,13 @@ impl WorkerService for WorkerTransport {
                 &command,
                 &request.connection_generation,
                 reason,
-                non_submission,
-                Some(&|binding| {
-                    self.connections
-                        .verify_delivery_route(binding, &request.connection_generation)
-                }),
+                (
+                    non_submission,
+                    Some(&|binding| {
+                        self.connections
+                            .verify_delivery_route(binding, &request.connection_generation)
+                    }),
+                ),
                 || {
                     self.connections
                         .confirm_delivery_generation(&node, &request.connection_generation)
