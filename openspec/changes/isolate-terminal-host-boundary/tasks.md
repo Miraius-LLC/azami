@@ -20,7 +20,7 @@ the integrated develop revision.
 | Current develop | 1.1 setup presentation and 1.2 declared skill preparation | Both preserve the existing setup and packaged role guidance. |
 | Integrated A2, including the terminal fixes | 2.1 owned route bridge and 4.1 picker services once 1.2 is integrated | Coordinate the bounded executable wiring with A2 and land 2.1 first if their entry edits intersect. |
 | 2.1 landed | 2.2 Unix then 2.3 Windows extraction. 4.2 service plan work can proceed alongside them after the managed-child status shape is agreed. | 2.2 → 2.3 → 2.4 Claude → 3.1 observation composition. Use that order to avoid competing edits to the Worker host and observation modules. |
-| 3.1 landed | 3.2 native CLI proof, and 4.3 setup activation if 1.1, 1.2, 4.1 and 4.2 are complete | 3.2 and 4.1 → 3.3 initial seating and target list → 3.4 seated CLI operations. 4.4 follows 4.3 and the management command decision. |
+| 3.1 landed | 3.2 native CLI proof, and 4.3 setup activation if 1.1, 1.2, 4.1 and 4.2 are complete | 3.2 and 4.1 → 3.3 initial seating and target list → 3.4 seated CLI operations. 4.4 follows 4.3. |
 | Working replacement paths | 5.1 public transition after 3.4, 4.1 and 4.4. 5.2 optional bundle after 2.4, 3.4, 4.1 and 4.3. | Start 5.1 and 5.2 from their prerequisites. Sequence the shared executable/composition edits. 5.3 follows both and automatic Delivery qualification. |
 
 Start **1.1** first. Its setup UI has its own files and existing
@@ -250,7 +250,7 @@ without waiting for A2 or changing what existing installations do.
     `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 1.1, 1.2, 4.1 and 4.2. Reuse the existing setup recovery
-    guidance until 4.4 supplies the chosen focused command family.
+    guidance until 4.4 supplies the focused command family.
   - **Verify** New installed Herdr preselected, absent Herdr with no
     optional stage, deselection, explicit disablement preserved,
     and `--yes` matching each initial selection. Cover partial
@@ -260,15 +260,14 @@ without waiting for A2 or changing what existing installations do.
     share public registration. 4.4 consumes the same operation
     implementation. Align CLI diagnostic edits with 5.1.
 
-- [ ] **4.4 Expose one focused enable, disable and remove command family.**
-  Use the approved command naming and the same apply path as setup.
-  Distinguish disablement with retained registration from removal.
-  Update ADR 0006 to describe the chosen entry and retire the proposed
-  alternative spelling in this design.
+- [ ] **4.4 Implement `azami config plugin enable/disable/remove <id>`.**
+  Use the command family recorded in [ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation)
+  and the same apply path as initial setup. Distinguish disablement
+  with retained registration from removal.
   - **Files** `apps/cli/src/lib.rs`, `apps/azami/src/main.rs`,
     `apps/azami/src/setup.rs`, `apps/azami/tests/setup.rs`,
-    `docs/adr/0006-plugins.md`, `locales/en.ftl`, `locales/ja.ftl`.
-  - **Needs** 4.3 and the maintainer's command naming decision.
+    `locales/en.ftl`, `locales/ja.ftl`.
+  - **Needs** 4.3.
   - **Verify** Named operation affects only the selected integration
     and skill. Disable then general setup preserves disablement.
     Explicit enable reuses the managed registration; remove and retry

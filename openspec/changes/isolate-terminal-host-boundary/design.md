@@ -413,20 +413,14 @@ Setup complete.
 
 #### Add or remove a plugin after setup
 
-**Decision requested: use the plugin management command family from
-[ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation).**
-Recommend `azami config plugin enable <id>`, `disable <id>` and
-`remove <id>` as the sole public management commands. Add `remove` to
-that family in the ADR when the command is approved. Keep `azami setup`
-for combined device setup. Each management invocation names one target
-and one action, following the
-[CLI conventions](../../../docs/conventions/cli.md). The alternative
-`azami setup --plugin` and `--remove-plugin` needs a third mode for
-temporary disablement and turns the setup command into a second
-management entry point. Use one family and the same lifecycle
-implementation for setup and focused operations.
+**Decision (2026-12-20):** use the
+[ADR 0006 command family](../../../docs/adr/0006-plugins.md#loading-and-activation)
+for ongoing management. `azami config plugin enable <id>`,
+`azami config plugin disable <id>` and `azami config plugin remove <id>`
+each apply one action to one integration. `azami setup` remains the
+first-run workflow and uses the same lifecycle implementation.
 
-| Intent | Proposed command | Effect |
+| Intent | Command | Effect |
 | --- | --- | --- |
 | Add, re-enable or repair the bundled integration | `azami config plugin enable herdr` | Establish or reuse the matching managed registration and install its declared skill. |
 | Temporarily stop the integration | `azami config plugin disable herdr` | Keep the registration and its settings, persist the explicit disabled state, and remove the unchanged installed supplement. |

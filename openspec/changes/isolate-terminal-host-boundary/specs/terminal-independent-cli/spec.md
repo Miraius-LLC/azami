@@ -150,18 +150,28 @@ installation unchanged.
 - **THEN** setup reports the registration and skill outcomes and marks the item incomplete
 - **AND** retry addresses the same plugin and reuses the confirmed matching registration
 
-#### Scenario: Manage a plugin after initial setup
-
-- **WHEN** the user names a plugin to enable, disable or remove
-- **THEN** setup limits the operation to the named plugin and its skill
-- **AND** disable preserves the registration and settings while removal removes the managed registration
-- **AND** retry reconciles outstanding owned skill files while preserving local edits
-
 #### Scenario: Setup directs the user to the getting-started guide
 
 - **WHEN** setup reports the next step
 - **THEN** the core guide describes the CLI workflow
 - **AND** any selected plugin supplies its own optional getting-started guidance
+
+### Requirement: Provide one command family for ongoing plugin management
+
+Azami SHALL use `azami config plugin enable <id>` to activate or repair
+an integration, `azami config plugin disable <id>` to deactivate it
+while retaining registration and settings, and
+`azami config plugin remove <id>` to remove its managed registration.
+Each invocation SHALL act on the named plugin and its declared skill.
+`azami setup` SHALL remain the combined first-run workflow and use the
+same plugin lifecycle operations.
+
+#### Scenario: Disable, re-enable or remove a managed integration
+
+- **WHEN** the user runs an explicit lifecycle command for a managed plugin
+- **THEN** disable retains its registration and settings, enable reuses the matching registration, and remove removes the managed registration
+- **AND** disable and remove reconcile only the named plugin's owned skill files, preserving local edits
+- **AND** retry addresses outstanding effects for that same plugin
 
 ### Requirement: Manage plugin-owned skills through the public contract
 
