@@ -8,8 +8,7 @@ use azami_protocol::{
         ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
         PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage,
         ReportDeliveryDeferralRequest, ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
-        TeamMessageRequest, execute_formation_entry_request::Command,
-        prepare_team_message::Destination, team_message_request::Action,
+        execute_formation_entry_request::Command, prepare_team_message::Destination,
     },
     formation_entry::Intent,
 };
