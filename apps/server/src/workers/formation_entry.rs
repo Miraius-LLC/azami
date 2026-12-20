@@ -383,6 +383,8 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
+        | Route::TaskRead
+        | Route::TaskWait
         | Route::TaskWaitOpen => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
