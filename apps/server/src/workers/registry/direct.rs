@@ -50,6 +50,21 @@ impl Connection {
 }
 
 impl WorkerConnections {
+    pub(in crate::workers) fn has_unresolved_direct_offer(
+        &self,
+        node: &str,
+        delivery: &str,
+    ) -> bool {
+        self.nodes()
+            .get(node)
+            .and_then(|entry| entry.connection.as_ref())
+            .filter(|connection| connection.is_live(Instant::now()))
+            .and_then(|connection| connection.direct.as_ref())
+            .filter(|direct| !direct.sender.is_closed())
+            .and_then(|direct| direct.offered.get(delivery))
+            .is_some_and(|offer| !offer.withdrawn && offer.handed_off.is_none())
+    }
+
     pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
         self.nodes()
             .get(node)

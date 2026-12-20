@@ -5,10 +5,11 @@ use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DIRECT_DELIVERY_CAPABILITY,
     azami::v1::{
         DeliveryAction, DeliveryDeferralReason, DirectDeliveryOutcome,
-        ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, PrepareFormationEntryRequest,
-        PrepareFormationEntryResponse, PrepareTeamMessage, ReportDeliveryDeferralRequest,
-        ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
-        execute_formation_entry_request::Command, prepare_team_message::Destination,
+        ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
+        PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage,
+        ReportDeliveryDeferralRequest, ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
+        TeamMessageRequest, execute_formation_entry_request::Command,
+        prepare_team_message::Destination, team_message_request::Action,
     },
     formation_entry::Intent,
 };
@@ -189,6 +190,67 @@ async fn direct_delivery(url: &str) {
         assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
         receipt.message_id
     };
+    let lookup = async |message: &str| {
+        let request = TeamMessageRequest {
+            action: Some(Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: message.strip_prefix("message:").unwrap().into(),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let intent = Intent::MessageRead(&request);
+        let prepared = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: "a".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response = fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::ReadMessage(Box::new(request))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(azami_protocol::azami::v1::execute_formation_entry_response::Result::Message(
+            message,
+        )) = response.result
+        else {
+            panic!("expected Message response")
+        };
+        let Some(azami_protocol::azami::v1::team_message_response::Result::Recorded(receipt)) =
+            message.result
+        else {
+            panic!("expected recorded Message")
+        };
+        receipt
+    };
     let report = async |generation: &str,
                         id: &str,
                         window: &str,
@@ -237,6 +299,10 @@ async fn direct_delivery(url: &str) {
     assert_eq!(original.message.message_id, message);
     assert_eq!(original.message.body, "全文が届きます。\nSecond line.");
     assert!(!original.short_reference.is_empty());
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("waiting")
+    );
 
     // Leaving the first pane unanswered does not delay an unrelated pane.
     let other = send("run:c", "Independent window").await;
@@ -255,6 +321,9 @@ async fn direct_delivery(url: &str) {
     let later = send("run:b", "Second waiting Message").await;
     assert_eq!(next(&mut first).await.message.message_id, later);
     drop(first);
+    let disconnected = lookup(&message).await;
+    assert_eq!(disconnected.notice_state, "pending");
+    assert_eq!(disconnected.delivery_stage.as_deref(), Some("unknown"));
 
     let mut replacement = connect("replacement");
     observe(
@@ -271,6 +340,10 @@ async fn direct_delivery(url: &str) {
     assert_eq!(retry.expected_session_id, original.expected_session_id);
     assert!(retry.retransmission);
     assert_eq!(retry.message.body, original.message.body);
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("unknown")
+    );
     assert_eq!(next(&mut replacement).await.message.message_id, later);
     assert!(
         !report(

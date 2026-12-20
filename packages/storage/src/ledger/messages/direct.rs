@@ -83,10 +83,12 @@ pub(in crate::ledger) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<Option<MessageNotice>, MessageError> {
+    let delivery = format!("delivery:{}", message_id(command));
     let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool)>(
+        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>)>(
             "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
-                    m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0
+                    m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0,
+                    COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -94,27 +96,34 @@ pub(in crate::ledger) async fn state(
                    SELECT 1 FROM azami_message_notices n WHERE n.delivery_id = d.delivery_id
                ))",
         )
-        .bind(format!("delivery:{}", message_id(command)))
+        .bind(&delivery)
         .fetch_optional(conn)
     })?;
-    Ok(state.map(|(state, expired, started, unknown)| {
-        let compatibility = match (state.as_str(), expired) {
-            ("handed_off", _) => "received",
-            (_, true) => "expired",
-            ("awaiting_first_turn", _) => "awaiting_first_turn",
-            _ => "pending",
-        };
-        let stage = match (started, state.as_str(), unknown, expired) {
-            (true, _, _, _) => "started",
-            (_, "handed_off", _, _) => "handed_off",
-            (_, _, true, _) | (_, _, _, true) => "unknown",
-            _ => "waiting",
-        };
-        MessageNotice::Direct {
-            compatibility,
-            stage,
-        }
-    }))
+    Ok(
+        state.map(|(state, expired, started, unknown, unresolved, node)| {
+            let compatibility = match (state.as_str(), expired) {
+                ("handed_off", _) => "received",
+                (_, true) => "expired",
+                ("awaiting_first_turn", _) => "awaiting_first_turn",
+                _ => "pending",
+            };
+            let stage = match (started, state.as_str(), unknown || unresolved, expired) {
+                (true, _, _, _) => "started",
+                (_, "handed_off", _, _) => "handed_off",
+                (_, _, true, _) | (_, _, _, true) => "unknown",
+                _ => "waiting",
+            };
+            MessageNotice::Direct {
+                compatibility,
+                stage,
+                awaiting_outcome: node
+                    .filter(|_| {
+                        unresolved && !unknown && !expired && !started && state == "waiting"
+                    })
+                    .map(|node| (node, delivery)),
+            }
+        }),
+    )
 }
 
 impl Storage {
@@ -228,7 +237,11 @@ impl Storage {
             let next_prefix = format!("message-notice-offer:{delivery};");
             let chosen = execute!(&mut tx, |conn| {
                 sqlx::query(
-                    "UPDATE azami_direct_deliveries AS d SET offer_route = 'direct'
+                    "UPDATE azami_direct_deliveries AS d
+                     SET offer_route = 'direct', outcome_ms = NULL,
+                         input_unknown = CASE
+                             WHEN d.offer_route = 'direct' AND d.outcome_ms IS NULL THEN 1
+                             ELSE d.input_unknown END
                      WHERE d.delivery_id = $1 AND d.state = 'waiting'
                        AND (d.offer_route = 'direct' OR (d.offer_route IS NULL
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
@@ -562,7 +575,11 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             let sequence = query!(&mut tx, |conn| {
                 sqlx::query_scalar(
-                    "UPDATE azami_direct_deliveries AS d SET outcome_ms = $5, reason = $6
+                    "UPDATE azami_direct_deliveries AS d
+                     SET outcome_ms = $5, reason = $6,
+                         input_unknown = CASE
+                             WHEN d.offer_route = 'direct' AND d.outcome_ms IS NULL THEN 1
+                             ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind = 'message'
                        AND d.reason IS DISTINCT FROM $6
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s

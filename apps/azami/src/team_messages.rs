@@ -603,12 +603,12 @@ fn render_message_notice(
         _ => return render(language, &notice_label(state, reason, short), &[]),
     };
     let stage = render(language, label, &[]);
-    if matches!(state, "pending" | "received" | "turn_started") {
-        stage
-    } else {
-        let detail = render(language, &notice_label(state, reason, short), &[]);
-        format!("{stage} ({detail})")
-    }
+    let detail = match state {
+        "pending" | "received" | "turn_started" => return stage,
+        "not_registered" if short => "cli-message-announcement-no-separate-notice".into(),
+        _ => notice_label(state, reason, short),
+    };
+    format!("{stage} ({})", render(language, &detail, &[]))
 }
 
 #[cfg(unix)]
@@ -683,7 +683,9 @@ fn render_announcement(
             )
         )?;
         for recipient in &receipt.recipients {
-            let label = if recipient.notice_state == "not_registered" {
+            let label = if recipient.notice_state == "not_registered"
+                && recipient.delivery_stage.is_none()
+            {
                 render(language, "cli-message-announcement-no-separate-notice", &[])
             } else {
                 render_message_notice(
@@ -1043,6 +1045,35 @@ mod tests {
                 assert_eq!(output.lines().last(), Some(lookup.as_str()));
             }
         }
+    }
+
+    #[test]
+    fn announcement_text_shows_an_unknown_stage_with_no_separate_notice() {
+        let receipt = CoordinatorAnnouncementReceipt {
+            recipients: vec![
+                azami_protocol::azami::v1::CoordinatorAnnouncementRecipient {
+                    team_id: "run:fixture".into(),
+                    member_id: "lead".into(),
+                    notice_state: "not_registered".into(),
+                    delivery_stage: Some("unknown".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        render_announcement(
+            &mut output,
+            &receipt,
+            false,
+            Language::English,
+            "command",
+            "lookup",
+        )
+        .unwrap();
+        assert!(std::str::from_utf8(&output).unwrap().lines().any(|line|
+            line == "run:fixture / lead: Unknown (Message recorded. No separate notice. Read it in this Team.)"
+        ));
     }
 
     #[test]

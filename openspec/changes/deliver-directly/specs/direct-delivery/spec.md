@@ -96,3 +96,20 @@ told once with the reason.
 - **THEN** the Message is marked handed off to the window
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
+
+### Requirement: Show how far each item got
+
+The sender SHALL see waiting, handed off to the window, started, or unknown.
+The Message write receipt and command lookup SHALL show that stage separately
+from their existing notice status. An announcement SHALL show each recipient's
+stage separately.
+
+#### Scenario: An offer loses its Worker connection
+
+- **WHEN** a direct offer loses its Worker connection before a conclusive outcome
+- **THEN** the sender sees unknown until the outcome is confirmed
+
+#### Scenario: List sent Messages
+
+- **WHEN** a coordinator lists sent Messages
+- **THEN** each recipient of an announcement appears with its own stage

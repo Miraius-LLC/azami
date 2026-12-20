@@ -8,7 +8,10 @@
 - [ ] 1.4 Submit from the Worker without bind and admission writes
 - [ ] 1.5 Write into the window from the Herdr plugin when the native route fails
 - [ ] 1.6 Tell the sender about non-delivery
-- [x] 1.7 Reconcile unconfirmed Codex input with the live queue and thread history before resubmitting
+- [ ] 1.17 Ask Codex for the client ID before submitting again
+- [ ] 1.18 Show waiting, handed off, started, and unknown, and list sent items
+  - Message receipts and command lookup show the stage for each recipient.
+  - Remaining work: list sent items.
 
 ## 2. Tasks and Reports
 

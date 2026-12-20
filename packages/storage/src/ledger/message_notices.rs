@@ -15,6 +15,9 @@ pub enum MessageNotice {
     Direct {
         compatibility: &'static str,
         stage: &'static str,
+        // Only a live, unresolved offer can turn this provisional unknown
+        // into waiting. The pair identifies the Node and Delivery to check.
+        awaiting_outcome: Option<(String, String)>,
     },
 }
 

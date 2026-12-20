@@ -347,7 +347,7 @@ impl WorkerTransport {
         let mut receipt = wire_receipt(write.receipt);
         let code = self.notice_code(&write.notice);
         (receipt.notice_state, receipt.notice_reason) = notice_fields(code);
-        receipt.delivery_stage = Some(delivery_stage(&write.notice, code).into());
+        receipt.delivery_stage = Some(self.delivery_stage(&write.notice, code).into());
         receipt
     }
 
@@ -386,7 +386,7 @@ impl WorkerTransport {
                         member_id: recipient.endpoint.member.0,
                         notice_state,
                         notice_reason,
-                        delivery_stage: Some(delivery_stage(&recipient.notice, code).into()),
+                        delivery_stage: Some(self.delivery_stage(&recipient.notice, code).into()),
                         ..Default::default()
                     }
                 })
@@ -394,21 +394,32 @@ impl WorkerTransport {
             ..Default::default()
         }))
     }
-}
 
-fn delivery_stage(notice: &MessageNotice, code: &str) -> &'static str {
-    if let MessageNotice::Direct { stage, .. } = notice {
-        return stage;
-    }
-    match code {
-        "received" => "handed_off",
-        "turn_started" => "started",
-        "pending"
-        | "retrying"
-        | "retrying_codex_thread_missing"
-        | "binding_changed"
-        | "observation_unavailable" => "waiting",
-        _ => "unknown",
+    fn delivery_stage(&self, notice: &MessageNotice, code: &str) -> &'static str {
+        if let MessageNotice::Direct {
+            stage,
+            awaiting_outcome,
+            ..
+        } = notice
+        {
+            if let Some((node, delivery)) = awaiting_outcome
+                && self.connections.has_unresolved_direct_offer(node, delivery)
+            {
+                return "waiting";
+            }
+            return stage;
+        }
+        match code {
+            "received" => "handed_off",
+            "turn_started" => "started",
+            "pending"
+            | "retrying"
+            | "retrying_codex_thread_missing"
+            | "binding_changed"
+            | "observation_unavailable"
+            | "awaiting_first_turn" => "waiting",
+            _ => "unknown",
+        }
     }
 }
 
