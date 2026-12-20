@@ -6075,23 +6075,23 @@ mod worker_connection {
         fn check(&self, keep_active: bool) {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
-                ("task create", 19, 2),
-                ("task write", 14, 2),
-                ("task read", 12, 4),
+                ("task create", 18, 2),
+                ("task write", 12, 2),
+                ("task read", 10, 4),
                 ("task list", 7, 2),
                 ("member show", 9, 3),
                 ("team show", 5, 2),
                 ("team show --operator", 1, 1),
-                ("task wait", 14, 5),
+                ("task wait", 12, 5),
             ];
             if keep_active {
                 budgets[4] = ("member show", 13, 5);
-                budgets.push(("task wait with continuation", 16, 6));
+                budgets.push(("task wait with continuation", 14, 6));
                 budgets.extend([
-                    ("wait one empty", 9, 3),
-                    ("wait one Result", 14, 5),
-                    ("wait eight empty", 9, 3),
-                    ("wait eight, last Result", 14, 5),
+                    ("wait one empty", 7, 3),
+                    ("wait one Result", 12, 5),
+                    ("wait eight empty", 7, 3),
+                    ("wait eight, last Result", 12, 5),
                 ]);
                 if std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN").is_some() {
                     budgets.extend([
