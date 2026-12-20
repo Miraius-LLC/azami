@@ -83,18 +83,19 @@ pub fn preserve_report_retry(
     let key = hex::encode(scope.finalize());
     let root = protected_file::open_directory(directory, true)?
         .ok_or(CredentialError::MissingDirectory)?;
-    let _lock = protected_file::lock_file(&root, &format!("{key}.lock"))?;
     let name = format!("{key}.txt");
-    if let Some(file) = protected_file::open_file(&root, &name)? {
-        let mut saved = Vec::new();
-        file.take(body.len() as u64 + 1)
-            .read_to_end(&mut saved)
-            .map_err(|_| CredentialError::FileOperation)?;
-        if saved != body {
-            return Err(CredentialError::FileOperation);
-        }
-    } else {
-        protected_file::write_file(&root, &name, body)?;
+    let saved = match protected_file::open_file(&root, &name)? {
+        Some(file) => file,
+        None if protected_file::create_file(&root, &name, body)? => return Ok(directory.join(name)),
+        None => protected_file::open_file(&root, &name)?.ok_or(CredentialError::FileOperation)?,
+    };
+    let mut existing = Vec::new();
+    saved
+        .take(body.len() as u64 + 1)
+        .read_to_end(&mut existing)
+        .map_err(|_| CredentialError::FileOperation)?;
+    if existing != body {
+        return Err(CredentialError::FileOperation);
     }
     Ok(directory.join(name))
 }

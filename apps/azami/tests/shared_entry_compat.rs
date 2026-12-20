@@ -7479,19 +7479,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.contains("azami task list --team "));
     let home = fixture.directory.path().canonicalize().unwrap();
     let retries = home.join("home/.local/state/azami/report-retries");
-    let retry_count = || {
-        std::fs::read_dir(&retries)
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "txt")
-            })
-            .count()
-    };
+    let retry_count = || std::fs::read_dir(&retries).unwrap().count();
     let first_tmp = tempfile::tempdir_in(&home).unwrap();
     let other_tmp = tempfile::tempdir_in(&home).unwrap();
     let shell = |pane, tmp: &Path| {
@@ -7506,17 +7494,6 @@ async fn check_member_rebind(database: Option<&str>) {
             .env("AZAMI_RETRY_FIXTURE_BODY", REPORT);
         shell
     };
-    // Make contention with the old directory-wide lock deterministic.
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&retries)
-        .unwrap();
-    let shared_lock = std::fs::File::create_new(retries.join("write.lock")).unwrap();
-    shared_lock
-        .set_permissions(std::fs::Permissions::from_mode(0o600))
-        .unwrap();
-    shared_lock.try_lock().unwrap();
     let reject = |write: &[&str], body| {
         let mut command = shell(REVIEW_PANE, first_tmp.path());
         command.env("AZAMI_RETRY_FIXTURE_BODY", body)
@@ -7536,7 +7513,6 @@ async fn check_member_rebind(database: Option<&str>) {
     let (refused, other) = tokio::join!(first.output(), other.output());
     let refused = refused.unwrap();
     let other = other.unwrap();
-    drop(shared_lock);
     assert!(!other.status.success(), "{other:?}");
     let other: serde_json::Value = serde_json::from_slice(&other.stderr).unwrap();
     let other_path = other["next_commands"][0]
@@ -7600,7 +7576,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(retried.status.success(), "{retried:?}");
     let report: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
-    assert_eq!(retry_count(), 0);
+    assert!(std::fs::read_dir(&retries).unwrap().next().is_none());
     assert!(
         successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
             .await
