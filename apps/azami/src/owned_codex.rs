@@ -2822,7 +2822,7 @@ mod tests {
                 &mut display,
                 ConsoleInput::Typing(console),
                 std::future::pending(),
-                Some(deliveries),
+                Some(DeliveryOffers::Fixture(deliveries)),
                 || Some(clock.elapsed()),
             ),
             async {
