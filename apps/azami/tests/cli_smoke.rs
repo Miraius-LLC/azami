@@ -7649,17 +7649,15 @@ mod worker_connection {
                 println!("reply ({language_flag}): {}", reply.trim());
                 const ANNOUNCEMENT: &str = "Scheduled maintenance fixture";
                 let long_announcement = ANNOUNCEMENT.repeat(100);
-                for (args, operator_sender, count, body) in [
+                for (args, operator_sender, body) in [
                     (
                         &["message", "write", "--all", "--team", run][..],
                         false,
-                        1,
                         ANNOUNCEMENT,
                     ),
                     (
                         &["message", "write", "--all", "--operator"][..],
                         true,
-                        2,
                         long_announcement.as_str(),
                     ),
                 ] {
@@ -7689,7 +7687,7 @@ mod worker_connection {
                     assert!(output.status.success(), "{output:?}");
                     assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
                     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-                    assert_eq!(result["result"]["recorded"], count);
+                    assert_eq!(result["result"]["recorded"], 1);
                     let (announcement_worker, offer) =
                         timeout(Duration::from_secs(8), observed.recv())
                             .await
@@ -7744,45 +7742,44 @@ mod worker_connection {
                     assert!(short.status.success(), "{short:?}");
                     let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
                     assert_eq!(short["result"]["command_id"], command);
-                    assert_eq!(short["result"]["recorded"], count);
+                    assert_eq!(short["result"]["recorded"], 1);
                     assert_eq!(
                         short["result"]["lookup_command"],
                         result["result"]["lookup_command"]
                     );
 
                     if operator_sender {
-                        let assert_mix = |result: &serde_json::Value, received| {
-                            let rows = result["recipients"].as_array().unwrap();
-                            assert_eq!(rows.len(), 2);
-                            let state = |team, code, status, stage| {
-                                let row = rows.iter().find(|row| row["team_id"] == team).unwrap();
-                                assert_eq!(row["notice_state"], code);
-                                assert_eq!(row["notice_status"], status);
-                                assert_eq!(row["delivery_stage"], stage);
-                                assert!(row.get("notice_next").is_none());
+                        let assert_operator_receipt = |result: &serde_json::Value, received| {
+                            assert_eq!(result["recorded"], 1);
+                            assert_eq!(result["skipped_unseated_teams"], serde_json::json!([run]));
+                            let [row] = result["recipients"].as_array().unwrap().as_slice() else {
+                                panic!("expected only the active recipient: {result}");
                             };
-                            state(run, "binding_changed", "held", "waiting");
-                            if received {
-                                state(target, "received", "delivered", "handed_off");
+                            assert_eq!(row["team_id"], target);
+                            let (code, status, stage) = if received {
+                                ("received", "delivered", "handed_off")
                             } else {
-                                state(target, "pending", "pending", "waiting");
-                            }
-                            assert!(result["notice_next"].is_string());
+                                ("pending", "pending", "waiting")
+                            };
+                            assert_eq!(row["notice_state"], code);
+                            assert_eq!(row["notice_status"], status);
+                            assert_eq!(row["delivery_stage"], stage);
+                            assert!(result.get("notice_next").is_none());
                         };
-                        assert_mix(&result["result"], false);
+                        assert_operator_receipt(&result["result"], false);
                         record_handoff(&announcement_worker, &offer.delivery_id).await;
                         let id = result["result"]["command_id"].as_str().unwrap();
                         let verify = ["message", "write", "--operator", "--command-id", id];
-                        for (flags, held, delivered) in [
+                        for (flags, skipped, delivered) in [
                             (&["--json"][..], "", ""),
                             (
                                 &["--lang", "en"][..],
-                                "Waiting (Held: seat changed)",
+                                "Teams skipped because no coordinator was seated:",
                                 "Handed off to the window",
                             ),
                             (
                                 &["--lang", "ja"][..],
-                                "待っている (保留（席と不一致）)",
+                                "司令塔の席が無いので送らなかった Team:",
                                 "窓に渡した",
                             ),
                         ] {
@@ -7795,10 +7792,10 @@ mod worker_connection {
                             if flags == ["--json"] {
                                 let checked: serde_json::Value =
                                     serde_json::from_str(&text).unwrap();
-                                assert_mix(&checked["result"], true);
+                                assert_operator_receipt(&checked["result"], true);
                             } else {
                                 assert!(
-                                    text.contains(&format!("{run} / leader: {held}")),
+                                    text.lines().any(|line| line == format!("{skipped} {run}")),
                                     "{text}"
                                 );
                                 assert!(
