@@ -658,6 +658,11 @@ message ObservedSession {
 
   // Opaque launch identity for an independently verified Claude foreground.
   optional string foreground_launch = 5;
+
+  reserved 6;
+
+  // The Worker tied this session to the foreground process on the terminal.
+  bool window_rebind_verified = 7;
 }
 
 message ObservationContinuityLost {

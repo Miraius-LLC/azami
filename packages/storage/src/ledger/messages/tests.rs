@@ -729,7 +729,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             node,
             window,
             &recipient.binding.session_id,
-            member,
+            (member, &recipient.binding.pane_id),
             "abcdef12",
         )
         .await
@@ -853,7 +853,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
                     node,
                     window,
                     &seat.binding.session_id,
-                    &seat.placement.seat.member,
+                    (&seat.placement.seat.member, &seat.binding.pane_id),
                     reference,
                 )
                 .await
@@ -1051,7 +1051,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                 node,
                 window,
                 &recipient.binding.session_id,
-                &recipient.placement.seat.member,
+                (&recipient.placement.seat.member, &recipient.binding.pane_id),
                 "ff445566",
             )
             .await
@@ -5008,7 +5008,7 @@ async fn continuation_contract(storage: Storage) {
                 "node",
                 original_window,
                 &a.session_id,
-                &lead.placement.seat.member,
+                (&lead.placement.seat.member, &a.pane_id),
                 "aabbccdd"
             )
             .await

@@ -1012,7 +1012,7 @@ impl WorkerService for WorkerTransport {
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
         drop(admission);
-        self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
+        self.retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         self.check_waiting_codex(&node, &generation).await;
         Response::ok(WorkerHeartbeatResponse::default())
@@ -1355,6 +1355,21 @@ impl WorkerService for WorkerTransport {
                         (origin, &digest),
                     )
                     .await;
+                    let previous = before.as_ref().and_then(|windows| windows.get(pane));
+                    if let Some(session) = &window.session
+                        && previous.is_none_or(|prior| {
+                            prior.session != window.session || prior.window_id != window.window_id
+                        })
+                    {
+                        self.rebind_observed_window(
+                            &node,
+                            &generation,
+                            pane,
+                            session,
+                            (origin, &digest),
+                        )
+                        .await;
+                    }
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);

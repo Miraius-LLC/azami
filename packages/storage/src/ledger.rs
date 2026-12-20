@@ -1979,6 +1979,7 @@ impl Storage {
                     &mut transaction,
                     &projection,
                     delivery,
+                    false,
                 )
                 .await?;
             }
@@ -4203,7 +4204,7 @@ async fn append_in_transaction(
     if let Some([_, outcome]) = &delivery_events
         && let RunTransition::DeferDelivery { delivery, .. } = &outcome.event.transition
     {
-        messages::direct::register_task_failure(transaction, &projection, delivery).await?;
+        messages::direct::register_task_failure(transaction, &projection, delivery, false).await?;
     }
     for entry in entries {
         if let RunTransition::ChangeSeat(change) = &entry.event.transition {
@@ -5070,6 +5071,11 @@ impl EventRow {
             }
             CONTINUATION_REBIND_VERSION
                 if self.event_type == GatedEventKind::MemberRebound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            UNADMITTED_REBIND_VERSION
+                if self.event_type == GatedEventKind::DeliveryReboundRegistered.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }

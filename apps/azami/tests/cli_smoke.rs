@@ -6548,6 +6548,7 @@ mod worker_connection {
                     label: Some(name.into()),
                     window_id: None,
                     session: Some(azami_plugin::SessionObservation {
+                        window_rebind_verified: false,
                         id: Self::session(name),
                         agent_label: Some("claude".into()),
                         activity: None,

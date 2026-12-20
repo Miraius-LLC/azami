@@ -11852,6 +11852,10 @@ pub struct ObservedSession {
     ///
     /// Field 5: `foreground_launch`
     pub foreground_launch: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The Worker tied this session to the foreground process on the terminal.
+    ///
+    /// Field 7: `window_rebind_verified`
+    pub window_rebind_verified: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11863,6 +11867,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("activity", &self.activity)
             .field("continuity_only", &self.continuity_only)
             .field("foreground_launch", &self.foreground_launch)
+            .field("window_rebind_verified", &self.window_rebind_verified)
             .finish()
     }
 }
@@ -11940,6 +11945,9 @@ impl ::buffa::Message for ObservedSession {
         if let Some(ref v) = self.foreground_launch {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.window_rebind_verified {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11964,6 +11972,9 @@ impl ::buffa::Message for ObservedSession {
         }
         if let Some(ref v) = self.foreground_launch {
             ::buffa::types::put_string_field(5u32, v, buf);
+        }
+        if self.window_rebind_verified {
+            ::buffa::types::put_bool_field(7u32, self.window_rebind_verified, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12028,6 +12039,13 @@ impl ::buffa::Message for ObservedSession {
                     buf,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.window_rebind_verified = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12041,6 +12059,7 @@ impl ::buffa::Message for ObservedSession {
         self.activity = ::core::option::Option::None;
         self.continuity_only = false;
         self.foreground_launch = ::core::option::Option::None;
+        self.window_rebind_verified = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53738,6 +53757,10 @@ pub mod __buffa {
             ///
             /// Field 5: `foreground_launch`
             pub foreground_launch: ::core::option::Option<&'a str>,
+            /// The Worker tied this session to the foreground process on the terminal.
+            ///
+            /// Field 7: `window_rebind_verified`
+            pub window_rebind_verified: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedSessionView<'a> {
@@ -53815,6 +53838,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.window_rebind_verified = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -53849,6 +53881,7 @@ pub mod __buffa {
                     activity: self.activity.map(|s| s.to_string()),
                     continuity_only: self.continuity_only,
                     foreground_launch: self.foreground_launch.map(|s| s.to_string()),
+                    window_rebind_verified: self.window_rebind_verified,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53881,6 +53914,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.foreground_launch {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.window_rebind_verified {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53906,6 +53942,13 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.foreground_launch {
                     ::buffa::types::put_string_field(5u32, v, buf);
+                }
+                if self.window_rebind_verified {
+                    ::buffa::types::put_bool_field(
+                        7u32,
+                        self.window_rebind_verified,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -54037,6 +54080,13 @@ pub mod __buffa {
             #[must_use]
             pub fn foreground_launch(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().foreground_launch
+            }
+            /// The Worker tied this session to the foreground process on the terminal.
+            ///
+            /// Field 7: `window_rebind_verified`
+            #[must_use]
+            pub fn window_rebind_verified(&self) -> bool {
+                self.0.reborrow().window_rebind_verified
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>

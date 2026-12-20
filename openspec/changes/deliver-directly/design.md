@@ -96,11 +96,53 @@ For a newly recorded placement, the Server can keep the window identity
 from the matching Worker observation. A window mark belongs to the specific
 placement Event. A retried seating command does not mark older placements.
 
-Rebind registers a successor for a Task that was deferred before input
-admission. The existing deferred-delivery scan checks the new placement before
-it offers the successor. Upgrade all Ledger readers to support
-`delivery_rebound_registered` v2 before enabling writes of pre-admission
-successors. The v1 event still requires confirmed non-submission after admission.
+A seat can follow a new conversation in the same verified window under the
+same registered Node and OS user when the agent kind stays the same. The new
+conversation needs no lineage link. A changed agent kind or a suspended job
+in the terminal leaves the placement in place.
+
+A provider session report can inherit another process's pane. The Worker
+checks the session against the foreground process's own Claude socket or
+unique open Codex rollout. A child agent's report cannot authorize a seat move.
+If the open rollout identifies the current conversation while the report names
+a different one, the Worker publishes the open rollout's identity without
+authority to move the seat. A Codex process can retain several open rollouts
+after an in-process conversation switch. Those files alone do not establish
+which conversation is active, so the placement stays in place until the
+foreground identity can be verified.
+The Claude observation carries the process generation and registered session
+together, for both the native terminal and Herdr paths. The window check
+rereads that same registration before accepting the observation.
+
+Rebind registers a successor when the predecessor was deferred before input
+admission or has exact non-submission evidence after admission. A fenced offer
+that never reached admission first records a v1 deferral. The existing
+deferred-delivery scan checks the replacement placement before offering the
+successor. Upgrade all Ledger readers to support `delivery_rebound_registered`
+v2 before enabling writes of pre-admission successors. The v1 rebound event
+still requires exact non-submission evidence after admission.
+
+Initial seating, changes to seating, and rebind retain verified window
+identity independently of formation notices or delivery subscriptions.
+Historical seats continue to use the exact-session observation path.
+
+When the authenticated Worker observes a different conversation in that same
+window, the Server records an ordinary Member rebind for each eligible Team.
+The Ledger verifies the previous placement and saved window, and the Worker
+generation and observation revision stay fixed through commit. The new
+conversation can obtain the existing Member's access after commit. Returning
+to an earlier conversation requires a fresh credential for the new placement.
+An ended Team or an occupied destination cannot move. With missing or changed
+window evidence, the existing placement stays put and outstanding undelivered
+Tasks use the existing coordinator notice. Only Tasks proven to have had no input
+can be offered again. A fenced offer without an input admission or a rebind
+successor still waiting for its first offer provides that proof.
+The existing Message claim uses the current conversation. It can offer a
+waiting Message to the rebound Member when no attempt was made or a final
+refusal proves that the previous attempt never submitted input. An unresolved
+attempt cannot cross into the new conversation. The coordinator receives the
+existing continuation notice when the moving Member has an open Task or a
+waiting Message.
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
