@@ -53,6 +53,7 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
 };
+pub use azami_protocol::azami::v1::{DirectDeliveryOutcome, ReportDirectDeliveryOutcomeRequest};
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
@@ -630,6 +631,7 @@ pub struct Client {
     credential: Credential,
     private_roots: Option<rustls::RootCertStore>,
     delivery_offers: bool,
+    direct_delivery: bool,
     worker_display_name: Option<String>,
     coordinator_guides: bool,
 }
@@ -796,6 +798,7 @@ pub struct ConnectedWorker {
     late_receipts_supported: bool,
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
+    direct_delivery_supported: bool,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
     retirement_supported: bool,
@@ -967,6 +970,38 @@ pub enum WorkerObservationOutcome {
 }
 
 impl ConnectedWorker {
+    /// Whether both peers support Messages sent directly to the current pane.
+    pub const fn supports_direct_delivery(&self) -> bool {
+        self.direct_delivery_supported
+    }
+
+    /// Report the outcome of a direct offer from this connection.
+    pub async fn report_direct_delivery_outcome(
+        &self,
+        mut request: azami_protocol::azami::v1::ReportDirectDeliveryOutcomeRequest,
+    ) -> Result<(), ClientError> {
+        if !self.supports_direct_delivery() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation.clone_from(&self.generation);
+        let deadline = deadline_after(self.unary_budget)?;
+        let client = azami_protocol::azami::v1::DirectDeliveryServiceClient::new(
+            self.delivery_transport.clone(),
+            self.client.config().clone(),
+        );
+        timeout_at(
+            deadline,
+            client.report_direct_delivery_outcome_with_options(
+                request,
+                call_options(&self.bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|_| ())
+        .map_err(delivery_rpc_error)
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
@@ -1540,6 +1575,7 @@ impl Client {
             credential,
             private_roots: None,
             delivery_offers: false,
+            direct_delivery: false,
             worker_display_name: None,
             coordinator_guides: false,
         })
@@ -1868,6 +1904,13 @@ impl Client {
         self
     }
 
+    /// Advertise the Worker's direct delivery handler when it also observes panes.
+    #[must_use]
+    pub fn with_direct_delivery(mut self) -> Self {
+        self.direct_delivery = true;
+        self
+    }
+
     /// Advertise coordinator guide support when connecting an input Worker.
     #[must_use]
     pub fn with_coordinator_guides(mut self) -> Self {
@@ -1969,6 +2012,10 @@ impl Client {
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
+        let direct = azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+        if self.direct_delivery && capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY) {
+            capabilities.push(direct);
+        }
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2029,6 +2076,12 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
+            direct_delivery_supported: capabilities.contains(&direct)
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == direct),
             retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
                 && response
                     .peer
