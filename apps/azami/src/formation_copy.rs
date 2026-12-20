@@ -1,0 +1,117 @@
+use std::{collections::HashMap, sync::OnceLock};
+
+use azami_i18n::{Catalog, MessageValue};
+use azami_message::formation::{self, Activity, Seat};
+use azami_server::FormationNoticeCopy;
+
+const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/formation_catalogs.rs"));
+
+pub fn catalog(tag: &str) -> Option<&'static Catalog> {
+    static CATALOGS: OnceLock<HashMap<String, Catalog>> = OnceLock::new();
+    let catalogs = CATALOGS.get_or_init(|| {
+        SOURCES
+            .iter()
+            .filter_map(|(name, source)| {
+                let key = name.to_ascii_lowercase();
+                Catalog::for_tag(name, source)
+                    .ok()
+                    .map(|catalog| (key, catalog))
+            })
+            .collect()
+    });
+    let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
+    catalogs
+        .get(&tag)
+        .or_else(|| {
+            tag.split_once('-')
+                .and_then(|(primary, _)| catalogs.get(primary))
+        })
+        .or_else(|| catalogs.get("en"))
+}
+
+pub fn coordinator(
+    tag: &str,
+    team: &str,
+    coordinator: &str,
+    seats: &[Seat<'_>],
+    addition: bool,
+) -> Option<String> {
+    let catalog = catalog(tag)?;
+    formation::render(
+        |key, fields| render(catalog, key, fields),
+        team,
+        coordinator,
+        seats,
+        addition,
+    )
+}
+
+pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
+    match copy {
+        FormationNoticeCopy::Coordinator {
+            team,
+            coordinator: lead,
+            seats,
+            addition,
+        } => {
+            let seats = seats
+                .iter()
+                .map(|seat| Seat {
+                    member: seat.member,
+                    role: seat.role,
+                    window: seat.window,
+                    activity: match seat.activity {
+                        Some("idle") => Activity::Idle,
+                        Some("working") => Activity::Working,
+                        Some("blocked") => Activity::Blocked,
+                        Some("waiting_for_conversation") => Activity::WaitingForConversation,
+                        _ => Activity::Unknown,
+                    },
+                })
+                .collect::<Vec<_>>();
+            coordinator(tag, team, lead, &seats, addition)
+        }
+        FormationNoticeCopy::Member {
+            team,
+            role,
+            coordinator,
+        } => {
+            let catalog = catalog(tag)?;
+            formation::render_member(
+                |key, fields| render(catalog, key, fields),
+                team,
+                role,
+                coordinator,
+            )
+        }
+    }
+}
+
+fn render(catalog: &Catalog, key: &str, fields: &[(&str, &str)]) -> Option<String> {
+    let values = fields
+        .iter()
+        .map(|(name, value)| (*name, MessageValue::Text(value)))
+        .collect::<Vec<_>>();
+    catalog.render(key, &values).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_is_one_shell_plain_line_with_english_fallback() {
+        let copy = || FormationNoticeCopy::Member {
+            team: "example",
+            role: "re\nview$\"",
+            coordinator: "lead'\u{2028}",
+        };
+        let japanese = for_server("ja-JP", copy()).unwrap();
+        let english = for_server("unsupported", copy()).unwrap();
+        assert!(japanese.starts_with("azami: チーム「example」"));
+        assert!(english.starts_with("azami: You joined Team example."));
+        for body in [japanese, english] {
+            assert!(!body.contains(['\n', '\r', '\u{2028}', '$', '\'', '"']));
+        }
+    }
+}

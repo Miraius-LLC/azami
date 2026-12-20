@@ -41,10 +41,36 @@ use crate::{
     workers::{SeatingBindingRejection, TaskOfferDispatch},
 };
 
+/// Data the product assembly uses to render a Formation notice.
+pub enum FormationNoticeCopy<'a> {
+    Coordinator {
+        team: &'a str,
+        coordinator: &'a str,
+        seats: &'a [FormationNoticeSeat<'a>],
+        addition: bool,
+    },
+    Member {
+        team: &'a str,
+        role: &'a str,
+        coordinator: &'a str,
+    },
+}
+
+/// One authoritative seat shown in a Coordinator's notice.
+pub struct FormationNoticeSeat<'a> {
+    pub member: &'a str,
+    pub role: &'a str,
+    pub window: Option<&'a str>,
+    pub activity: Option<&'a str>,
+}
+
+pub type FormationNoticeRenderer = fn(&str, FormationNoticeCopy<'_>) -> Option<String>;
+
 pub(crate) fn router(
     lifecycle: Arc<RunLifecycle>,
     workers: Arc<WorkerConnections>,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
@@ -66,7 +92,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                        async move { start_run(&lifecycle, &workers, hashes, renderer, context, request).await }
                     }
                 }),
             )
@@ -162,7 +188,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     async move {
-                        apply_seating_plan(&lifecycle, &workers, hashes, context, request).await
+                        apply_seating_plan(&lifecycle, &workers, hashes, renderer, context, request).await
                     }
                 }),
             )
@@ -183,6 +209,7 @@ async fn start_run(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
@@ -231,8 +258,13 @@ async fn start_run(
             })
             .collect(),
     )?;
-    let notice =
-        requested_formation_notice(workers, request.formation_notice_language.as_deref(), false)?;
+    let notice = requested_formation_notice(
+        workers,
+        renderer,
+        request.formation_notice_language.as_deref(),
+        false,
+        true,
+    );
     let notified = notice.is_some();
     let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
     let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
@@ -255,6 +287,10 @@ async fn start_run(
             .await
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
+    };
+    let communication_tag = match &recorded {
+        Some(run) => run.communication_tag().map(str::to_owned),
+        None => request.formation_notice_language,
     };
     let start = RunStart {
         definition,
@@ -287,7 +323,7 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: "operator".into(),
-                    communication_tag: None,
+                    communication_tag,
                     source_run: None,
                     seats: plan.changes,
                 },
@@ -323,7 +359,7 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: authority.operator_id,
-                    communication_tag: None,
+                    communication_tag,
                     source_run: source_id,
                     seats: plan.changes,
                 },
@@ -1086,6 +1122,7 @@ async fn apply_seating_plan(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
@@ -1110,11 +1147,20 @@ async fn apply_seating_plan(
             .iter()
             .all(|change| matches!(change, SeatingChange::Add { .. }))
     {
-        requested_formation_notice(workers, request.formation_notice_language.as_deref(), true)?
+        requested_formation_notice(
+            workers,
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+            true,
+            request.formation_notice_language.is_some(),
+        )
     } else {
         None
     };
-    let notified = notice.is_some();
+    let notified = notice.is_some() && request.formation_notice_language.is_some();
     let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
     let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
@@ -1176,81 +1222,92 @@ async fn apply_seating_plan(
 
 fn requested_formation_notice(
     workers: &WorkerConnections,
+    renderer: Option<FormationNoticeRenderer>,
     language: Option<&str>,
     addition: bool,
-) -> Result<Option<Arc<azami_storage::FormationNotice>>, ConnectError> {
-    use azami_message::formation::{Activity, Language, Seat, render};
-
-    let Some(language) = language else {
-        return Ok(None);
-    };
-    let language = Language::parse(language)
-        .ok_or_else(|| ConnectError::invalid_argument("Invalid formation notice language"))?;
+    include_coordinator: bool,
+) -> Option<Arc<azami_storage::FormationNotice>> {
+    let (renderer, actor_language) = (renderer?, language?.to_owned());
     let observed = workers.picker_observations();
-    Ok(Some(Arc::new(move |run, entries| {
+    Some(Arc::new(move |run, entries| {
         let mut notices = std::collections::HashMap::new();
         let coordinator = &run.start_facts().definition.coordinator;
-        let Some(team) = run.name() else {
+        let (Some(team), Some(coordinator_member)) = (run.name(), run.occupant(coordinator)) else {
             return notices;
         };
-        let rows = run
-            .effective_roles()
-            .filter_map(|role| {
-                let member = run.occupant(&role.id)?;
-                if addition
-                    && !entries.iter().any(|entry| {
-                        matches!(
-                            &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
-                                SeatingChange::Add { member: added, role: added_role, .. }
-                            ) if added == member && added_role == &role.id
-                        )
-                    })
-                {
-                    return None;
-                }
-                let binding = run.seat_binding(member);
-                let pane = binding.and_then(|binding| {
-                    observed.iter().find_map(|entry| {
-                        let pane = entry.pane.as_option()?;
-                        (entry.node_id == binding.node_id
-                            && pane.pane_id == binding.pane_id
-                            && entry.freshness == ObservationFreshness::Current)
-                            .then_some(pane)
-                    })
-                });
-                let session = pane.and_then(|pane| pane.session.as_option());
-                let activity = match (binding, pane, session) {
-                    (None, _, _) | (Some(_), Some(_), None) => Activity::WaitingForConversation,
-                    (Some(binding), _, Some(session))
-                        if session.session_id == binding.session_id =>
+        let language = run.communication_tag().unwrap_or(&actor_language);
+        let rows =
+            run.effective_roles()
+                .filter_map(|role| {
+                    let member = run.occupant(&role.id)?;
+                    if addition
+                        && !entries.iter().any(|entry| {
+                            matches!(
+                                &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                    SeatingChange::Add { member: added, role: added_role, .. }
+                                ) if added == member && added_role == &role.id
+                            )
+                        })
                     {
-                        match session.activity.as_deref() {
-                            Some("idle") => Activity::Idle,
-                            Some("working") => Activity::Working,
-                            Some("blocked") => Activity::Blocked,
-                            _ => Activity::Unknown,
-                        }
+                        return None;
                     }
-                    _ => Activity::Unknown,
-                };
-                Some(Seat {
-                    member: &member.0,
-                    role: &role.id.0,
-                    window: pane.and_then(|pane| pane.label.as_deref()),
-                    activity,
+                    let binding = run.seat_binding(member);
+                    let pane = binding.and_then(|binding| {
+                        observed.iter().find_map(|entry| {
+                            let pane = entry.pane.as_option()?;
+                            (entry.node_id == binding.node_id
+                                && pane.pane_id == binding.pane_id
+                                && entry.freshness == ObservationFreshness::Current
+                                && pane.session.as_option().is_some_and(|session| {
+                                    session.session_id == binding.session_id
+                                }))
+                            .then_some(pane)
+                        })
+                    });
+                    let session = pane.and_then(|pane| pane.session.as_option());
+                    let activity = match binding {
+                        Some(binding) if !binding.session_id.is_empty() => {
+                            session.and_then(|session| session.activity.as_deref())
+                        }
+                        _ => Some("waiting_for_conversation"),
+                    };
+                    if member != coordinator_member
+                        && binding.is_some_and(|binding| !binding.session_id.is_empty())
+                        && let Some(welcome) = renderer(
+                            language,
+                            FormationNoticeCopy::Member {
+                                team: team.as_str(),
+                                role: &role.id.0,
+                                coordinator: &coordinator.0,
+                            },
+                        )
+                    {
+                        notices.insert(member.clone(), welcome);
+                    }
+                    Some(FormationNoticeSeat {
+                        member: &member.0,
+                        role: &role.id.0,
+                        window: pane.and_then(|pane| pane.label.as_deref()),
+                        activity,
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
-        if !rows.is_empty()
-            && let Some(coordinator_member) = run.occupant(coordinator)
+                .collect::<Vec<_>>();
+        if include_coordinator
+            && !rows.is_empty()
+            && let Some(overview) = renderer(
+                language,
+                FormationNoticeCopy::Coordinator {
+                    team: team.as_str(),
+                    coordinator: &coordinator.0,
+                    seats: &rows,
+                    addition,
+                },
+            )
         {
-            notices.insert(
-                coordinator_member.clone(),
-                render(language, team.as_str(), &coordinator.0, &rows, addition),
-            );
+            notices.insert(coordinator_member.clone(), overview);
         }
         notices
-    })))
+    }))
 }
 
 fn confirm_role_add_actor(
@@ -2038,7 +2095,7 @@ pub(crate) mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
         let server = tokio::spawn(async move {
-            axum::serve(listener, router(lifecycle, connections, hashes))
+            axum::serve(listener, router(lifecycle, connections, hashes, None))
                 .await
                 .unwrap()
         });

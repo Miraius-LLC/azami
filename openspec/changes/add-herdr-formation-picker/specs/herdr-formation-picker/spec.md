@@ -121,6 +121,36 @@ keep their exact binding revisions for submission.
 - **THEN** Picker explains the refusal and offers a refresh
 - **AND** refreshing retains unchanged choices and requires another review before writing
 
+### Requirement: Use the recorded Team language in Formation notices
+
+Team creation SHALL record `language.communication`, or the caller's display
+language when unset, in the existing Run-start tag. Notices and previews SHALL
+use that tag. Picker controls SHALL use the current display language.
+
+#### Scenario: The language tag is absent or unsupported
+
+- **WHEN** a Team predates language recording
+- **THEN** its notices use the acting client's display language
+- **AND** a tag with no catalog uses English
+
+#### Scenario: Add seats from a different display language
+
+- **WHEN** a coordinator using an English Picker adds seats to a Team with a Japanese communication tag
+- **THEN** the preview and Coordinator's Message use Japanese while the Picker controls remain in English
+- **AND** each newly seated Member with a verified conversation receives one Japanese welcome Message
+- **AND** repeating the same seating command does not record another Message
+
+#### Scenario: A seat has no verified conversation
+
+- **WHEN** a newly seated Member has no verified conversation
+- **THEN** the seating transaction registers no welcome Message for that seat
+
+#### Scenario: Coordinator adds a seat from the CLI
+
+- **WHEN** the coordinator uses the CLI to add a seat
+- **THEN** the newly seated Member receives a welcome when its conversation is verified
+- **AND** the coordinator sees the CLI result without receiving another copy
+
 ### Requirement: Show the result and next action
 
 The popup SHALL show the committed Team name and ID, or explain what

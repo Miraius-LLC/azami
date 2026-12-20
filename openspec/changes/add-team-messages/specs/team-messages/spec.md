@@ -223,13 +223,14 @@ one scoped `message read` command. On every
 verified native route, the notice SHALL carry the admitted private body in
 place of the command. An unavailable body SHALL leave the command in the notice.
 Admission SHALL recheck the pinned recipient, placement, authority and Node
-generation before disclosing a body. Native input can persist in transcripts.
+generation before disclosing a body.
 
 #### Scenario: Read a notice during a Task
 
 - **WHEN** the Worker renders a pointer notice
 - **THEN** it puts the read command on its own line
 - **AND** the Agent skills explain when to continue the Task, reply by Message, or report a Task Result
+- **AND** the guidance explains that native input can persist in transcripts
 
 #### Scenario: Lose the native route or change the destination
 

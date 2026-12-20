@@ -344,6 +344,12 @@ An Operator running `azami member add --operator` also sends one notice.
 A seated coordinator running `azami member add` sees the result directly
 in the terminal.
 
+Formation notices use the Team's recorded communication language. Set
+`language.communication` before creating a Team to choose its language
+independently of the Picker or CLI display. Earlier Teams without a recorded
+language use the caller's display language. An unavailable translation
+falls back to English.
+
 Press R on the result screen to check Message delivery. A failed delivery
 leaves the Team and its seats in place. The coordinator can read
 `azami skills show coordinator` directly.

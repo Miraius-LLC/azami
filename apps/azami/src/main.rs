@@ -5,6 +5,7 @@ pub mod brand_logo;
 mod build_identity;
 mod code_enrollment;
 #[cfg(unix)]
+mod formation_copy;
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod herdr_picker;
@@ -1121,9 +1122,10 @@ async fn run_command(
                 .with_span_list(false)
                 .log_internal_errors(!json)
                 .init();
-            let config =
+            let mut config =
                 azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
                     .map_err(|error| log_server_failure(error, None, None))?;
+            config.set_formation_notice_renderer(formation_copy::for_server);
             let config_path = config.deployment_file();
             let command = if config.database_url_from_environment() {
                 // Pass the original override through the shell without printing its value.

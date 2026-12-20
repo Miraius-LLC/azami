@@ -2684,6 +2684,7 @@ impl MemberAddArgs {
                     run_id: self.actor.run.clone(),
                     changes,
                     formation_notice_language: self.operator.then(|| language.tag().into()),
+                    member_notice_language: (!self.operator).then(|| language.tag().into()),
                     seating_plan_revision: seating.seating_plan_revision.clone(),
                     seating_intent: Some(intent),
                     ..Default::default()
@@ -3360,6 +3361,7 @@ impl RunSubcommand {
                 .await
                 .map_err(failure)?;
             let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
+            let communication = crate::formation_communication_tag(None, language)?;
             submit_enrolled_create(
                 client,
                 source,
@@ -3367,7 +3369,7 @@ impl RunSubcommand {
                 name,
                 formation_toml,
                 initial_seats,
-                language,
+                &communication,
             )
             .await
             .map_err(failure)?
@@ -3481,11 +3483,12 @@ impl RunSubcommand {
                 ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
-                let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
+                let toml = std::fs::read_to_string(&formation).map_err(Failure::FormationFile)?;
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "start",
                 })?;
-                let result = start_run(client, &id, toml, seats, run, name, language).await?;
+                let communication = crate::formation_communication_tag(None, language)?;
+                let result = start_run(client, &id, toml, seats, run, name, &communication).await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
                     inspect: format!(
@@ -3801,7 +3804,7 @@ pub async fn submit_enrolled_create(
     name: &str,
     formation_toml: String,
     initial_seats: Vec<SeatAdd>,
-    language: Language,
+    communication: &str,
 ) -> Result<azami_client::StartRunResponse, ClientError> {
     let result = client
         .start_run(StartRunRequest {
@@ -3809,7 +3812,7 @@ pub async fn submit_enrolled_create(
             team_name: name.to_owned(),
             formation_toml,
             initial_seats,
-            formation_notice_language: Some(language.tag().into()),
+            formation_notice_language: Some(communication.into()),
             worker_create: Some(source).into(),
             ..Default::default()
         })
@@ -3827,7 +3830,7 @@ async fn start_run(
     seats: Vec<SeatSelection>,
     source_run_id: Option<String>,
     team_name: String,
-    language: Language,
+    communication: &str,
 ) -> Result<azami_client::StartRunResponse, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
@@ -3842,7 +3845,7 @@ async fn start_run(
             formation_toml,
             source_run_id: source_run_id.clone(),
             initial_seats,
-            formation_notice_language: Some(language.tag().into()),
+            formation_notice_language: Some(communication.into()),
             ..Default::default()
         })
         .await

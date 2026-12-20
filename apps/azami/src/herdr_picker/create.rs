@@ -127,7 +127,6 @@ impl Enrolled {
         &self,
         intent: Intent,
         formation_toml: String,
-        language: azami_cli::Language,
     ) -> Result<Outcome, ClientError> {
         let source = enrolled_create_source(
             (&self.pane, &self.session),
@@ -159,7 +158,7 @@ impl Enrolled {
             &intent.name,
             formation_toml,
             seats,
-            language,
+            &intent.communication,
         )
         .await
         {

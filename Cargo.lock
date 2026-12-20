@@ -615,7 +615,6 @@ dependencies = [
  "azami-config",
  "azami-core",
  "azami-formation",
- "azami-message",
  "azami-protocol",
  "azami-storage",
  "connectrpc",

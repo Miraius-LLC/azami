@@ -4799,6 +4799,15 @@ mod worker_connection {
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
+        if matches!(
+            popup,
+            Some(picker::Scenario::Create("en", picker::Guide::Supported))
+        ) {
+            fixture.directory.write(
+                ".azami.toml",
+                "version = 1\n[language]\ncommunication = 'ja'\n",
+            );
+        }
         fixture.directory.write("formation.toml", &formation);
         let server = fixture.start().await;
         let operator =
@@ -4965,7 +4974,9 @@ mod worker_connection {
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }},
                                 {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
-                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"test-session"}}
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"test-session"}},
+                                {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
+                                {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
                             ]
                         }}})
                     };
@@ -5000,6 +5011,9 @@ mod worker_connection {
                 }
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket, &operator).await;
+                }
+                picker::Scenario::LegacyLanguage => {
+                    picker::exercise_legacy_language(&fixture, &socket, &operator, &worker).await;
                 }
                 picker::Scenario::ReadGuards => {
                     picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {
@@ -5410,7 +5424,25 @@ mod worker_connection {
         let active = String::from_utf8(active.stdout).unwrap();
         assert!(active.contains(r#""ended":false"#), "{active}");
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
-        assert!(active.contains(r#""ledger_sequence":5"#), "{active}");
+        assert!(active.contains(r#""ledger_sequence":7"#), "{active}");
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let history = storage
+            .read_run_events(&azami_formation::RunId(run.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::RecordOperatorMessage { .. }
+                ))
+                .count(),
+            2,
+            "the same seating commits a Message for each verified seat"
+        );
 
         #[cfg(unix)]
         {

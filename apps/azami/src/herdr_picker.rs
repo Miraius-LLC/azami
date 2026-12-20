@@ -49,6 +49,7 @@ struct Intent {
     formation: FormationDefinition,
     name: String,
     seats: Vec<Placement>,
+    communication: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -210,6 +211,7 @@ impl Draft {
             formation: formation.clone(),
             name: name.clone(),
             seats,
+            communication: String::new(),
         })
     }
 }
@@ -790,7 +792,7 @@ impl Popup {
 
     fn begin_review(&mut self) {
         match self.draft.review() {
-            Ok(intent) => {
+            Ok(mut intent) => {
                 if let Some(enrolled) = &self.enrolled
                     && !intent.seats.iter().any(|seat| {
                         seat.role == intent.formation.coordinator.0
@@ -800,6 +802,20 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
+                intent.communication = if self.draft.source.is_empty() {
+                    self.language.tag().into()
+                } else {
+                    match azami_cli::formation_communication_tag(
+                        self.directory.as_deref(),
+                        self.language,
+                    ) {
+                        Ok(tag) => tag,
+                        Err(_) => {
+                            self.message = Some("herdr-picker-settings-invalid");
+                            return;
+                        }
+                    }
+                };
                 self.review = Some(intent);
             }
             Err(error) => {
@@ -837,10 +853,7 @@ impl Popup {
             self.message = Some(read.failure_or("herdr-picker-create-changed"));
             return;
         }
-        match enrolled
-            .confirm(intent, self.draft.source.clone(), self.language)
-            .await
-        {
+        match enrolled.confirm(intent, self.draft.source.clone()).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
         }

@@ -1075,6 +1075,8 @@ message ApplySeatingPlanRequest {
   // Absent for clients that retry with the same resolved changes.
   optional bytes seating_intent = 5;
   optional string formation_notice_language = 6;
+  // Local display language for CLI additions that notify only the newly seated Members.
+  optional string member_notice_language = 7;
 }
 
 message ApplySeatingPlanResponse {
@@ -1209,6 +1211,7 @@ message ReadRunStatusResponse {
   repeated string vacant_role_ids = 32;
   optional string team_name = 33;
   MessageRecipients message_recipients = 34;
+  optional string communication_tag = 35;
 }
 
 // A verified Member's recipient IDs in the selected Team.

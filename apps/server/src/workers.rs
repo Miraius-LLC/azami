@@ -135,6 +135,7 @@ impl MemberSeatSnapshot {
 
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
+    pub(crate) formation_notice_renderer: Option<crate::FormationNoticeRenderer>,
     storage: Arc<Storage>,
     pub(crate) connections: Arc<WorkerConnections>,
     pub(crate) lifecycle: Arc<RunLifecycle>,
@@ -161,6 +162,7 @@ impl WorkerTransport {
         hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
+            formation_notice_renderer: None,
             lifecycle: Arc::new(RunLifecycle::new(Arc::clone(&storage))),
             storage,
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
@@ -178,6 +180,14 @@ impl WorkerTransport {
             admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
         }
+    }
+
+    pub(crate) fn with_formation_notice_renderer(
+        mut self,
+        renderer: Option<crate::FormationNoticeRenderer>,
+    ) -> Self {
+        self.formation_notice_renderer = renderer;
+        self
     }
 
     pub(crate) fn with_formation_entry_capacity(

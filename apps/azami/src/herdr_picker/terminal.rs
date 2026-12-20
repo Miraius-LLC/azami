@@ -363,14 +363,20 @@ fn picker(
                     activity: activity(*activity_value),
                 })
                 .collect::<Vec<_>>();
-            let rendered = notice::render(
-                notice_language(popup.language),
+            let recorded = popup
+                .team
+                .as_ref()
+                .and_then(|team| team.status.communication_tag.as_deref());
+            let rendered = crate::formation_copy::coordinator(
+                notice::language(recorded, popup.language.tag()),
                 seat.team_name.as_deref().unwrap_or("—"),
                 &seat.role,
                 &rows,
                 true,
             );
-            append_preview(&mut lines, rendered, t, width);
+            if let Some(rendered) = rendered {
+                append_preview(&mut lines, rendered, t, width);
+            }
         }
         return (
             review_window(lines, popup.review_scroll, height),
@@ -429,14 +435,16 @@ fn picker(
                 }
             })
             .collect::<Vec<_>>();
-        let rendered = notice::render(
-            notice_language(popup.language),
+        let rendered = crate::formation_copy::coordinator(
+            &intent.communication,
             &intent.name,
             &intent.formation.coordinator.0,
             &rows,
             false,
         );
-        append_preview(&mut lines, rendered, t, width);
+        if let Some(rendered) = rendered {
+            append_preview(&mut lines, rendered, t, width);
+        }
         return (
             review_window(lines, popup.review_scroll, height),
             t(if popup.enrolled.is_some() {
@@ -646,13 +654,6 @@ fn notice_status(status: Option<&str>) -> &'static str {
         Some("received" | "turn_started") => "herdr-picker-notice-received",
         Some("pending" | "unknown" | "input_unknown") | None => "herdr-picker-notice-pending",
         _ => "herdr-picker-notice-unavailable",
-    }
-}
-
-fn notice_language(language: Language) -> notice::Language {
-    match language {
-        Language::English => notice::Language::English,
-        Language::Japanese => notice::Language::Japanese,
     }
 }
 

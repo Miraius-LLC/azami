@@ -1304,3 +1304,17 @@ herdr-picker-notice-unavailable = 司令塔に編成のメッセージが届き�
 herdr-picker-notice-result-help = R 配送を確認  Tab タブ  Esc 閉じる
 herdr-picker-add-role = 新しい役割
 herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
+
+formation-notice-created = チーム「{ $team }」を編成しました。あなたの役割は司令塔（{ $coordinator }）です。
+herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config explain を確認し、もう一度配席を確認してください。
+formation-notice-added = チーム「{ $team }」に席を追加しました。あなたの役割は司令塔（{ $coordinator }）です。
+formation-notice-idle = 待機中
+formation-notice-working = 作業中
+formation-notice-blocked = 人の確認待ち
+formation-notice-waiting = 会話の開始待ち
+formation-notice-unknown = 状態不明
+formation-notice-window = 窓「{ $window }」
+formation-notice-window-unavailable = 窓名不明
+formation-notice-guide = 司令塔の案内: azami skills show coordinator
+formation-notice-assign = 仕事を頼む: azami task create --team { $team } --member { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
+formation-notice-member = チーム「{ $team }」に入りました。あなたは { $role } です。司令塔は { $coordinator } です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。
