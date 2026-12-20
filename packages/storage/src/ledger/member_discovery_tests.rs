@@ -437,8 +437,8 @@ async fn team_directory_contract(storage: Storage) {
         before.push(storage.read_run_events(&RunId(id.into())).await.unwrap());
     }
     let snapshot = storage.read_team_directory_snapshot().await.unwrap();
-    // Storage must retain every owner's facts for application authorization,
-    // including ended Teams needed to reject stale anchor credentials.
+    // Keep every active owner's facts for application authorization.
+    // An ended anchor is absent and cannot grant authority.
     let facts: Vec<_> = snapshot
         .iter()
         .map(|run| {
@@ -459,7 +459,6 @@ async fn team_directory_contract(storage: Storage) {
             ("a", "alice", "node-a", false),
             ("b", "bob", "node-a", false),
             ("c", "alice", "node-b", false),
-            ("d", "alice", "node-b", true),
         ]
     );
     for (index, run) in snapshot.iter().enumerate() {

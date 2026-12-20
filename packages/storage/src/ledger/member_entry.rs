@@ -42,6 +42,8 @@ pub struct MemberEntryQuery<'a> {
 #[derive(Clone, Copy)]
 pub enum MemberEntryAccess {
     ReadSnapshot,
+    /// Directory authority comes only from active seats.
+    ActiveDirectory,
     WriterFence,
 }
 
@@ -139,7 +141,7 @@ impl Storage {
                 transaction,
                 query,
                 credential,
-                false,
+                matches!(access, MemberEntryAccess::ActiveDirectory),
                 |run, _, preferred, other| {
                     if !targets.is_empty() {
                         short_target_run.get_or_insert(run);
@@ -182,7 +184,7 @@ impl Storage {
             confirm(placements, unseated, all_authorized, resolved)
         };
         match access {
-            MemberEntryAccess::ReadSnapshot => {
+            MemberEntryAccess::ReadSnapshot | MemberEntryAccess::ActiveDirectory => {
                 let mut transaction = self.begin_ledger_read().await?;
                 let result = check(&mut transaction.0).await;
                 transaction.finish(result).await

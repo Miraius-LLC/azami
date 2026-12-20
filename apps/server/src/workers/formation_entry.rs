@@ -374,9 +374,9 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
+        Route::TeamList => MemberEntryAccess::ActiveDirectory,
         Route::TeamShow
         | Route::MessageRead
-        | Route::TeamList
         | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
