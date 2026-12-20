@@ -12915,7 +12915,11 @@ async fn verify_installed_hook_receipt(compact: bool) {
     use azami_client::{ReceiptSource, ReceiptStage};
     use azami_worker::hook_receipts::Listener;
 
-    let fixture = ServerConfigFixture::new("hook-receipt");
+    let directory = tempfile::Builder::new()
+        .prefix("hook-receipt-")
+        .tempdir()
+        .unwrap();
+    let fixture = ServerConfigFixture(directory.path().to_owned());
     let home = fixture.0.join("home");
     let claude = fixture.0.join("claude");
     let codex = fixture.0.join("codex");
