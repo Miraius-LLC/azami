@@ -237,7 +237,9 @@ for the announcement request trace and `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_
 for cross-Node Message and announcement notice delivery. Use
 `AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
 an unreadable Event. Its temporary schema version must stay outside the
-Team directory seen by other tests.
+Team directory seen by other tests. Use `AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL`
+for the Message cleanup test. It holds the writer lock on purpose, which would
+time out tests that share its database.
 Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
