@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     future::{Future, pending},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,7 +27,7 @@ use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
-const SAVED_RECEIPT_GRACE: Duration = Duration::from_secs(5);
+const SAVED_RECEIPT_READ_BUDGET: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +81,10 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
     match outcome {
         #[cfg(unix)]
         Err(DirectFailure::Window(DirectWindowError::Unavailable)) => AttemptOutcome::Retry,
+        #[cfg(unix)]
+        Err(DirectFailure::Window(
+            DirectWindowError::SavedStartReceipt | DirectWindowError::ReceiptCheckTimedOut,
+        )) => AttemptOutcome::RecheckOnReconnect,
         Err(
             DirectFailure::WindowUnavailable
             | DirectFailure::AgentUnavailable
@@ -311,6 +316,8 @@ async fn submit_body(
         );
     };
     let target = TargetId(offer.pane_id.clone());
+    #[cfg(unix)]
+    let deadline = Instant::now() + budget;
     let body = if tracking.retransmission || offer.retransmission {
         format!(
             "[再送 / Resent delivery {}]\n\n{}",
@@ -343,25 +350,28 @@ async fn submit_body(
                 &target,
                 &text,
                 (
-                    Instant::now() + budget,
+                    deadline,
                     reconciliation,
                     tracking.codex_unconfirmed
                         || (reconciliation != CodexReconciliation::None
                             && message.message_id.starts_with("message:")),
                 ),
-                |session, route| {
-                    if *tracking.cancelled.borrow() {
-                        return false;
-                    }
-                    worker.watch_direct_start(
-                        &offer.short_reference,
-                        digest,
-                        session,
-                        route,
-                        &tracking.started,
-                    );
-                    tracking.started.route().is_none() && !*tracking.cancelled.borrow()
-                },
+                (
+                    |session: &str, route| {
+                        if *tracking.cancelled.borrow() {
+                            return false;
+                        }
+                        worker.watch_direct_start(
+                            &offer.short_reference,
+                            digest,
+                            session,
+                            route,
+                            &tracking.started,
+                        );
+                        tracking.started.route().is_none() && !*tracking.cancelled.borrow()
+                    },
+                    || check_saved_receipt(tracking.receipt.as_ref(), deadline),
+                ),
             )
             .await
         }
@@ -382,18 +392,82 @@ async fn submit_body(
         else {
             return SubmissionOutcome::Unavailable;
         };
+        let deadline = Instant::now() + budget;
+        #[cfg(unix)]
+        if check_saved_receipt(tracking.receipt.as_ref(), deadline)
+            .await
+            .is_err()
+        {
+            return SubmissionOutcome::Uncertain;
+        }
+        if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
+            return SubmissionOutcome::Unavailable;
+        }
         host.submit_to_window(
             Submission {
                 target: &target,
                 expected_session: &SessionId(String::new()),
                 text: &text,
-                deadline: Instant::now() + budget,
+                deadline,
             },
             window_id,
         )
         .await
     })
     .await
+}
+
+type ReceiptCheck = dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+
+#[derive(Clone)]
+pub(super) struct ReceiptProbe(Arc<ReceiptCheck>);
+
+impl ReceiptProbe {
+    pub(super) fn from_replay(directory: std::path::PathBuf, reference: String) -> Self {
+        Self::new(move || {
+            let directory = directory.clone();
+            let reference = reference.clone();
+            async move {
+                #[cfg(unix)]
+                return tokio::task::spawn_blocking(move || {
+                    crate::hook_receipts::ReceiptStore::read_direct_replay(&directory, &reference)
+                        .is_some()
+                })
+                .await
+                .unwrap_or(false);
+                #[cfg(not(unix))]
+                {
+                    let _ = (directory, reference);
+                    false
+                }
+            }
+        })
+    }
+
+    pub(super) fn new<F: Future<Output = bool> + Send + 'static>(
+        check: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(move || Box::pin(check())))
+    }
+
+    async fn found(&self) -> bool {
+        (self.0)().await
+    }
+}
+
+#[cfg(unix)]
+async fn check_saved_receipt(
+    receipt: Option<&ReceiptProbe>,
+    deadline: Instant,
+) -> Result<(), DirectWindowError> {
+    let Some(receipt) = receipt else {
+        return Ok(());
+    };
+    match tokio::time::timeout_at(deadline.into(), receipt.found()).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(DirectWindowError::SavedStartReceipt),
+        Err(_) => Err(DirectWindowError::ReceiptCheckTimedOut),
+    }
 }
 
 async fn submit_current(
@@ -496,6 +570,8 @@ pub(super) struct DirectTracking {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
     codex_unconfirmed: bool,
+    #[cfg(unix)]
+    receipt: Option<ReceiptProbe>,
 }
 
 impl DirectWindows {
@@ -544,6 +620,7 @@ struct Attempt {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
     codex_unconfirmed: bool,
+    receipt: Option<ReceiptProbe>,
 }
 
 struct ActiveOffer {
@@ -555,6 +632,7 @@ struct ActiveOffer {
 enum Event {
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
+    AwaitingReceipt,
 }
 
 #[derive(Default)]
@@ -598,7 +676,7 @@ impl DirectDeliveries {
         offer: Delivery,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
-        self.push_with_receipt(offer, submit, std::future::ready(false));
+        self.push_with_receipt(offer, submit, None);
     }
 
     pub(super) fn push_with_receipt<
@@ -607,7 +685,7 @@ impl DirectDeliveries {
         &mut self,
         offer: Delivery,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
-        has_saved_receipt: impl Future<Output = bool> + Send + 'static,
+        receipt: Option<ReceiptProbe>,
     ) {
         let window = self
             .windows
@@ -643,20 +721,21 @@ impl DirectDeliveries {
             cancelled,
             retransmission: false,
             codex_unconfirmed: false,
+            receipt,
         };
         if attempt.offer.retransmission {
             self.events.spawn(async move {
                 sleep(REPLY_LOST_RETRY).await;
-                let mut cancelled = attempt.cancelled.subscribe();
-                if !*cancelled.borrow() {
-                    // Receipt forwarding runs independently. Its successful
-                    // settlement withdraws this offer on the existing stream.
-                    let _ = tokio::time::timeout(SAVED_RECEIPT_GRACE, async {
-                        if has_saved_receipt.await {
-                            let _ = cancelled.wait_for(|withdrawn| *withdrawn).await;
-                        }
-                    })
-                    .await;
+                if !*attempt.cancelled.borrow()
+                    && let Some(receipt) = &attempt.receipt
+                    && matches!(
+                        tokio::time::timeout(SAVED_RECEIPT_READ_BUDGET, receipt.found()).await,
+                        Ok(true)
+                    )
+                {
+                    // Receipt forwarding owns recovery now. Keep the offer
+                    // registered for withdrawal without holding a pane slot.
+                    return Event::AwaitingReceipt;
                 }
                 Event::RetryReady(attempt)
             });
@@ -797,7 +876,7 @@ impl DirectDeliveries {
                     self.offers.remove(&attempt.offer.delivery_id);
                 }
             }
-            Event::RetryReady(_) => {}
+            Event::RetryReady(_) | Event::AwaitingReceipt => {}
         }
         Ok(())
     }
@@ -853,6 +932,8 @@ impl DirectDeliveries {
                 cancelled: attempt.cancelled.clone(),
                 retransmission: attempt.retransmission,
                 codex_unconfirmed: attempt.codex_unconfirmed,
+                #[cfg(unix)]
+                receipt: attempt.receipt.clone(),
             },
         );
         self.events
@@ -1737,7 +1818,7 @@ mod tests {
             retransmission: true,
             ..Default::default()
         };
-        reconnected.push_with_receipt(old.clone(), &submit, std::future::ready(true));
+        reconnected.push(old.clone(), &submit);
         reconnected.push(
             Delivery {
                 delivery_id: "fresh".into(),
@@ -1751,10 +1832,10 @@ mod tests {
         reconnected.advance(&submit).await.unwrap();
         assert_eq!(attempts.try_recv().unwrap(), "fresh");
         assert!(
-            tokio::time::timeout(REPLY_LOST_RETRY, reconnected.advance(&submit))
+            tokio::time::timeout(REPLY_LOST_RETRY / 2, reconnected.advance(&submit))
                 .await
                 .is_err(),
-            "the saved start Receipt should hold only the old reoffer"
+            "the reconnect grace should hold only the old reoffer"
         );
 
         reconnected.advance(&submit).await.unwrap();
@@ -1777,7 +1858,11 @@ mod tests {
         // The next subscription sees the original reference again. Its
         // saved Receipt can now reach the Server while input is still held.
         let mut final_connection = DirectDeliveries::default();
-        final_connection.push_with_receipt(old.clone(), &submit, std::future::ready(true));
+        final_connection.push_with_receipt(
+            old.clone(),
+            &submit,
+            Some(ReceiptProbe::new(|| std::future::ready(true))),
+        );
         assert!(
             tokio::time::timeout(REPLY_LOST_RETRY, final_connection.advance(&submit))
                 .await
@@ -1897,7 +1982,11 @@ mod tests {
             ..Default::default()
         };
         // The receipt is saved locally. Its replay has not reached the Server.
-        reconnected.push_with_receipt(repeated.clone(), &submit, std::future::ready(true));
+        reconnected.push_with_receipt(
+            repeated.clone(),
+            &submit,
+            Some(ReceiptProbe::new(|| std::future::ready(true))),
+        );
         reconnected.push(
             Delivery {
                 delivery_id: "new".into(),
@@ -1910,47 +1999,48 @@ mod tests {
         reconnected.advance(&submit).await.unwrap();
         assert_eq!(attempts.try_recv().unwrap(), "new");
         assert!(
-            tokio::time::timeout(REPLY_LOST_RETRY + Duration::from_millis(1), async {
-                reconnected.advance(&submit).await.unwrap();
-                attempts.recv().await
-            })
+            tokio::time::timeout(
+                REPLY_LOST_RETRY + SAVED_RECEIPT_READ_BUDGET + Duration::from_secs(1),
+                async {
+                    reconnected.advance(&submit).await.unwrap();
+                    attempts.recv().await
+                }
+            )
             .await
             .is_err(),
             "provider received another input while the saved receipt remained unconfirmed"
         );
         // The existing Server receipt path withdraws the matching offer.
+        assert!(reconnected.offers.contains_key(&repeated.delivery_id));
         reconnected.withdraw(&repeated);
-        reconnected.advance(&submit).await.unwrap();
         assert!(attempts.try_recv().is_err());
         assert!(reconnected.offers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_unconfirmed_saved_receipt_leaves_the_existing_reoffer_eligible() {
-        for has_saved_receipt in [false, true] {
-            let mut reconnected = DirectDeliveries::default();
-            let (attempted, mut attempts) = mpsc::unbounded_channel();
-            let submit = |offer: Delivery, _, _: DirectTracking| {
-                attempted.send(offer.delivery_id).unwrap();
-                async { Ok(AttemptOutcome::Complete) }
-            };
-            reconnected.push_with_receipt(
-                Delivery {
-                    delivery_id: "saved".into(),
-                    pane_id: "pane".into(),
-                    window_id: Some("window".into()),
-                    short_reference: "1234abcd".into(),
-                    retransmission: true,
-                    ..Default::default()
-                },
-                &submit,
-                std::future::ready(has_saved_receipt),
-            );
-            reconnected.advance(&submit).await.unwrap();
-            reconnected.advance(&submit).await.unwrap();
-            assert_eq!(attempts.try_recv().unwrap(), "saved");
-            assert!(reconnected.offers.is_empty());
-        }
+    async fn a_missing_saved_receipt_leaves_the_existing_reoffer_eligible() {
+        let mut reconnected = DirectDeliveries::default();
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, _: DirectTracking| {
+            attempted.send(offer.delivery_id).unwrap();
+            async { Ok(AttemptOutcome::Complete) }
+        };
+        reconnected.push_with_receipt(
+            Delivery {
+                delivery_id: "saved".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                short_reference: "1234abcd".into(),
+                retransmission: true,
+                ..Default::default()
+            },
+            &submit,
+            Some(ReceiptProbe::new(|| std::future::ready(false))),
+        );
+        reconnected.advance(&submit).await.unwrap();
+        reconnected.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "saved");
+        assert!(reconnected.offers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

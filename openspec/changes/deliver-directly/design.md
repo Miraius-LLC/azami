@@ -120,13 +120,13 @@ heartbeat interval. After recovery, the Worker rechecks the original thread
 for input evidence. An available endpoint without matching evidence leaves
 the delivery unknown.
 
-Before retries enter a window's input queue, the Worker checks for a
-saved start Receipt with the offer's exact reference in the existing
-origin- and Node-scoped spool. If found, it gives ordinary Receipt
-forwarding up to five extra seconds to withdraw that offer. Other
-offers can proceed. An unreadable or missing Receipt skips this wait.
-After the bound, the existing provider recovery rules apply. The
-managed child reads the same spool without taking ownership of it.
+Before a returning offer enters a window's input queue and again before
+writing input, the Worker checks for a saved start Receipt with the
+offer's exact reference in the existing origin- and Node-scoped spool.
+A saved Receipt suppresses input while the ordinary Receipt forwarding
+path settles the original offer. Other offers can proceed. An unreadable
+or missing Receipt leaves the existing provider recovery rules in effect.
+The managed child reads the same spool without taking ownership of it.
 
 ## What remains checked
 

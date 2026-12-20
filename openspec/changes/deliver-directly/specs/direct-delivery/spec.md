@@ -109,9 +109,10 @@ told once with the reason.
 #### Scenario: A saved start Receipt is pending when an offer returns
 
 - **WHEN** a returning offer has the same reference as a locally saved start Receipt
-- **THEN** the Worker gives the existing Receipt forwarding path a bounded chance to withdraw the offer before applying it again
-- **AND** other offers can proceed during the bounded replay attempt
-- **AND** an accepted Receipt for that Delivery suppresses input, while absent, unreadable, or unconfirmed evidence leaves the existing delivery recovery in effect
+- **THEN** the Worker suppresses input and leaves the original outcome to the existing Receipt forwarding path
+- **AND** other offers can proceed even if the Server has yet to confirm the Receipt
+- **AND** the Worker also checks for a saved Receipt before writing input, in case it arrived after the offer entered the window's queue
+- **AND** absent or unreadable evidence leaves the existing delivery recovery in effect
 
 #### Scenario: A Codex submission reply is lost
 

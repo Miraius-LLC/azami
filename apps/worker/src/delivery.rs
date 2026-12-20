@@ -42,6 +42,10 @@ pub(crate) enum DirectWindowError {
     Unavailable,
     #[error("The recipient's window changed before input.")]
     Changed,
+    #[error("A saved start Receipt is awaiting confirmation.")]
+    SavedStartReceipt,
+    #[error("The saved start Receipt check did not finish before the input deadline.")]
+    ReceiptCheckTimedOut,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -959,14 +963,19 @@ pub mod native_input {
     }
 
     /// Submit the body to the route of the agent currently at the target.
-    pub(crate) async fn try_direct_input(
+    pub(crate) async fn try_direct_input<
+        F: Future<Output = Result<(), DirectWindowError>> + Send,
+    >(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
         offer: &Delivery,
         target: &TargetId,
         text: &str,
         (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
-        watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+        (watch, check_receipt): (
+            impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+            impl Fn() -> F,
+        ),
     ) -> DirectInput {
         try_direct_input_with(
             host,
@@ -975,22 +984,23 @@ pub mod native_input {
             target,
             text,
             (deadline, reconciliation, codex_unconfirmed),
-            (codex_queue, watch),
+            (codex_queue, watch, check_receipt),
         )
         .await
         .unwrap_or_else(DirectInput::Window)
     }
 
-    async fn try_direct_input_with(
+    async fn try_direct_input_with<F: Future<Output = Result<(), DirectWindowError>> + Send>(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
         offer: &Delivery,
         target: &TargetId,
         text: &str,
         (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
-        (find_queue, watch): (
+        (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+            impl Fn() -> F,
         ),
     ) -> Result<DirectInput, DirectWindowError> {
         use azami_client::DirectDeliveryRoute as Route;
@@ -1066,7 +1076,13 @@ pub mod native_input {
                             },
                             (
                                 || !watch(&identity.id, Route::SessionQueue),
-                                async || verify_window().await.map_err(DirectQueueError::Window),
+                                async || {
+                                    verify_window().await.map_err(DirectQueueError::Window)?;
+                                    if !reconcile {
+                                        check_receipt().await.map_err(DirectQueueError::Window)?;
+                                    }
+                                    Ok(())
+                                },
                                 reconcile.then_some(offer.short_reference.as_str()),
                             ),
                         )
@@ -1111,9 +1127,15 @@ pub mod native_input {
             }
             NativeRoute::SessionSocket => {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let outcome =
-                    submit_direct_claude(host, target, text, deadline, watch, verify_window())
-                        .await?;
+                let outcome = submit_direct_claude(
+                    host,
+                    target,
+                    text,
+                    deadline,
+                    watch,
+                    (verify_window(), check_receipt()),
+                )
+                .await?;
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let outcome = SubmissionOutcome::Unavailable;
                 Ok(DirectInput::Native(Route::SessionSocket, outcome))
@@ -1168,7 +1190,10 @@ pub mod native_input {
         text: &str,
         deadline: Instant,
         watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
-        verify_window: impl Future<Output = Result<(), DirectWindowError>>,
+        (verify_window, check_receipt): (
+            impl Future<Output = Result<(), DirectWindowError>>,
+            impl Future<Output = Result<(), DirectWindowError>>,
+        ),
     ) -> Result<SubmissionOutcome, DirectWindowError> {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
 
@@ -1195,6 +1220,7 @@ pub mod native_input {
                 NonSubmissionReason::SessionMismatch,
             ));
         }
+        check_receipt.await?;
         if !watch(
             &identity.id,
             azami_client::DirectDeliveryRoute::SessionSocket,
@@ -3730,7 +3756,8 @@ printf '%s\n' '{"id":2,"result":{}}'
                                 socket: None,
                             })
                         },
-                        |_: &str, _| true
+                        |_: &str, _| true,
+                        || std::future::ready(Ok(())),
                     ),
                 )
                 .await,
@@ -3742,6 +3769,54 @@ printf '%s\n' '{"id":2,"result":{}}'
             assert_eq!(request["params"]["threadId"], SESSION);
             assert_eq!(request["params"]["input"][0]["text"], text);
             assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
+        }
+
+        #[tokio::test]
+        async fn a_receipt_that_arrives_during_route_selection_stops_native_input() {
+            let directory = tempfile::tempdir().unwrap();
+            let executable = queue_fixture(directory.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let receipt = AtomicBool::new(false);
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: BINDING.into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            assert!(!receipt.load(Ordering::Relaxed));
+            let result = try_direct_input_with(
+                &host,
+                &AgentCatalog::bundled().unwrap(),
+                &offer,
+                &TargetId(offer.pane_id.clone()),
+                "The original input",
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::None,
+                    false,
+                ),
+                (
+                    async |_: &str, _: Instant| {
+                        receipt.store(true, Ordering::Relaxed);
+                        Ok(unpinned_queue(executable.clone()))
+                    },
+                    |_: &str, _| true,
+                    || {
+                        assert!(receipt.load(Ordering::Relaxed));
+                        std::future::ready(Err(DirectWindowError::SavedStartReceipt))
+                    },
+                ),
+            )
+            .await;
+            assert!(matches!(result, Err(DirectWindowError::SavedStartReceipt)));
+            assert!(!directory.path().join("transcript").exists());
         }
 
         #[tokio::test]
@@ -3895,6 +3970,7 @@ done
                     (
                         async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
                         |_: &str, _| true,
+                        || std::future::ready(Ok(())),
                     ),
                 )
                 .await
@@ -4326,10 +4402,13 @@ done
                         "body",
                         Instant::now() + Duration::from_secs(5),
                         |_, _| panic!("the changed session must be refused before marking input"),
-                        async {
-                            connected.await.unwrap();
-                            Ok(())
-                        },
+                        (
+                            async {
+                                connected.await.unwrap();
+                                Ok(())
+                            },
+                            std::future::ready(Ok(()))
+                        ),
                     ),
                     async {
                         let (mut stream, _) = listener.accept().await.unwrap();
@@ -4404,11 +4483,14 @@ done
                             CodexReconciliation::None,
                             false
                         ),
-                        |session, route| {
-                            assert_eq!(session, SESSION);
-                            assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
-                            true
-                        },
+                        (
+                            |session: &str, route| {
+                                assert_eq!(session, SESSION);
+                                assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
+                                true
+                            },
+                            || std::future::ready(Ok(())),
+                        ),
                     ),
                     read,
                 )
@@ -4442,7 +4524,7 @@ done
                             CodexReconciliation::None,
                             false
                         ),
-                        |_, _| true,
+                        (|_: &str, _| true, || std::future::ready(Ok(()))),
                     ),
                     async {
                         let (mut stream, _) = listener.accept().await.unwrap();

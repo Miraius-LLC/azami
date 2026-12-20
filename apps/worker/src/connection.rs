@@ -1320,8 +1320,6 @@ async fn receive_for_delivery<
     submit_direct: &impl Fn(Delivery, bool, direct::DirectTracking) -> F,
     replay_directory: Option<&std::path::Path>,
 ) -> Result<Option<Delivery>, ClientError> {
-    #[cfg(not(unix))]
-    let _ = replay_directory;
     loop {
         tokio::select! {
             biased;
@@ -1332,19 +1330,12 @@ async fn receive_for_delivery<
                         Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
                     ) => {
                         if worker.supports_direct_delivery() {
-                            #[cfg(unix)]
-                            let replay = replay_directory
+                            let receipt = replay_directory
                                 .filter(|_| offer.retransmission && !offer.short_reference.is_empty())
-                                .map(|directory| (directory.to_owned(), offer.short_reference.clone()));
-                            direct.push_with_receipt(offer, submit_direct, async move {
-                                #[cfg(unix)]
-                                if let Some((directory, reference)) = replay {
-                                    return tokio::task::spawn_blocking(move || {
-                                        ReceiptStore::read_direct_replay(&directory, &reference).is_some()
-                                    }).await.unwrap_or(false);
-                                }
-                                false
-                            });
+                                .map(|directory| direct::ReceiptProbe::from_replay(
+                                    directory.to_owned(), offer.short_reference.clone(),
+                                ));
+                            direct.push_with_receipt(offer, submit_direct, receipt);
                         }
                     }
                     Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
