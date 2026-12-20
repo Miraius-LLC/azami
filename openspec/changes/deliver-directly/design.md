@@ -85,6 +85,16 @@ same registered Node and OS user when the agent kind stays the same. The new
 conversation needs no lineage link. A changed agent kind or a suspended job
 in the terminal leaves the placement in place.
 
+A provider session report can inherit another process's pane. The Worker
+checks the session against the foreground process's own Claude socket or
+unique open Codex rollout. A child agent's report cannot authorize a seat move.
+If the open rollout identifies the current conversation while the report names
+a different one, the Worker publishes the open rollout's identity without
+authority to move the seat. A Codex process can retain several open rollouts
+after an in-process conversation switch. Those files alone do not establish
+which conversation is active, so the placement stays in place until the
+foreground identity can be verified.
+
 A fenced offer without an admission first records the existing v1 deferral
 before it can be linked by the v2 rebind record. Older readers already
 understand that deferral as proof that the offer never reached admission.

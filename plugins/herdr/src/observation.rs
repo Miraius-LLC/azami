@@ -246,7 +246,8 @@ async fn subscribe(
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
     };
-    verify_window_rebinds(&socket, &mut current, deadline).await;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    verify_window_rebinds(&socket, &mut current, &claude.evidence, deadline).await;
 
     Ok(Updates {
         socket,
@@ -272,33 +273,193 @@ async fn subscribe(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn verify_window_rebinds(socket: &Path, current: &mut Panes, deadline: Instant) {
-    for pane in current.values_mut() {
-        let Some(session) = &mut pane.session else {
-            continue;
-        };
-        let Some(agent @ ("claude" | "codex")) = session.agent_label.as_deref() else {
-            continue;
-        };
-        if pane.window_id.is_none() || Instant::now() >= deadline {
-            continue;
-        }
+async fn verify_window_rebinds(
+    socket: &Path,
+    current: &mut Panes,
+    claude: &BTreeMap<String, ClaudeEvidence>,
+    deadline: Instant,
+) {
+    for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
-        let Ok(Ok(processes)) =
-            tokio::time::timeout_at(limit, foreground_processes(socket, &pane.target)).await
-        else {
-            continue;
-        };
-        let [process] = processes.as_slice() else {
-            continue;
-        };
-        session.window_rebind_verified =
-            process.name == agent && verified_terminal_without_stopped_jobs(process.pid);
+        if let Some(owner) = prove_window_session(socket, pane, claude.get(id), limit).await
+            && let Some(session) = &mut pane.session
+        {
+            session.window_rebind_verified = owner == session.id;
+            session.id = owner;
+        }
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-async fn verify_window_rebinds(_: &Path, _: &mut Panes, _: Instant) {}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn prove_window_session(
+    socket: &Path,
+    pane: &PaneObservation,
+    claude: Option<&ClaudeEvidence>,
+    deadline: Instant,
+) -> Option<SessionId> {
+    let session = pane.session.as_ref()?;
+    let agent @ ("codex" | "claude") = session.agent_label.as_deref()? else {
+        return None;
+    };
+    if pane.window_id.is_none()
+        || Instant::now() >= deadline
+        || (agent == "claude" && claude.is_none())
+    {
+        return None;
+    }
+    let processes = tokio::time::timeout_at(deadline, foreground_processes(socket, &pane.target))
+        .await
+        .ok()?
+        .ok()?;
+    let [process] = processes.as_slice() else {
+        return None;
+    };
+    if process.name != agent {
+        return None;
+    }
+    let (pid, claimed, claude) = (process.pid, session.id.clone(), claude.cloned());
+    tokio::time::timeout_at(
+        deadline,
+        tokio::task::spawn_blocking(move || {
+            foreground_conversation(pid, claude.as_ref(), &claimed)
+        }),
+    )
+    .await
+    .ok()?
+    .ok()?
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn foreground_conversation(
+    pid: u32,
+    claude: Option<&ClaudeEvidence>,
+    claimed: &SessionId,
+) -> Option<SessionId> {
+    use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
+
+    let uid = worker_effective_uid()?;
+    let (generation, parent) = process_stamp(pid, uid)?;
+    let terminal = process_terminal(pid, uid)?;
+    if terminal.1 == 0 || terminal.1 != terminal.2 || terminal.3 {
+        return None;
+    }
+    // A tool agent may inherit the same pane variables. Never treat a
+    // descendant of another agent on the terminal as its replacement.
+    let mut ancestor = parent;
+    while ancestor > 1 {
+        let Some((_, next)) = process_stamp(ancestor, uid) else {
+            break;
+        };
+        if process_terminal(ancestor, uid).is_some_and(|tty| tty.0 == terminal.0)
+            && process_arguments(ancestor)
+                .and_then(|args| args.into_iter().next())
+                .and_then(|arg| Path::new(&arg).file_name().map(std::ffi::OsStr::to_owned))
+                .is_some_and(|name| name == "codex" || name == "claude")
+        {
+            return None;
+        }
+        ancestor = next;
+    }
+    let owner = if let Some(claude) = claude {
+        (!claude.continuity_only && claude.process == (pid, generation)).then(|| claimed.clone())
+    } else {
+        codex_rollout_session(pid).map(|id| session_binding("herdr:codex", "codex", &id))
+    }?;
+    (verified_terminal_without_stopped_jobs(pid)
+        && process_terminal(pid, uid) == Some(terminal)
+        && process_stamp(pid, uid) == Some((generation, parent)))
+    .then_some(owner)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn codex_rollout_session(pid: u32) -> Option<String> {
+    use azami_plugin::claude_process::claude_process_environment;
+
+    let sessions = claude_process_environment(pid, |entries| {
+        let mut home = None;
+        let mut codex_home = None;
+        for entry in entries {
+            if let Some(value) = entry.strip_prefix(b"CODEX_HOME=") {
+                codex_home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
+            } else if let Some(value) = entry.strip_prefix(b"HOME=") {
+                home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
+            }
+        }
+        codex_home
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(|| home.map(|home| home.join(".codex")))
+            .filter(|path| path.is_absolute())
+    })??
+    .join("sessions")
+    .canonicalize()
+    .ok()?;
+    let mut ids = codex_append_paths(pid)?
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.strip_prefix(&sessions).ok()?.file_name()?.to_str()?;
+            let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+            let id = stem.get(stem.len().checked_sub(36)?..)?;
+            id.bytes()
+                .enumerate()
+                .all(|(i, byte)| match i {
+                    8 | 13 | 18 | 23 => byte == b'-',
+                    _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+                })
+                .then(|| id.to_owned())
+        })
+        .collect::<BTreeSet<_>>();
+    (ids.len() == 1).then(|| ids.pop_first()).flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn codex_append_paths(pid: u32) -> Option<Vec<PathBuf>> {
+    let root = PathBuf::from("/proc").join(pid.to_string());
+    let append = rustix::fs::OFlags::APPEND.bits();
+    Some(
+        std::fs::read_dir(root.join("fd"))
+            .ok()?
+            .flatten()
+            .filter_map(|fd| {
+                let info =
+                    std::fs::read_to_string(root.join("fdinfo").join(fd.file_name())).ok()?;
+                let flags = u32::from_str_radix(
+                    info.lines()
+                        .find_map(|line| line.strip_prefix("flags:\t"))?,
+                    8,
+                )
+                .ok()?;
+                (flags & append != 0 && flags & 3 != 0)
+                    .then(|| std::fs::read_link(fd.path()).ok())
+                    .flatten()
+            })
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn codex_append_paths(pid: u32) -> Option<Vec<PathBuf>> {
+    use proc_pidinfo::{
+        Pid, ProcFDInfo, ProcFDType, VnodeFdInfoWithPath, proc_pidfdinfo, proc_pidinfo_list,
+    };
+    // Darwin exposes FWRITE and FAPPEND in the kernel file flags.
+    const FWRITE_APPEND: u32 = 0x02 | 0x08;
+    let pid = Pid(pid);
+    Some(
+        proc_pidinfo_list::<ProcFDInfo>(pid)
+            .ok()?
+            .into_iter()
+            .filter_map(|fd| {
+                if fd.fd_type().ok()? != ProcFDType::VNODE {
+                    return None;
+                }
+                let vnode = proc_pidfdinfo::<VnodeFdInfoWithPath>(pid, fd.proc_fd).ok()??;
+                (vnode.pfi.fi_openflags & FWRITE_APPEND == FWRITE_APPEND)
+                    .then(|| vnode.path().ok().map(Path::to_owned))
+                    .flatten()
+            })
+            .collect(),
+    )
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
@@ -415,7 +576,13 @@ impl Updates {
                 .await;
             self.launches.record(&refreshed, &self.claude.evidence);
             let continuity_only = self.claude.continuity_only();
-            verify_window_rebinds(&self.socket, &mut refreshed, deadline).await;
+            verify_window_rebinds(
+                &self.socket,
+                &mut refreshed,
+                &self.claude.evidence,
+                deadline,
+            )
+            .await;
             self.pending = differences(&self.current, &refreshed);
             for id in refreshed.keys() {
                 let old = self.reported_claude.get(id);
@@ -985,16 +1152,47 @@ pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let mut snapshot = read_snapshot::<SessionSnapshot>(socket)
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
         .await
         .map_err(|_| HostUnavailable)?;
-    snapshot.panes.retain(|pane| pane.pane_id == target.0);
-    let identities = native_identities(snapshot)?;
-    if identities
-        .iter()
-        .any(|identity| identity.agent_label != "claude")
-    {
-        return Ok(identities);
+    let mut panes = snapshot
+        .panes
+        .into_iter()
+        .filter(|pane| pane.pane_id == target.0);
+    if let Some(mut pane) = panes.next() {
+        if panes.next().is_some() {
+            return Err(HostUnavailable);
+        }
+        if pane
+            .agent_session
+            .as_ref()
+            .is_some_and(|session| session.agent == "codex")
+        {
+            let observation = pane
+                .clone()
+                .into_observation()
+                .map_err(|_| HostUnavailable)?;
+            if let Some(owner) = prove_window_session(
+                socket,
+                &observation,
+                None,
+                Instant::now() + Duration::from_millis(150),
+            )
+            .await
+                && let Some(session) = &mut pane.agent_session
+                && let Ok([_, _, id]) = serde_json::from_str::<[String; 3]>(&owner.0)
+            {
+                session.value = id;
+                session.source = "herdr:codex".into();
+            }
+        }
+        let identities = native_identities(SessionSnapshot { panes: vec![pane] })?;
+        if identities
+            .iter()
+            .any(|identity| identity.agent_label != "claude")
+        {
+            return Ok(identities);
+        }
     }
     Ok(crate::worker::resolve_claude(socket, target)
         .await
@@ -1077,7 +1275,7 @@ struct SessionSnapshot {
     panes: Vec<Pane>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Pane {
     pane_id: String,
     terminal_id: Option<String>,
@@ -1086,7 +1284,7 @@ struct Pane {
     agent_session: Option<AgentSession>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct AgentSession {
     agent: String,
     source: String,
@@ -1936,6 +2134,50 @@ mod tests {
     ) -> (ObservationSubscription, Wire) {
         let (observed, subscription) = tokio::join!(observe(path), subscribe(listener, label));
         (observed.unwrap(), subscription)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_child_rollout_cannot_identify_the_foreground_codex() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::process::{Command, Stdio};
+
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join("parent");
+        let child = directory.path().join("child");
+        let outer_id = "00000000-0000-0000-0000-000000000001";
+        let inner_id = "00000000-0000-0000-0000-000000000002";
+        let rollout = |profile: &Path, id| {
+            let sessions = profile.join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            sessions.join(format!("rollout-2026-12-21T00-00-00-{id}.jsonl"))
+        };
+        let outer_rollout = rollout(&parent, outer_id);
+        let inner_rollout = rollout(&child, inner_id);
+        let mut outer = Command::new("/bin/sh")
+            .env("CODEX_HOME", &parent)
+            .args([
+                "-c",
+                r#"exec 3>>"$1"
+                CODEX_HOME="$2" /bin/sh -c 'exec 3>&-; exec 4>>"$1"; echo "$$"; read -r line' child "$3"
+                "#,
+                "outer",
+            ])
+            .args([outer_rollout.as_os_str(), child.as_os_str(), inner_rollout.as_os_str()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pid = String::new();
+        BufReader::new(outer.stdout.take().unwrap())
+            .read_line(&mut pid)
+            .unwrap();
+        let outer_session = codex_rollout_session(outer.id());
+        let inner_session = codex_rollout_session(pid.trim().parse().unwrap());
+        writeln!(outer.stdin.take().unwrap()).unwrap();
+        assert!(outer.wait().unwrap().success());
+        assert_eq!(outer_session.as_deref(), Some(outer_id));
+        assert_eq!(inner_session.as_deref(), Some(inner_id));
     }
 
     #[tokio::test]

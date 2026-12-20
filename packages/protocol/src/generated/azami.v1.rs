@@ -11542,9 +11542,9 @@ pub struct ObservedSession {
     ///
     /// Field 5: `foreground_launch`
     pub foreground_launch: ::core::option::Option<::buffa::alloc::string::String>,
-    /// The Worker verified the foreground terminal and found no stopped job there.
+    /// The Worker tied this session to the foreground process on the terminal.
     ///
-    /// Field 6: `window_rebind_verified`
+    /// Field 7: `window_rebind_verified`
     pub window_rebind_verified: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -11664,7 +11664,7 @@ impl ::buffa::Message for ObservedSession {
             ::buffa::types::put_string_field(5u32, v, buf);
         }
         if self.window_rebind_verified {
-            ::buffa::types::put_bool_field(6u32, self.window_rebind_verified, buf);
+            ::buffa::types::put_bool_field(7u32, self.window_rebind_verified, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11729,7 +11729,7 @@ impl ::buffa::Message for ObservedSession {
                     buf,
                 )?;
             }
-            6u32 => {
+            7u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
                     ::buffa::encoding::WireType::Varint,
@@ -53019,9 +53019,9 @@ pub mod __buffa {
             ///
             /// Field 5: `foreground_launch`
             pub foreground_launch: ::core::option::Option<&'a str>,
-            /// The Worker verified the foreground terminal and found no stopped job there.
+            /// The Worker tied this session to the foreground process on the terminal.
             ///
-            /// Field 6: `window_rebind_verified`
+            /// Field 7: `window_rebind_verified`
             pub window_rebind_verified: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
@@ -53100,7 +53100,7 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
-                    6u32 => {
+                    7u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
                             ::buffa::encoding::WireType::Varint,
@@ -53207,7 +53207,7 @@ pub mod __buffa {
                 }
                 if self.window_rebind_verified {
                     ::buffa::types::put_bool_field(
-                        6u32,
+                        7u32,
                         self.window_rebind_verified,
                         buf,
                     );
@@ -53343,9 +53343,9 @@ pub mod __buffa {
             pub fn foreground_launch(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().foreground_launch
             }
-            /// The Worker verified the foreground terminal and found no stopped job there.
+            /// The Worker tied this session to the foreground process on the terminal.
             ///
-            /// Field 6: `window_rebind_verified`
+            /// Field 7: `window_rebind_verified`
             #[must_use]
             pub fn window_rebind_verified(&self) -> bool {
                 self.0.reborrow().window_rebind_verified

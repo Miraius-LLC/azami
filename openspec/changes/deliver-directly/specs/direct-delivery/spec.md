@@ -154,6 +154,7 @@ told once with the reason.
 #### Scenario: A registered window opens another conversation
 
 - **WHEN** an enrolled Worker verifies a new conversation of the same agent kind and OS user in the original terminal
+- **AND** the foreground process itself owns the observed conversation
 - **AND** the terminal has no stopped process from the old conversation
 - **THEN** the Server SHALL apply the existing seat rebind without requiring conversation lineage
 - **AND** a later heartbeat SHALL retry a transient Ledger failure while the placement still differs
@@ -161,7 +162,7 @@ told once with the reason.
 
 #### Scenario: A conversation change cannot carry the seat
 
-- **WHEN** an agent kind changes or the original terminal cannot be verified
+- **WHEN** an agent kind changes, a child reports another conversation, or the original terminal or foreground conversation cannot be verified
 - **THEN** the Server SHALL keep the existing seat
 - **AND** a Task notice SHALL distinguish a definitive failure before input from an unconfirmed outcome
 
