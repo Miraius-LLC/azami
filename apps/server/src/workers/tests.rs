@@ -203,7 +203,7 @@ id = 'worker'
             "changed-back",
             3,
             &[(4, "session-b"), (5, "session-a")][..],
-            DeliveryDeferralReason::BindingChanged,
+            DeliveryDeferralReason::ObservationUnavailable,
         ),
         (
             "loss-after-reservation",
