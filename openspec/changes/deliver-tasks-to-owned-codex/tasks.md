@@ -33,7 +33,12 @@
   Receipt on its original Ledger. Validate current upload authentication
   separately from original admission evidence on SQLite and PostgreSQL.
   Reject both directions of a hook/owned provenance mismatch. Reoffer
-  only with verified non-submission through existing recovery.
+  only with verified non-submission through existing recovery. With both
+  evidence arrival orders, write the full frame within the permit, let
+  the permit expire, and release the missing evidence before the separate
+  correlation deadline. Require one Receipt, no retransmission, and the
+  stream and normal human controls still available. Leave the outcome
+  unknown if the missing frame arrives after the correlation deadline.
 - [ ] 2.4 On installed qualified Linux, macOS and standard-user Windows
   11 x64, seat a fresh owned pane from a separate coordinator before
   its first prompt. Assign a Task and verify one automatic turn, one
@@ -51,7 +56,11 @@
 - [ ] 3.2 Verify cancellation reasons reach idle owners and remain
   visible and pending during a running turn or approval. Check
   coordinator visibility of pending, deferred and unknown outcomes.
-  Verify a notice neither approves nor interrupts an active turn.
+  Verify a notice neither approves nor interrupts an active turn. In
+  both cases let the pane become idle and verify the same reason is
+  delivered without a prompt or nudge. Require proven non-submission
+  and a current notice and placement. Exercise a stale destination and
+  an unknown prior submission, with no new input in either case.
 - [ ] 3.3 Restart the machine and Codex separately. Reseat the new
   launch using existing authorization. Recover the same open Task and
   its Messages. Continue only work proven unsent, with no replay of an

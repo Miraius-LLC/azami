@@ -114,7 +114,7 @@ the permitted stream remains live within its deadline. Close the provider
 stream on expiry or loss after possible bytes, and record the outcome
 as unknown. Never start a second frame to recover it. A missing owner
 reply, expired lease or lost Begin response alone provides no evidence
-of non-submission.
+of non-submission. The permit deadline governs submission of the frame.
 
 ### Confirm the turn and reconcile loss
 
@@ -122,7 +122,12 @@ Bind the matching `turn/start` response and `turn/started` notification to
 the same request, provider turn ID and owned thread. Keep the request ID
 and the notification candidate independently of interactive turn state
 through display, completion or interruption until the correlation
-deadline. Accept either frame order. Contradictory IDs, stale and foreign
+deadline. Once the full frame has been written within the permit, keep
+the stream and normal human controls available through the separate
+correlation deadline, even if the permit expires first. Expiry cannot
+authorize another write. If proof is still incomplete at the correlation
+deadline, retain the unknown outcome without replay. Accept either frame
+order. Contradictory IDs, stale and foreign
 frames, and missing evidence cannot produce a turn-start Receipt. The
 sole outstanding start is scoped to the one owned connection.
 
@@ -202,10 +207,14 @@ activation command or configuration.
   no new Q&A record and no Task created for the answer.
 - **Cancellation.** Use the existing Task cancellation reason and notice.
   An idle owner can receive it through the qualified route. A running
-  turn or unresolved approval keeps the reason pending for the next
-  eligible input and the coordinator can see pending, deferred or
-  unknown delivery. Keep the reason available in the authorized Task
-  view. Receiving a notice does not prove that work stopped. Keep
+  turn or unresolved approval keeps the reason pending. When the same
+  destination becomes eligible, deliver that reason without user input
+  if non-submission is proven and the notice and placement are current.
+  Wire this notice to the existing readiness and recovery path, since
+  cancellation deferral does not currently resume automatically. Leave
+  uncertain submissions in reconciliation. Show pending, deferred or
+  unknown delivery to the coordinator and keep the reason available in
+  the authorized Task view. Receiving a notice does not prove that work stopped. Keep
   interruption and approval under human control.
 - **Restart.** Decouple machine and Codex restart from routine service
   replacement. On a fresh launch, use explicit authorized reseating and

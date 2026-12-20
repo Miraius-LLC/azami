@@ -36,12 +36,12 @@ The owner SHALL send to the exact thread on its verified connection.
 
 ### Requirement: Confirm the owned turn and preserve uncertain outcomes
 
-The owner SHALL consume each admission at most once at the first write
-attempt or close it with verified non-submission. Azami SHALL accept
-a turn-start Receipt only from an accepted response and matching
-turn-start notification for the admitted request, turn and thread.
-It SHALL retain that correlation through turn completion or interruption
-until the correlation deadline and preserve normal human approval.
+The owner SHALL consume each admission at most once or close it with
+verified non-submission. The permit SHALL bound frame submission. A
+separate deadline SHALL bound correlation. Only an accepted response
+and matching notification for the admitted request, turn and thread
+SHALL establish a Receipt. Preserve correlation through turn completion
+or interruption and preserve normal human approval.
 
 #### Scenario: Record correlated evidence once
 
@@ -49,11 +49,19 @@ until the correlation deadline and preserve normal human approval.
 - **THEN** Azami durably records one turn-start Receipt with owned-provider provenance
 - **AND** neither a duplicate permit nor a lost ACK authorizes a second provider input
 
-#### Scenario: Lose the response after a possible submission
+#### Scenario: Expire the permit during an incomplete write
 
-- **WHEN** the stream fails or the permit expires after possible input and positive evidence is missing
-- **THEN** Azami terminates the attempted frame on that stream and retains an unknown outcome
+- **WHEN** the permit expires or the stream loses authority with a partially written or possibly partial frame
+- **THEN** Azami closes that stream and retains an unknown outcome without repeating the frame
 - **AND** only verified non-submission can qualify for existing successor recovery
+
+#### Scenario: Correlate after a complete write and permit expiry
+
+- **GIVEN** the owner wrote the complete frame within the permit
+- **WHEN** the permit expires before both evidence frames have arrived
+- **THEN** the owner keeps the live stream and normal human controls available through the separate correlation deadline
+- **AND** a matching frame received by that deadline can complete one Receipt
+- **AND** if proof is incomplete at that deadline or lost on disconnect, the outcome stays unknown without a new input attempt
 
 #### Scenario: Reconcile evidence on a new uploading generation
 
@@ -81,6 +89,13 @@ target SHALL remain manual.
 - **WHEN** a Task is cancelled with a reason during a turn or approval
 - **THEN** the reason remains available to the Member and the coordinator can see the pending, deferred or unknown Delivery outcome
 - **AND** the notice does not interrupt the turn or answer the approval
+
+#### Scenario: Deliver the deferred cancellation once the owner is idle
+
+- **GIVEN** a cancellation reason was deferred during a turn or a pending approval
+- **WHEN** the owner becomes idle, non-submission is proven, and the notice and its authorized destination are still current
+- **THEN** Azami delivers the same reason automatically without a prompt or nudge
+- **AND** a stale destination is not used and a submission with unknown outcome remains in reconciliation
 
 #### Scenario: Reseat after a machine or provider restart
 

@@ -254,8 +254,17 @@ Typed ownership checks and late-Receipt tests can land earlier.
   Exercise new and old CLIs, old credential issuance and use of an issued
   credential, saved placements and explicit rebind or recovery, stale
   observations, late hooks, and a different launch with the same native
-  ID. Require current owned evidence at picker, seating, placement
-  recovery, Prepare, Execute, Delivery and Receipt. Qualify on all
+  ID. Within the approved retirement scope, require current owned
+  evidence at picker, seating, placement recovery, Prepare, Execute,
+  and new Delivery admission. Verify Receipt reconciliation under 3.2.
+  If stock coordinators are retained, use the same candidate to prove
+  vacancy-to-coordinator selection, seating and recovery, credential
+  issuance and use, Prepare and Execute, and eligible notifications
+  and Receipts for the verified coordinator. Exercise Team creation,
+  Task creation, Messages, cancellation, Result read and close. Prove
+  an ordinary stock Member cannot use the same entry points, including
+  with a stale coordinator binding or a requested role that disagrees
+  with the current placement. Qualify on all
   supported Codex platforms while preserving ordinary terminal work.
 - [ ] 3.2 Verify Windows deferral before offer reservation. On a mixed Node
   exercise eligible Claude Code Task and Message traffic alongside manual

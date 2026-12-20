@@ -171,7 +171,10 @@ Owned evidence stays outside the legacy session projection. Stage 1
 retains this typed observation internally. Picker, seating, and the
 Member tools require the Stage 2 authorization path before they can use it.
 
-Before activation, verify that every live terminal-observing or
+Preserve eligible stock identity and Delivery paths during Stages A
+and B. After both stages and the coordinator workflow qualify, apply
+stock rejection to the approved role scope. Before activating that
+rejection, verify that every live terminal-observing or
 delivery-capable Worker has negotiated the new behavior. Retire any such
 generation that cannot prove it, including its stale observations and
 pending authority. An unqualified old Worker blocks activation while it
@@ -186,7 +189,8 @@ Specify the capability and any wire delta through the repository's
 existing [RPC retirement policy](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
 Keep the existing placement records and Ledger schema.
 
-Use the same Server predicate at picker and Member discovery, explicit
+For roles in the approved retirement scope, use the same Server
+predicate at picker and Member discovery, explicit
 seating, rebind, replacement and placement recovery. The retired seat
 may remain valid as an authorized recovery source for the coordinator or
 Operator. The destination needs new verified ownership and explicit
@@ -296,9 +300,11 @@ to inspect the Task. A withdrawn launch cannot recover access.
    Receipts there. Record which work still needs a seat. Preserve the old
    deployment and Ledger for the approved cutover and rollback.
 2. Upgrade the matched Server, Worker and CLI. Leave any old Codex TUI
-   and its conversation available for ordinary user work. Its old
-   placement does not grant Member access and receives no new automatic
-   input. Give users a clear reason and point to the new launch.
+   and its conversation available for ordinary user work. On activation,
+   deny Member access and new automatic input for placements in the
+   approved retirement scope. Preserve a qualified stock coordinator
+   route if it is retained. Give affected users a clear reason and
+   point to the new launch.
 3. In a new dedicated Herdr pane, launch the Azami foreground client.
    Select the verified pane using the picker. Create the seat on a fresh
    Ledger, or use the existing authorized seat replacement only where

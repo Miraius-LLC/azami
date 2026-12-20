@@ -1,13 +1,14 @@
 ## ADDED Requirements
 
-### Requirement: Exclude manual and stock Codex targets from native Delivery
+### Requirement: Exclude manual and retired stock targets from native Delivery
 
-Azami SHALL exclude manual owned targets and independently launched Codex
-from automatic Delivery, including retry and recovery. It SHALL issue
-no new input permit and submit no provider or terminal input. It SHALL
-accept no new Receipt for an unadmitted attempt. A valid late Receipt
-for a previously admitted attempt SHALL reconcile only that original
-Delivery. Eligible routes on the same Node SHALL retain their capabilities.
+Azami SHALL exclude manual owned targets from automatic Delivery,
+including retry and recovery. Preserve eligible stock Delivery through
+Stages A and B. After both stages and the approved coordinator workflow
+qualify, exclude stock targets only for roles approved for retirement.
+For excluded targets, issue no new permit, submit no input and accept
+no Receipt for an unadmitted attempt. Eligible routes, including an
+approved stock coordinator route, SHALL retain their capabilities.
 
 #### Scenario: Process Delivery on a mixed Node
 
@@ -16,7 +17,7 @@ Delivery. Eligible routes on the same Node SHALL retain their capabilities.
 
 #### Scenario: Reject stale input or receipt evidence
 
-- **WHEN** an ineligible target is offered again or an old hook report targets a current manual or stock Codex binding
+- **WHEN** an ineligible target is offered again or an old hook report targets a manual binding or a stock Codex binding for a retired role
 - **THEN** no permit, input or Receipt is created for that target
 
 #### Scenario: Reconcile a valid late Receipt after retirement
