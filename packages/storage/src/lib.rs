@@ -85,6 +85,7 @@ impl Backend {
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
+    notice_history: ledger::NoticeHistory,
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
@@ -142,6 +143,7 @@ impl Storage {
     ) -> Self {
         Self {
             pool,
+            notice_history: ledger::NoticeHistory::default(),
             writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),

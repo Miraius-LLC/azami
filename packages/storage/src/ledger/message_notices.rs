@@ -626,7 +626,101 @@ pub(super) async fn admit(
     ))
 }
 
-pub(super) async fn sweep(tx: &mut LedgerWriteTx, now: i64) -> Result<(), LedgerError> {
+// Keep only facts derived from an exact committed Team sequence. The pending
+// tables, clock and Worker registration are read in each caller's transaction.
+#[derive(Default)]
+pub(crate) struct NoticeHistory(std::sync::Mutex<HashMap<DeliveryId, CachedNotice>>);
+
+const NOTICE_HISTORY_LIMIT: usize = 512;
+
+struct CachedNotice {
+    team: RunId,
+    sequence: i64,
+    facts: NoticeFacts,
+}
+
+#[derive(Clone)]
+struct NoticeFacts {
+    current_destination: bool,
+    outcome_recorded: bool,
+    scan: Option<NoticeScan>,
+}
+
+#[derive(Clone)]
+struct NoticeScan {
+    generation: String,
+    eligible: Option<NoticeTarget>,
+}
+
+#[derive(Clone)]
+struct NoticeTarget {
+    destination: SeatBinding,
+    attempt: u32,
+    retry_at: i64,
+    team_name: Option<String>,
+}
+
+impl NoticeFacts {
+    fn read(run: &Run, delivery: &DeliveryId) -> Self {
+        Self {
+            current_destination: run.message_notice_destination(delivery).is_some(),
+            outcome_recorded: run.delivery_deferral_reason(delivery).is_some()
+                || !run.delivery_receipts(delivery).is_empty(),
+            scan: None,
+        }
+    }
+}
+
+impl NoticeHistory {
+    fn get(
+        &self,
+        delivery: &DeliveryId,
+        team: &RunId,
+        sequence: Option<i64>,
+    ) -> Option<NoticeFacts> {
+        let history = self.0.lock().expect("Message notice history");
+        let entry = history.get(delivery)?;
+        (&entry.team == team && Some(entry.sequence) == sequence).then(|| entry.facts.clone())
+    }
+
+    fn remember(
+        &self,
+        delivery: &DeliveryId,
+        team: &RunId,
+        sequence: Option<i64>,
+        facts: NoticeFacts,
+    ) {
+        let Some(sequence) = sequence else {
+            return;
+        };
+        let mut history = self.0.lock().expect("Message notice history");
+        // An older snapshot may finish after a newer one. Prefer the newer result.
+        if let Some(existing) = history.get(delivery)
+            && &existing.team == team
+            && (existing.sequence > sequence
+                || (existing.sequence == sequence && facts.scan.is_none()))
+        {
+            return;
+        }
+        if history.len() == NOTICE_HISTORY_LIMIT && !history.contains_key(delivery) {
+            history.clear();
+        }
+        history.insert(
+            delivery.clone(),
+            CachedNotice {
+                team: team.clone(),
+                sequence,
+                facts,
+            },
+        );
+    }
+}
+
+pub(super) async fn sweep(
+    tx: &mut LedgerWriteTx,
+    now: i64,
+    history: &NoticeHistory,
+) -> Result<(), LedgerError> {
     write!(
         tx,
         |c| sqlx::query(
@@ -651,29 +745,40 @@ pub(super) async fn sweep(tx: &mut LedgerWriteTx, now: i64) -> Result<(), Ledger
     )?;
     let pending = db!(
         tx,
-        |c| sqlx::query_as::<_, (String, String, String)>(
-            "SELECT delivery_id, team_id, node_id FROM azami_message_notices
-         WHERE state = 'pending'
-         UNION ALL SELECT delivery_id, team_id, node_id FROM azami_continuation_notices
-         WHERE state = 'pending' ORDER BY team_id"
+        |c| {
+            sqlx::query_as::<_, (String, String, String, Option<i64>)>(
+            "WITH pending AS (
+               SELECT delivery_id, team_id, node_id FROM azami_message_notices WHERE state = 'pending'
+               UNION ALL
+               SELECT delivery_id, team_id, node_id FROM azami_continuation_notices WHERE state = 'pending'
+             )
+             SELECT delivery_id, team_id, node_id,
+               (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = pending.team_id)
+             FROM pending ORDER BY team_id"
         )
-        .fetch_all(c),
+        .fetch_all(c)
+        },
         LedgerError::Read
     )?;
     let mut current = None::<Run>;
-    for (delivery, team, node) in pending {
+    for (delivery, team, node, sequence) in pending {
         let delivery = DeliveryId(delivery);
-        if current.as_ref().is_none_or(|run| run.id().0 != team) {
-            current = Some(load_reoffer_run(tx, &RunId(team)).await?);
-        }
-        let run = current.as_ref().expect("loaded notice Team");
-        if run.message_notice_destination(&delivery).is_none()
-            || !node_available(&mut tx.0, &node).await?
-        {
+        let team = RunId(team);
+        let facts = match history.get(&delivery, &team, sequence) {
+            Some(facts) => facts,
+            None => {
+                if current.as_ref().is_none_or(|run| run.id() != &team) {
+                    current = Some(load_reoffer_run(tx, &team).await?);
+                }
+                let facts =
+                    NoticeFacts::read(current.as_ref().expect("loaded notice Team"), &delivery);
+                history.remember(&delivery, &team, sequence, facts.clone());
+                facts
+            }
+        };
+        if !facts.current_destination || !node_available(&mut tx.0, &node).await? {
             set_disposition(tx, &delivery, "suppressed").await?;
-        } else if run.delivery_deferral_reason(&delivery).is_some()
-            || !run.delivery_receipts(&delivery).is_empty()
-        {
+        } else if facts.outcome_recorded {
             set_disposition(tx, &delivery, "admitted").await?;
         }
     }
@@ -744,6 +849,8 @@ struct MessageNoticeCandidate {
     coordinator_guide: bool,
     affected_member: Option<String>,
     moved: Option<bool>,
+    deadline_ms: i64,
+    team_sequence: Option<i64>,
 }
 
 impl Storage {
@@ -770,7 +877,8 @@ impl Storage {
             let rows = db!(
                 &mut tx,
                 |c| sqlx::query_as::<_, MessageNoticeCandidate>(
-                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
+                    "WITH pending AS (
+                     SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
                         COALESCE(m.source_team, '') AS source_team,
                         COALESCE(m.source_member, '') AS source_member,
                         m.source_operator IS NOT NULL AS operator_sender,
@@ -783,28 +891,56 @@ impl Storage {
                        AND ($2 OR n.guide_team_name IS NULL)
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
-                            affected_member, moved, deadline_ms
-                     FROM azami_continuation_notices WHERE node_id = $1 AND state = 'pending'
-                     ORDER BY deadline_ms, delivery_id"
+                            affected_member, moved, deadline_ms FROM azami_continuation_notices
+                     WHERE node_id = $1 AND state = 'pending'
+                    )
+                    SELECT pending.*,
+                        (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = pending.team_id)
+                            AS team_sequence
+                    FROM pending ORDER BY deadline_ms, delivery_id"
                 )
                 .bind(node)
                 .bind(guides_supported)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
+            if rows.is_empty() || !node_available(&mut tx.0, node).await? {
+                return Ok(Vec::new());
+            }
+            let now = transaction_time_ms(&mut tx.0).await?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for row in rows {
+            for row in rows.into_iter().filter(|row| row.deadline_ms > now) {
                 let team = RunId(row.team_id);
                 let delivery = DeliveryId(row.delivery_id);
-                let Some(run) =
-                    restore_delivery_scan_team(&mut teams, &mut tx, &team, skipped).await?
-                else {
-                    continue;
+                let scan = self.notice_history.get(&delivery, &team, row.team_sequence)
+                    .and_then(|facts| facts.scan)
+                    .filter(|scan| scan.generation == generation);
+                let scan = match scan {
+                    Some(scan) => scan,
+                    None => {
+                        let Some(run) =
+                            restore_delivery_scan_team(&mut teams, &mut tx, &team, skipped).await?
+                        else {
+                            continue;
+                        };
+                        let eligible = run.message_notice_offer_target(&delivery, generation)
+                            .zip(run.message_notice_attempt(&delivery))
+                            .map(|((destination, _), (attempt, retry_at))| NoticeTarget {
+                                destination: destination.clone(),
+                                attempt,
+                                retry_at,
+                                team_name: run.name().map(|name| name.as_str().to_owned()),
+                            });
+                        let scan = NoticeScan { generation: generation.into(), eligible };
+                        let mut facts = NoticeFacts::read(run, &delivery);
+                        facts.scan = Some(scan.clone());
+                        self.notice_history.remember(&delivery, &team, row.team_sequence, facts);
+                        scan
+                    }
                 };
-                if let Some((destination, _)) =
-                    run.message_notice_offer_target(&delivery, generation)
-                    && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
+                if let Some(target) = scan.eligible
+                    && target.retry_at <= now
                 {
                     candidates.push(MessageNoticeOffer {
                         message_id: if row.coordinator_guide {
@@ -815,16 +951,16 @@ impl Storage {
                         coordinator_guide: row.coordinator_guide,
                         source_team_id: row.source_team,
                         source_team_name: row.source_name,
-                        destination_team_name: run.name().map(|name| name.as_str().to_owned()),
+                        destination_team_name: target.team_name,
                         source_member_id: row.source_member,
                         operator_sender: row.operator_sender,
                         announcement: row.announcement != 0,
                         continuation: row.affected_member.zip(row.moved),
-                        attempt,
+                        attempt: target.attempt,
                         delivery,
                         team,
                         member: MemberId(row.member_id),
-                        destination: destination.clone(),
+                        destination: target.destination,
                     });
                 }
             }

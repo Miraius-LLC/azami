@@ -1514,7 +1514,7 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            message_notices::sweep(&mut tx, now).await?;
+            message_notices::sweep(&mut tx, now, &self.notice_history).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN

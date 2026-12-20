@@ -491,6 +491,20 @@ async fn team_directory_contract(storage: Storage) {
 // from the successful first-attempt path in the round-trip audit.
 tokio::task_local! {
     static HISTORY_STATEMENTS: std::cell::Cell<usize>;
+    static HISTORY_ROWS: std::cell::Cell<usize>;
+}
+
+pub(super) fn count_history_rows(rows: usize) {
+    let _ = HISTORY_ROWS.try_with(|count| count.set(count.get() + rows));
+}
+
+pub(super) async fn counted_rows<T>(operation: impl Future<Output = T>) -> (T, usize, usize) {
+    HISTORY_ROWS
+        .scope(std::cell::Cell::new(0), async {
+            let (result, statements) = counted(operation).await;
+            (result, statements, HISTORY_ROWS.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 pub(super) fn count_history_statement() {

@@ -29,6 +29,7 @@ pub mod managed_restart;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
 mod message_notices;
+pub(crate) use message_notices::NoticeHistory;
 pub mod messages;
 mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
@@ -5074,6 +5075,8 @@ async fn read_run_events_range(
 }
 
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
+    #[cfg(test)]
+    member_discovery_tests::count_history_rows(rows.len());
     let events = rows
         .into_iter()
         .map(EventRow::decode)

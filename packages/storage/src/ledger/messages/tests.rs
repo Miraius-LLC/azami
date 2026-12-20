@@ -2202,6 +2202,77 @@ async fn notice_scan_restores_each_team_once(storage: &Storage) {
         messages.iter().collect::<Vec<_>>()
     );
     assert!(offers.iter().all(|offer| offer.attempt == 1));
+
+    let scan = || storage.message_notice_candidates(node, "generation");
+    let (same, restores) = counted(scan()).await;
+    assert_eq!(restores, 0);
+    assert_eq!(same.unwrap().len(), 3);
+
+    // The projection deadline can change without an Event advancing the Team.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")
+            .bind(&offers[0].delivery.0)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let (remaining, restores) = counted(scan()).await;
+    assert_eq!(restores, 0);
+    assert_eq!(
+        remaining
+            .unwrap()
+            .into_iter()
+            .map(|offer| offer.message_id)
+            .collect::<Vec<_>>(),
+        messages[1..]
+    );
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(
+        tx.connection(),
+        &NewLedgerEvent {
+            event_id: "notice-scan-new-event".into(),
+            occurred_at: deadline,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: None,
+            causation_id: None,
+            event: RunEvent {
+                run: a.team(),
+                transition: RunTransition::RecordMessage {
+                    by: a.placement.seat.member.clone(),
+                },
+            },
+        },
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let (remaining, restores) = counted(scan()).await;
+    assert_eq!(restores, 1);
+    assert_eq!(remaining.unwrap().len(), 2);
+
+    storage.revoke_worker_registration(node).await.unwrap();
+    let (none, restores) = counted(scan()).await;
+    assert_eq!(restores, 0);
+    assert!(none.unwrap().is_empty());
+    storage.sweep_messages().await.unwrap();
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    for (offer, state) in offers.iter().zip(["expired", "suppressed", "suppressed"]) {
+        let actual: String = query!(&mut tx, |conn| {
+            sqlx::query_scalar("SELECT state FROM azami_message_notices WHERE delivery_id = $1")
+                .bind(&offer.delivery.0)
+                .fetch_one(conn)
+        })
+        .unwrap();
+        assert_eq!(actual, state);
+    }
+    tx.finish(Ok(())).await.unwrap();
 }
 
 async fn notice_reservations(
@@ -4326,4 +4397,108 @@ async fn prepared_write_replays_history_once(storage: Storage) {
         );
     }
     tx.finish(Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "structural trial uses a disposable long-history Ledger"]
+async fn sqlite_idle_message_notice_replays() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("notice.sqlite").display()
+    );
+    Box::pin(idle_message_notice_replays(&url)).await;
+}
+
+#[tokio::test]
+#[ignore = "structural trial uses a dedicated disposable PostgreSQL database"]
+async fn postgres_idle_message_notice_replays() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    Box::pin(idle_message_notice_replays(&url)).await;
+}
+
+async fn idle_message_notice_replays(url: &str) {
+    use crate::ledger::member_discovery_tests::counted_rows;
+    const EVENTS: usize = 6_300;
+    const NODE: &str = "notice-trial-node";
+    let expected = std::env::var("AZAMI_NOTICE_EXPECTED_REPLAYS").unwrap();
+    assert!(matches!(expected.as_str(), "baseline" | "candidate"));
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, NODE, 11).await;
+    let [lead, worker] = seed_team(&storage, "run:notice-trial", "trial-owner", NODE, 11).await;
+    let message = send(
+        &storage,
+        &lead,
+        MessageRoute::OwnMember(worker.placement.seat.member.clone()),
+        "Keep this notice pending",
+    )
+    .await;
+    let team = lead.team();
+    let initial = storage.read_run_events(&team).await.unwrap().len();
+    let fill = i64::try_from(EVENTS - initial).unwrap();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    assert_eq!(
+        execute!(&mut tx, |conn| sqlx::query(
+            "WITH RECURSIVE ordinal(n) AS (
+                VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $2
+             )
+             INSERT INTO azami_ledger_events (
+                 event_id, run_id, event_type, schema_version, occurred_at, transition
+             )
+             SELECT 'idle-notice-event-' || n, $1, 'message_recorded', 1, 5,
+                    '{\"message_recorded\":{\"by\":\"worker\"}}' FROM ordinal"
+        )
+        .bind(&team.0)
+        .bind(fill)
+        .execute(conn))
+        .unwrap(),
+        fill as u64
+    );
+    tx.finish(Ok(())).await.unwrap();
+    let before = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(before.len(), EVENTS);
+
+    let discovery = Storage::connect(url).await.unwrap();
+    let (_, replays, rows) = counted_rows(async {
+        for _ in 0..60 {
+            let offers = discovery
+                .message_notice_candidates(NODE, "unchanged-generation")
+                .await
+                .unwrap();
+            let [offer] = offers.as_slice() else {
+                panic!("expected one pending notice")
+            };
+            assert_eq!(offer.message_id, message.id);
+            assert_eq!(offer.destination, worker.binding);
+            assert_eq!(offer.attempt, 1);
+        }
+    })
+    .await;
+    let scan_expected = if expected == "baseline" { 60 } else { 1 };
+    assert_eq!((replays, rows), (scan_expected, scan_expected * EVENTS));
+    println!("notice_replay_count scan calls=60 replays={replays} rows={rows}");
+
+    let cleanup = Storage::connect(url).await.unwrap();
+    let (_, replays, rows) = counted_rows(async {
+        for _ in 0..2 {
+            assert_eq!(cleanup.sweep_messages().await.unwrap(), (0, 0));
+        }
+    })
+    .await;
+    let sweep_expected = if expected == "baseline" { 2 } else { 1 };
+    assert_eq!((replays, rows), (sweep_expected, sweep_expected * EVENTS));
+    println!("notice_replay_count sweep calls=2 replays={replays} rows={rows}");
+
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let state: String = query!(&mut read, |conn| {
+        sqlx::query_scalar("SELECT state FROM azami_message_notices WHERE delivery_id = $1")
+            .bind(format!("delivery:{}", message.id))
+            .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(state, "pending");
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
 }
