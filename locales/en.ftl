@@ -152,6 +152,7 @@ cli-delivery-reason = { $reason ->
     [codex_thread_missing] the Worker could not find the pane thread in its Codex store
     [native_socket_missing] there is no input socket for the destination conversation
     [binding_changed] the agent conversation assigned to the seat changed
+    [awaiting_first_turn] the recipient has a seat and its conversation has not started
     [no_eligible_native_route] the Worker found no safe way to send input to the intended conversation
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
@@ -1270,3 +1271,6 @@ cli-setup-review-language-override = This run uses the selected language and sav
 cli-setup-service-status = Worker service status
 cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
+
+cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
+cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.

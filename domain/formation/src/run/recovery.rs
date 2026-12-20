@@ -440,6 +440,7 @@ mod tests {
         };
         let mut run = Run::replay(&[start]).unwrap();
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -524,6 +525,7 @@ mod tests {
         let member = MemberId("lead".into());
         let original = run.seat_binding(&member).unwrap().clone();
         let replacement = SeatBinding {
+            window_id: None,
             session_id: "replacement".into(),
             ..original.clone()
         };
@@ -571,6 +573,7 @@ mod tests {
             let (mut run, original) = fixture();
             let member = MemberId("lead".into());
             let destination = SeatBinding {
+                window_id: None,
                 session_id: "replacement".into(),
                 ..run.seat_binding(&member).unwrap().clone()
             };

@@ -47,6 +47,7 @@ impl RestartReservation {
 
     fn binding(&self, session_id: String) -> SeatBinding {
         SeatBinding {
+            window_id: None,
             node_id: self.node_id.clone(),
             pane_id: self.pane_id.clone(),
             session_id,

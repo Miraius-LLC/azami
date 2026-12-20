@@ -35,6 +35,7 @@ async fn seated_run_in(database: &str) -> Fixture {
     let leader = MemberId("leader".into());
     let worker = MemberId("worker".into());
     let seats = ["leader", "worker"].map(|name| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{name}"),
         session_id: format!("session-{name}"),
@@ -80,6 +81,7 @@ async fn seated_run_in(database: &str) -> Fixture {
         &leader,
         &coordinator,
         SeatBinding {
+            window_id: None,
             session_id: "previous-session".into(),
             ..lead_binding
         },
@@ -322,6 +324,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     let successor = MemberId("successor".into());
     let role = RoleId("contributor".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "successor-pane".into(),
         session_id: "successor-session".into(),
@@ -2386,6 +2389,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
                     role: RoleId("coordinator".into()),
                     member: MemberId("lead-other".into()),
                     binding: SeatBinding {
+                        window_id: None,
                         node_id: "node".into(), pane_id: "other-pane".into(), session_id: "other-session".into(),
                     },
                 },
@@ -2409,6 +2413,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
         role: RoleId("coordinator".into()),
         member: MemberId("lead-other".into()),
         binding: SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "other-pane".into(),
             session_id: "other-session".into(),

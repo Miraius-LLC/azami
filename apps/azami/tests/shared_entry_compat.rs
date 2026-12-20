@@ -1326,6 +1326,7 @@ async fn transfer_fixture_coordinator(fixture: &Fixture) {
     let changes = [SeatingChange::Transfer {
         role: RoleId("lead".into()),
         binding: SeatBinding {
+            window_id: None,
             pane_id: "successor-pane".into(),
             session_id: "successor-session".into(),
             ..run.seat_binding(&outgoing).unwrap().clone()
@@ -1817,6 +1818,7 @@ async fn check_seated_lists(database: Option<&str>) {
             leader.clone(),
             successor.clone(),
             azami_formation::SeatBinding {
+                window_id: None,
                 pane_id: "fixture-moved-pane".into(),
                 session_id: "fixture-moved-session".into(),
                 ..binding.clone()
@@ -2664,6 +2666,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     let old = MemberId("reviewer".into());
     let binding = run.seat_binding(&old).unwrap();
     let replacement = SeatBinding {
+        window_id: None,
         session_id: r#"["fixture","codex","remote-session"]"#.into(),
         ..binding.clone()
     };
@@ -4443,6 +4446,7 @@ async fn check_wait_reader_renewal(change_seat: bool) {
         let changes = [SeatingChange::Transfer {
             role: RoleId("lead".into()),
             binding: SeatBinding {
+                window_id: None,
                 pane_id: "successor-pane".into(),
                 session_id: "successor-session".into(),
                 ..run.seat_binding(&outgoing).unwrap().clone()
@@ -5617,6 +5621,7 @@ async fn check_open_wait_body_race(change: &'static str) {
     // The writer runs independently while the first authorized snapshot is paused.
     let writer_team = team.clone();
     let successor_binding = azami_formation::SeatBinding {
+        window_id: None,
         pane_id: SUCCESSOR_PANE.into(),
         session_id: r#"["fixture","codex","successor-session"]"#.into(),
         ..binding.clone()

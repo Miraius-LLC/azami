@@ -1024,8 +1024,10 @@ impl Storage {
                     return Err(MessageError::DestinationChanged);
                 }
                 validate_message_body(body)?;
-                let legacy_route = legacy.is_none_or(|legacy| legacy(&binding))
-                    || !direct::has_window(&mut tx, &recipient.endpoint).await?;
+                let awaiting_session = binding.awaiting_session();
+                let legacy_route = !awaiting_session
+                    && (legacy.is_none_or(|legacy| legacy(&binding))
+                        || !direct::has_window(&mut tx, &recipient.endpoint).await?);
                 if legacy_route {
                     check_rate(&mut tx, &intent, now).await?;
                 }
@@ -1064,7 +1066,7 @@ impl Storage {
                     },
                 )
                 .await?;
-                let direct_notice = if legacy.is_some() {
+                let direct_notice = if legacy.is_some() || awaiting_session {
                     Some(direct::register(&mut tx, sequence, command, &recipient.endpoint).await?)
                 } else {
                     None

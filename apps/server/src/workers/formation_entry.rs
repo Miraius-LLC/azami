@@ -533,6 +533,7 @@ impl WorkerTransport {
             .map_err(|_| EntryError::InvalidScope.rpc_error())?;
         let (origin, digest) = request_credential(ctx)?;
         let binding = SeatBinding {
+            window_id: None,
             node_id: self.authenticate_credential(origin, &digest).await?,
             pane_id: request.pane_id,
             session_id: request.session_id,
@@ -2618,11 +2619,13 @@ mod tests {
     ) -> (RunLifecycle, SeatBinding, TeamName) {
         let lifecycle = RunLifecycle::new(Arc::clone(storage));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "named-team-filter".into(),
             pane_id: "current".into(),
             session_id: "current".into(),
         };
         let other = SeatBinding {
+            window_id: None,
             pane_id: "other".into(),
             session_id: "other".into(),
             ..binding.clone()
@@ -2673,6 +2676,7 @@ mod tests {
                     role: RoleId("lead".into()),
                     member: MemberId("another".into()),
                     binding: SeatBinding {
+                        window_id: None,
                         pane_id: "third".into(),
                         session_id: "third".into(),
                         ..binding.clone()
@@ -2836,6 +2840,7 @@ mod tests {
                 (
                     MemberId("another".into()),
                     SeatBinding {
+                        window_id: None,
                         pane_id: "third".into(),
                         session_id: "third".into(),
                         ..binding.clone()
@@ -3418,6 +3423,7 @@ mod tests {
             origin: "https://fixture.invalid".into(),
             worker_digest: [1; 32],
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "pane".into(),
                 session_id: "fixture-session".into(),
@@ -3508,10 +3514,12 @@ mod tests {
         };
         for binding in [
             SeatBinding {
+                window_id: None,
                 pane_id: "other-pane".into(),
                 ..renewed.binding.clone()
             },
             SeatBinding {
+                window_id: None,
                 session_id: "other-session".into(),
                 ..renewed.binding.clone()
             },

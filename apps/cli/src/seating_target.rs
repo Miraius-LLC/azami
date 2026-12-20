@@ -11,18 +11,23 @@ pub struct PaneTarget {
     pub node_id: String,
     pub pane_id: String,
     pub session_id: Option<String>,
+    pub window_id: Option<String>,
     pub binding_revision: Option<String>,
 }
 
 pub(crate) fn observed_target(observation: &PickerPaneObservation) -> Option<PaneTarget> {
     let pane = observation.pane.as_option()?;
     let session = pane.session.as_option();
-    let current = session.is_some() && observation.freshness == ObservationFreshness::Current;
+    let current = observation.freshness == ObservationFreshness::Current;
     Some(PaneTarget {
         node_id: observation.node_id.clone(),
         pane_id: pane.pane_id.clone(),
         session_id: session.map(|session| session.session_id.clone()),
-        binding_revision: observation.binding_revision.clone().filter(|_| current),
+        window_id: pane.window_id.clone().filter(|_| session.is_none()),
+        binding_revision: observation
+            .binding_revision
+            .clone()
+            .filter(|_| current && (session.is_some() || pane.window_id.is_some())),
     })
 }
 
@@ -114,6 +119,18 @@ mod tests {
             ..Default::default()
         }
         .into();
+        let mut window = pending.clone();
+        window.pane.window_id = Some("fresh-window".into());
+        window.seating_issue = Default::default();
+        let view = ReadPickerViewResponse {
+            panes: vec![window],
+            ..Default::default()
+        };
+        let blank = target_by_label(&view, "Editor").unwrap();
+        assert_eq!(blank.window_id.as_deref(), Some("fresh-window"));
+        assert_eq!(blank.session_id, None);
+        assert_eq!(blank.binding_revision.as_deref(), Some("binding-revision"));
+
         let mut stale_pending = pending.clone();
         stale_pending.freshness = ObservationFreshness::Stale.into();
         let stale = PickerPaneObservation {

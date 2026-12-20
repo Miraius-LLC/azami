@@ -182,6 +182,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
         member: MemberId("member".into()),
         role: RoleId("coordinator".into()),
         binding: SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: "pane".into(),
             session_id: SESSION.into(),
@@ -1401,6 +1402,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
             azami_plugin::ObservationSubscription {
                 initial: azami_plugin::ObservationSnapshot {
                     panes: vec![azami_plugin::PaneObservation {
+                        window_id: None,
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
                         session: Some(azami_plugin::SessionObservation {
@@ -2745,6 +2747,7 @@ async fn seed_receipt_run(
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: if id == DELIVERY {
             "pane".into()

@@ -370,6 +370,7 @@ async fn plan(
     let source = lineage.as_ref().map_or_else(
         || use_event.anchor.clone(),
         |lineage| SeatBinding {
+            window_id: None,
             node_id: use_event.anchor.node_id.clone(),
             pane_id: lineage.head_pane.clone(),
             session_id: lineage.head_session.clone(),

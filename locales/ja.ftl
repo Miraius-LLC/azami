@@ -152,6 +152,7 @@ cli-delivery-reason = { $reason ->
     [codex_thread_missing] Worker の Codex の保存先に窓のセッションが見つかりません
     [native_socket_missing] 届け先の会話に入力用のソケットがありません
     [binding_changed] 席に割り当てたエージェントの会話が変わりました
+    [awaiting_first_turn] 席あり・会話の開始待ち
     [no_eligible_native_route] 届け先の会話に安全に入力できません
     [observation_unavailable] ペインの観測を取得できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
@@ -1270,3 +1271,6 @@ cli-setup-review-language-override = 今回は選んだ言語で表示し、conf
 cli-setup-service-status = Worker サービスの状態
 cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
+
+cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
+cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち

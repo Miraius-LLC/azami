@@ -294,6 +294,7 @@ pub(super) async fn team_name_storage_contract(
                         role: start.definition.coordinator.clone(),
                         member: MemberId("names-lead".into()),
                         binding: SeatBinding {
+                            window_id: None,
                             node_id: "names-node".into(),
                             pane_id: command.into(),
                             session_id: command.into(),
@@ -429,6 +430,7 @@ pub(super) async fn team_name_conflicts_and_replay(
         .id
         .clone();
     let binding = |pane: &str| SeatBinding {
+        window_id: None,
         node_id: "names-node".into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),

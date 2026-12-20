@@ -106,6 +106,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         role: RoleId("coordinator".into()),
         member: member.clone(),
         binding: SeatBinding {
+            window_id: None,
             node_id: "node-1".into(),
             pane_id: "pane-1".into(),
             session_id: "session-1".into(),
@@ -276,6 +277,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     let lead = MemberId("lead".into());
     let reviewer_member = MemberId("reviewer".into());
     let seat = |pane: &str, session: &str| SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: pane.into(),
         session_id: session.into(),

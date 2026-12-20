@@ -249,6 +249,7 @@ fn binding(node: &str, wire: Option<&ContinuationBinding>) -> Result<SeatBinding
         .filter(|wire| bounded(&wire.pane_id) && bounded(&wire.session_id))
         .ok_or_else(|| ConnectError::invalid_argument("invalid_continuation_binding"))?;
     Ok(SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: wire.pane_id.clone(),
         session_id: wire.session_id.clone(),

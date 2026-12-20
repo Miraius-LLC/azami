@@ -160,6 +160,7 @@ async fn release_002_sqlite_ledger_replays_and_retries() {
     let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane-lead".into(),
         session_id: "session-lead".into(),
@@ -201,6 +202,7 @@ async fn release_002_sqlite_ledger_replays_and_retries() {
     let report = &history[5];
     let body = "é".repeat(32768);
     let worker = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane-worker".into(),
         session_id: "session-worker".into(),

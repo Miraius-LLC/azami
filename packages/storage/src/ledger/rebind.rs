@@ -21,6 +21,7 @@ pub struct RebindReferenceTarget {
 impl RebindReferenceTarget {
     pub fn binding(&self) -> SeatBinding {
         SeatBinding {
+            window_id: None,
             node_id: self.node.clone(),
             pane_id: self.pane.clone(),
             session_id: self.session.clone(),

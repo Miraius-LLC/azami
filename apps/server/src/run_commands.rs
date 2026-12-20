@@ -641,6 +641,7 @@ fn picker_seating(run: &Run) -> PickerSeating {
                 node_id: binding.map_or_else(String::new, |binding| binding.node_id.clone()),
                 pane_id: binding.map_or_else(String::new, |binding| binding.pane_id.clone()),
                 session_id: binding.map_or_else(String::new, |binding| binding.session_id.clone()),
+                window_id: binding.and_then(|binding| binding.window_id.clone()),
                 ..Default::default()
             })
         })
@@ -1237,6 +1238,7 @@ fn seating_changes(
         let target =
             target.ok_or_else(|| ConnectError::invalid_argument("Missing seating target"))?;
         let binding = SeatBinding {
+            window_id: target.window_id,
             node_id: target.node_id,
             pane_id: target.pane_id,
             session_id: target.session_id,
@@ -1899,6 +1901,7 @@ pub(crate) mod tests {
                             role: RoleId(role.into()),
                             member: MemberId(format!("{role}-member")),
                             binding: SeatBinding {
+                                window_id: None,
                                 node_id: "node-fixture".into(),
                                 pane_id: format!("{role}-pane"),
                                 session_id: format!("{role}-session"),
@@ -2009,6 +2012,7 @@ pub(crate) mod tests {
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
         let target = SeatBinding {
+            window_id: None,
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
             session_id: "missing-session".into(),

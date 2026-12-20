@@ -172,6 +172,7 @@ impl Fixture {
 
 fn binding(name: &str) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{name}"),
         session_id: format!("session-{name}"),
@@ -406,6 +407,7 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
     let create_task = f.create_task();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let wrong_node = SeatBinding {
+        window_id: None,
         node_id: "other-node".into(),
         ..f.lead_binding.clone()
     };
@@ -567,6 +569,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
         session_id: f.lead_binding.session_id.clone(),
     };
     let wrong_pane = SeatBinding {
+        window_id: None,
         pane_id: "other-pane".into(),
         ..f.lead_binding.clone()
     };
@@ -3264,6 +3267,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
             .is_ok()
     );
     let replacement = SeatBinding {
+        window_id: None,
         session_id: "replacement-provider-binding".into(),
         ..f.worker_binding.clone()
     };

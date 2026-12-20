@@ -527,6 +527,9 @@ impl WorkerConnections {
         destination: &SeatBinding,
         previous_generation: Option<&str>,
     ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
+        if destination.awaiting_session() {
+            return Err(DeliveryDeferralReason::AwaitingFirstTurn);
+        }
         let nodes = self.nodes();
         let now = Instant::now();
         let node = nodes
@@ -825,6 +828,7 @@ impl WorkerConnections {
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
                         label: observation.label.clone(),
+                        window_id: observation.window_id.clone(),
                         session: observation
                             .session
                             .as_ref()
@@ -839,11 +843,15 @@ impl WorkerConnections {
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current && observation.can_seat_or_deliver())
-                        .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && !observation.can_seat_or_deliver())
-                        .then(identity_pending_issue)
-                        .into(),
+                    binding_revision: (current
+                        && (observation.can_seat_or_deliver()
+                            || (observation.session.is_none() && observation.window_id.is_some())))
+                    .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current
+                        && !observation.can_seat_or_deliver()
+                        && (observation.session.is_some() || observation.window_id.is_none()))
+                    .then(identity_pending_issue)
+                    .into(),
                     ..Default::default()
                 }
             }));
@@ -861,12 +869,30 @@ impl WorkerConnections {
         let nodes = self.nodes();
         let now = Instant::now();
         for (binding, expected) in targets {
+            if binding.window_id.is_some() && !binding.awaiting_session() {
+                return Err(SeatingBindingRejection::SelectionChanged);
+            }
             let node = nodes
                 .get(&binding.node_id)
                 .ok_or(SeatingBindingRejection::NoUsableSeat)?;
             match node.projection.pane(&binding.pane_id) {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
+                }
+                PaneView::Current(pane) if binding.awaiting_session() => {
+                    if pane.observation.window_id != binding.window_id
+                        || pane.revision.opaque_token() != *expected
+                        || node
+                            .projection
+                            .panes()
+                            .filter(|candidate| {
+                                candidate.observation.window_id == binding.window_id
+                            })
+                            .count()
+                            != 1
+                    {
+                        return Err(SeatingBindingRejection::SelectionChanged);
+                    }
                 }
                 PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
@@ -1037,6 +1063,30 @@ impl WorkerConnections {
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn window_session_is_current(
+        &self,
+        binding: &SeatBinding,
+        generation: &str,
+        session: &str,
+    ) -> bool {
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(&binding.node_id) else {
+            return false;
+        };
+        node.connection.as_ref().is_some_and(|connection| {
+            connection.generation == generation && connection.is_live(Instant::now())
+        }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
+                if pane.observation.window_id == binding.window_id
+                    && pane.observation.can_seat_or_deliver()
+                    && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
+            && node
+                .projection
+                .panes()
+                .filter(|pane| pane.observation.window_id == binding.window_id)
+                .count()
+                == 1
     }
 
     pub(super) fn report_observations(
@@ -1616,6 +1666,7 @@ mod tests {
     fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {
         let connections = WorkerConnections::new(Duration::from_secs(30));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -1695,6 +1746,7 @@ mod tests {
         let lifetime = Duration::from_secs(1);
         let connections = WorkerConnections::new(lifetime);
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -1747,6 +1799,7 @@ mod tests {
     async fn dropped_subscription_invalidates_observations_before_guarded_cleanup() {
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "target".into(),
             session_id: "session".into(),
@@ -1786,6 +1839,7 @@ mod tests {
         let guard = connections.create_observations.read().await;
         let targets = [(binding.clone(), revision)];
         let old = SeatBinding {
+            window_id: None,
             pane_id: "old-target".into(),
             session_id: "old-session".into(),
             ..binding.clone()
@@ -1848,6 +1902,7 @@ mod tests {
         assert!(matches!(
             connections.reserve_task_offer(
                 &SeatBinding {
+                    window_id: None,
                     node_id: "node".into(),
                     pane_id: "pane".into(),
                     session_id: "session".into(),
@@ -1865,6 +1920,7 @@ mod tests {
 
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         let destination = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2219,6 +2275,7 @@ mod member_status_tests {
     fn observation_matches_the_seat_and_preserves_stale_and_unknown_evidence() {
         let connections = WorkerConnections::new(Duration::from_secs(20));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2257,6 +2314,7 @@ mod member_status_tests {
         assert!(observed.activity.is_none());
         assert!(observed.received_at_unix_ms.is_some() && observed.age_ms.is_some());
         let changed = SeatBinding {
+            window_id: None,
             session_id: "replacement".into(),
             ..binding.clone()
         };
