@@ -1240,3 +1240,18 @@ cli-setup-running = 稼働中・準備状態は未確認
 
 cli-error-client-self-revocation-unknown = サーバーがこの Client 資格を失効させた可能性があります。サーバーの管理者にローカル管理コマンドでの照合を依頼してください。
 cli-client-self-revoked = Client 資格を失効しました
+
+cli-service-member-reconnect-recorded = Member の席を引き継ぎました。
+cli-service-member-reconnect-list-tasks = 残っている Task の確認コマンド
+cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
+cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。対応プロバイダーを使っている場合は Worker を更新し、管理サービスを再起動してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
+cli-error-reconnect-destination-pending = Server は引き継ぎ先の現在の会話をまだ観測できていません。Worker が確認した後に再接続を試してください。
+cli-error-reconnect-source-alive = 元の会話に対応する Claude がまだ動いています。そのプロセスを終了してから再接続してください。
+cli-error-reconnect-source-unknown = 元の会話に対応するすべての起動の終了を確認できませんでした。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認するか、司令塔または所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-ambiguous = 引き継げる席が複数の Team にあります。次のコマンドから対象の Team を選んでください。
+cli-error-reconnect-cannot-confirm = 結果を確認できませんでした。書き込みはやり直さず、元の Command ID で照会してください。
+cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。古い Worker または管理サービスが動いている可能性があります。Worker を更新して管理サービスを再起動し、書き込みは繰り返さずに元の Command ID で照会してください。

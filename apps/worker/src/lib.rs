@@ -12,6 +12,8 @@ mod member_credentials;
 mod observations;
 #[cfg(unix)]
 pub mod receipt_host;
+#[cfg(unix)]
+pub mod reconnect;
 
 pub use catalog::product_catalog;
 #[cfg(windows)]

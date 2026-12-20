@@ -1061,6 +1061,142 @@ fn publish_selected_output(
     }
 }
 
+#[cfg(unix)]
+async fn reconnect_member(
+    args: azami_cli::member_current::ReconnectArgs,
+    output: &mut impl std::io::Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use azami_cli::member_current::ReconnectFailure as Reason;
+    use azami_worker::reconnect::{self, CallError, Reply, Request};
+
+    let request = Request {
+        command: args.request_id(),
+        lookup: args.command_id.is_some(),
+        team: args.team,
+    };
+    if !request.valid() {
+        return Err(Failure::InvalidArguments);
+    }
+    let mut no_response = false;
+    let result = match azami_worker::hook_receipts::socket_path() {
+        Ok(path) => match reconnect::call(&path, &request).await {
+            Ok(result) => result,
+            Err(CallError::BeforeSend) => Reply::WorkerUnavailable,
+            Err(CallError::NoResponse) => {
+                no_response = true;
+                Reply::CannotConfirm
+            }
+            Err(CallError::Uncertain) => Reply::CannotConfirm,
+        },
+        Err(_) => Reply::WorkerUnavailable,
+    };
+    let manual = || vec!["azami member rebind --help".into()];
+    let retry = || {
+        vec![request.team.as_ref().map_or_else(
+            || "azami member reconnect".into(),
+            |team| {
+                format!(
+                    "azami member reconnect --team {}",
+                    azami_cli::quote_shell_word(team)
+                )
+            },
+        )]
+    };
+    let inspect = || {
+        format!(
+            "azami member reconnect --command-id {}",
+            azami_cli::quote_shell_word(&request.command),
+        )
+    };
+    let (error, next) = match result {
+        Reply::Moved { team, member } => {
+            let tasks = format!(
+                "azami task list --team {}",
+                azami_cli::quote_shell_word(&team)
+            );
+            let result = if json {
+                azami_cli::write_json(
+                    output,
+                    &azami_cli::SuccessReport {
+                        result: serde_json::json!({
+                            "team_id": team, "member_id": member, "command_id": request.command,
+                            "next_commands": [tasks],
+                        }),
+                    },
+                )
+            } else {
+                writeln!(
+                    output,
+                    "{}
+Member: {} | Team: {}
+command_id: {}
+{} {tasks}",
+                    azami_cli::service_message(language, "member-reconnect-recorded"),
+                    member.escape_debug(),
+                    team.escape_debug(),
+                    request.command,
+                    azami_cli::service_message(language, "member-reconnect-list-tasks"),
+                )
+            };
+            return result.map_err(|error| Failure::RecordedOutput {
+                summary_key: "cli-service-member-reconnect-recorded",
+                recorded_id: request.command.clone(),
+                command_id: request.command.clone(),
+                inspect: inspect(),
+                error,
+            });
+        }
+        Reply::WorkerUnavailable => (
+            Reason::WorkerUnavailable,
+            vec!["azami worker status".into()],
+        ),
+        Reply::Unsupported => (Reason::Unsupported, manual()),
+        Reply::CallerUnverified => (Reason::CallerUnverified, retry()),
+        Reply::DestinationPending => (Reason::DestinationPending, retry()),
+        Reply::SourceAlive => (Reason::SourceAlive, retry()),
+        Reply::SourceUnknown => (Reason::SourceUnknown, manual()),
+        Reply::MissingHistory => (Reason::MissingHistory, manual()),
+        Reply::DifferentHerdr => (Reason::DifferentHerdr, manual()),
+        Reply::Ambiguous { teams } if teams.len() > 1 => (
+            Reason::Ambiguous,
+            teams
+                .into_iter()
+                .map(|team| {
+                    format!(
+                        "azami member reconnect --team {}",
+                        azami_cli::quote_shell_word(&team)
+                    )
+                })
+                .collect(),
+        ),
+        Reply::NoPlacement | Reply::Ambiguous { .. } => (Reason::NoPlacement, manual()),
+        Reply::CannotConfirm => (Reason::CannotConfirm, vec![inspect()]),
+    };
+    Err(Failure::Reconnect {
+        error,
+        no_response,
+        command: request.command,
+        next,
+    })
+}
+
+#[cfg(not(unix))]
+async fn reconnect_member(
+    args: azami_cli::member_current::ReconnectArgs,
+    _output: &mut impl std::io::Write,
+    _json: bool,
+    _language: Language,
+) -> Result<(), Failure> {
+    Err(Failure::Reconnect {
+        error: azami_cli::member_current::ReconnectFailure::Unsupported,
+        no_response: false,
+        command: args.request_id(),
+        next: vec!["azami member rebind --help".into()],
+    })
+}
+
 struct FormationDispatch {
     binding: Option<MemberConnectionBinding>,
     wait: Option<TaskWaitPreparation>,
@@ -1106,6 +1242,9 @@ async fn run_command(
                 language,
             )
             .await
+        }
+        Command::Member(azami_cli::member_current::MemberCommand::Reconnect(args)) => {
+            reconnect_member(args, output, json, language).await
         }
         Command::Member(azami_cli::member_current::MemberCommand::Rebind(_)) => {
             Err(Failure::InvalidArguments)
@@ -2946,6 +3085,33 @@ async fn run_worker(
                             {
                                 return Ok(ReceiptIntake::from_peer(request, peer));
                             }
+                        }
+                        LocalHookReport::Reconnect(request) => {
+                            use azami_worker::reconnect::{Reply, VerifiedReconnect, reply};
+                            let worker = generation.borrow().clone();
+                            let provider = host.clone();
+                            tokio::spawn(async move {
+                                let result = match (worker, provider) {
+                                    (Some(worker), Some(provider)) => {
+                                        match VerifiedReconnect::capture(
+                                            request,
+                                            &peer,
+                                            provider.as_ref(),
+                                            worker.generation().into(),
+                                        )
+                                        .await
+                                        {
+                                            Ok(proof) => {
+                                                proof.submit(&worker, provider.as_ref()).await
+                                            }
+                                            Err(result) => result,
+                                        }
+                                    }
+                                    (None, _) => Reply::WorkerUnavailable,
+                                    (_, None) => Reply::Unsupported,
+                                };
+                                reply(peer, result).await;
+                            });
                         }
                         LocalHookReport::Use(report) => {
                             let worker = generation.borrow().clone();

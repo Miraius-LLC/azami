@@ -3952,3 +3952,297 @@ async fn continuation_contract(storage: Storage) {
             .is_err()
     );
 }
+
+async fn same_pane_reconnect_contract(storage: Storage) {
+    use std::collections::BTreeMap;
+
+    use crate::reconnect::{ReconnectOutcome, ReconnectWrite, SourceState};
+    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "reconnect-node";
+    worker(&storage, node, 55).await;
+    let [lead, member] = seed_team(&storage, "run:reconnect", "owner", node, 55).await;
+    let team = lead.team();
+    let source = lead.binding.session_id.clone();
+    let destination = SeatBinding {
+        session_id: "current-claude".into(),
+        ..lead.binding.clone()
+    };
+    let credential = (ORIGIN, &lead.digest);
+    fn request<'a>(
+        team: &'a RunId,
+        command: &'a str,
+        destination: &'a SeatBinding,
+        sources: &'a BTreeMap<String, SourceState>,
+    ) -> ReconnectWrite<'a> {
+        ReconnectWrite {
+            command,
+            team: Some(team),
+            destination,
+            revision: "observation",
+            sources,
+            occurred_at: 7,
+        }
+    }
+    let cannot_write = async || -> ((), Result<(), LedgerError>) {
+        panic!("a rejected reconnect reached commitment")
+    };
+    let ended = BTreeMap::from([(source.clone(), SourceState::Ended)]);
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, "missing-history", &destination, &BTreeMap::new()),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::MissingHistory,
+    );
+    for state in [
+        SourceState::Alive,
+        SourceState::Unknown,
+        SourceState::DifferentHerdr,
+    ] {
+        let sources = BTreeMap::from([(source.clone(), state)]);
+        assert_eq!(
+            storage
+                .reconnect_member(
+                    credential,
+                    request(&team, "blocked", &destination, &sources),
+                    cannot_write,
+                )
+                .await
+                .unwrap(),
+            ReconnectOutcome::Source(state),
+        );
+    }
+    let other_pane = SeatBinding {
+        pane_id: "other-pane".into(),
+        ..destination.clone()
+    };
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, "other-pane", &other_pane, &ended),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::NoPlacement,
+    );
+
+    // Preserve the ambiguity of two recorded seats in the same pane.
+    let other_team = RunId("run:reconnect-other".into());
+    let other_lead = Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: other_team.clone(),
+                member: lead.placement.seat.member.clone(),
+                role: lead.placement.seat.role.clone(),
+                team_name: None,
+            },
+            event_id: format!("{}-lead", other_team.0),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            session_id: "other-recorded-claude".into(),
+            ..lead.binding.clone()
+        },
+        digest: lead.digest,
+    };
+    seed_team_seats(&storage, &other_team, "owner", None, &[other_lead]).await;
+    let both_ended = BTreeMap::from([
+        (source.clone(), SourceState::Ended),
+        ("other-recorded-claude".into(), SourceState::Ended),
+    ]);
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                ReconnectWrite {
+                    team: None,
+                    ..request(&team, "ambiguous", &destination, &both_ended)
+                },
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::Ambiguous(vec![team.clone(), other_team]),
+    );
+
+    let pending = send(&storage, &member, MessageRoute::OwnCoordinator, "Pending").await;
+    let prior = send(
+        &storage,
+        &member,
+        MessageRoute::OwnCoordinator,
+        "Previously admitted",
+    )
+    .await;
+    let prior = DeliveryId(format!("delivery:{}", prior.id));
+    let pending = DeliveryId(format!("delivery:{}", pending.id));
+    let offers = storage
+        .message_notice_candidates(node, "old-generation")
+        .await
+        .unwrap();
+    let offer = offers.iter().find(|offer| offer.delivery == prior).unwrap();
+    assert!(
+        storage
+            .reserve_message_notice(offer, "old-generation", credential, || Ok(()))
+            .await
+            .unwrap()
+    );
+    let bind_id = format!("worker-bind:{}:old-generation:1", prior.0);
+    let bind = NewLedgerEvent {
+        event_id: bind_id.clone(),
+        occurred_at: 5,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(node.into()),
+        command_id: Some(bind_id),
+        causation_id: Some(prior.0.clone()),
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::BindDeliverySession {
+                delivery: prior.clone(),
+                evidence: DeliveryHookEvidence {
+                    session_id: source.clone(),
+                    token_digest: [45; 32],
+                },
+                native_session_id: Some("original-claude".into()),
+            },
+        },
+    };
+    storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .await
+        .unwrap();
+    storage
+        .append_delivery_input_with_credential(
+            &prior,
+            node,
+            DeliveryInputBinding {
+                generation: "old-generation",
+                expected_session_id: &source,
+                bind_event_id: &bind.event_id,
+            },
+            (600_000, 0),
+            Some(credential),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (first, second) = tokio::join!(
+        storage.reconnect_member(
+            credential,
+            request(&team, "reconnect-a", &destination, &both_ended),
+            async || ((), Ok(()))
+        ),
+        storage.reconnect_member(
+            credential,
+            request(&team, "reconnect-b", &destination, &both_ended),
+            async || ((), Ok(()))
+        ),
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let moved = ReconnectOutcome::Moved {
+        team: team.clone(),
+        member: lead.placement.seat.member.clone(),
+    };
+    let command = if first == moved {
+        assert_eq!(second, ReconnectOutcome::NoPlacement);
+        "reconnect-a"
+    } else {
+        assert_eq!(first, ReconnectOutcome::NoPlacement);
+        assert_eq!(second, moved);
+        "reconnect-b"
+    };
+    // Simulate losing the reply. Lookup uses no old bindings or observation
+    // generation, and the same command is private to the recorded placement.
+    assert_eq!(
+        storage
+            .recorded_reconnect(credential, command, &destination)
+            .await
+            .unwrap(),
+        Some(moved)
+    );
+    assert_eq!(
+        storage
+            .recorded_reconnect(credential, command, &other_pane)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .recorded_reconnect(credential, &format!("{}-start", team.0), &destination)
+            .await
+            .unwrap(),
+        None
+    );
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let successors: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::RebindMessageNotice { predecessor, .. } => Some(predecessor),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(successors, [&pending]);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                RunTransition::MemberRebound { .. }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn sqlite_same_pane_reconnect_moves_one_placement_without_replaying_input() {
+    run_message_contract(|| async {
+        let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .unwrap();
+        let path = directory.path().join("reconnect.db");
+        let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
+        same_pane_reconnect_contract(storage).await;
+    });
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+fn postgres_same_pane_reconnect_moves_one_placement_without_replaying_input() {
+    run_message_contract(|| async {
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let control = Storage::connect(&url).await.unwrap();
+        let Pool::Postgres(pool) = &control.pool else {
+            unreachable!()
+        };
+        sqlx::query("CREATE SCHEMA azami_same_pane_reconnect_fixture")
+            .execute(pool)
+            .await
+            .unwrap();
+        let options = url
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .unwrap()
+            .options([("search_path", "azami_same_pane_reconnect_fixture")]);
+        #[expect(clippy::disallowed_methods, reason = "isolated disposable schema")]
+        let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
+        same_pane_reconnect_contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+        sqlx::query("DROP SCHEMA azami_same_pane_reconnect_fixture CASCADE")
+            .execute(pool)
+            .await
+            .unwrap();
+    });
+}

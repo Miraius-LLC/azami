@@ -50,6 +50,9 @@ service WorkerService {
   // Read the current revision, commit verified use, or reconcile its outcome.
   rpc ClaimContinuationSeat(ClaimContinuationSeatRequest) returns (ClaimContinuationSeatResponse);
 
+  // Reconnect one stale same-pane placement or inspect its recorded outcome.
+  rpc ReconnectMemberSeat(ReconnectMemberSeatRequest) returns (ReconnectMemberSeatResponse);
+
   // Remember the session and token digest before sending input.
   rpc BindDeliverySession(BindDeliverySessionRequest) returns (BindDeliverySessionResponse);
 
@@ -456,6 +459,49 @@ message ContinuationSeatOutcome {
 message ContinuationDelivery {
   string task_id = 1;
   string delivery_id = 2;
+}
+
+message ReconnectMemberSeatRequest {
+  enum ExitEvidence {
+    EXIT_EVIDENCE_UNSPECIFIED = 0;
+    EXIT_EVIDENCE_ENDED = 1;
+    EXIT_EVIDENCE_ALIVE = 2;
+    EXIT_EVIDENCE_UNKNOWN = 3;
+    EXIT_EVIDENCE_DIFFERENT_HERDR = 4;
+  }
+
+  message Source {
+    string session_id = 1;
+    ExitEvidence evidence = 2;
+  }
+
+  string connection_generation = 1;
+  string command_id = 2;
+  string team_id = 3;
+  ContinuationBinding destination = 4;
+  string foreground_launch = 5;
+  repeated Source sources = 6;
+  bool lookup = 7;
+}
+
+message ReconnectMemberSeatResponse {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    OUTCOME_MOVED = 1;
+    OUTCOME_AMBIGUOUS = 2;
+    OUTCOME_NO_PLACEMENT = 3;
+    OUTCOME_MISSING_HISTORY = 4;
+    OUTCOME_SOURCE_ALIVE = 5;
+    OUTCOME_SOURCE_UNKNOWN = 6;
+    OUTCOME_DIFFERENT_HERDR = 7;
+    OUTCOME_DESTINATION_PENDING = 8;
+    OUTCOME_CANNOT_CONFIRM = 9;
+  }
+
+  Outcome outcome = 1;
+  string team_id = 2;
+  string member_id = 3;
+  repeated string candidate_teams = 4;
 }
 
 message WorkerHeartbeatRequest {
