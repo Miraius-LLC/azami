@@ -97,7 +97,7 @@ migration.
 | `team create --seat ROLE=MEMBER@LABEL`, `member add` and `member move` | Keep the command names and separators; `TARGET` selects an eligible endpoint from the current target list | The plugin can translate existing pane labels during migration. Ambiguous labels provide no authority. Keep the original seating intent and Command ID for reconciliation of already submitted commands. |
 | `delivery.allow_herdr`, `worker.provider_socket` and its environment override when used for Herdr | Drop the unused Delivery key. Move Herdr endpoint selection to plugin-scoped configuration; base Worker service can omit the adapter | Explain how to remove the unused key and carry forward the effective endpoint, including invocation overrides and saved service plans. Report an unconverted provider selection during migration. It cannot silently select another endpoint. |
 | `local_herdr` JSON stage and pane-specific recovery text | A neutral local observation stage and recovery guidance for a verified target, with plugin-specific hints where relevant | Treat the stage value and affected JSON fields as a public compatibility change. Keep the timeout, unavailable and authority distinctions. |
-| Herdr steps in default `azami setup`, core docs and role skills | Core defaults are CLI-only. Herdr installation, help and skill are opt-in through the plugin | Keep currently enabled installations and explicit selection. Refresh unchanged owned skills through the existing explicit update. Preserve local edits. |
+| Herdr steps in default `azami setup`, core docs and role skills | Core guidance is CLI-only. The plugin supplies the Herdr setup item and skill when available | Preselect the available Herdr item and let the user clear it. Preserve existing installations when the item is skipped. Refresh unchanged owned skills through the existing explicit update. Preserve local edits. |
 
 ### Existing RPCs and stored history
 
@@ -262,7 +262,7 @@ types. The executable supplies the implementations.
 | Missing contract | Minimum shape and ownership |
 | --- | --- |
 | Popup operations | Supply sanitized settings and inventories, a Team creation preview, confirmation of the exact reviewed draft, and lookup by the original Command ID through a scoped handle. The existing core CLI/Member path captures the authorized actor, verifies the source and targets, and builds the RPCs. The popup renders values and selects targets. It receives neither credentials nor a general RPC or command runner. |
-| Optional setup contribution | Read-only discovery returns an available item with a stable plugin ID, localized label and summary, and a narrow handle to inspect and apply an explicit lifecycle action. The result contains structured state and optional recovery guidance. The plugin resolves its assets and invokes its own tools. Core presents the returned items and owns selection, confirmation, enrollment and common output. |
+| Optional setup contribution | Read-only discovery lets a plugin report whether it is usable. An available item supplies a stable plugin ID, localized label and summary, default selection and a narrow handle to inspect and apply a lifecycle action. The result contains structured state and optional recovery guidance. The plugin resolves its assets and invokes its own tools. Core presents the returned items and owns selection, confirmation, enrollment and common output. |
 | Optional adapter connection settings | The plugin resolves and checks its own connection settings and reports availability. Core persists the approved plugin-scoped selection alongside its service plan and retains the private paths, process ownership and lifecycle. A plan can omit the adapter and still run the core service. |
 
 Within Herdr, keep the popup context, tabs, keyboard bindings, workspace
@@ -293,8 +293,10 @@ Present two stages in this order:
    and the Worker service on supported systems. The choices, selection
    rules and enrollment handling are the same with or without plugins.
 2. **Plugins** lists the available contributions. Omit this stage
-   entirely when none are offered. Selecting Herdr requests enablement
-   of the plugin and installation of its dedicated skill together.
+   entirely when none are offered. Herdr contributes a checked item
+   when it determines that it is usable in this environment. The user
+   can clear it before applying. Applying the selected Herdr item
+   enables the plugin and installs its dedicated skill together.
    Preflight the skill destinations, confirm the registration and apply
    the bundle through the shared installer. Show plugin-specific
    progress, outcomes and next steps only for the item the user selects.
@@ -302,17 +304,21 @@ Present two stages in this order:
    with the CLI getting-started guidance.
 
 Availability discovery runs without writes. The plugin owns detection,
-manifest lookup and registration inspection. Defer any probe that can
-write, such as a plugin listing that creates a lock file, until after
-selection and confirmation. Keep core JSON results generic and attach
+manifest lookup and registration inspection. Core uses the availability
+and initial selection returned by the public contract. The plugin
+returns no item when it is unavailable. Defer any probe that can write,
+such as a plugin listing that creates a lock file, until apply. Keep core JSON results generic and attach
 returned plugin outcomes only to selected items. When there are no
 plugin items, complete setup successfully if the selected core steps
 succeed. A core failure continues to report its own diagnosis.
 
-These transcripts show the proposed interaction with the recommended
-initial selection. They illustrate the screens and completion messages.
+`azami setup --yes` applies the same initial selection as interactive
+setup without prompting, using the same application and reporting path.
+When Herdr contributes its selected item, this enables the integration
+and installs its dedicated skill. When Herdr is unavailable, setup
+completes with the selected core items and CLI guidance.
 
-With Herdr available and selected:
+With Herdr available and its initial selection accepted:
 
 ```text
 $ azami setup
@@ -320,10 +326,6 @@ Azami
   [x] Agent skills (Codex)
   [x] Agent hooks (Codex)
   [x] Worker service
-  Continue
-
-Plugins
-  [ ] Herdr integration and its agent skill
   Continue
 
 Plugins
@@ -360,20 +362,6 @@ distinct from removal. After the plugin confirms the change, reconcile
 its owned skill files through the shared installer, preserve edits and
 report partial failures so the action can be retried. Preserve the core
 Worker, role skills and hooks through those plugin changes.
-
-Two defaults require a release decision:
-
-- **`--yes` scope.** Recommend applying the default core selection
-  without prompting, and requiring explicit plugin selection by ID for
-  unattended plugin enablement. The existing default disabled link
-  creates plugin state on a core-only run. If unattended plugin
-  selection is exposed, make it explicit and apply the same activation
-  checks, bundle changes and diagnostics as the reviewed selection.
-- **Interactive preselection.** Recommend leaving discovered plugins
-  unchecked. Discovery establishes availability. Choosing the row
-  authorizes both the plugin and its extra agent skill. Preselecting the
-  plugin would reduce a keystroke and add those effects to a user
-  accepting the setup defaults.
 
 Make `docs/getting-started.md` the CLI path for installation, enrollment,
 Worker setup and a first Task using verified CLI targets. Move
@@ -589,7 +577,7 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | 2. Connect and qualify the owned Delivery route | Keep the new Delivery policy on the core-owned provider connection. Order console/model turns, authorization, admission and the correlated turn-start Receipt there. Follow the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md) for capability negotiation, qualification and stock retirement. | Verify no input before admission, no duplicate input on lost reply, refusal on withdrawal, expired lease or ineligible owner, reconciliation using the original identity, and the existing eligible routes on a mixed Node. Run that change's platform and workflow gates before retirement. |
 | 1b. Complete the owned-launch extraction independently | Move the remaining private rendezvous, OS verification and launch registry to the existing native Azami owners. Remove the temporary adapter as its consumers migrate. This move can follow route qualification if the 1a architecture and guarantees already hold. | Reuse Linux/macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check handshake and MCP tools, wrong peer or image, mismatched terminal or logon, PID reuse, dead owner/tool channel, relay cancellation and SQLite/PostgreSQL gate parity. An absent host cannot produce a host-backed launch. |
 | 3. After the owned route is connected | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise both setup transcripts, explicit selection and skip, unattended setup with the chosen policy, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 4. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise both setup transcripts, explicit selection and skip, unattended setup with the same default selection, manifest lookup and picker actions. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
 | 5. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
 | 6. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the no-plugin product workflow and the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 

@@ -51,11 +51,21 @@ register and wire optional adapters.
 
 Interactive setup SHALL present agent skills, hooks and Worker service
 options in a core stage independent of plugin availability. If any
-plugins contribute available setup items, setup SHALL present those items
-in a following stage through the public contract. Skipping an item SHALL
-leave its installation unchanged. Core getting-started guidance SHALL
-describe the CLI workflow, and optional plugin guidance SHALL be owned
-by its plugin.
+plugins report available setup items through the public contract, setup
+SHALL present those items in a following stage. Setup SHALL apply the
+same initial selection with `--yes`. Skipping an item SHALL leave its
+installation unchanged.
+
+#### Scenario: Herdr reports that it is available
+
+- **WHEN** the Herdr plugin reports that it is usable in the current environment
+- **THEN** interactive setup starts with the Herdr item selected and allows the user to clear it
+- **AND** setup with `--yes` applies that item, including its declared skill, through the same application path
+
+#### Scenario: Herdr reports that it is unavailable
+
+- **WHEN** the Herdr plugin reports that it is unavailable
+- **THEN** interactive setup omits its item and setup with `--yes` performs no Herdr installation action
 
 #### Scenario: No plugin contributes an available item
 
@@ -74,6 +84,12 @@ by its plugin.
 - **WHEN** the user confirms the Herdr item in the plugin stage
 - **THEN** setup applies the plugin registration and its declared skill as one selected contribution
 - **AND** it reports any partial outcome and offers the relevant retry guidance
+
+#### Scenario: Setup directs the user to the getting-started guide
+
+- **WHEN** setup reports the next step
+- **THEN** the core guide describes the CLI workflow
+- **AND** any selected plugin supplies its own optional getting-started guidance
 
 ### Requirement: Manage plugin-owned skills through the public contract
 
