@@ -61,7 +61,7 @@ async fn direct_delivery(url: &str) {
             (receiver_pane, session, window),
             (
                 "run:c",
-                if sequence == 4 {
+                if generation == "restarted" {
                     "cleared-independent"
                 } else {
                     "run:c"
@@ -723,7 +723,7 @@ async fn direct_delivery(url: &str) {
     );
     observe(
         "restarted",
-        4,
+        1,
         "moved-pane",
         "cleared-conversation",
         "recipient-window",
