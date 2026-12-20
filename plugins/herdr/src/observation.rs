@@ -997,7 +997,7 @@ pub(crate) async fn seating_prompt_before(
     if Instant::now() >= deadline {
         return Err(elapsed);
     }
-    let mut wire = tokio::time::timeout_at(deadline.into(), Wire::connect(socket))
+    let mut wire = tokio::time::timeout_at(deadline, Wire::connect(socket))
         .await
         .map_err(|_| elapsed.clone())?
         .map_err(|_| SubmissionOutcome::Unavailable)?;
@@ -1006,7 +1006,7 @@ pub(crate) async fn seating_prompt_before(
     }
     // Herdr closes the connection after each ordinary request. A lost reply
     // once writing has started cannot prove that no input was sent.
-    tokio::time::timeout_at(deadline.into(), async {
+    tokio::time::timeout_at(deadline, async {
         wire.request(method, method, params).await.ok()?;
         let frame = wire.frame().await.ok()?;
         (frame["id"] == method).then_some(frame)
