@@ -2,6 +2,114 @@ use super::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_saves_and_acknowledges_an_already_accepted_socket() {
+    use crate::hook_receipts::{HOOK_RECEIPT_BUDGET, Listener, LocalHookReport, try_forward_until};
+    use azami_message::DeliveryFrame;
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let origin = "http://127.0.0.1:7420";
+    let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+    store.select_node("fixture").unwrap();
+    let path = root.path().join("hooks/receipt.sock");
+    let listener = Listener::bind(&path).unwrap();
+    let stalled_handshake = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = Client::new(
+        &format!("http://{}", stalled_handshake.local_addr().unwrap()),
+        30_000,
+        azami_client::Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap();
+    let stop = Notify::new();
+    let stopping = Notify::new();
+    let accepted = Notify::new();
+    let finish_verification = Notify::new();
+    let run = run_connection_with_persistent_receipts_and_connect(
+        &client,
+        store,
+        immediate_timing(),
+        None,
+        (
+            stop.notified(),
+            |event| {
+                if event == WorkerLifecycle::Stopping {
+                    stopping.notify_one();
+                }
+            },
+            |_| {},
+        ),
+        async |_, _, _| panic!("no Delivery is admitted"),
+        async |stop: &Notify| {
+            let Some((LocalHookReport::Receipt(receipt), peer, deadline)) = listener
+                .receive_hook_until(HOOK_RECEIPT_BUDGET, stop)
+                .await
+                .unwrap()
+            else {
+                return Ok(None);
+            };
+            accepted.notify_one();
+            finish_verification.notified().await;
+            Ok(Some(ReceiptIntake::from_peer_until(
+                *receipt, peer, deadline,
+            )))
+        },
+    );
+    let prompt = DeliveryFrame::new("delivery:fixture", &"a".repeat(64))
+        .unwrap()
+        .append_to("fixture");
+    let hook = try_forward_until(
+        &path,
+        "fixture-session",
+        &prompt,
+        Instant::now() + HOOK_RECEIPT_BUDGET,
+    );
+    let shutdown = async {
+        accepted.notified().await;
+        stop.notify_one();
+        stopping.notified().await;
+        finish_verification.notify_one();
+    };
+    let (connection, ack, ()) = tokio::join!(run, hook, shutdown);
+    assert_eq!(connection, Ok(()));
+    assert_eq!(ack, Ok(()));
+    let store = ReceiptStore::open(root.path(), origin).unwrap();
+    let saved = store.load().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(receipt_delivery_id(&saved[0]), Some("delivery:fixture"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spool_selection_failure_does_not_disconnect_delivery() {
+    let (client, server) = fixture(vec![Reply::Delivery]).await;
+    let root = tempfile::tempdir().unwrap();
+    let origin = "http://127.0.0.1:7420";
+    let store = ReceiptStore::open(root.path(), origin).unwrap();
+    let blocked = store.directory_for_node("node");
+    std::fs::write(&blocked, b"fixture").unwrap();
+    let stop = Notify::new();
+    let sent = std::cell::Cell::new(false);
+    let run = run_connection_with_persistent_receipts_observed(
+        &client,
+        store,
+        immediate_timing(),
+        None,
+        (stop.notified(), |_| {}),
+        async |_, _, delivery| {
+            assert_eq!(delivery.delivery_id, "fixture-delivery");
+            assert!(blocked.is_file());
+            sent.set(true);
+            stop.notify_one();
+            Ok(())
+        },
+        async || pending().await,
+    );
+    assert_eq!(timeout(Duration::from_secs(3), run).await.unwrap(), Ok(()));
+    assert!(sent.get());
+    server.await.unwrap();
+}
+
 #[derive(Clone)]
 enum Reply {
     Reject,

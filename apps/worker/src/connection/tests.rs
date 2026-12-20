@@ -343,6 +343,68 @@ async fn a_reader_gate_holds_the_receipt_for_retry() {
 }
 
 #[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_failed_local_settle_retries_without_submitting_the_receipt_again() {
+    use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    store.select_node("worker").unwrap();
+    let directory = store.node_directory().unwrap();
+    let saved_directory = directory.with_extension("saved");
+    let request = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:fixture".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: "fixture".into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: "fixture-session".into(),
+            token_digest: vec![3; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    store.save(&request).unwrap();
+    let receipts = HookReceiptQueue::from_store(store);
+    let stop = Notify::new();
+    let submitted = Notify::new();
+    let forwarding = forward_receipts(&stop, &receipts, async |candidate| {
+        assert_eq!(candidate, request);
+        std::fs::rename(&directory, &saved_directory).unwrap();
+        std::fs::write(&directory, b"temporarily unavailable").unwrap();
+        submitted.notify_one();
+        Ok(())
+    });
+    let repair = async {
+        submitted.notified().await;
+        assert_eq!(receipts.pending.lock().unwrap()[0].settled, Some(false));
+        std::fs::remove_file(&directory).unwrap();
+        std::fs::rename(&saved_directory, &directory).unwrap();
+        sleep(READER_GATE_INITIAL_DELAY * 2).await;
+        assert!(receipts.pending.lock().unwrap().is_empty());
+        assert!(
+            receipts
+                .store
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .load()
+                .unwrap()
+                .is_empty()
+        );
+        stop.notify_one();
+    };
+    let (result, ()) = tokio::join!(forwarding, repair);
+    assert_eq!(result, Ok(()));
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
     use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
