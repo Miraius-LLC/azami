@@ -3344,7 +3344,8 @@ async fn append_command_with_admission(
                         if team.id() == run
                             && let member_entry::PlacementHistory::Streamed(rows) = history
                         {
-                            admitted_history = Some((Box::new(team), std::mem::take(rows)));
+                            admitted_history =
+                                Some((Box::new(team.into_owned()), std::mem::take(rows)));
                         }
                     },
                 ))

@@ -2449,6 +2449,7 @@ impl WorkerTransport {
             &prepared_principal(pending, placement),
             request,
             Some(read_scope(pending, placement, &live)),
+            pending.request.route == Route::TaskWait,
         )
         .await?;
         live().map_err(prepared_observation_error)?;

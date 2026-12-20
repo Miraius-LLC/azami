@@ -331,6 +331,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         node_id: "node".into(),
         pane_id: "snapshot-pane".into(),
         session_id: "initial-session".into(),
+        window_id: None,
     };
     seed(storage, &team.0, &binding, false).await;
     let placement = MemberPlacement {
@@ -356,11 +357,11 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     };
     let before = storage.read_run_events(&team).await.unwrap();
     let (cold, _, cold_rows) =
-        counted_rows(storage.with_member_wait_history(&team, scope, inspect)).await;
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(cold.unwrap(), (false, before.clone()));
     assert_eq!(cold_rows, 2);
     let (warm, statements, warm_rows) =
-        counted_rows(storage.with_member_wait_history(&team, scope, inspect)).await;
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(warm.unwrap(), (false, before.clone()));
     assert_eq!((statements, warm_rows), (1, 0));
 
@@ -374,6 +375,25 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         ..binding.clone()
     };
     let mut writer = storage.begin_ledger_write().await.unwrap();
+    assert_eq!(
+        writer
+            .0
+            .current_writer_history(&team)
+            .await
+            .unwrap()
+            .events()
+            .iter()
+            .count(),
+        2
+    );
+    let (overlap, statements, rows) =
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
+    assert_eq!(overlap.unwrap(), (false, before.clone()));
+    assert_eq!(
+        (statements, rows),
+        (1, 0),
+        "a writer retains the committed prefix"
+    );
     append_placement_history(
         &mut writer,
         &team,
@@ -390,7 +410,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     writer.finish(Ok(())).await.unwrap();
 
     let (rejected, _, tail_rows) =
-        counted_rows(storage.with_member_wait_history(&team, scope, inspect)).await;
+        counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(rejected.unwrap_err(), LedgerError::SeatBindingChanged);
     assert_eq!(tail_rows, 1);
     let after_move = storage.read_run_events(&team).await.unwrap();
@@ -404,10 +424,17 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         ..scope
     };
     let visible = storage
-        .with_member_wait_history(&team, moved_scope, inspect)
+        .with_member_read_history(&team, moved_scope, inspect)
         .await
         .unwrap();
-    assert_eq!(visible, (false, after_move));
+    assert_eq!(visible, (false, after_move.clone()));
+    let (warm_after_append, _, rows) =
+        counted_rows(storage.with_member_read_history(&team, moved_scope, inspect)).await;
+    assert_eq!(warm_after_append.unwrap(), (false, after_move));
+    assert_eq!(
+        rows, 0,
+        "a committed suffix is shared with subsequent readers"
+    );
 
     let mut writer = storage.begin_ledger_write().await.unwrap();
     append_placement_history(&mut writer, &team, "snapshot-end", [RunTransition::End]).await;
@@ -436,12 +463,21 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     older.finish(Ok(())).await.unwrap();
 
     let (closed, _, rows) =
-        counted_rows(storage.with_member_wait_history(&team, moved_scope, inspect)).await;
+        counted_rows(storage.with_member_read_history(&team, moved_scope, inspect)).await;
     assert_eq!(closed.unwrap_err(), LedgerError::SeatBindingChanged);
     assert_eq!(
         rows, 0,
         "the older snapshot did not replace the committed cache"
     );
+    let full_history = storage.read_run_events(&team).await.unwrap();
+    let (closed_run, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
+    assert_eq!(closed_run.unwrap(), Some((true, full_history.clone())));
+    assert_eq!(rows, 0);
+    storage.writer_histories.forget_fixture_prefixes();
+    let (cold_closed, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
+    let full_len = full_history.len();
+    assert_eq!(cold_closed.unwrap(), Some((true, full_history)));
+    assert_eq!(rows, full_len);
     let directory = storage
         .read_member_directory_snapshot(&moved, (origin, digest), |placements| {
             assert!(placements.is_empty());
@@ -450,6 +486,23 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         .await
         .unwrap();
     assert!(directory.iter().all(|run| run.id() != &team));
+
+    let invalid = RunId("snapshot-invalid".into());
+    seed(storage, &invalid.0, &moved, false).await;
+    let original = read_discovery_payload(storage, "snapshot-invalid-0").await;
+    replace_discovery_payload(storage, "snapshot-invalid-0", "{").await;
+    assert_eq!(
+        storage.read_run_events(&invalid).await.unwrap_err(),
+        LedgerError::InvalidEvent
+    );
+    assert_eq!(
+        storage
+            .with_run_history(&invalid, inspect)
+            .await
+            .unwrap_err(),
+        LedgerError::InvalidEvent
+    );
+    replace_discovery_payload(storage, "snapshot-invalid-0", &original).await;
 }
 
 pub(super) async fn seed(storage: &Storage, id: &str, binding: &SeatBinding, ended: bool) {
