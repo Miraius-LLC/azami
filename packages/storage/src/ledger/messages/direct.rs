@@ -252,18 +252,18 @@ pub(in crate::ledger) async fn retarget_waiting_reports(
     Ok(())
 }
 
-pub(super) async fn has_window(
+pub(super) async fn window(
     tx: &mut LedgerWriteTx,
     recipient: &MessageEndpoint,
-) -> Result<bool, MessageError> {
+) -> Result<Option<String>, MessageError> {
     query!(tx, |conn| {
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats
-            WHERE team_id = $1 AND member_id = $2 AND window_id IS NOT NULL)",
+            "SELECT window_id FROM azami_delivery_seats
+             WHERE team_id = $1 AND member_id = $2 AND window_id IS NOT NULL",
         )
         .bind(&recipient.team.0)
         .bind(&recipient.member.0)
-        .fetch_one(conn)
+        .fetch_optional(conn)
     })
 }
 

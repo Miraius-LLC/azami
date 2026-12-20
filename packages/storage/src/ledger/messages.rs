@@ -1028,7 +1028,9 @@ impl Storage {
                 let awaiting_session = binding.awaiting_session();
                 let legacy_route = !awaiting_session
                     && (legacy.is_none_or(|legacy| legacy(&binding))
-                        || !direct::has_window(&mut tx, &recipient.endpoint).await?);
+                        || direct::window(&mut tx, &recipient.endpoint)
+                            .await?
+                            .is_none());
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,

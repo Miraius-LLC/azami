@@ -1554,6 +1554,7 @@ async fn contract(storage: Storage) {
     Box::pin(short_message_references(&storage)).await;
     Box::pin(formation_messages_use_each_committed_seat(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
+    Box::pin(direct_announcement_notifies_each_window_once(&storage)).await;
     Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
 }
 
@@ -2020,6 +2021,137 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
     }
     assert!(matches!(&receipt.recipients[3].notice,
         MessageNotice::Pending { destination, .. } if destination == &distinct.binding));
+}
+
+async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
+    const OWNER: &str = "notice-window-owner";
+    const NODE: &str = "notice-window-node";
+    const WINDOW: &str = "shared-window";
+    const BODY: &[u8] = b"Announcement for three Teams in one window";
+    worker(storage, NODE, 50).await;
+    let mut seats = Vec::new();
+    for team in [
+        "run:notice-window-a",
+        "run:notice-window-b",
+        "run:notice-window-c",
+    ] {
+        let [seat, _] = seed_team(storage, team, OWNER, NODE, 50).await;
+        storage
+            .remember_direct_window(
+                NODE,
+                &seat.binding.pane_id,
+                &seat.binding.session_id,
+                WINDOW,
+            )
+            .await
+            .unwrap();
+        seats.push(seat);
+    }
+
+    let announce = async |legacy| {
+        let id = storage
+            .prepare_operator_announcement(
+                OWNER,
+                None,
+                Sha256::digest(BODY).into(),
+                usize::MAX,
+                Ok::<_, MessageError>,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        storage
+            .submit_direct_announcement(
+                AnnouncementScope::Operator(OWNER),
+                &id,
+                BODY,
+                || Ok(()),
+                &|_| legacy,
+            )
+            .await
+            .unwrap()
+    };
+
+    let direct = announce(false).await;
+    let waiting = storage.waiting_direct_messages(NODE, None).await.unwrap();
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one announcement may reach the window"
+    );
+    assert_eq!(waiting[0].recipient.team, seats[0].team());
+    assert_eq!(waiting[0].body.as_bytes(), BODY);
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &waiting[0].delivery_id,
+                NODE,
+                WINDOW,
+                (ORIGIN, &seats[0].digest),
+                None,
+                false,
+            )
+            .await
+            .unwrap()
+            .0
+    );
+
+    let legacy = announce(true).await;
+    let candidates = async || {
+        storage
+            .message_notice_candidates(NODE, "generation")
+            .await
+            .unwrap()
+    };
+    let before = candidates().await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].team, seats[0].team());
+    storage
+        .resume_legacy_message_notices(NODE, (ORIGIN, &seats[0].digest))
+        .await
+        .unwrap();
+    let after = candidates().await;
+    assert_eq!(
+        after.len(),
+        1,
+        "reconnect must not register a notice for an alias"
+    );
+    assert_eq!(after[0].team, seats[0].team());
+
+    for receipt in [direct, legacy] {
+        assert_eq!(receipt.recipients.len(), 3);
+        let MessageOutcome::Announcement(lookup) = storage
+            .lookup_operator_announcement(OWNER, &receipt.command_id)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a recorded announcement")
+        };
+        for (index, seat) in seats.iter().enumerate() {
+            assert_eq!(receipt.recipients[index].endpoint.team, seat.team());
+            if index > 0 {
+                assert_eq!(
+                    receipt.recipients[index].notice,
+                    MessageNotice::State("not_registered")
+                );
+                assert_eq!(
+                    lookup.recipients[index].notice,
+                    MessageNotice::State("not_registered")
+                );
+            }
+            let inbox = storage
+                .message_inbox(seat.scope(), None, None)
+                .await
+                .unwrap();
+            assert_eq!(inbox.messages.len(), 2);
+            assert!(
+                inbox
+                    .messages
+                    .iter()
+                    .all(|message| message.body.as_deref() == std::str::from_utf8(BODY).ok())
+            );
+        }
+    }
 }
 
 async fn announcement_contract(storage: &Storage) {
