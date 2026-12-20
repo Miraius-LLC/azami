@@ -35,7 +35,7 @@ const LIMIT: usize = 20;
 const RECENT: &str = "SELECT sequence AS message_sequence
     FROM azami_messages
     WHERE source_team = $1 AND source_member = $2 AND source_operator IS NULL
-    ORDER BY accepted_ms DESC LIMIT 20";
+    ORDER BY accepted_ms DESC, sequence DESC LIMIT 20";
 
 const WAITING: &str = "SELECT message_sequence FROM azami_direct_deliveries
     WHERE state = 'waiting' AND kind = 'message'";
@@ -334,7 +334,8 @@ mod tests {
                 'message', 'waiting', NULL, NULL, 0, NULL, NULL);
         WITH RECURSIVE keys(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM keys WHERE n<19)
         INSERT INTO azami_messages
-            SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member', n, 1000 FROM keys;
+            SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member',
+                   CASE WHEN n = 8 THEN 9 ELSE n END, 1000 FROM keys;
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
@@ -396,6 +397,7 @@ mod tests {
                 );
                 assert_eq!(rows[0].total - LIMIT as i64, 6);
             } else {
+                assert_eq!(rows.last().unwrap().command_id, "older-9");
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
                 assert_eq!(delivered.stage, "handed_off");
