@@ -3,6 +3,87 @@
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum DirectDeliveryOutcome {
+    DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0i32,
+    DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1i32,
+    DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2i32,
+}
+impl DirectDeliveryOutcome {
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const HandedOff: Self = Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NotHandedOff: Self = Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF;
+}
+impl ::core::default::Default for DirectDeliveryOutcome {
+    fn default() -> Self {
+        Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DirectDeliveryOutcome {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED)
+            }
+            1i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF)
+            }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED => {
+                "DIRECT_DELIVERY_OUTCOME_UNSPECIFIED"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF => {
+                "DIRECT_DELIVERY_OUTCOME_HANDED_OFF"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF => {
+                "DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DIRECT_DELIVERY_OUTCOME_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED)
+            }
+            "DIRECT_DELIVERY_OUTCOME_HANDED_OFF" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF)
+            }
+            "DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF" => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED,
+            Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF,
+            Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum ManagedClaudePhase {
     MANAGED_CLAUDE_PHASE_UNSPECIFIED = 0i32,
     MANAGED_CLAUDE_PHASE_RUNNING = 1i32,
@@ -256,6 +337,9 @@ pub enum DeliveryAction {
     DELIVERY_ACTION_RECONCILE = 2i32,
     /// Read native readiness without binding or submitting any input.
     DELIVERY_ACTION_CHECK_RECOVERY = 3i32,
+    /// Submit the whole body to pane_id and report one direct outcome.
+    /// The current conversation in the pane receives it. No Bind or Begin is needed.
+    DELIVERY_ACTION_DIRECT_HAND_OFF = 5i32,
 }
 impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -270,6 +354,9 @@ impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_CHECK_RECOVERY`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const CheckRecovery: Self = Self::DELIVERY_ACTION_CHECK_RECOVERY;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_DIRECT_HAND_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const DirectHandOff: Self = Self::DELIVERY_ACTION_DIRECT_HAND_OFF;
 }
 impl ::core::default::Default for DeliveryAction {
     fn default() -> Self {
@@ -283,6 +370,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             1i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_HAND_OFF),
             2i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_RECONCILE),
             3i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY),
+            5i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF),
             _ => ::core::option::Option::None,
         }
     }
@@ -295,6 +383,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF => "DELIVERY_ACTION_HAND_OFF",
             Self::DELIVERY_ACTION_RECONCILE => "DELIVERY_ACTION_RECONCILE",
             Self::DELIVERY_ACTION_CHECK_RECOVERY => "DELIVERY_ACTION_CHECK_RECOVERY",
+            Self::DELIVERY_ACTION_DIRECT_HAND_OFF => "DELIVERY_ACTION_DIRECT_HAND_OFF",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -311,6 +400,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             "DELIVERY_ACTION_CHECK_RECOVERY" => {
                 ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY)
             }
+            "DELIVERY_ACTION_DIRECT_HAND_OFF" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -320,6 +412,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF,
             Self::DELIVERY_ACTION_RECONCILE,
             Self::DELIVERY_ACTION_CHECK_RECOVERY,
+            Self::DELIVERY_ACTION_DIRECT_HAND_OFF,
         ]
     }
 }
@@ -2312,6 +2405,248 @@ impl ::buffa::Enumeration for WaitReportRejection {
             Self::WAIT_REPORT_REJECTION_INVALID_POSITION,
             Self::WAIT_REPORT_REJECTION_PAGE_TOO_LARGE,
         ]
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReportDirectDeliveryOutcomeRequest {
+    /// Field 1: `delivery_id`
+    pub delivery_id: ::buffa::alloc::string::String,
+    /// Field 2: `connection_generation`
+    pub connection_generation: ::buffa::alloc::string::String,
+    /// Field 3: `outcome`
+    pub outcome: ::buffa::EnumValue<DirectDeliveryOutcome>,
+    /// A user-facing explanation for non-delivery. Omit on success.
+    ///
+    /// Field 4: `reason`
+    pub reason: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReportDirectDeliveryOutcomeRequest")
+            .field("delivery_id", &self.delivery_id)
+            .field("connection_generation", &self.connection_generation)
+            .field("outcome", &self.outcome)
+            .field("reason", &self.reason)
+            .finish()
+    }
+}
+impl ReportDirectDeliveryOutcomeRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+}
+::buffa::impl_default_instance!(ReportDirectDeliveryOutcomeRequest);
+impl ::buffa::MessageName for ReportDirectDeliveryOutcomeRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReportDirectDeliveryOutcomeRequest";
+    const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+}
+impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.delivery_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.delivery_id) as u64;
+        }
+        if !self.connection_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.connection_generation)
+                        as u64;
+        }
+        {
+            let val = self.outcome.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.reason.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.delivery_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+        }
+        if !self.connection_generation.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.connection_generation, buf);
+        }
+        {
+            let val = self.outcome.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(3u32, val, buf);
+            }
+        }
+        if !self.reason.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.reason, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.delivery_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.connection_generation, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.outcome = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.reason, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.delivery_id.clear();
+        self.connection_generation.clear();
+        self.outcome = ::buffa::EnumValue::from(0);
+        self.reason.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReportDirectDeliveryOutcomeRequest {
+    const PROTO_FQN: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReportDirectDeliveryOutcomeResponse {
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReportDirectDeliveryOutcomeResponse").finish()
+    }
+}
+impl ReportDirectDeliveryOutcomeResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+}
+::buffa::impl_default_instance!(ReportDirectDeliveryOutcomeResponse);
+impl ::buffa::MessageName for ReportDirectDeliveryOutcomeResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReportDirectDeliveryOutcomeResponse";
+    const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+}
+impl ::buffa::Message for ReportDirectDeliveryOutcomeResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReportDirectDeliveryOutcomeResponse {
+    const PROTO_FQN: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
     }
 }
 #[derive(Clone, PartialEq, Default)]
@@ -32929,6 +33264,576 @@ pub mod __buffa {
     pub mod view {
         #[allow(unused_imports)]
         use super::*;
+        #[derive(Clone, Debug, Default)]
+        pub struct ReportDirectDeliveryOutcomeRequestView<'a> {
+            /// Field 1: `delivery_id`
+            pub delivery_id: &'a str,
+            /// Field 2: `connection_generation`
+            pub connection_generation: &'a str,
+            /// Field 3: `outcome`
+            pub outcome: ::buffa::EnumValue<super::super::DirectDeliveryOutcome>,
+            /// A user-facing explanation for non-delivery. Omit on success.
+            ///
+            /// Field 4: `reason`
+            pub reason: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for ReportDirectDeliveryOutcomeRequestView<'a> {
+            type Owned = super::super::ReportDirectDeliveryOutcomeRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.connection_generation = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.outcome = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.reason = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: self.delivery_id.to_string(),
+                    connection_generation: self.connection_generation.to_string(),
+                    outcome: self.outcome,
+                    reason: self.reason.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ReportDirectDeliveryOutcomeRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.delivery_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.delivery_id)
+                                as u64;
+                }
+                if !self.connection_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.connection_generation,
+                            ) as u64;
+                }
+                {
+                    let val = self.outcome.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.reason.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.reason) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.delivery_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+                }
+                if !self.connection_generation.is_empty() {
+                    ::buffa::types::put_string_field(
+                        2u32,
+                        &self.connection_generation,
+                        buf,
+                    );
+                }
+                {
+                    let val = self.outcome.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(3u32, val, buf);
+                    }
+                }
+                if !self.reason.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.reason, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReportDirectDeliveryOutcomeRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReportDirectDeliveryOutcomeRequest";
+            const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeRequest";
+        }
+        ::buffa::impl_default_view_instance!(ReportDirectDeliveryOutcomeRequestView);
+        ::buffa::impl_view_reborrow!(ReportDirectDeliveryOutcomeRequestView);
+        /** Self-contained, `'static` owned view of a `ReportDirectDeliveryOutcomeRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReportDirectDeliveryOutcomeRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReportDirectDeliveryOutcomeRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReportDirectDeliveryOutcomeRequestOwnedView(
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        );
+        impl ReportDirectDeliveryOutcomeRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReportDirectDeliveryOutcomeRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ReportDirectDeliveryOutcomeRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReportDirectDeliveryOutcomeRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ReportDirectDeliveryOutcomeRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `delivery_id`
+            #[must_use]
+            pub fn delivery_id(&self) -> &'_ str {
+                self.0.reborrow().delivery_id
+            }
+            /// Field 2: `connection_generation`
+            #[must_use]
+            pub fn connection_generation(&self) -> &'_ str {
+                self.0.reborrow().connection_generation
+            }
+            /// Field 3: `outcome`
+            #[must_use]
+            pub fn outcome(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DirectDeliveryOutcome> {
+                self.0.reborrow().outcome
+            }
+            /// A user-facing explanation for non-delivery. Omit on success.
+            ///
+            /// Field 4: `reason`
+            #[must_use]
+            pub fn reason(&self) -> &'_ str {
+                self.0.reborrow().reason
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        > for ReportDirectDeliveryOutcomeRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    ReportDirectDeliveryOutcomeRequestView<'static>,
+                >,
+            ) -> Self {
+                ReportDirectDeliveryOutcomeRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReportDirectDeliveryOutcomeRequestOwnedView>
+        for ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>> {
+            fn from(wrapper: ReportDirectDeliveryOutcomeRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>,
+        > for ReportDirectDeliveryOutcomeRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::ReportDirectDeliveryOutcomeRequest {
+            type View<'a> = ReportDirectDeliveryOutcomeRequestView<'a>;
+            type ViewHandle = ReportDirectDeliveryOutcomeRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ReportDirectDeliveryOutcomeResponseView<'a> {
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for ReportDirectDeliveryOutcomeResponseView<'a> {
+            type Owned = super::super::ReportDirectDeliveryOutcomeResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReportDirectDeliveryOutcomeResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReportDirectDeliveryOutcomeResponse {
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a>
+        for ReportDirectDeliveryOutcomeResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReportDirectDeliveryOutcomeResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReportDirectDeliveryOutcomeResponse";
+            const FULL_NAME: &'static str = "azami.v1.ReportDirectDeliveryOutcomeResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportDirectDeliveryOutcomeResponse";
+        }
+        ::buffa::impl_default_view_instance!(ReportDirectDeliveryOutcomeResponseView);
+        ::buffa::impl_view_reborrow!(ReportDirectDeliveryOutcomeResponseView);
+        /** Self-contained, `'static` owned view of a `ReportDirectDeliveryOutcomeResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReportDirectDeliveryOutcomeResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReportDirectDeliveryOutcomeResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReportDirectDeliveryOutcomeResponseOwnedView(
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        );
+        impl ReportDirectDeliveryOutcomeResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReportDirectDeliveryOutcomeResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportDirectDeliveryOutcomeResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ReportDirectDeliveryOutcomeResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReportDirectDeliveryOutcomeResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ReportDirectDeliveryOutcomeResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        > for ReportDirectDeliveryOutcomeResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    ReportDirectDeliveryOutcomeResponseView<'static>,
+                >,
+            ) -> Self {
+                ReportDirectDeliveryOutcomeResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReportDirectDeliveryOutcomeResponseOwnedView>
+        for ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>> {
+            fn from(wrapper: ReportDirectDeliveryOutcomeResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>,
+        > for ReportDirectDeliveryOutcomeResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::ReportDirectDeliveryOutcomeResponse {
+            type View<'a> = ReportDirectDeliveryOutcomeResponseView<'a>;
+            type ViewHandle = ReportDirectDeliveryOutcomeResponseOwnedView;
+        }
         #[derive(Clone, Debug, Default)]
         pub struct RequestManagedRestartRequestView<'a> {
             /// Field 1: `team_id`
@@ -94117,6 +95022,14 @@ pub mod __buffa {
     }
 }
 #[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportDirectDeliveryOutcomeResponseOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::RequestManagedRestartRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::RequestManagedRestartRequestOwnedView;
@@ -94957,6 +95870,14 @@ pub type OwnedReportManagedClaudeRequestView = ::buffa::view::OwnedView<
 pub type OwnedManagedRestartStatusView = ::buffa::view::OwnedView<
     __buffa::view::ManagedRestartStatusView<'static>,
 >;
+///Shorthand for `OwnedView<ReportDirectDeliveryOutcomeRequestView<'static>>`.
+pub type OwnedReportDirectDeliveryOutcomeRequestView = ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ReportDirectDeliveryOutcomeResponseView<'static>>`.
+pub type OwnedReportDirectDeliveryOutcomeResponseView = ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<StartRunRequestView<'static>>`.
 pub type OwnedStartRunRequestView = ::buffa::view::OwnedView<
     __buffa::view::StartRunRequestView<'static>,
@@ -95696,6 +96617,40 @@ for __buffa::view::ManagedRestartStatusView<'_> {
 }
 impl ::connectrpc::Encodable<ManagedRestartStatus>
 for ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<ReportDirectDeliveryOutcomeResponse>
+for __buffa::view::ReportDirectDeliveryOutcomeResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<ReportDirectDeliveryOutcomeResponse>
+for ::buffa::view::OwnedView<
+    __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -99419,6 +100374,424 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+}
+/// Full service name for this service.
+pub const DIRECT_DELIVERY_SERVICE_SERVICE_NAME: &str = "azami.v1.DirectDeliveryService";
+/// Static [`Spec`](::connectrpc::Spec) for the `ReportDirectDeliveryOutcome` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Outcomes for Workers that advertise worker.direct-delivery.
+///
+/// # Implementing handlers
+///
+/// Implement methods with plain `async fn`; the returned future satisfies
+/// the `Send` bound automatically.
+///
+/// **Unary and server-streaming requests** arrive as
+/// [`ServiceRequest<'_, Req>`](::connectrpc::ServiceRequest): a zero-copy
+/// view of the request plus its body, valid for the duration of the call.
+/// Fields are read directly (`request.name` is a `&str` into the decoded
+/// buffer) and the borrow may be held across `.await` points. Anything
+/// that must outlive the call — `tokio::spawn`, channels, server state,
+/// or data captured by a returned response stream — takes owned data:
+/// call `request.to_owned_message()` (or copy the specific fields)
+/// first.
+///
+/// **Client-streaming and bidi requests** arrive as
+/// [`InboundStream<Req>`](::connectrpc::InboundStream) — a
+/// `ServiceStream` of [`StreamMessage`](::connectrpc::StreamMessage)s.
+/// Each item owns its decoded buffer and is `Send + 'static`, so items
+/// can be buffered or moved into spawned tasks; read fields zero-copy
+/// through the generated accessor methods (`item.name()`) or `.view()`,
+/// convert with `.to_owned_message()`, or yield an item back unchanged —
+/// `StreamMessage<M>` implements `Encodable<M>`.
+///
+/// Request types resolved through `extern_path` (e.g. well-known types
+/// from another crate) use the same wrappers; the crate that owns the
+/// type must be generated with buffa ≥ 0.9.0 and views enabled so the
+/// backing `HasMessageView` impl exists.
+///
+/// The `impl Encodable<Out>` return bound accepts the owned `Out`, the
+/// generated `OutView<'_>` / `OwnedOutView`,
+/// [`MaybeBorrowed`](::connectrpc::MaybeBorrowed), or
+/// [`PreEncoded`](::connectrpc::PreEncoded) for handlers that encode a
+/// non-`'static` view internally and pass the bytes across the handler
+/// boundary. View bodies are not emitted for output types mapped via
+/// `extern_path` (the impl would be an orphan); return owned for
+/// WKT/extern outputs.
+///
+/// Server-streaming and bidi-streaming methods return
+/// `ServiceStream<impl Encodable<Out> + Send + use<Self>>`. The
+/// `use<Self>` precise-capturing clause excludes `&self`'s lifetime and
+/// the request's lifetime (unary methods use `use<'a, Self>` and may
+/// borrow from `&self`), so stream items must be `'static` and cannot
+/// borrow from the request. To stream view-encoded data, encode each
+/// item inside the stream body and yield
+/// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
+/// example` doc.
+#[allow(clippy::type_complexity)]
+pub trait DirectDeliveryService: ::std::marker::Send + ::std::marker::Sync + 'static {
+    /// Handle the ReportDirectDeliveryOutcome RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn report_direct_delivery_outcome<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, ReportDirectDeliveryOutcomeRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                ReportDirectDeliveryOutcomeResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+}
+/// Extension trait for registering a service implementation with a Router.
+///
+/// This trait is automatically implemented for all types that implement the service trait.
+/// Prefer [`Router::add_service`](::connectrpc::Router::add_service) for
+/// top-down registration; `register` remains available for compatibility
+/// and cases where the service-first call shape is more convenient.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use std::sync::Arc;
+///
+/// let service = Arc::new(MyServiceImpl);
+/// let router = service.register(Router::new());
+/// ```
+pub trait DirectDeliveryServiceExt: DirectDeliveryService {
+    /// Register this service implementation with a Router.
+    ///
+    /// Takes ownership of the `Arc<Self>` and returns a new Router with
+    /// this service's methods registered.
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router;
+}
+impl<S: DirectDeliveryService> DirectDeliveryServiceExt for S {
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router {
+        router
+            .route_view(
+                DIRECT_DELIVERY_SERVICE_SERVICE_NAME,
+                "ReportDirectDeliveryOutcome",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::ReportDirectDeliveryOutcomeRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                ReportDirectDeliveryOutcomeRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.report_direct_delivery_outcome(ctx, sreq)
+                                .await?
+                                .encode::<ReportDirectDeliveryOutcomeResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC)
+    }
+}
+/// Type-inference marker used by [`Router::add_service`](::connectrpc::Router::add_service).
+#[doc(hidden)]
+pub struct DirectDeliveryServiceRegisterMarker;
+impl<
+    S: DirectDeliveryService,
+> ::connectrpc::ServiceRegister<DirectDeliveryServiceRegisterMarker>
+for ::std::sync::Arc<S> {
+    fn register_service(self, router: ::connectrpc::Router) -> ::connectrpc::Router {
+        <S as DirectDeliveryServiceExt>::register(self, router)
+    }
+}
+/// Monomorphic dispatcher for `DirectDeliveryService`.
+///
+/// Unlike `.register(Router)` which type-erases each method into an `Arc<dyn ErasedHandler>` stored in a `HashMap`, this struct dispatches via a compile-time `match` on method name: no vtable, no hash lookup.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use connectrpc::ConnectRpcService;
+///
+/// let server = DirectDeliveryServiceServer::new(MyImpl);
+/// let service = ConnectRpcService::new(server);
+/// // hand `service` to axum/hyper as a fallback_service
+/// ```
+pub struct DirectDeliveryServiceServer<T> {
+    inner: ::std::sync::Arc<T>,
+}
+impl<T: DirectDeliveryService> DirectDeliveryServiceServer<T> {
+    /// Wrap a service implementation in a monomorphic dispatcher.
+    pub fn new(service: T) -> Self {
+        Self {
+            inner: ::std::sync::Arc::new(service),
+        }
+    }
+    /// Wrap an already-`Arc`'d service implementation.
+    pub fn from_arc(inner: ::std::sync::Arc<T>) -> Self {
+        Self { inner }
+    }
+}
+impl<T> ::std::clone::Clone for DirectDeliveryServiceServer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: ::std::sync::Arc::clone(&self.inner),
+        }
+    }
+}
+impl<T: DirectDeliveryService> ::connectrpc::Dispatcher
+for DirectDeliveryServiceServer<T> {
+    #[inline]
+    fn lookup(
+        &self,
+        path: &str,
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+        let method = path.strip_prefix("azami.v1.DirectDeliveryService/")?;
+        match method {
+            "ReportDirectDeliveryOutcome" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(
+                            DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC,
+                        ),
+                )
+            }
+            _ => ::std::option::Option::None,
+        }
+    }
+    fn call_unary(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::Payload,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            "ReportDirectDeliveryOutcome" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        ReportDirectDeliveryOutcomeRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::ReportDirectDeliveryOutcomeRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        ReportDirectDeliveryOutcomeRequest,
+                    >::from_parts(&req, &body);
+                    svc.report_direct_delivery_outcome(ctx, req)
+                        .await?
+                        .encode::<ReportDirectDeliveryOutcomeResponse>(format)
+                })
+            }
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_server_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::buffa::bytes::Bytes,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+    fn call_client_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_bidi_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.DirectDeliveryService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+}
+/// Client for this service.
+///
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+///
+/// # Example (gRPC / HTTP/2)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{Http2Connection, ClientConfig};
+/// use connectrpc::Protocol;
+///
+/// let uri: http::Uri = "http://localhost:8080".parse()?;
+/// let conn = Http2Connection::connect_plaintext(uri.clone()).await?.shared(1024);
+/// let config = ClientConfig::new(uri).with_protocol(Protocol::Grpc);
+///
+/// let client = DirectDeliveryServiceClient::new(conn, config);
+/// let response = client.report_direct_delivery_outcome(request).await?;
+/// ```
+///
+/// # Example (Connect / HTTP/1.1 or ALPN)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{HttpClient, ClientConfig};
+///
+/// let http = HttpClient::plaintext();  // cleartext http:// only
+/// let config = ClientConfig::new("http://localhost:8080".parse()?);
+///
+/// let client = DirectDeliveryServiceClient::new(http, config);
+/// let response = client.report_direct_delivery_outcome(request).await?;
+/// ```
+///
+/// # Working with the response
+///
+/// Unary calls return [`UnaryResponse<OwnedView<FooView>>`](::connectrpc::client::UnaryResponse).
+/// [`view()`](::connectrpc::client::UnaryResponse::view) borrows the response
+/// message, so field access is zero-copy:
+///
+/// ```rust,ignore
+/// let resp = client.report_direct_delivery_outcome(request).await?;
+/// let name: &str = resp.view().name;  // borrow into the response buffer
+/// ```
+///
+/// If you need the owned struct (e.g. to store or pass by value), use
+/// [`into_owned()`](::connectrpc::client::UnaryResponse::into_owned):
+///
+/// ```rust,ignore
+/// let owned = client.report_direct_delivery_outcome(request).await?.into_owned();
+/// ```
+///
+/// [`into_view()`](::connectrpc::client::UnaryResponse::into_view) keeps the
+/// zero-copy decoded body (an `OwnedView`) without copying; field access on it
+/// goes through `.reborrow()`. Streaming responses yield one
+/// [`StreamMessage`](::connectrpc::StreamMessage) per received message from
+/// `.message().await` — read fields zero-copy through the generated accessor
+/// methods (`msg.name()`) or `.view()`, or convert with `.to_owned_message()`.
+#[derive(Clone)]
+pub struct DirectDeliveryServiceClient<T> {
+    transport: T,
+    config: ::connectrpc::client::ClientConfig,
+}
+impl<T> DirectDeliveryServiceClient<T>
+where
+    T: ::connectrpc::client::ClientTransport,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
+{
+    /// Create a new client with the given transport and configuration.
+    pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
+        Self { transport, config }
+    }
+    /// Get the client configuration.
+    pub fn config(&self) -> &::connectrpc::client::ClientConfig {
+        &self.config
+    }
+    /// Get a mutable reference to the client configuration.
+    pub fn config_mut(&mut self) -> &mut ::connectrpc::client::ClientConfig {
+        &mut self.config
+    }
+    /// Call the ReportDirectDeliveryOutcome RPC. Sends a request to /azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome.
+    pub async fn report_direct_delivery_outcome(
+        &self,
+        request: ReportDirectDeliveryOutcomeRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.report_direct_delivery_outcome_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ReportDirectDeliveryOutcome RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn report_direct_delivery_outcome_with_options(
+        &self,
+        request: ReportDirectDeliveryOutcomeRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ReportDirectDeliveryOutcomeResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

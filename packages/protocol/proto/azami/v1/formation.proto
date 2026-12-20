@@ -95,6 +95,27 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
+// Outcomes for Workers that advertise worker.direct-delivery.
+service DirectDeliveryService {
+  rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
+}
+
+message ReportDirectDeliveryOutcomeRequest {
+  string delivery_id = 1;
+  string connection_generation = 2;
+  DirectDeliveryOutcome outcome = 3;
+  // A user-facing explanation for non-delivery. Omit on success.
+  string reason = 4;
+}
+
+message ReportDirectDeliveryOutcomeResponse {}
+
+enum DirectDeliveryOutcome {
+  DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
+  DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
+}
+
 message RequestManagedRestartRequest {
   string team_id = 1;
   string member_id = 2;
@@ -619,6 +640,9 @@ enum DeliveryAction {
 
   // Read native readiness without binding or submitting any input.
   DELIVERY_ACTION_CHECK_RECOVERY = 3;
+  // Submit the whole body to pane_id and report one direct outcome.
+  // The current conversation in the pane receives it. No Bind or Begin is needed.
+  DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
