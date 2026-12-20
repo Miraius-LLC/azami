@@ -13,10 +13,9 @@ use azami_plugin::worker::{
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
-    HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription,
-    ProviderSettings, Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
+    HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
+    Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
 };
-use serde_json::{Value, json};
 
 /// The bundled Worker provider for a configured local Herdr socket.
 #[derive(Default)]
@@ -184,146 +183,6 @@ impl HerdrWorkerHost {
     pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
         crate::observation::matches_claude_session(binding, session)
     }
-
-    async fn submit_prompt(&self, submission: Submission<'_>) -> SubmissionOutcome {
-        let prompt = match request_before(
-            &self.socket,
-            submission.deadline,
-            "agent.prompt",
-            json!({"target": submission.target.0, "text": submission.text}),
-        )
-        .await
-        {
-            Ok(prompt) => prompt,
-            Err(outcome) => return outcome,
-        };
-        if prompt["result"]["type"] == "agent_prompted" {
-            return handed_off();
-        }
-        match prompt["error"]["code"].as_str() {
-            Some("agent_blocked") => no_input(NonSubmissionReason::AgentBlocked),
-            Some("empty_agent_prompt") => no_input(NonSubmissionReason::RejectedBeforeInput),
-            Some("agent_not_found" | "agent_not_ready") => {
-                submit_to_reported_agent(&self.socket, submission).await
-            }
-            _ => SubmissionOutcome::Uncertain,
-        }
-    }
-}
-
-async fn request_before(
-    socket: &Path,
-    deadline: Instant,
-    method: &str,
-    params: Value,
-) -> Result<Value, SubmissionOutcome> {
-    let elapsed = no_input(NonSubmissionReason::DeadlineExpired);
-    if Instant::now() >= deadline {
-        return Err(elapsed);
-    }
-    let mut wire =
-        tokio::time::timeout_at(deadline.into(), crate::observation::Wire::connect(socket))
-            .await
-            .map_err(|_| elapsed.clone())?
-            .map_err(|_| SubmissionOutcome::Unavailable)?;
-    if Instant::now() >= deadline {
-        return Err(elapsed);
-    }
-    // Herdr closes the connection after each ordinary request. A lost reply
-    // once writing has started cannot prove that no input was sent.
-    tokio::time::timeout_at(deadline.into(), async {
-        wire.request(method, method, params).await.ok()?;
-        let frame = wire.frame().await.ok()?;
-        (frame["id"] == method).then_some(frame)
-    })
-    .await
-    .ok()
-    .flatten()
-    .ok_or(SubmissionOutcome::Uncertain)
-}
-
-async fn submit_to_reported_agent(socket: &Path, submission: Submission<'_>) -> SubmissionOutcome {
-    let target = &submission.target.0;
-    let deadline = submission.deadline;
-    let Ok(agent) = request_before(socket, deadline, "agent.get", json!({"target": target})).await
-    else {
-        return SubmissionOutcome::Unavailable;
-    };
-    if agent["error"]["code"] == "agent_not_found" {
-        return no_input(NonSubmissionReason::AgentMissing);
-    }
-    let agent = &agent["result"]["agent"];
-    if agent["pane_id"] != *target
-        || !agent["agent"]
-            .as_str()
-            .is_some_and(|label| !label.is_empty())
-    {
-        return no_input(NonSubmissionReason::AgentMissing);
-    }
-    if agent["agent_status"] == "blocked" {
-        return no_input(NonSubmissionReason::AgentBlocked);
-    }
-    let Ok(processes) = request_before(
-        socket,
-        deadline,
-        "pane.process_info",
-        json!({"pane_id": target}),
-    )
-    .await
-    else {
-        return SubmissionOutcome::Unavailable;
-    };
-    let info = &processes["result"]["process_info"];
-    // A reported agent can outlive its foreground job. If the shell is
-    // foreground again, submitting text and Enter would run a shell command.
-    let agent_in_foreground = info["shell_pid"].as_u64().is_some_and(|shell| {
-        shell != 0
-            && info["foreground_processes"]
-                .as_array()
-                .is_some_and(|processes| {
-                    !processes.is_empty()
-                        && processes.iter().all(|process| {
-                            process["pid"]
-                                .as_u64()
-                                .is_some_and(|pid| pid != 0 && pid != shell)
-                        })
-                })
-    });
-    if info["pane_id"] != *target || !agent_in_foreground {
-        return no_input(NonSubmissionReason::AgentMissing);
-    }
-    if Instant::now() >= deadline {
-        return no_input(NonSubmissionReason::DeadlineExpired);
-    }
-    let reply = request_before(
-        socket,
-        deadline,
-        "pane.send_input",
-        json!({"pane_id": target, "text": submission.text, "keys": ["enter"]}),
-    )
-    .await;
-    match reply {
-        Ok(frame) if frame["result"]["type"] == "ok" => handed_off(),
-        Ok(frame) if frame["error"]["code"] == "pane_not_found" => {
-            no_input(NonSubmissionReason::AgentMissing)
-        }
-        Ok(frame) if frame["error"]["code"] == "pane_send_failed" => {
-            no_input(NonSubmissionReason::RejectedBeforeInput)
-        }
-        Ok(_) => SubmissionOutcome::Uncertain,
-        Err(outcome) => outcome,
-    }
-}
-
-fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
-    SubmissionOutcome::DefinitiveNonSubmission(reason)
-}
-
-fn handed_off() -> SubmissionOutcome {
-    SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
-        receipt_id: None,
-        observed_at: None,
-    })
 }
 
 impl WorkerHost for HerdrWorkerHost {
@@ -572,8 +431,15 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-        // Direct delivery addresses the pane's current agent.
-        Box::pin(self.submit_prompt(submission))
+        // The supported Herdr socket schema provides no atomic expected-session
+        // guard. A prior pane lookup or agent.wait cannot substitute for it.
+        Box::pin(async move {
+            if Instant::now() >= submission.deadline {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            } else {
+                SubmissionOutcome::Unavailable
+            }
+        })
     }
 }
 
@@ -2264,171 +2130,5 @@ mod tests {
         assert!(child.wait().unwrap().success());
         assert_eq!(accepted, Some(true));
         assert_eq!(wrong_session, Some(false));
-    }
-
-    #[tokio::test]
-    async fn host_submits_the_full_prompt_without_waiting_for_a_turn() {
-        use tokio::{
-            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-            net::UnixListener,
-        };
-
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let socket = directory.path().join("prompt.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let host = HerdrWorkerProvider::new(socket).host(None).unwrap();
-        let text = format!("first line\n{}", "a".repeat(16 * 1024 - 11));
-        let target = TargetId("w1:p1".into());
-        let session = SessionId("previous-session".into());
-        let run = || {
-            WorkerHost::submit(
-                &host,
-                Submission {
-                    target: &target,
-                    expected_session: &session,
-                    text: &text,
-                    deadline: Instant::now() + Duration::from_secs(5),
-                },
-            )
-        };
-        let reply = |result: Option<Value>| async {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            let mut line = String::new();
-            socket.read_line(&mut line).await.unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(request["method"], "agent.prompt");
-            assert_eq!(request["params"], json!({"target": "w1:p1", "text": text}));
-            if let Some(mut response) = result {
-                response["id"] = request["id"].clone();
-                socket
-                    .get_mut()
-                    .write_all(format!("{response}\n").as_bytes())
-                    .await
-                    .unwrap();
-            }
-        };
-
-        let (outcome, ()) = tokio::join!(
-            run(),
-            reply(Some(json!({
-                "result": {"type": "agent_prompted"}
-            })))
-        );
-        assert!(matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_)));
-
-        let (outcome, ()) = tokio::join!(
-            run(),
-            reply(Some(json!({
-                "error": {"code": "agent_blocked", "message": "fixture"}
-            })))
-        );
-        assert_eq!(
-            outcome,
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::AgentBlocked)
-        );
-
-        let (outcome, ()) = tokio::join!(run(), reply(None));
-        assert_eq!(outcome, SubmissionOutcome::Uncertain);
-    }
-
-    #[tokio::test]
-    async fn host_submits_only_to_a_reported_agent_with_a_foreground_job() {
-        use tokio::{
-            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-            net::UnixListener,
-        };
-
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let socket = directory.path().join("fallback.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let host = HerdrWorkerProvider::new(socket).host(None).unwrap();
-        let text = format!("first line\n{}", "x".repeat(16 * 1024 - 11));
-        let target = TargetId("w1:p1".into());
-        let session = SessionId("prior-session".into());
-        for (status, process) in [("idle", 20), ("idle", 10), ("blocked", 20)] {
-            let submit = WorkerHost::submit(
-                &host,
-                Submission {
-                    target: &target,
-                    expected_session: &session,
-                    text: &text,
-                    deadline: Instant::now() + Duration::from_secs(5),
-                },
-            );
-            let service = async {
-                let mut methods = Vec::new();
-                let exchanges = if status == "blocked" {
-                    2
-                } else if process == 10 {
-                    3
-                } else {
-                    4
-                };
-                for _ in 0..exchanges {
-                    let (socket, _) = listener.accept().await.unwrap();
-                    let mut socket = BufReader::new(socket);
-                    let mut line = String::new();
-                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                    let request: Value = serde_json::from_str(&line).unwrap();
-                    let method = request["method"].as_str().unwrap();
-                    let mut reply = match method {
-                        "agent.prompt" => json!({
-                            "error": {"code": "agent_not_ready", "message": "reported agent"}
-                        }),
-                        "agent.get" => json!({"result": {"agent": {
-                            "agent": "fixture", "pane_id": "w1:p1", "agent_status": status
-                        }}}),
-                        "pane.process_info" => json!({"result": {"process_info": {
-                            "pane_id": "w1:p1", "shell_pid": 10,
-                            "foreground_processes": [{"pid": process}]
-                        }}}),
-                        "pane.send_input" => {
-                            assert_eq!(
-                                request["params"],
-                                json!({"pane_id": "w1:p1", "text": text, "keys": ["enter"]})
-                            );
-                            json!({"result": {"type": "ok"}})
-                        }
-                        other => panic!("unexpected method: {other}"),
-                    };
-                    methods.push(method.to_owned());
-                    reply["id"] = request["id"].clone();
-                    socket
-                        .get_mut()
-                        .write_all(format!("{reply}\n").as_bytes())
-                        .await
-                        .unwrap();
-                }
-                methods
-            };
-            let (outcome, methods) = tokio::join!(
-                submit,
-                tokio::time::timeout(Duration::from_secs(5), service)
-            );
-            let methods = methods.expect("Herdr did not receive the expected requests");
-            match (status, process) {
-                ("blocked", _) => {
-                    assert_eq!(outcome, no_input(NonSubmissionReason::AgentBlocked));
-                    assert_eq!(methods, ["agent.prompt", "agent.get"]);
-                }
-                (_, 10) => {
-                    assert_eq!(outcome, no_input(NonSubmissionReason::AgentMissing));
-                    assert_eq!(methods, ["agent.prompt", "agent.get", "pane.process_info"]);
-                }
-                _ => {
-                    assert!(matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_)));
-                    assert_eq!(
-                        methods,
-                        [
-                            "agent.prompt",
-                            "agent.get",
-                            "pane.process_info",
-                            "pane.send_input"
-                        ]
-                    );
-                }
-            }
-        }
     }
 }

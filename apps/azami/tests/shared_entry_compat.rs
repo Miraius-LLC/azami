@@ -147,9 +147,15 @@ impl Fixture {
         if !release {
             command.arg("start");
         }
+        let log = path.join("native-delivery-server.log");
+        let output = if log.exists() {
+            Stdio::from(std::fs::OpenOptions::new().append(true).open(log).unwrap())
+        } else {
+            Stdio::null()
+        };
         let mut server = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(output)
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
@@ -239,6 +245,10 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         .env("XDG_DATA_HOME", path.join("data"))
         .env("XDG_RUNTIME_DIR", path.join("runtime"))
         .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+    let native_bin = path.join("native-bin");
+    if native_bin.is_dir() {
+        command.env("PATH", native_bin);
+    }
     command
 }
 
@@ -1077,6 +1087,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let leader_session = socket.with_file_name("fixture-leader-session");
+    let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -1127,9 +1138,9 @@ fn start_fake_herdr_with_reviewer_and_process(
                             serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":review})
                         };
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
-                            {"pane_id":REVIEW_PANE,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
-                            {"pane_id":SUCCESSOR_PANE,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
+                            {"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
+                            {"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
+                            {"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     Some("pane.process_info")
@@ -7335,14 +7346,7 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
     })
     .await
     .expect("the same Worker reconnected");
-    successful_member(
-        &fixture,
-        current,
-        PANE,
-        &send,
-        Some("After direct migration"),
-    )
-    .await;
+    successful_member(&fixture, &old, PANE, &send, Some("After direct migration")).await;
     received("After direct migration").await;
     assert_eq!(worker.id(), Some(worker_pid));
     assert!(worker.try_wait().unwrap().is_none());
@@ -7350,6 +7354,144 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
     native.process.kill().await.unwrap();
     stop(&mut fixture.server).await;
     herdr.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires AZAMI_TEST_DIRECT_LEGACY_WORKER pointing to the installed older binary"]
+async fn current_worker_delivers_on_the_previous_server() {
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_DIRECT_LEGACY_WORKER").unwrap());
+    let fixture = Fixture::start_with_database(&old, false, None, true).await;
+    let capture = fixture.directory.path().join("native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, Path::new(CURRENT), herdr).await;
+    send_fixture_direct_message(&fixture, &old, "New Worker on the previous Server").await;
+    await_fixture_native_input(&capture, "New Worker on the previous Server").await;
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
+    let current = Path::new(CURRENT);
+    let body = "The joined Worker sent the whole body on the native route.";
+    for (provider, route) in [("claude", "session_socket"), ("codex", "session_queue")] {
+        let mut fixture = Fixture::start(current, false).await;
+        let root = fixture.directory.path();
+        let log = root.join("native-delivery-server.log");
+        let capture = root.join("home/native-input");
+        std::fs::write(root.join("native-delivery-windows"), b"").unwrap();
+        std::fs::write(&log, b"").unwrap();
+        fixture.restart(current).await;
+
+        let mut native = if provider == "claude" {
+            Some(managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await)
+        } else {
+            install_fixture_codex(fixture.directory.path());
+            None
+        };
+        let observations = native
+            .as_ref()
+            .map(|peer| tokio::sync::watch::channel(peer.observation()));
+        let herdr = start_fake_herdr_with_reviewer_and_process(
+            &fixture.socket,
+            None,
+            "fixture",
+            REVIEW_SESSION,
+            observations.as_ref().map(|(_, receiver)| receiver.clone()),
+        );
+        let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
+        send_fixture_direct_message(&fixture, current, body).await;
+        await_fixture_native_input(&capture, body).await;
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let logs = std::fs::read_to_string(&log).unwrap();
+                if logs
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|entry| {
+                        let fields = &entry["fields"];
+                        fields["event"] == "direct_delivery_outcome"
+                            && fields["route"] == route
+                            && fields["handed_off"] == true
+                    })
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "Server should record a successful {route} handoff: {}",
+                std::fs::read_to_string(&log).unwrap()
+            )
+        });
+        stop(&mut worker).await;
+        if let Some(peer) = &mut native {
+            peer.process.kill().await.unwrap();
+        }
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
+async fn send_fixture_direct_message(fixture: &Fixture, cli: &Path, body: &str) {
+    successful_member(
+        fixture,
+        cli,
+        PANE,
+        &[
+            "message", "write", "member", "--member", "reviewer", "--team", TEAM,
+        ],
+        Some(body),
+    )
+    .await;
+}
+
+async fn await_fixture_native_input(capture: &Path, body: &str) {
+    timeout(Duration::from_secs(12), async {
+        loop {
+            if std::fs::read_to_string(capture).is_ok_and(|input| input.contains(body)) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("native peer received the whole Message body");
+}
+
+fn install_fixture_codex(root: &Path) {
+    let bin = root.join("native-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = bin.join("codex");
+    std::fs::write(&script, r#"#!/bin/sh
+set -eu
+case "$*" in
+  "queue --help")
+    printf '%s\n' '--thread --message'
+    ;;
+  "app-server --stdio")
+    IFS= read -r initialize
+    case "$initialize" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' '{"id":1,"result":{}}'
+    IFS= read -r initialized
+    case "$initialized" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
+    IFS= read -r queue
+    case "$queue" in *'"method":"thread/queue/add"'*'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' "$queue" > "$HOME/native-input"
+    printf '%s\n' '{"id":2,"result":{}}'
+    ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
