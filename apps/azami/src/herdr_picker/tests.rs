@@ -98,26 +98,54 @@ fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
 #[tokio::test]
 async fn three_tabs_preserve_the_draft_without_submitting() {
     let mut popup = popup();
-    popup.key(KeyCode::Right).await;
+    popup.key(KeyCode::Char('e')).await;
     assert_eq!(
         popup.draft.choice(popup.panes[0].binding.as_ref().unwrap()),
         Some(0)
     );
+    popup.key(KeyCode::Char('E')).await;
+    assert_eq!(
+        popup.draft.choice(popup.panes[0].binding.as_ref().unwrap()),
+        None
+    );
+    popup.key(KeyCode::Char('e')).await;
+    popup.key(KeyCode::Right).await;
+    assert!(popup.tab == Tab::Teams);
     popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
-    popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-settings");
+    assert!(popup.tab == Tab::Settings);
+    popup.key(KeyCode::Left).await;
+    assert!(popup.tab == Tab::Teams);
     popup.key(KeyCode::BackTab).await;
-    popup.key(KeyCode::BackTab).await;
+    assert!(popup.tab == Tab::Picker);
     popup.key(KeyCode::Enter).await;
     assert_eq!(popup.review.as_ref().unwrap().seats[0].role, "Lead");
     let review = frame(&popup);
-    assert!(!review.contains("C create Team"));
+    assert!(!review.contains("c create Team"));
     popup.key(KeyCode::Char('c')).await;
     assert_eq!(popup.message, Some("herdr-picker-create-connect"));
     assert!(popup.review.is_some());
-    assert!(popup.key(KeyCode::Esc).await);
+    assert!(popup.key(KeyCode::Char('q')).await);
+    assert!(popup.review.is_none());
+    assert!(!popup.key(KeyCode::Char('Q')).await);
     assert!(!popup.key(KeyCode::Esc).await);
+}
+
+#[tokio::test]
+async fn text_fields_keep_q_and_ignore_tab_arrows() {
+    for field in [Edit::Name, Edit::File, Edit::NewRole] {
+        let mut popup = popup();
+        popup.edit = Some(Editing {
+            field,
+            value: String::new(),
+        });
+        for key in [KeyCode::Char('q'), KeyCode::Left, KeyCode::Right] {
+            assert!(popup.key(key).await);
+        }
+        assert!(popup.tab == Tab::Picker);
+        assert_eq!(popup.edit.as_ref().unwrap().value, "q");
+        assert!(popup.key(KeyCode::Esc).await);
+        assert!(popup.edit.is_none());
+    }
 }
 
 #[tokio::test]
@@ -331,7 +359,7 @@ async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
         assert!(!compact.contains('⣿'));
     }
 
-    popup.key(KeyCode::Right).await;
+    popup.key(KeyCode::Char('e')).await;
     popup.key(KeyCode::Enter).await;
     assert!(popup.review.is_some());
     let review = draw(&popup, 48, 15);
