@@ -550,6 +550,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             node,
             window,
             &recipient.binding.session_id,
+            member,
             "abcdef12",
         )
         .await
@@ -669,7 +670,14 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
         let delivery = formation_notice_delivery_id(&advance, &seat.placement.seat.member);
         assert!(
             storage
-                .claim_direct_offer(&delivery, node, window, &seat.binding.session_id, reference)
+                .claim_direct_offer(
+                    &delivery,
+                    node,
+                    window,
+                    &seat.binding.session_id,
+                    &seat.placement.seat.member,
+                    reference,
+                )
                 .await
                 .unwrap()
                 .is_some()
@@ -686,9 +694,8 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
                         |_| None,
                     )
                     .await
-                    .unwrap()
-                    .as_deref(),
-                Some(delivery.as_str())
+                    .unwrap(),
+                Some((delivery, true))
             );
         }
     }

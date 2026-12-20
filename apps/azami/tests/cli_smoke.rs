@@ -13009,15 +13009,20 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
         assert!(!file.contains("\"azami hook-receipt\""));
         assert_eq!(
             file.matches(" hook-receipt ").count(),
-            if index == 0 { 3 } else { 1 }
+            if index == 0 { 4 } else { 1 }
         );
         let settings: serde_json::Value = serde_json::from_str(file).unwrap();
         let starts = &settings["hooks"]["SessionStart"];
         if index == 0 {
             assert_eq!(starts[0]["matcher"], "clear");
+            assert_eq!(starts[1]["matcher"], "startup|resume|fork");
             assert_eq!(settings["hooks"]["SessionEnd"][0]["matcher"], "clear");
             assert_eq!(
                 starts[0]["hooks"][0]["command"],
+                installed_receipt_hook(file)
+            );
+            assert_eq!(
+                starts[1]["hooks"][0]["command"],
                 installed_receipt_hook(file)
             );
         } else {
