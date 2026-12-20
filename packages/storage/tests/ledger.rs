@@ -1603,7 +1603,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         DeliveryReceiptSource, DeliveryReceiptStage, TransitionError,
     };
 
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let task = f.create_task();
     f.storage
         .append_task_delivery(&task, &f.lead_binding, |_| Ok("generation".into()))
@@ -1909,12 +1909,11 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
 
     // Restore the admitted Event as if it had been saved before this process
     // started. No test sleep and no bypass through a public ledger write.
-    let mut connection = SqliteConnection::connect(&format!(
+    let url = format!(
         "sqlite://{}",
         f._directory.path().join("ledger.sqlite").display(),
-    ))
-    .await
-    .unwrap();
+    );
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
     let changed = sqlx::query(
         "UPDATE azami_ledger_events SET occurred_at = 1,
          transition = json_set(transition, '$.delivery_input_admitted.abandon_after_ms', 2)
@@ -1925,6 +1924,8 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     .await
     .unwrap();
     assert_eq!(changed.rows_affected(), 1);
+    drop(connection);
+    f.storage = Storage::connect(&url).await.unwrap();
     let held = f
         .storage
         .append_delivery_input_abandonment(

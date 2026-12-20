@@ -255,9 +255,23 @@ pub(super) async fn read_member_placements_inspecting(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
     active_only: bool,
-    inspect: impl FnMut(Run, &[LedgerEvent], &[MemberPlacement], &[MemberPlacement]) + Send,
+    inspect: impl FnMut(Run, PlacementHistory<'_>, &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     read_placements(transaction, query, credential, active_only, None, inspect).await
+}
+
+pub(super) enum PlacementHistory<'a> {
+    Streamed(&'a mut Vec<LedgerEvent>),
+    Cached(&'a [LedgerEvent]),
+}
+
+impl PlacementHistory<'_> {
+    fn rows(&self) -> &[LedgerEvent] {
+        match self {
+            Self::Streamed(rows) => rows,
+            Self::Cached(rows) => rows,
+        }
+    }
 }
 
 pub(super) async fn read_directory_placements(
@@ -291,7 +305,7 @@ async fn read_placements(
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
     mut directory: Option<&mut Vec<Run>>,
-    mut inspect: impl FnMut(Run, &[LedgerEvent], &[MemberPlacement], &[MemberPlacement]) + Send,
+    mut inspect: impl FnMut(Run, PlacementHistory<'_>, &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
         transaction.connection(),
@@ -303,7 +317,7 @@ async fn read_placements(
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     let all_active = directory.is_some();
-    let mut project = |run: Run, history: &[LedgerEvent]| {
+    let mut project = |run: Run, history: PlacementHistory<'_>| {
         let preferred_start = placements.len();
         let other_start = unpreferred.len();
         for role in run.effective_roles() {
@@ -317,7 +331,7 @@ async fn read_placements(
             if let Some(member) = run.occupant(&role.id)
                 && run.seat_binding(member) == Some(query.binding)
             {
-                let event_id = placement_event_id(history, member)
+                let event_id = placement_event_id(history.rows(), member)
                     .ok_or(LedgerError::InvalidEvent)?
                     .to_owned();
                 let selected = match query.authorize {
@@ -377,7 +391,7 @@ async fn read_placements(
         if let Some(run) = &history.run
             && !(active_only && run.is_ended())
         {
-            project(run.clone(), &history.rows)?;
+            project(run.clone(), PlacementHistory::Cached(&history.rows))?;
         }
     } else {
         let visit = |history: &mut Vec<LedgerEvent>| {
@@ -385,7 +399,7 @@ async fn read_placements(
             #[cfg(test)]
             super::messages::tests::record_replay(history.len());
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            project(run, history)
+            project(run, PlacementHistory::Streamed(history))
         };
         let connection = transaction.connection();
         if all_active {

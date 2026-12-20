@@ -8,6 +8,79 @@ use crate::{ActiveMemberSeat, MemberPlacement, MigrationMode, Pool, ledger::v1};
 mod writer_trial;
 
 #[tokio::test]
+#[ignore = "structural trial uses nine long Team histories"]
+async fn writer_history_keeps_nine_teams_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    Box::pin(writer_history_keeps_nine_teams(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("working-set.sqlite").display()
+    )))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "structural trial requires a disposable PostgreSQL database"]
+async fn writer_history_keeps_nine_teams_postgres() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    Box::pin(writer_history_keeps_nine_teams(&url)).await;
+}
+
+async fn writer_history_keeps_nine_teams(url: &str) {
+    use crate::ledger::member_discovery_tests::counted_rows;
+    let seed = Storage::connect(url).await.unwrap();
+    seed.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = seed.register_ledger_reader().await.unwrap();
+    worker(&seed, "working-set-node", 42).await;
+    let mut teams = Vec::new();
+    for index in 0..9 {
+        let name = format!("run:working-set-{index}");
+        let [_, member] = seed_team(&seed, &name, "owner", "working-set-node", 42).await;
+        let team = member.team();
+        let total = if index == 0 { 40_000 } else { 5_000 };
+        writer_trial::fill_history(&seed, &team, total, &format!("working-set-{index}-fill-"))
+            .await;
+        teams.push((team, member.placement.seat.member));
+    }
+    let storage = Storage::connect(url).await.unwrap();
+    for (team, _) in &teams {
+        let mut writer = storage.begin_ledger_write().await.unwrap();
+        writer.0.current_writer_history(team).await.unwrap();
+        writer.finish(Ok(())).await.unwrap();
+    }
+    for round in 0..2 {
+        for (team, member) in &teams {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            let (history, _, rows) = counted_rows(writer.0.current_writer_history(team)).await;
+            history.unwrap();
+            assert_eq!(
+                rows, round,
+                "every Team should keep its previously read prefix"
+            );
+            let event = NewLedgerEvent {
+                event_id: format!("working-set:{}:{round}", team.0),
+                occurred_at: 9,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: None,
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition: RunTransition::RecordMessage { by: member.clone() },
+                },
+            };
+            append(writer.connection(), &event, None, None, None)
+                .await
+                .unwrap();
+            writer.finish(Ok(())).await.unwrap();
+        }
+    }
+    let (teams, weight) = storage.writer_histories.retained_weight();
+    assert_eq!(teams, 9);
+    println!("writer_working_set teams={teams} weight_bytes={weight} history_rows_each_round=0,1");
+}
+
+#[tokio::test]
 async fn sqlite_writer_history_observes_commits_but_discards_rollback() {
     let dir = tempfile::tempdir().unwrap();
     Box::pin(writer_history_transactions(&format!(
@@ -106,7 +179,11 @@ async fn writer_history_transactions(url: &str) {
     writer.0.complete(false).await.unwrap();
 
     let mut writer = storage.begin_ledger_write().await.unwrap();
-    let recovered = writer.0.current_writer_history(&team).await.unwrap();
+    let (recovered, _, rows) =
+        crate::ledger::member_discovery_tests::counted_rows(writer.0.current_writer_history(&team))
+            .await;
+    assert_eq!(rows, 1, "rollback must keep the previously cached prefix");
+    let recovered = recovered.unwrap();
     assert!(
         recovered
             .projection()
@@ -120,6 +197,44 @@ async fn writer_history_transactions(url: &str) {
             .unwrap()
             .task(&TaskId("task:peer-task".into()))
             .is_some()
+    );
+    writer.finish(Ok(())).await.unwrap();
+
+    let (ready, abandoned_at_write) = tokio::sync::oneshot::channel();
+    let mut abandoned = Box::pin(async {
+        let mut writer = storage.begin_ledger_write().await.unwrap();
+        let event = new_task("canceled-future-task");
+        append(writer.connection(), &event, None, None, None)
+            .await
+            .unwrap();
+        let history = writer.0.current_writer_history(&team).await.unwrap();
+        assert!(
+            history
+                .projection()
+                .unwrap()
+                .task(&TaskId("task:canceled-future-task".into()))
+                .is_some()
+        );
+        ready.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    tokio::select! {
+        _ = &mut abandoned => unreachable!("the write is suspended before commit"),
+        ready = abandoned_at_write => ready.unwrap(),
+    }
+    drop(abandoned);
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let (history, _, rows) =
+        crate::ledger::member_discovery_tests::counted_rows(writer.0.current_writer_history(&team))
+            .await;
+    assert_eq!(rows, 0, "cancellation must keep the committed prefix");
+    assert!(
+        history
+            .unwrap()
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:canceled-future-task".into()))
+            .is_none()
     );
     writer.finish(Ok(())).await.unwrap();
 
