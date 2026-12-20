@@ -29,6 +29,11 @@ enum Component {
 }
 
 impl Component {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn is_plugin(self) -> bool {
+        matches!(self, Self::HerdrPlugin)
+    }
+
     fn label(self, language: Language) -> String {
         let (key, agent) = match self {
             Self::Skills(agent) => ("skills", Some(agent)),

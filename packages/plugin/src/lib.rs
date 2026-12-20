@@ -28,10 +28,23 @@ pub trait HookRegistry {
     fn on_server_started(&mut self, priority: Priority, callback: ServerStartedCallback);
 }
 
+/// A skill contributed by a plugin. The host chooses the installation
+/// destinations and applies its ownership and conflict checks.
+pub struct SkillBundle {
+    pub name: &'static str,
+    pub markdown: &'static str,
+    pub policy: &'static str,
+}
+
 /// A named bundle of hook registrations.
 pub trait Plugin: Send + Sync {
     /// Stable identifier for configuration and activation.
     fn name(&self) -> &'static str;
+
+    /// Declare bundled agent guidance for explicit installation by the host.
+    fn skills(&self) -> &'static [SkillBundle] {
+        &[]
+    }
 
     /// Register callbacks once at startup.
     fn register(&self, hooks: &mut dyn HookRegistry);

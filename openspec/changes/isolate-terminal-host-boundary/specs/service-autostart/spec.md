@@ -1,0 +1,76 @@
+## REMOVED Requirements
+
+### Requirement: Verify the current pane before saving the implicit socket
+
+**Reason**: The invoking terminal context and its validation belong to
+the selected adapter. Worker service registration also supports a plan
+without an adapter.
+**Migration**: The replacement requirement preserves the implicit
+endpoint, unavailable endpoint and existing installation path checks
+through the adapter contract. Migrate saved adapter settings without
+changing the effective endpoint.
+
+## ADDED Requirements
+
+### Requirement: Verify an optional adapter endpoint before saving an implicit selection
+
+Worker service installation SHALL support a plan without a terminal
+adapter. When a selected adapter derives an implicit default endpoint
+from the invoking terminal context for a new registration, the adapter
+SHALL verify that context in the selected endpoint's read-only snapshot
+before core writes or starts the service. The check SHALL require no
+agent session ID and SHALL NOT try another endpoint.
+
+#### Scenario: The selected endpoint cannot verify the current context
+
+- **WHEN** the implicitly selected endpoint returns a snapshot without the invoking terminal context
+- **THEN** installation stops before writing or starting the service
+- **AND** the adapter explains how to select the intended endpoint
+
+#### Scenario: The selected endpoint is unavailable
+
+- **WHEN** the selected adapter cannot read the endpoint snapshot
+- **THEN** the adapter reports the endpoint as unavailable and installation stops before writing or starting the service
+
+#### Scenario: An existing installation path applies
+
+- **WHEN** an endpoint was explicitly selected, no current terminal context was supplied, or a saved registration is being reused
+- **THEN** installation uses the existing checks for that path
+
+#### Scenario: No adapter is selected
+
+- **WHEN** a user installs the Worker without an optional terminal adapter
+- **THEN** the service plan omits the adapter endpoint and the Worker can start
+
+### Requirement: Report when plugin settings take effect on the Worker
+
+A plugin setup change SHALL preserve the effective endpoint when
+migrating a saved service plan, explicit setting or launch-time
+override. Setup SHALL report whether the running Worker reflects the
+approved configuration. If a restart or correction is required, setup
+SHALL identify the necessary existing operation or configuration source.
+
+#### Scenario: A plugin is added or removed while a Worker is running
+
+- **WHEN** the approved configuration differs from the running configuration
+- **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
+- **AND** Core continues providing the Worker service while the plugin change is pending
+
+#### Scenario: Restart applies an approved managed Worker plan
+
+- **WHEN** an approved adapter change is pending and the user restarts the managed Worker
+- **THEN** the existing restart flow updates the managed service definition and matching manifest before starting the replacement
+- **AND** status reports applied only after the current delivery child reports the approved effective endpoint or confirms the adapter is absent
+
+#### Scenario: Both endpoints respond while the old Worker is running
+
+- **WHEN** the saved plan has changed but the current child still reports the original endpoint and both endpoints are reachable
+- **THEN** status continues to report pending
+- **AND** a missing or stale report also leaves the change pending
+
+#### Scenario: A plugin endpoint setting is migrated
+
+- **WHEN** migration resolves a saved plan, explicit setting or launch-time override
+- **THEN** the Worker uses the same effective endpoint after that migration
+- **AND** an override retains its launch scope
+- **AND** if the effective endpoint cannot be verified, setup preserves the current running service and identifies the configuration to repair

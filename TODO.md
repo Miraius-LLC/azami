@@ -30,6 +30,11 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 4. [ ] Run one full working day across repositories and machines. Close when
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
+5. [ ] Run the complete Azami workflow without Herdr. Close when a build
+   that excludes the Herdr plugin creates a Team, seats a coordinator and a
+   Member, and finishes a Task from the CLI, and the workspace check rejects
+   Herdr-specific names in the core.
+   [Terminal boundary tasks](openspec/changes/isolate-terminal-host-boundary/tasks.md)
 
 ### Release work
 
