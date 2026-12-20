@@ -1417,3 +1417,6 @@ herdr-picker-close-blocked = Cannot close yet
 herdr-picker-own-team = Your Team
 herdr-picker-current-seat = Current seat
 herdr-picker-reading-teams = Reading active Teams…
+herdr-picker-settings-context = Effective settings and launch keys
+herdr-picker-shortcut-set = Configured
+herdr-picker-explain-settings = Inspect settings

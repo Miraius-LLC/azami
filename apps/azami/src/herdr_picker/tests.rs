@@ -318,7 +318,7 @@ async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
         String::from_utf8(bytes).unwrap()
     };
     let long = draw(&popup, 48, 24);
-    let flower = "⠒⠶⣿⣿⠶⠒  Azami";
+    let flower = "⠻⣄⢹⡏⣠⠟  Azami";
     assert!(long.contains(flower));
     assert!(
         long.find(flower).unwrap()
@@ -429,6 +429,8 @@ command = "azami.open"
         assert!(rendered.contains(name));
         assert!(rendered.contains("azami operator save"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
+        assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
+        assert!(rendered.contains("azami config explain"));
         assert!(!rendered.contains("herdr plugin action invoke"));
     }
     assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));

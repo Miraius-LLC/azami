@@ -326,11 +326,19 @@ by terminal cells, and reserve the last row for the current screen's keys.
 The Teams, Settings and Close views SHALL use the same panel and footer
 layout. Settings SHALL remain read-only.
 
+#### Scenario: Display the full header and settings
+
+- **WHEN** the overlay has room for the full mark
+- **THEN** the wordmark and version, context, and tabs start in the same column beside the mark
+- **AND** panel borders are subdued and colored badges have side padding and distinguish adjacent rows
+- **AND** Settings shows the configured launch key and the command for inspecting effective settings
+
 #### Scenario: A compact or colorless terminal
 
 - **WHEN** the terminal has 80 columns or color is disabled
 - **THEN** pane labels may be shortened to retain aligned activity and Role columns
 - **AND** the active tab, cursor, planned seats and activity remain distinguishable by text or symbols
+- **AND** available window navigation, selection, review, closure, place, refresh, tab and exit keys appear in that order
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
 #### Scenario: Display window evidence

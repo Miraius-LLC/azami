@@ -118,6 +118,7 @@ fn review_fits(popup: &Popup, width: u16, height: u16) -> bool {
 enum Ink {
     Text,
     Muted,
+    Border,
     Title,
     Accent,
     Green,
@@ -178,6 +179,7 @@ impl<W: Write> Canvas<'_, W> {
             Ink::Text if self.selected => (Color::White, (234, 237, 249), (31, 42, 65)),
             Ink::Text => return None,
             Ink::Muted => (Color::Grey, (163, 174, 193), (74, 87, 109)),
+            Ink::Border => (Color::DarkGrey, (104, 94, 130), (127, 139, 156)),
             Ink::Title => (Color::Magenta, (215, 166, 250), (113, 56, 162)),
             Ink::Accent => (Color::Cyan, (182, 201, 255), (6, 93, 150)),
             Ink::Green => (Color::Green, (143, 216, 180), (18, 99, 66)),
@@ -236,42 +238,62 @@ impl<W: Write> Canvas<'_, W> {
     }
 
     fn badge(&mut self, x: u16, y: u16, text: &str, ink: Ink) -> io::Result<()> {
-        if self.selected || self.colors != u16::MAX || self.light || matches!(ink, Ink::Muted) {
-            return self.text(x, y, text, ink, Attribute::Bold);
+        if self.colors != u16::MAX || matches!(ink, Ink::Muted) {
+            return self.text(x + 1, y, text, ink, Attribute::Bold);
         }
-        let (r, g, b) = match ink {
-            Ink::Orange => (71, 45, 36),
-            Ink::Green => (35, 61, 54),
-            Ink::Yellow => (73, 56, 39),
-            Ink::Title => (60, 45, 86),
-            _ => (43, 52, 91),
+        let (dark, light) = match ink {
+            Ink::Orange => ([71, 45, 36], [250, 223, 208]),
+            Ink::Green => ([35, 61, 54], [212, 239, 223]),
+            Ink::Yellow => ([73, 56, 39], [251, 235, 200]),
+            Ink::Title => ([60, 45, 86], [237, 223, 249]),
+            _ => ([43, 52, 91], [220, 226, 252]),
+        };
+        // A terminal background fills the whole cell. Alternate its tint
+        // so adjacent badges also have a visible edge at single-row density.
+        let [r, g, b] = if self.light { light } else { dark };
+        let shade = |channel| {
+            if y.is_multiple_of(2) == self.light {
+                channel - 9
+            } else {
+                channel
+            }
         };
         let style = ContentStyle {
             foreground_color: self.ink(ink),
-            background_color: Some(Color::Rgb { r, g, b }),
+            background_color: Some(Color::Rgb {
+                r: shade(r),
+                g: shade(g),
+                b: shade(b),
+            }),
             attributes: Attribute::Bold.into(),
             ..Default::default()
         };
         queue!(
             self.output,
             MoveTo(x, y),
-            PrintStyledContent(style.apply(text))
+            PrintStyledContent(style.apply(format!(" {text} ")))
         )
     }
 
     fn panel(&mut self, p: Panel, title: &str, count: &str) -> io::Result<()> {
         let end = p.x + p.w - 1;
         let rule = "─".repeat(usize::from(p.w - 2));
-        self.text(p.x, p.y, &format!("╭{rule}╮"), Ink::Muted, Attribute::Reset)?;
+        self.text(
+            p.x,
+            p.y,
+            &format!("╭{rule}╮"),
+            Ink::Border,
+            Attribute::Reset,
+        )?;
         for y in p.y + 1..p.y + p.h - 1 {
-            self.text(p.x, y, "│", Ink::Muted, Attribute::Reset)?;
-            self.text(end, y, "│", Ink::Muted, Attribute::Reset)?;
+            self.text(p.x, y, "│", Ink::Border, Attribute::Reset)?;
+            self.text(end, y, "│", Ink::Border, Attribute::Reset)?;
         }
         self.text(
             p.x,
             p.y + p.h - 1,
             &format!("╰{rule}╯"),
-            Ink::Muted,
+            Ink::Border,
             Attribute::Reset,
         )?;
         let count_w = cells(count).min(p.w / 2);
@@ -313,29 +335,36 @@ fn header(
     for (y, line) in logo.iter().enumerate() {
         queue!(canvas.output, MoveTo(2, y as u16), Print(line))?;
     }
-    let mut x = if width < 48 { 2 } else { 11 };
+    let left = if logo.len() == 3 { 10 } else { 2 };
+    let mut x = left;
     if width >= 52 {
         canvas.text(
-            19,
+            left + 7,
             0,
             concat!("v", env!("CARGO_PKG_VERSION")),
             Ink::Muted,
             Attribute::Reset,
         )?;
     }
-    if width >= 60
-        && let Some(seat) = popup.seats.get(popup.team_index)
-    {
-        let context = format!(
-            "{}  {} · {}",
-            t("herdr-picker-current-seat"),
-            seat.team_name.as_deref().unwrap_or("—"),
-            seat.role
+    if width >= 60 {
+        let context = match (popup.tab, popup.seats.get(popup.team_index)) {
+            (Tab::Picker, _) => t(popup.place.key()),
+            (Tab::Settings, _) => t("herdr-picker-settings-context"),
+            (Tab::Teams, Some(seat)) => format!(
+                "{}  {} · {}",
+                t("herdr-picker-current-seat"),
+                seat.team_name.as_deref().unwrap_or("—"),
+                seat.role
+            ),
+            (Tab::Teams, None) => t("herdr-picker-active-teams"),
+        };
+        let limit = width.saturating_sub(
+            left + 4 + current_machine(popup).map_or(0, |label| cells(label).min(width / 3) + 5),
         );
         canvas.text(
-            17,
+            left,
             1,
-            &shorten(&context, width / 2 - 10),
+            &shorten(&context, limit),
             Ink::Muted,
             Attribute::Reset,
         )?;
@@ -461,16 +490,33 @@ fn footer(
             _ => true,
         })
         .collect();
-    shortcuts.sort_by_key(|(key, _)| match *key {
-        "C" | "D" | "Enter" => 0,
-        "R" | "Tab" => 1,
-        _ => 2,
-    });
+    if draft {
+        const PRIMARY: [&str; 8] = ["↑↓", "Space", "Enter", "D", "L", "R", "Tab", "Esc"];
+        const DROP_FIRST: [&str; 7] = ["T", "N", "F", "←→", "↑↓", "L", "Space"];
+        shortcuts.sort_by_key(|(key, _)| {
+            PRIMARY
+                .iter()
+                .position(|primary| primary == key)
+                .map_or(13, |position| position * 2)
+        });
+        let total = |shortcuts: &[(&str, &str)]| {
+            shortcuts
+                .iter()
+                .map(|(key, label)| usize::from(cells(key) + cells(label) + 3))
+                .sum::<usize>()
+        };
+        for key in DROP_FIRST {
+            if total(&shortcuts) <= usize::from(width - 2) {
+                break;
+            }
+            shortcuts.retain(|(active, _)| *active != key);
+        }
+    }
     canvas.text(
         2,
         y - 1,
         &"─".repeat(usize::from(width - 4)),
-        Ink::Muted,
+        Ink::Border,
         Attribute::Reset,
     )?;
     let mut x = 2;
@@ -1061,9 +1107,13 @@ fn picker(
             }
         }
     } else {
-        let role_width = (p.w / 6).clamp(13, 25);
-        let state_width = if p.w >= 72 { 18 } else { 11 };
-        let agent_width = if p.w >= 68 { 14 } else { 0 };
+        let role_width = (p.w / 6).clamp(12, 25);
+        let state_width = match p.w {
+            76.. => 20,
+            72.. => 18,
+            _ => 11,
+        };
+        let agent_width = if p.w >= 68 { 16 } else { 0 };
         let role_x = p.x + p.w - role_width - 3;
         let state_x = role_x - state_width;
         let agent_x = state_x - agent_width;
@@ -1186,7 +1236,7 @@ fn picker(
             canvas.badge(
                 state_x,
                 y,
-                &shorten(&format!("{marker} {}", t(activity)), state_width - 1),
+                &shorten(&format!("{marker} {}", t(activity)), state_width - 2),
                 ink,
             )?;
             let (role, color) = if let Some(role) = picked {
@@ -1694,7 +1744,10 @@ fn settings(
                 canvas.text(
                     value_x,
                     shortcut.y + 1,
-                    &shorten(&keys.join(", "), shortcut.w - shortcut.w / 3 - 2),
+                    &shorten(
+                        &format!("{}  {}", t("herdr-picker-shortcut-set"), keys.join(", ")),
+                        shortcut.w - shortcut.w / 3 - 2,
+                    ),
                     Ink::Accent,
                     Attribute::Bold,
                 )?;
@@ -1715,6 +1768,18 @@ fn settings(
                     canvas.line(shortcut, shortcut.y + 1 + i as u16, &line, Ink::Muted)?;
                 }
             }
+        }
+        let explain_row = shortcut.y + shortcut.h;
+        if explain_row < p.y + p.h {
+            canvas.line(
+                p,
+                explain_row,
+                &format!(
+                    "{}  azami config explain",
+                    t("herdr-picker-explain-settings")
+                ),
+                Ink::Muted,
+            )?;
         }
     }
     Ok(())
