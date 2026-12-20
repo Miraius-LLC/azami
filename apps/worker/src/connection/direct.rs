@@ -91,7 +91,9 @@ pub(super) enum DirectFailure {
 fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
     match outcome {
         #[cfg(unix)]
-        Err(DirectFailure::Window(DirectWindowError::Unavailable)) => AttemptOutcome::Retry,
+        Err(DirectFailure::Window(
+            DirectWindowError::Unavailable | DirectWindowError::CodexUnavailable,
+        )) => AttemptOutcome::Retry,
         #[cfg(unix)]
         Err(DirectFailure::Window(
             DirectWindowError::SavedStartReceipt | DirectWindowError::ReceiptCheckTimedOut,
@@ -384,7 +386,9 @@ async fn submit_body(
             use sha2::{Digest, Sha256};
 
             let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
-            let reconciliation = if tracking.retransmission || offer.retransmission {
+            let reconciliation = if tracking.codex_unconfirmed && message.body.is_empty() {
+                CodexReconciliation::WaitForListener
+            } else if tracking.retransmission || offer.retransmission {
                 CodexReconciliation::Check
             } else {
                 CodexReconciliation::None
@@ -822,22 +826,6 @@ impl DirectDeliveries {
         &mut self,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) -> Result<(), ClientError> {
-        self.advance_with_endpoint(submit, async || {
-            #[cfg(unix)]
-            return crate::delivery::native_input::codex_endpoint_ready().await;
-            #[cfg(not(unix))]
-            false
-        })
-        .await
-    }
-
-    async fn advance_with_endpoint<
-        F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static,
-    >(
-        &mut self,
-        submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
-        endpoint_ready: impl AsyncFnOnce() -> bool,
-    ) -> Result<(), ClientError> {
         let event = tokio::select! {
             biased;
             event = async {
@@ -846,24 +834,17 @@ impl DirectDeliveries {
                     None => pending().await,
                 }
             } => event.map_err(|_| ClientError::Unavailable)?,
-            Ok(ready) = async {
+            Ok(()) = async {
                 match &mut self.heartbeat {
-                    Some(heartbeat) => {
-                        heartbeat.changed().await?;
-                        Ok::<_, tokio::sync::watch::error::RecvError>(endpoint_ready().await)
-                    }
+                    Some(heartbeat) => heartbeat.changed().await,
                     None => pending().await,
                 }
             }, if !self.waiting_for_codex.is_empty() => {
-                let waiting = &mut self.waiting_for_codex;
-                waiting.retain(|id, attempt| {
-                    if self.windows.is_open(attempt) { return true; }
-                    self.offers.remove(id);
-                    false
-                });
-                if ready {
-                    for attempt in std::mem::take(waiting).into_values() {
+                for (id, attempt) in std::mem::take(&mut self.waiting_for_codex) {
+                    if self.windows.is_open(&attempt) {
                         self.enqueue(attempt, submit);
+                    } else {
+                        self.offers.remove(&id);
                     }
                 }
                 return Ok(());
@@ -1859,19 +1840,16 @@ mod tests {
         assert!(deliveries.advance(&submit).now_or_never().is_none());
 
         heartbeat.send_replace(true);
-        deliveries
-            .advance_with_endpoint(&submit, async || false)
-            .await
-            .unwrap();
-        assert!(attempts.try_recv().is_err());
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        let (waiting, reconcile_only) = attempts.try_recv().unwrap();
+        assert!(reconcile_only);
+        assert!(waiting.message.as_option().unwrap().body.is_empty());
         assert_eq!(deliveries.waiting_for_codex.len(), 1);
 
         available.store(true, Ordering::Relaxed);
         heartbeat.send_replace(true);
-        deliveries
-            .advance_with_endpoint(&submit, async || true)
-            .await
-            .unwrap();
+        deliveries.advance(&submit).await.unwrap();
         deliveries.advance(&submit).await.unwrap();
         let (offer, reconcile_only) = attempts.try_recv().unwrap();
         assert!(reconcile_only);
@@ -1949,10 +1927,7 @@ mod tests {
 
         available.store(true, Ordering::Relaxed);
         heartbeat.send_replace(true);
-        reconnected
-            .advance_with_endpoint(&submit, async || true)
-            .await
-            .unwrap();
+        reconnected.advance(&submit).await.unwrap();
         reconnected.advance(&submit).await.unwrap();
         assert_eq!(attempts.try_recv().unwrap(), "old");
         assert!(reconnected.waiting_for_codex.is_empty());

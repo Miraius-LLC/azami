@@ -201,6 +201,19 @@ impl WorkerHost for ClaudeHost {
         })
     }
 
+    fn native_socket_for_window<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        Box::pin(async move {
+            match self.plugin_target(&identity.target) {
+                Some(terminal) => terminal.native_socket_for_window(identity, window_id).await,
+                None => Ok(None),
+            }
+        })
+    }
+
     fn native_socket_with_identity<'a>(
         &'a self,
         target: &'a TargetId,

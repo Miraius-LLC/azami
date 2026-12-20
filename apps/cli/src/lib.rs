@@ -210,14 +210,20 @@ pub enum Command {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Subcommand)]
 pub enum AgentCommand {
-    /// Launch Claude Code under Azami in this terminal.
-    Run { runtime: ManagedAgentRuntime },
+    /// Launch Claude Code or Codex under Azami in this terminal.
+    Run {
+        runtime: ManagedAgentRuntime,
+        /// Arguments passed to Codex after `--`.
+        #[arg(last = true, allow_hyphen_values = true)]
+        arguments: Vec<std::ffi::OsString>,
+    },
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ManagedAgentRuntime {
     Claude,
+    Codex,
 }
 
 #[derive(Subcommand)]
