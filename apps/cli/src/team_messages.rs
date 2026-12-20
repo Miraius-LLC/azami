@@ -13,6 +13,8 @@ pub enum MessageCommand {
     Write(MessageWriteArgs),
     /// Read the latest received Message, browse history, or read one Message by ID.
     Read(MessageReadArgs),
+    /// List the Messages you sent and their delivery status.
+    List(MessageListArgs),
 }
 
 #[derive(Args)]
@@ -38,6 +40,19 @@ pub struct MessageWriteArgs {
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
     #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target"])]
     pub command_id: Option<String>,
+}
+
+#[derive(Args)]
+pub struct MessageListArgs {
+    /// List sent Messages.
+    #[arg(long, required = true)]
+    pub sent: bool,
+    /// List only Messages still waiting or with an unknown delivery outcome.
+    #[arg(long)]
+    pub undelivered: bool,
+    /// Choose the acting Team by name or ID.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
 }
 
 #[derive(Args)]
@@ -94,6 +109,7 @@ impl MessageCommand {
                 }
                 (args.team.as_deref(), "azami message write --help")
             }
+            Self::List(args) => (args.team.as_deref(), "azami message list --help"),
             Self::Read(args) => {
                 let next = "azami message read --help";
                 if args
@@ -166,6 +182,7 @@ impl MessageFailure {
             Error::NotFound => ("message_not_found", false, 5),
             Error::FullIdRequired => ("message_full_id_required", false, 5),
             Error::BodyMissing => ("message_body_missing", false, 1),
+            Error::SentListUnsupported => ("client_protocol_incompatible", false, 13),
             Error::Rate { .. } => ("message_rate_limited", false, 5),
             Error::Capacity => ("message_capacity_exhausted", false, 5),
             Error::Pending { .. } => ("message_outcome_pending", true, 9),
@@ -209,6 +226,7 @@ impl MessageFailure {
             Error::FullIdRequired if self.lookup => "cli-message-lookup-full-id-required",
             Error::FullIdRequired => "cli-message-full-id-required",
             Error::BodyMissing => "cli-message-body-missing",
+            Error::SentListUnsupported => "cli-message-sent-unsupported",
             Error::Page => "cli-message-page-invalid",
             Error::Rate {
                 retry_after_ms: Some(_),
@@ -294,6 +312,29 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_sent_list_has_its_own_diagnostic() {
+        let failure = message_failure(
+            MessageCallError::SentListUnsupported,
+            "azami message list --help",
+        );
+        let report = failure.report();
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["code"], "client_protocol_incompatible");
+        assert_eq!(json["exit_code"], 13);
+        assert!(
+            report
+                .message
+                .contains("does not support listing sent Messages yet")
+        );
+        assert!(
+            failure
+                .terminal_report(Language::Japanese)
+                .message
+                .contains("まだ送信済みの一覧に対応していません")
+        );
+    }
+
+    #[test]
     fn confirmed_unrecorded_message_can_be_sent_again() {
         let failure = message_failure(MessageCallError::NotRecorded, "azami message write --help");
         let json = serde_json::to_value(failure.report()).unwrap();
@@ -328,6 +369,16 @@ mod tests {
             ][..],
             &["message", "read", "message:fixture"][..],
             &["message", "read", "--page-size", "10"][..],
+            &["message", "list", "--sent"][..],
+            &[
+                "message",
+                "list",
+                "--sent",
+                "--undelivered",
+                "--team",
+                "run:source",
+                "--json",
+            ][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
@@ -352,6 +403,8 @@ mod tests {
                 "command",
             ][..],
             &["message", "read", "message:fixture", "--page-size", "5"][..],
+            &["message", "list", "--undelivered"][..],
+            &["message", "list", "--sent", "--team", "Invalid-Team"][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()));

@@ -708,6 +708,21 @@ page can show the same Messages again. Use the returned page token to reach
 older Messages. Expired Messages show their metadata. Reading can place the
 body in your terminal or agent transcript.
 
+Use `azami message list --sent` to see the latest 20 recipients of Messages
+sent from your current Member seat. An announcement has one row per recipient.
+Each row shows when the delivery last changed and whether it is waiting, handed
+off to the window, started, or unknown. An older delivery may be unconfirmed
+in this list when its input was permitted but the list finds no receipt. The
+body preview is limited to its first 240 bytes and is omitted once the body
+expires.
+
+`azami message list --sent --undelivered` looks across unfinished deliveries,
+including older ones, and shows how many matching recipients follow the first
+20. It lists recipients with a recorded delivery or notice.
+`azami message list --sent --json` includes the same stages, delivery timestamps
+in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
+the acting seat when several Teams match.
+
 Use `azami message write --all` to notify the other active coordinators
 under the same Operator. The audience excludes all coordinator seats
 bound to your current session in the same pane. `--all` is short for

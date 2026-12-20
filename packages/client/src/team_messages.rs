@@ -3,9 +3,10 @@
 use super::*;
 use azami_protocol::azami::v1::TeamMessageRefusal;
 pub use azami_protocol::azami::v1::{
-    CoordinatorAnnouncementReceipt, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
-    SubmitTeamMessage, TeamMessagePage, TeamMessageReceipt, TeamMessageRequest,
-    TeamMessageResponse, prepare_team_message, team_message_request, team_message_response,
+    CoordinatorAnnouncementReceipt, ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage,
+    ReadTeamMessage, SentTeamMessage, SentTeamMessagePage, SubmitTeamMessage, TeamMessagePage,
+    TeamMessageReceipt, TeamMessageRequest, TeamMessageResponse, prepare_team_message,
+    team_message_request, team_message_response,
 };
 
 /// Redacted failures from a Message call.
@@ -51,6 +52,8 @@ pub enum MessageCallError {
     FullIdRequired,
     #[error("the live Message body is missing from the ledger")]
     BodyMissing,
+    #[error("this Server does not support listing sent Messages yet")]
+    SentListUnsupported,
     #[error("the Message page cursor is invalid")]
     Page,
     #[error("the Message rate limit was reached")]

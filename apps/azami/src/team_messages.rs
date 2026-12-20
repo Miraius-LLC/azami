@@ -7,12 +7,12 @@ use azami_cli::team_messages::{MessageFailure, escape_body, render};
 use azami_client::team_messages::MessageCallError;
 #[cfg(any(test, unix))]
 use azami_client::team_messages::{
-    CoordinatorAnnouncementReceipt, TeamMessagePage, TeamMessageReceipt,
+    CoordinatorAnnouncementReceipt, SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt,
 };
 #[cfg(unix)]
 use azami_client::team_messages::{
-    LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage, TeamMessageRequest,
-    prepare_team_message::Destination, team_message_request::Action,
+    ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
+    TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
     team_message_response::Result as WireResult,
 };
 #[cfg(any(test, unix))]
@@ -43,7 +43,7 @@ pub(super) async fn run(
                 Some(read_body(io::stdin().lock())?)
             }
         }
-        MessageCommand::Read(_) => None,
+        MessageCommand::Read(_) | MessageCommand::List(_) => None,
     };
     #[cfg(not(unix))]
     {
@@ -99,6 +99,7 @@ pub(super) async fn run(
                 };
             }
             MessageCommand::Read(args) => return read_messages(args, json, language).await,
+            MessageCommand::List(args) => return list_sent(args, json, language).await,
         };
         send(
             args,
@@ -108,6 +109,131 @@ pub(super) async fn run(
         )
         .await
     }
+}
+
+#[cfg(unix)]
+async fn list_sent(
+    args: azami_cli::team_messages::MessageListArgs,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    const HELP: &str = "azami message list --help";
+    let action = Action::ListSent(Box::new(ListSentTeamMessages {
+        undelivered: args.undelivered,
+        ..Default::default()
+    }));
+    let (_, result) = shared_read(action, args.team.as_deref())
+        .await
+        .map_err(|failure| match failure {
+            Failure::MemberConnection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+            other => other,
+        })?;
+    let WireResult::Sent(page) = result.map_err(|error| match error {
+        MessageCallError::Connection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+        other => message_failure(other, HELP),
+    })?
+    else {
+        return Err(sent_list_unsupported());
+    };
+    crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
+    let mut output = io::stdout().lock();
+    write_sent(&mut output, &page, json, language).map_err(Failure::OutputFailed)?;
+    output.flush().map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+fn sent_list_unsupported() -> Failure {
+    message_failure(
+        MessageCallError::SentListUnsupported,
+        "azami message list --help",
+    )
+}
+
+#[cfg(any(test, unix))]
+fn write_sent(
+    output: &mut impl Write,
+    page: &SentTeamMessagePage,
+    json_output: bool,
+    language: Language,
+) -> io::Result<()> {
+    let mut messages = Vec::new();
+    for item in &page.messages {
+        let receipt = item.receipt.as_option().ok_or(io::ErrorKind::InvalidData)?;
+        let stage = receipt.delivery_stage.as_deref().unwrap_or("unknown");
+        if json_output {
+            let mut row = message_metadata_json(receipt);
+            row["delivery_stage"] = json!(stage);
+            row["delivery_unix_ms"] = json!(item.delivery_unix_ms);
+            row["reason"] = json!(receipt.notice_reason);
+            row["preview"] = json!(item.preview);
+            messages.push(row);
+        } else {
+            let time = azami_cli::format_unix_millis(item.delivery_unix_ms)
+                .unwrap_or_else(|| item.delivery_unix_ms.to_string());
+            let label = render(
+                language,
+                delivery_stage_key(stage).unwrap_or("cli-message-delivery-unknown"),
+                &[],
+            );
+            write!(
+                output,
+                "{}  {} / {}  {}  {}",
+                time,
+                sent_line(&receipt.recipient_team_id),
+                sent_line(&receipt.recipient_member_id),
+                label,
+                sent_line(&receipt.message_id)
+            )?;
+            if let Some(reason) = receipt.notice_reason.as_deref() {
+                let localized = match reason {
+                    "expired" => render(language, "cli-message-notice-short-expired", &[]),
+                    "awaiting_first_turn" => render(
+                        language,
+                        "cli-message-notice-short-awaiting-first-turn",
+                        &[],
+                    ),
+                    "legacy_pending" => render(language, "cli-message-notice-short-pending", &[]),
+                    "unconfirmed" => render(language, "cli-message-sent-unconfirmed", &[]),
+                    "skipped_capacity" | "suppressed" => {
+                        render(language, &notice_label(reason, None, true), &[])
+                    }
+                    _ => reason.to_owned(),
+                };
+                write!(output, "  {}", sent_line(&localized))?;
+            }
+            if let Some(preview) = item.preview.as_deref().filter(|body| !body.is_empty()) {
+                let line: String = sent_line(preview).chars().take(80).collect();
+                write!(output, "  {line}")?;
+            }
+            writeln!(output)?;
+        }
+    }
+    if json_output {
+        serde_json::to_writer(
+            output.by_ref(),
+            &json!({"messages": messages, "remaining": page.remaining}),
+        )?;
+        writeln!(output)?;
+    } else if page.messages.is_empty() {
+        writeln!(output, "{}", render(language, "cli-message-sent-none", &[]))?;
+    } else if page.remaining != 0 {
+        let count = page.remaining.to_string();
+        writeln!(
+            output,
+            "{}",
+            render(
+                language,
+                "cli-message-sent-remaining",
+                &[("count", azami_i18n::MessageValue::Text(&count))]
+            )
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(any(test, unix))]
+fn sent_line(text: &str) -> String {
+    escape_body(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(unix)]
@@ -587,6 +713,17 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_status"] = json!(notice_status(state));
 }
 
+#[cfg(any(test, unix))]
+fn delivery_stage_key(stage: &str) -> Option<&'static str> {
+    Some(match stage {
+        "waiting" => "cli-message-delivery-waiting",
+        "handed_off" => "cli-message-delivery-handed-off",
+        "started" => "cli-message-delivery-started",
+        "unknown" => "cli-message-delivery-unknown",
+        _ => return None,
+    })
+}
+
 #[cfg(unix)]
 fn render_message_notice(
     language: Language,
@@ -595,12 +732,8 @@ fn render_message_notice(
     reason: Option<&str>,
     short: bool,
 ) -> String {
-    let label = match stage {
-        Some("waiting") => "cli-message-delivery-waiting",
-        Some("handed_off") => "cli-message-delivery-handed-off",
-        Some("started") => "cli-message-delivery-started",
-        Some("unknown") => "cli-message-delivery-unknown",
-        _ => return render(language, &notice_label(state, reason, short), &[]),
+    let Some(label) = stage.and_then(delivery_stage_key) else {
+        return render(language, &notice_label(state, reason, short), &[]);
     };
     let stage = render(language, label, &[]);
     let detail = match state {
@@ -860,6 +993,73 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sent_output_renders_one_line_per_recipient_and_reports_the_remaining_count() {
+        let mut page = SentTeamMessagePage {
+            messages: vec![azami_client::team_messages::SentTeamMessage {
+                receipt: TeamMessageReceipt {
+                    message_id: "message:sent".into(),
+                    recipient_team_id: "run:destination".into(),
+                    recipient_member_id: "coordinator".into(),
+                    delivery_stage: Some("unknown".into()),
+                    notice_reason: Some("Seat changed".into()),
+                    ..Default::default()
+                }
+                .into(),
+                preview: Some("First line\nSecond line".into()),
+                delivery_unix_ms: 2_000,
+                ..Default::default()
+            }],
+            remaining: 3,
+            ..Default::default()
+        };
+        for (language, stage, remaining) in [
+            (
+                Language::English,
+                "Unknown",
+                "3 more undelivered recipients.",
+            ),
+            (
+                Language::Japanese,
+                "分からない",
+                "このほかに未達の宛先が 3 件あります。",
+            ),
+        ] {
+            let mut output = Vec::new();
+            write_sent(&mut output, &page, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            let lines: Vec<_> = output.lines().collect();
+            assert_eq!(lines.len(), 2, "{output}");
+            for value in [
+                "1970-01-01T00:00:02Z",
+                "run:destination",
+                "coordinator",
+                stage,
+                "Seat changed",
+                "First line Second line",
+            ] {
+                assert!(lines[0].contains(value), "{output}");
+            }
+            assert!(lines[1].contains(remaining), "{output}");
+        }
+        let mut output = Vec::new();
+        write_sent(&mut output, &page, true, Language::Japanese).unwrap();
+        let result: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(result["remaining"], 3);
+        assert_eq!(result["messages"][0]["delivery_unix_ms"], 2_000);
+        assert_eq!(result["messages"][0]["delivery_stage"], "unknown");
+        assert_eq!(result["messages"][0]["reason"], "Seat changed");
+        page.messages[0]
+            .receipt
+            .as_option_mut()
+            .unwrap()
+            .notice_reason = Some("unconfirmed".into());
+        let mut output = Vec::new();
+        write_sent(&mut output, &page, false, Language::Japanese).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("一覧では未確認"));
+    }
 
     #[cfg(unix)]
     #[test]
