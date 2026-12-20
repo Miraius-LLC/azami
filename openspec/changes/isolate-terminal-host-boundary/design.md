@@ -256,18 +256,19 @@ nor another wire representation.
 ### Compose observations from independent sources
 
 Keep a single Worker publisher and a single ordering for each Node
-connection. Assign each public target ID to one evidence source in the
-existing Worker observation path before constructing a snapshot or
-incremental update. Keep published adapter IDs byte for byte. Allocate
-new CLI-owned target IDs from the native launch identity in a distinct
-ID space and check against reserved IDs before publication. A legacy
-ID in that space retains its original owner and is unavailable to a
-new CLI target. Once registered, an ID stays with its evidence source
-across gaps, reconnects and replacement observations. Only that source
-can update or withdraw it. Reject a conflicting claim at the Worker
-without changing the existing record or revision. Retain the assignment
-while a source is temporarily absent. Send at most one record per ID
-to the Server, whose snapshot projection indexes observations by ID.
+connection. Keep published adapter IDs byte for byte and reserve the
+`native-launch:` prefix for target IDs derived from native launch
+identities. The bundled adapter passes through terminal pane IDs such
+as `w1:p1`. The Azami v0.0.1 and v0.0.2 release trees contain no adapter
+publication in the reserved namespace. This reservation applies before
+either source answers, so it needs neither subscription ordering nor
+persisted reservations.
+The shared terminal subscription rejects and logs adapter claims in
+the reserved space whether the adapter runs alone or alongside the
+CLI source. It passes through legacy adapter IDs beginning with `cli:`
+unchanged. Only the owning source can update or withdraw each target.
+Send at most one record per ID to the Server, whose snapshot projection
+indexes observations by ID.
 
 Local verification can publish its first snapshot even when an
 optional adapter cannot connect. An adapter gap, disconnect or

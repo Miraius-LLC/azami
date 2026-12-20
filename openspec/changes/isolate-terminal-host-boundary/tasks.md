@@ -132,7 +132,7 @@ without waiting for A2 or changing what existing installations do.
 
 ## 3. Qualify the independent CLI workflow
 
-- [ ] **3.1 Compose independent observations in the Worker.** Assign
+- [x] **3.1 Compose independent observations in the Worker.** Assign
   one evidence source per target ID, keep existing adapter IDs and
   publish one ordered view. Preserve CLI targets through an unrelated
   adapter gap or disconnect.
@@ -141,9 +141,10 @@ without waiting for A2 or changing what existing installations do.
     `apps/azami/tests/worker_connection/owned_observations.rs`.
   - **Needs** 2.4.
   - **Verify** Initial adapter failure, colliding snapshot and update,
-    disconnect and delayed removal in one mixed-source fixture, and
-    both sources revalidated after Worker replacement. Require the
-    original CLI ID and revision to survive the adapter-only failure.
+    disconnect and delayed updates and removals in one mixed-source
+    fixture, and both sources revalidated after Worker replacement.
+    Seat the original CLI target with its unchanged revision while the
+    adapter is disconnected.
   - **Shared edits** 3.2 consumes this publisher. 3.3 uses its target
     projection. Keep the Server observation format and Ledger unchanged.
 

@@ -6,6 +6,23 @@ use azami_plugin::{
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
 
+// Reserve this namespace before either source publishes, including after a process restart.
+pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
+
+fn terminal_target_allowed(id: &str) -> bool {
+    if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
+        return true;
+    }
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Important,
+        format_args!(
+            "Worker rejected a terminal observation using the reserved target ID prefix \
+             {NATIVE_LAUNCH_TARGET_PREFIX:?}"
+        ),
+    );
+    false
+}
+
 /// The Worker's current pane observations from one provider subscription.
 pub struct WorkerObservations {
     panes: HashMap<TargetId, PaneObservation>,
@@ -19,6 +36,7 @@ impl WorkerObservations {
         let panes = initial
             .panes
             .into_iter()
+            .filter(|pane| terminal_target_allowed(&pane.target.0))
             .map(|mut pane| {
                 require_native_qualification(&mut pane, updates.as_ref());
                 (pane.target.clone(), pane)
@@ -70,7 +88,15 @@ impl WorkerObservations {
             Ok(updates) => updates,
             Err(reason) => return self.invalidate(reason),
         };
-        let mut result = updates.next().await;
+        let mut result = loop {
+            match updates.next().await {
+                Ok(ObservationChange::PaneUpdated(pane))
+                    if !terminal_target_allowed(&pane.target.0) => {}
+                Ok(ObservationChange::PaneRemoved(target))
+                    if !terminal_target_allowed(&target.0) => {}
+                result => break result,
+            }
+        };
         match result.as_mut() {
             Ok(ObservationChange::PaneUpdated(pane)) => {
                 require_native_qualification(pane, updates.as_ref());
