@@ -1292,6 +1292,7 @@ herdr-picker-add-help = Esc close  L place  ↑↓ window  Space select  ←→ 
 herdr-picker-seated-teams-help = Esc close  L place  ↑↓ window  R refresh  T team  Tab tabs
 herdr-picker-add-planned = Add
 herdr-picker-add-review = Review seats to add
+herdr-picker-add-changed = A selected window or the seating plan changed. Press R and review the seats again.
 herdr-picker-add-review-help = C confirm additions  ↑↓ Message  Esc back
 herdr-picker-add-retry-help = C check the same command  Esc close
 herdr-picker-add-committed = Seats added.

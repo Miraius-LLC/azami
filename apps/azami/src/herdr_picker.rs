@@ -17,8 +17,8 @@ use std::{
 
 use azami_cli::{Failure, Language, LocalConfig, product_catalog};
 use azami_client::{
-    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ActiveTeam, Client, ListActiveTeamsRequest, ListActiveTeamsResponse, ObservationFreshness,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
@@ -307,7 +307,8 @@ fn place_windows(
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
         }
-        if window.repo_unverified && !is_source {
+        if window.repo_unverified && !is_source && !matches!(pane.state, PaneState::SessionChanged)
+        {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
@@ -493,6 +494,11 @@ struct Teams {
     loaded: bool,
 }
 
+type TeamPage = (
+    bool,
+    Result<ListActiveTeamsResponse, azami_client::ClientError>,
+);
+
 impl Teams {
     fn new() -> Self {
         Self {
@@ -518,6 +524,7 @@ struct Popup {
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     pane_load: Option<Pin<Box<dyn Future<Output = PaneRead>>>>,
+    team_load: Option<Pin<Box<dyn Future<Output = TeamPage>>>>,
     origin: PickerOrigin,
     place: Place,
     seats: Vec<azami_client::DiscoveredMemberSeat>,
@@ -547,6 +554,7 @@ impl Popup {
             message: None,
             pane_message: None,
             pane_load: None,
+            team_load: None,
             origin: PickerOrigin::default(),
             place: Place::Nearby,
             seats: Vec::new(),
@@ -664,6 +672,19 @@ impl Popup {
     }
 
     async fn confirm_addition(&mut self) {
+        if let Some(addition) = &self.addition
+            && !addition.attempted
+        {
+            let mut read = PaneRead::load(self.origin.clone(), self.team_index).await;
+            let current = read.placed(self.origin.pane.as_deref());
+            if !matches!((&self.team, &read.team), (Some(original), Some(fresh))
+                if original.review_is_current(fresh, addition, &current))
+            {
+                self.addition = None;
+                self.message = Some(read.failure_or("herdr-picker-add-changed"));
+                return;
+            }
+        }
         let (Some(team), Some(enrolled), Some(addition)) =
             (&self.team, &self.enrolled, &mut self.addition)
         else {
@@ -687,8 +708,8 @@ impl Popup {
         }
     }
 
-    async fn read_teams(&mut self, more: bool) {
-        let Ok(client) = &self.client else {
+    fn read_teams(&mut self, more: bool) {
+        let Ok(client) = self.client.clone() else {
             self.message = self.client.as_ref().err().copied();
             return;
         };
@@ -700,18 +721,25 @@ impl Popup {
         } else {
             String::new()
         };
+        self.team_load = Some(Box::pin(async move {
+            let result = client
+                .list_active_teams(ListActiveTeamsRequest {
+                    page_token,
+                    ..Default::default()
+                })
+                .await;
+            (more, result)
+        }));
+    }
+
+    fn finish_teams(&mut self, (more, result): TeamPage) {
+        self.team_load = None;
         let selected = self
             .teams
             .rows
             .get(self.teams.focus)
             .map(|row| row.team_id.clone());
-        match client
-            .list_active_teams(ListActiveTeamsRequest {
-                page_token,
-                ..Default::default()
-            })
-            .await
-        {
+        match result {
             Ok(page) => {
                 if !more {
                     self.teams.rows.clear();
@@ -736,7 +764,9 @@ impl Popup {
             }
             Err(error) => {
                 self.teams = Teams::new();
-                self.message = Some(read_error(&error));
+                if self.tab == Tab::Teams {
+                    self.message = Some(read_error(&error));
+                }
             }
         }
     }
@@ -791,6 +821,22 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
+        let mut read = PaneRead::load(self.origin.clone(), self.team_index).await;
+        let current = read.placed(self.origin.pane.as_deref());
+        if !intent.seats.iter().all(|seat| {
+            current
+                .iter()
+                .any(|pane| pane.binding.as_ref() == Some(&seat.binding))
+        }) || !intent.seats.iter().any(|seat| {
+            seat.role == intent.formation.coordinator.0
+                && read
+                    .enrolled
+                    .as_ref()
+                    .is_some_and(|source| source.is_source(&seat.binding))
+        }) {
+            self.message = Some(read.failure_or("herdr-picker-create-changed"));
+            return;
+        }
         match enrolled
             .confirm(intent, self.draft.source.clone(), self.language)
             .await
@@ -847,8 +893,8 @@ impl Popup {
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
             self.tab = self.tab.switch(key == KeyCode::BackTab);
-            if self.tab == Tab::Teams && !self.teams.loaded {
-                self.read_teams(false).await;
+            if self.tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
+                self.read_teams(false);
             }
             return true;
         }
@@ -1008,8 +1054,8 @@ impl Popup {
                     self.teams.detail = None;
                 }
                 KeyCode::Enter => self.read_team().await,
-                KeyCode::Char('r' | 'R') => self.read_teams(false).await,
-                KeyCode::Char('m' | 'M') => self.read_teams(true).await,
+                KeyCode::Char('r' | 'R') => self.read_teams(false),
+                KeyCode::Char('m' | 'M') => self.read_teams(true),
                 _ => {}
             },
             Tab::Settings => {}
@@ -1033,6 +1079,22 @@ impl PaneRead {
         Self {
             message: Some(key),
             ..Self::default()
+        }
+    }
+
+    fn placed(&mut self, source: Option<&str>) -> Vec<Pane> {
+        place_windows(
+            std::mem::take(&mut self.windows),
+            std::mem::take(&mut self.server_panes),
+            self.enrolled.as_ref().map(Enrolled::node),
+            source,
+        )
+    }
+
+    fn failure_or(&self, fallback: &'static str) -> &'static str {
+        match self.message {
+            Some("herdr-picker-repo-unverified-help") | None => fallback,
+            Some(message) => message,
         }
     }
 

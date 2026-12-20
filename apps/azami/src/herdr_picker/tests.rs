@@ -69,6 +69,30 @@ fn popup() -> Popup {
     popup
 }
 
+#[test]
+fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
+    let session = r#"["herdr:claude","claude","native-session"]"#;
+    let observed = observations(ReadPickerViewResponse {
+        panes: vec![pane("Review", ObservationFreshness::Current, Some(session))],
+        ..Default::default()
+    });
+    let windows = vec![PickerWindow {
+        id: "Review".into(),
+        name: "Native Claude".into(),
+        group: String::new(),
+        group_id: "tab".into(),
+        nearby: true,
+        activity: Activity::Idle,
+        session: Some(azami_plugin::SessionId(session.into())),
+        repo_unverified: false,
+    }];
+    let panes = place_windows(windows, observed, Some("fixture-node"), None);
+    let mut popup = popup();
+    popup.draft.cycle(&panes, true);
+    let intent = popup.draft.review().unwrap();
+    assert_eq!(intent.seats[0].binding.session, session);
+}
+
 #[tokio::test]
 async fn three_tabs_preserve_the_draft_without_submitting() {
     let mut popup = popup();
@@ -430,7 +454,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
     ] {
         let message = operator_setup_message(failure, settings_readable);
         popup.client = Err(message);
-        popup.read_teams(false).await;
+        popup.read_teams(false);
+        assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));
         popup.message = None;
         popup.tab = Tab::Settings;

@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     HerdrWorkerHost, HerdrWorkerProvider,
-    observation::{AgentSession, read_snapshot},
+    observation::{AgentSession, read_during_continuity, read_snapshot, subscribe_lifecycle},
 };
 
 /// The context of the window that opened the picker.
@@ -66,7 +66,7 @@ impl PickerOrigin {
         if !matches {
             return Err(PickerSnapshotError::DifferentHost);
         }
-        let mut snapshot: Snapshot = timeout_at(deadline, read_snapshot(host.socket()))
+        let mut snapshot = timeout_at(deadline, picker_snapshot(host.socket(), deadline))
             .await
             .map_err(|_| PickerSnapshotError::Unavailable)?
             .map_err(|_| PickerSnapshotError::Unavailable)?;
@@ -80,10 +80,7 @@ impl PickerOrigin {
                     .is_none_or(|workspace| pane.workspace_id == workspace)
             })
             .ok_or(PickerSnapshotError::Unavailable)?;
-        let session = pane
-            .agent_session
-            .as_ref()
-            .and_then(AgentSession::binding_id);
+        let session = pane.session();
         if let Ok(picker) = env::var("HERDR_PANE_ID")
             && picker != source
         {
@@ -95,6 +92,19 @@ impl PickerOrigin {
             snapshot,
         })
     }
+}
+
+async fn picker_snapshot(
+    socket: &Path,
+    deadline: Instant,
+) -> Result<Snapshot, azami_plugin::ContinuityLost> {
+    let mut lifecycle = subscribe_lifecycle(socket).await?;
+    read_during_continuity(&mut lifecycle, || async {
+        let mut snapshot: Snapshot = read_snapshot(socket).await?;
+        snapshot.resolve_native_sessions(socket, deadline).await;
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -182,11 +192,29 @@ struct Pane {
     foreground_cwd: Option<PathBuf>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
+    #[serde(skip)]
+    native_session: Option<SessionId>,
 }
 
 impl Pane {
     fn directory(&self) -> Option<&Path> {
         self.foreground_cwd.as_deref().or(self.cwd.as_deref())
+    }
+
+    fn session(&self) -> Option<SessionId> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self
+            .agent_session
+            .as_ref()
+            .is_some_and(AgentSession::is_claude)
+        {
+            return self.native_session.clone();
+        }
+        self.native_session.clone().or_else(|| {
+            self.agent_session
+                .as_ref()
+                .and_then(AgentSession::binding_id)
+        })
     }
 }
 
@@ -206,6 +234,58 @@ struct Workspace {
 }
 
 impl Snapshot {
+    async fn resolve_native_sessions(&mut self, socket: &Path, deadline: Instant) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use azami_plugin::TargetId;
+            use std::time::Duration;
+            let mut panes = self.panes.iter().enumerate().filter(|(_, pane)| {
+                pane.agent_session
+                    .as_ref()
+                    .is_none_or(AgentSession::is_claude)
+            });
+            let mut pending = JoinSet::new();
+            let mut resolved = Vec::new();
+            loop {
+                while pending.len() < 8 && Instant::now() < deadline {
+                    let Some((index, pane)) = panes.next() else {
+                        break;
+                    };
+                    let socket = socket.to_owned();
+                    let target = TargetId(pane.pane_id.clone());
+                    let expected = pane
+                        .agent_session
+                        .as_ref()
+                        .and_then(AgentSession::binding_id);
+                    pending.spawn(async move {
+                        let until = deadline.min(Instant::now() + Duration::from_millis(225));
+                        let session =
+                            timeout_at(until, crate::worker::resolve_claude(&socket, &target))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .filter(|observed| {
+                                    !observed.continuity_only
+                                        || expected.as_ref() == Some(&observed.identity.binding)
+                                })
+                                .map(|observed| observed.identity.binding);
+                        (index, session)
+                    });
+                }
+                match timeout_at(deadline, pending.join_next()).await {
+                    Ok(Some(Ok(entry))) => resolved.push(entry),
+                    Ok(Some(Err(_))) => {}
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            for (index, session) in resolved {
+                self.panes[index].native_session = session;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = (socket, deadline);
+    }
+
     async fn windows(self, source: &str, deadline: Instant) -> Vec<PickerWindow> {
         let Some(origin) = self.panes.iter().find(|pane| pane.pane_id == source) else {
             return Vec::new();
@@ -279,10 +359,7 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
-                session: pane
-                    .agent_session
-                    .as_ref()
-                    .and_then(AgentSession::binding_id),
+                session: pane.session(),
                 repo_unverified,
             });
         }

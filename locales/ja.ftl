@@ -1292,6 +1292,7 @@ herdr-picker-add-help = Esc 閉じる  L 場所  ↑↓ 窓  Space 選択  ←�
 herdr-picker-seated-teams-help = Esc 閉じる  L 場所  ↑↓ 窓  R 更新  T チーム  Tab タブ
 herdr-picker-add-planned = 追加予定
 herdr-picker-add-review = 追加する席を確認
+herdr-picker-add-changed = 選んだ窓か配席が変わりました。R を押し、席を確認し直してください。
 herdr-picker-add-review-help = C 追加を確定  ↑↓ メッセージ  Esc 戻る
 herdr-picker-add-retry-help = C 同じコマンドを照合  Esc 閉じる
 herdr-picker-add-committed = 席を追加しました。

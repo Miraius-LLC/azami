@@ -42,13 +42,17 @@ pub(super) async fn run(
             height,
             style,
         )?;
-        while let Some(read) = popup.pane_load.as_mut() {
+        while popup.pane_load.is_some() || popup.team_load.is_some() {
             if event::poll(std::time::Duration::from_millis(1))? {
                 break;
             }
             tokio::select! {
-                read = read.as_mut() => {
+                read = poll_read(&mut popup.pane_load) => {
                     popup.finish_panes(read);
+                    continue 'redraw;
+                }
+                read = poll_read(&mut popup.team_load) => {
+                    popup.finish_teams(read);
                     continue 'redraw;
                 }
                 () = tokio::time::sleep(std::time::Duration::from_millis(35)) => {}
@@ -79,6 +83,15 @@ pub(super) async fn run(
                 return Ok(());
             }
         }
+    }
+}
+
+async fn poll_read<T>(
+    read: &mut Option<std::pin::Pin<Box<dyn std::future::Future<Output = T>>>>,
+) -> T {
+    match read {
+        Some(read) => read.await,
+        None => std::future::pending().await,
     }
 }
 
@@ -611,8 +624,7 @@ fn picker(
             ));
         }
     }
-    if popup.pane_message.is_none()
-        && lines.len() < height
+    if lines.len() < height
         && let Some(pane) = popup.panes.get(popup.draft.focus)
     {
         match pane.state {
