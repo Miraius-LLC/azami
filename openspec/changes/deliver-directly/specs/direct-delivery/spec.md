@@ -93,6 +93,13 @@ told once with the reason.
 - **AND** the guidance distinguishes waiting from an unconfirmed outcome
 - **AND** the item is sent again when the recipient's window returns
 
+#### Scenario: The previous route expires before a Message is offered
+
+- **WHEN** the previous route expires before reserving a Message and its direct delivery is still waiting for an offer
+- **THEN** the notice and sent list show that the Message is still waiting
+- **AND** Azami keeps the original available for direct delivery while its body is retained
+- **AND** the notice says that no resend is needed and suggests another means of contact if urgent
+
 #### Scenario: The outcome is lost
 
 - **WHEN** the Worker disconnects before reporting an outcome

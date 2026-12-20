@@ -4,7 +4,7 @@ use azami_cli::team_messages::{escape_body, render as render_message};
 use azami_i18n::{Catalog, Language, MessageValue};
 use azami_message::formation::{self, Activity, Seat};
 use azami_server::FormationNoticeCopy;
-use azami_storage::messages::DirectDeliveryNotice;
+use azami_storage::messages::{DirectDeliveryNotice, LEGACY_EXPIRED_WAITING};
 
 const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/formation_catalogs.rs"));
 
@@ -114,6 +114,7 @@ pub(super) enum DeliveryIssue {
     Checking,
     CodexAwaitingPickup,
     LegacyTimeout,
+    WaitingForWindow,
     TooLarge,
     Unconfirmed,
 }
@@ -138,6 +139,7 @@ impl DeliveryIssue {
             | "awaiting_first_turn" => Self::Checking,
             "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
             "The previous delivery route timed out before confirming input." => Self::LegacyTimeout,
+            LEGACY_EXPIRED_WAITING => Self::WaitingForWindow,
             "The previous delivery route could not accept the Message size." => Self::TooLarge,
             "Could not confirm delivery. The body may already be in the recipient's window."
             | "Codex did not confirm input."
@@ -155,6 +157,7 @@ impl DeliveryIssue {
             Self::Checking => "formation-delivery-reason-checking",
             Self::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
             Self::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
+            Self::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
             Self::TooLarge => "formation-delivery-reason-size",
             Self::Unconfirmed => "formation-delivery-reason-unconfirmed",
         }
@@ -168,6 +171,9 @@ pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'
         }
         (Some(DeliveryIssue::Checking), _) => "formation-delivery-action-wait",
         (_, true) => "formation-delivery-action-confirm",
+        (Some(DeliveryIssue::WaitingForWindow), false) => {
+            "formation-delivery-action-wait-for-window"
+        }
         (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
         _ => "formation-delivery-action-window",
     }
@@ -192,7 +198,12 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
     use azami_i18n::MessageValue::Text;
 
     let language = Language::from_locale(tag).unwrap_or_default();
-    let issue = DeliveryIssue::from_reason(&notice.reason);
+    let issue = match DeliveryIssue::from_reason(&notice.reason) {
+        Some(DeliveryIssue::WaitingForWindow) if notice.input_unknown => {
+            Some(DeliveryIssue::Unconfirmed)
+        }
+        issue => issue,
+    };
     let unknown = notice.input_unknown
         || matches!(
             issue,
@@ -375,6 +386,35 @@ mod tests {
                 rendered.contains(reason) && rendered.contains(action),
                 "{rendered}"
             );
+        }
+        notice.reason = LEGACY_EXPIRED_WAITING.into();
+        for (locale, waiting, reconnects, no_resend, urgent, unknown) in [
+            (
+                "en",
+                "Waiting",
+                "reconnects",
+                "need to resend",
+                "urgent",
+                "Unknown",
+            ),
+            (
+                "ja",
+                "待っている",
+                "つながったら",
+                "送り直しは要りません",
+                "急ぐ場合",
+                "分からない",
+            ),
+        ] {
+            notice.input_unknown = false;
+            let text = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            for expected in [waiting, reconnects, no_resend, urgent] {
+                assert!(text.contains(expected), "{text}");
+            }
+            notice.input_unknown = true;
+            let text = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert!(text.contains(unknown), "{text}");
+            assert!(!text.contains(reconnects), "{text}");
         }
         notice.input_unknown = false;
         notice.reason = "The previous delivery route could not accept the Message size.".into();

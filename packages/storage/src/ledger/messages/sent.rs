@@ -55,17 +55,9 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
-const LEGACY_STATUS: &str = "
-    CASE n.state
-        WHEN 'pending' THEN 'legacy_pending'
-        WHEN 'expired' THEN 'expired'
-        WHEN 'skipped_capacity' THEN 'skipped_capacity'
-        WHEN 'suppressed' THEN 'suppressed'
-        WHEN 'admitted' THEN 'unconfirmed'
-    END AS legacy_reason,
-    n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms";
-
 fn statement(undelivered: bool, postgres: bool) -> String {
+    let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres);
+
     let candidates = if undelivered {
         let waiting = if postgres { WAITING } else { SQLITE_WAITING };
         let notice_lookup = if postgres {
@@ -107,9 +99,17 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
-                       AND d.offer_route = 'direct' AND d.outcome_ms IS NOT NULL), FALSE) AS input_unknown,
+                       AND d.offer_route = 'direct'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
-                   {LEGACY_STATUS}
+                   CASE n.state
+                       WHEN 'pending' THEN 'legacy_pending'
+                       WHEN 'expired' THEN CASE WHEN ({direct_waiting})
+                           THEN '{LEGACY_EXPIRED_WAITING}' ELSE 'expired' END
+                       WHEN 'skipped_capacity' THEN 'skipped_capacity'
+                       WHEN 'suppressed' THEN 'suppressed'
+                       WHEN 'admitted' THEN 'unconfirmed'
+                   END AS legacy_reason,
+                   n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
@@ -129,7 +129,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
-                       WHEN legacy_reason = 'legacy_pending' THEN 'waiting'
+                       WHEN legacy_reason IN ('legacy_pending', '{LEGACY_EXPIRED_WAITING}') THEN 'waiting'
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'
                        ELSE 'waiting'
                    END AS stage
@@ -149,6 +149,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
                     WHEN expires_ms <= $3 THEN 'expired'
+                    WHEN legacy_reason = '{LEGACY_EXPIRED_WAITING}' THEN legacy_reason
                     ELSE COALESCE(direct_reason, legacy_reason,
                         CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)
                 END AS reason
@@ -301,33 +302,43 @@ mod tests {
             (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
             (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000),
             (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
-            (25, 'confirmed-refusal', 'team', 'me', NULL, 'destination', 'member', 25, 1000);
+            (25, 'confirmed-refusal', 'team', 'me', NULL, 'destination', 'member', 25, 1000),
+            (24, 'expired-unoffered', 'team', 'me', NULL, 'destination', 'member', 24, 1000),
+            (23, 'expired-reserved', 'team', 'me', NULL, 'destination', 'member', 23, 1000);
         INSERT INTO azami_message_notices VALUES
             ('delivered', 'admitted', 'delivery:message:delivered'),
             ('old-pending', 'pending', 'delivery:message:old-pending'),
             ('only-admitted', 'admitted', 'delivery:message:only-admitted'),
-            ('compact-receipt', 'admitted', 'delivery:message:compact-receipt');
+            ('compact-receipt', 'admitted', 'delivery:message:compact-receipt'),
+            ('expired-unoffered', 'expired', 'delivery:message:expired-unoffered'),
+            ('expired-reserved', 'expired', 'delivery:message:expired-reserved');
         INSERT INTO azami_ledger_events VALUES
             ('delivery-command:hook-turn-started:delivery:message:delivered',
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
             ('delivery-command:hook-turn-started:delivery:message:only-admitted',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
             ('delivery-command:hook-turn-started:ab12cd34',
-              'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54);
+              'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54),
+            ('message-notice-offer:delivery:message:expired-reserved:old:1',
+                'delivery:message:expired-reserved', 'destination', 'delivery_fenced_offer_reserved', 55);
         INSERT INTO azami_direct_deliveries VALUES
             ('delivery:message:delivered', 'destination', 'member', 31,
                 'message', 'waiting', NULL, NULL, 0, NULL, 'legacy'),
             ('delivery:message:direct-pending', 'destination', 'member', 29,
                 'message', 'waiting', 50, NULL, 0, 'Window busy', 'direct'),
             ('delivery:message:confirmed-refusal', 'destination', 'member', 25,
-                'message', 'waiting', 55, NULL, 2, 'Input refused', 'direct');
+                'message', 'waiting', 55, NULL, 2, 'Input refused', 'direct'),
+            ('delivery:message:expired-unoffered', 'destination', 'member', 24,
+                'message', 'waiting', NULL, NULL, 0, NULL, NULL),
+            ('delivery:message:expired-reserved', 'destination', 'member', 23,
+                'message', 'waiting', NULL, NULL, 0, NULL, NULL);
         WITH RECURSIVE keys(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM keys WHERE n<19)
         INSERT INTO azami_messages
             SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member', n, 1000 FROM keys;
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
-            FROM azami_messages WHERE sequence<25;";
+            FROM azami_messages WHERE command_id LIKE 'older-%';";
 
     #[tokio::test]
     async fn sqlite_classifies_legacy_and_direct_sent_messages() {
@@ -383,7 +394,7 @@ mod tests {
                         matches!(row.command_id.as_str(), "delivered" | "no-delivery")
                     })
                 );
-                assert_eq!(rows[0].total - LIMIT as i64, 4);
+                assert_eq!(rows[0].total - LIMIT as i64, 6);
             } else {
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
@@ -418,6 +429,17 @@ mod tests {
             assert_eq!(confirmed_refusal.command_id, "confirmed-refusal");
             assert_eq!(confirmed_refusal.stage, "waiting");
             assert_eq!(confirmed_refusal.reason.as_deref(), Some("Input refused"));
+            let expired_unoffered = visible.next().unwrap();
+            assert_eq!(expired_unoffered.command_id, "expired-unoffered");
+            assert_eq!(expired_unoffered.stage, "waiting");
+            assert_eq!(
+                expired_unoffered.reason.as_deref(),
+                Some(LEGACY_EXPIRED_WAITING)
+            );
+            let expired_reserved = visible.next().unwrap();
+            assert_eq!(expired_reserved.command_id, "expired-reserved");
+            assert_eq!(expired_reserved.stage, "unknown");
+            assert_eq!(expired_reserved.reason.as_deref(), Some("expired"));
         }
     }
 

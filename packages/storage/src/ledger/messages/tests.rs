@@ -940,8 +940,20 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
 }
 
 #[tokio::test]
-async fn expired_legacy_fallback_queues_one_sender_notice() {
+async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
     let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    expired_legacy_fallback_queues_one_sender_notice(storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_expired_legacy_fallback_queues_one_sender_notice() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    expired_legacy_fallback_queues_one_sender_notice(storage).await;
+}
+
+async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "legacy-fallback-node";
@@ -997,8 +1009,15 @@ async fn expired_legacy_fallback_queues_one_sender_notice() {
         .iter()
         .find(|item| item.delivery_id == format!("non-delivery:{delivery}"))
         .unwrap();
-    assert!(item.body.contains("timed out before confirming input"));
     let notice = item.notice.as_ref().unwrap();
+    assert_eq!(notice.reason, LEGACY_EXPIRED_WAITING);
+    assert!(!notice.input_unknown);
+    let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+    assert_eq!(sent.messages[0].stage, "waiting");
+    assert_eq!(
+        sent.messages[0].reason.as_deref(),
+        Some(LEGACY_EXPIRED_WAITING)
+    );
     assert_eq!(notice.excerpt, "Waiting for the recipient's window");
     assert_eq!(notice.written_ms, recorded.receipt.accepted_ms);
     assert_eq!(notice.recipient_member, recipient.placement.seat.member.0);
@@ -1006,6 +1025,40 @@ async fn expired_legacy_fallback_queues_one_sender_notice() {
     assert_eq!(notice.sender_team, sender.team().0);
     assert_eq!(notice.recipient_team, recipient.team().0);
     assert!(!notice.report);
+
+    let window = "recipient-reconnected";
+    storage
+        .remember_direct_window(
+            node,
+            &recipient.binding.pane_id,
+            &recipient.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .claim_direct_offer(
+                &delivery,
+                node,
+                window,
+                &recipient.binding.session_id,
+                &recipient.placement.seat.member,
+                "ff445566",
+            )
+            .await
+            .unwrap(),
+        Some(("ff445566".into(), false))
+    );
+    let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+    assert_eq!(sent.messages[0].stage, "unknown");
+    let rows = storage.waiting_direct_messages(node, None).await.unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.notice.as_ref().is_some_and(|notice| {
+                notice.reason == LEGACY_EXPIRED_WAITING && notice.input_unknown
+            }))
+    );
 }
 
 #[test]
