@@ -27,6 +27,9 @@ use tokio::{
 
 const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+// A submitted attempt can still return correlated turn evidence after its permit expires.
+#[cfg(unix)]
+const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[cfg(unix)]
 #[derive(Serialize, Deserialize)]
@@ -68,12 +71,25 @@ type DeliveryCheck = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 
 
 #[cfg(unix)]
 struct LocalOffer {
-    request: OwnedDeliveryRequest,
     team_id: String,
     member_id: String,
-    receipt: Option<(String, String)>,
-    result: oneshot::Sender<azami_worker::OwnedTaskSubmission>,
-    ready: Option<oneshot::Sender<bool>>,
+    request: LocalDeliveryRequest,
+}
+
+#[cfg(unix)]
+enum LocalDeliveryRequest {
+    Ready {
+        task_id: String,
+        reply: oneshot::Sender<bool>,
+    },
+    Submit {
+        delivery_id: String,
+        bind_event_id: String,
+        admission_event_id: String,
+        task_id: String,
+        expires: Duration,
+        reply: oneshot::Sender<azami_worker::OwnedTaskSubmission>,
+    },
 }
 
 #[cfg(unix)]
@@ -114,18 +130,15 @@ impl OwnedTaskRelay {
             offer,
             async |offer| {
                 let Some(sender) = probe else { return false };
-                let (ready, receive) = oneshot::channel();
-                let (result, _result) = oneshot::channel();
+                let (reply, receive) = oneshot::channel();
                 if sender
                     .try_send(LocalOffer {
-                        request: OwnedDeliveryRequest::Ready {
+                        request: LocalDeliveryRequest::Ready {
                             task_id: offer.assignment_id.clone(),
+                            reply,
                         },
                         team_id: offer.run_id.clone(),
                         member_id: offer.member_id.clone(),
-                        receipt: None,
-                        result,
-                        ready: Some(ready),
                     })
                     .is_err()
                 {
@@ -137,19 +150,19 @@ impl OwnedTaskRelay {
                 let Some(sender) = sender else {
                     return azami_worker::OwnedTaskSubmission::NotSubmitted;
                 };
-                let (result, receive) = oneshot::channel();
+                let (reply, receive) = oneshot::channel();
                 if sender
                     .try_send(LocalOffer {
-                        request: OwnedDeliveryRequest::Submit {
+                        request: LocalDeliveryRequest::Submit {
                             admission_event_id: permit.admission_event_id().to_owned(),
                             task_id: offer.assignment_id.clone(),
                             expires: permit.suspend_deadline(),
+                            delivery_id: offer.delivery_id.clone(),
+                            bind_event_id: bind,
+                            reply,
                         },
                         team_id: offer.run_id.clone(),
                         member_id: offer.member_id.clone(),
-                        receipt: Some((offer.delivery_id.clone(), bind)),
-                        result,
-                        ready: None,
                     })
                     .is_err()
                 {
@@ -194,63 +207,65 @@ impl OwnedTaskRelay {
                 _ = stream.read_u8() => return,
                 offer = receiver.recv() => offer,
             };
-            let Some(mut offer) = offer else { return };
-            if offer.receipt.is_some() && offer.result.is_closed() {
-                continue;
-            }
-            if !allowed(offer.team_id, offer.member_id).await {
-                if let Some(ready) = offer.ready {
-                    let _ = ready.send(false);
-                } else {
-                    let _ = offer
-                        .result
-                        .send(azami_worker::OwnedTaskSubmission::NotSubmitted);
-                }
-                continue;
-            }
-            if offer.receipt.is_some() && offer.result.is_closed() {
-                continue;
-            }
-            let request = &offer.request;
-            let result = async {
-                write_delivery_frame(&mut stream, request).await?;
-                read_delivery_frame::<OwnedDeliveryReply>(&mut stream).await
-            };
-            // An admitted start can correlate after the permit expires.
-            let budget = if offer.receipt.is_some() {
-                Duration::from_secs(8)
-            } else {
-                FRAME_TIMEOUT
-            };
-            let reply = tokio::select! {
-                biased;
-                () = offer.result.closed(), if offer.receipt.is_some() => return,
-                result = timeout(budget, result) => result,
-            };
-            let Ok(Ok(reply)) = reply else {
-                return;
-            };
-            match (offer.receipt, offer.ready, reply) {
-                (None, Some(ready), OwnedDeliveryReply::Ready { idle }) => {
-                    let _ = ready.send(idle);
-                }
-                (Some((delivery_id, bind)), None, OwnedDeliveryReply::Outcome { outcome }) => {
-                    let OwnedDeliveryRequest::Submit {
-                        admission_event_id, ..
-                    } = offer.request
+            let Some(offer) = offer else { return };
+            match offer.request {
+                LocalDeliveryRequest::Ready { task_id, reply } => {
+                    if !allowed(offer.team_id, offer.member_id).await {
+                        let _ = reply.send(false);
+                        continue;
+                    }
+                    let Ok(OwnedDeliveryReply::Ready { idle }) = exchange_delivery_frame(
+                        &mut stream,
+                        &OwnedDeliveryRequest::Ready { task_id },
+                        FRAME_TIMEOUT,
+                    )
+                    .await
                     else {
                         return;
                     };
+                    let _ = reply.send(idle);
+                }
+                LocalDeliveryRequest::Submit {
+                    delivery_id,
+                    bind_event_id,
+                    admission_event_id,
+                    task_id,
+                    expires,
+                    mut reply,
+                } => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    if !allowed(offer.team_id, offer.member_id).await {
+                        let _ = reply.send(azami_worker::OwnedTaskSubmission::NotSubmitted);
+                        continue;
+                    }
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let request = OwnedDeliveryRequest::Submit {
+                        admission_event_id: admission_event_id.clone(),
+                        task_id,
+                        expires,
+                    };
+                    let response = tokio::select! {
+                        biased;
+                        () = reply.closed() => return,
+                        response = exchange_delivery_frame(
+                            &mut stream, &request, OWNED_SUBMISSION_REPLY_TIMEOUT,
+                        ) => response,
+                    };
+                    let Ok(OwnedDeliveryReply::Outcome { outcome }) = response else {
+                        return;
+                    };
                     if matches!(outcome, OwnedDeliveryOutcome::NotSubmitted) {
-                        let _ = offer
-                            .result
-                            .send(azami_worker::OwnedTaskSubmission::NotSubmitted);
+                        let _ = reply.send(azami_worker::OwnedTaskSubmission::NotSubmitted);
                         continue;
                     }
                     if let OwnedDeliveryOutcome::TurnStarted { turn_id } = outcome {
                         use azami_client as wire;
                         let request = wire::RecordDeliveryReceiptRequest {
-                            command_id: format!("owned-turn-started:{delivery_id}"),
+                            command_id: wire::owned_delivery_receipt_command_id(&delivery_id),
                             require_input_admission: true,
                             receipt: wire::DeliveryReceipt {
                                 delivery_id,
@@ -261,7 +276,7 @@ impl OwnedTaskRelay {
                             .into(),
                             owned_evidence: wire::OwnedDeliveryEvidence {
                                 session_id: session.into(),
-                                bind_event_id: bind,
+                                bind_event_id,
                                 admission_event_id,
                                 admission_generation: generation.into(),
                                 turn_id,
@@ -283,14 +298,25 @@ impl OwnedTaskRelay {
                             return;
                         }
                     }
-                    let _ = offer
-                        .result
-                        .send(azami_worker::OwnedTaskSubmission::Retained);
+                    let _ = reply.send(azami_worker::OwnedTaskSubmission::Retained);
                 }
-                _ => return,
             }
         }
     }
+}
+
+#[cfg(unix)]
+async fn exchange_delivery_frame(
+    stream: &mut Stream,
+    request: &OwnedDeliveryRequest,
+    budget: Duration,
+) -> io::Result<OwnedDeliveryReply> {
+    timeout(budget, async {
+        write_delivery_frame(stream, request).await?;
+        read_delivery_frame(stream).await
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 #[cfg(unix)]
@@ -568,8 +594,7 @@ async fn attach(
                                 member_id: member,
                                 ..Default::default()
                             },
-                            live,
-                            verifier,
+                            (live, verifier, automatic),
                         ));
                         let delivery_seat = Arc::clone(&seat);
                         tokio::select! {
@@ -670,20 +695,20 @@ mod tests {
                 tokio::task::yield_now().await;
             };
             let submit = |team: &str| {
-                let (result, outcome) = oneshot::channel();
+                let (reply, outcome) = oneshot::channel();
                 assert!(
                     sender
                         .try_send(LocalOffer {
-                            request: OwnedDeliveryRequest::Submit {
+                            request: LocalDeliveryRequest::Submit {
                                 admission_event_id: "unforwarded".into(),
                                 task_id: "task:unforwarded".into(),
                                 expires: Duration::from_secs(1),
+                                delivery_id: "delivery:unforwarded".into(),
+                                bind_event_id: "original-bind".into(),
+                                reply,
                             },
                             team_id: team.into(),
                             member_id: "member".into(),
-                            receipt: Some(("delivery:unforwarded".into(), "original-bind".into())),
-                            result,
-                            ready: None,
                         })
                         .is_ok()
                 );
@@ -700,19 +725,16 @@ mod tests {
             );
             assert!(spool.claim(&child).unwrap().is_none());
 
-            let (ready, received) = oneshot::channel();
-            let (result, _result) = oneshot::channel();
+            let (reply, received) = oneshot::channel();
             assert!(
                 sender
                     .try_send(LocalOffer {
-                        request: OwnedDeliveryRequest::Ready {
-                            task_id: "task:unforwarded".into()
+                        request: LocalDeliveryRequest::Ready {
+                            task_id: "task:unforwarded".into(),
+                            reply,
                         },
                         team_id: "run:fixture".into(),
                         member_id: "member".into(),
-                        receipt: None,
-                        result,
-                        ready: Some(ready),
                     })
                     .is_ok()
             );
@@ -739,20 +761,20 @@ mod tests {
             assert!(spool.claim(&child).unwrap().is_none());
 
             foreground.store(true, std::sync::atomic::Ordering::SeqCst);
-            let (result, outcome) = oneshot::channel();
+            let (reply, outcome) = oneshot::channel();
             assert!(
                 sender
                     .try_send(LocalOffer {
-                        request: OwnedDeliveryRequest::Submit {
+                        request: LocalDeliveryRequest::Submit {
                             admission_event_id: "original-admission".into(),
                             task_id: "task:owned".into(),
                             expires: Duration::from_secs(1),
+                            delivery_id: "delivery:owned".into(),
+                            bind_event_id: "original-bind".into(),
+                            reply,
                         },
                         team_id: "run:fixture".into(),
                         member_id: "member".into(),
-                        receipt: Some(("delivery:owned".into(), "original-bind".into())),
-                        result,
-                        ready: None,
                     })
                     .is_ok()
             );

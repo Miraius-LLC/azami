@@ -6424,7 +6424,8 @@ pub mod hook_receipts {
                     || receipt.source.as_known() != Some(ReceiptSource::OwnedProvider)
                     || !request.require_input_admission
                     || request.hook_evidence.as_option().is_some()
-                    || request.command_id != format!("owned-turn-started:{}", receipt.delivery_id)
+                    || request.command_id
+                        != azami_client::owned_delivery_receipt_command_id(&receipt.delivery_id)
                     || !evidence.session_id.starts_with("owned:codex:")
                     || [
                         &evidence.bind_event_id,

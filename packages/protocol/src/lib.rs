@@ -90,6 +90,12 @@ pub const WORKER_NATIVE_INPUT_CAPABILITIES: [&str; 4] = [
     WORKER_DELIVERY_INPUT_CAPABILITY,
 ];
 
+/// Derive the stable Command ID for the original owned turn-start Receipt.
+#[must_use]
+pub fn owned_delivery_receipt_command_id(delivery_id: &str) -> String {
+    format!("owned-turn-started:{delivery_id}")
+}
+
 /// Capability for pausing and sealing reservations on a retiring generation.
 pub const WORKER_RETIREMENT_CAPABILITY: &str = "worker.retirement";
 /// Worker and server can report an oversized native payload before input.

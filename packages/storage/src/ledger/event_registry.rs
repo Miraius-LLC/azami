@@ -128,6 +128,29 @@ impl GatedEventKind {
     }
 }
 
+pub(super) fn owned_delivery_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
+    [
+        (
+            GatedEventKind::DeliverySessionBound,
+            super::OWNED_BIND_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryReceiptRecorded,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryReceiptAfterEnd,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryInputNotSent,
+            super::OWNED_DELIVERY_VERSION,
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, version)| (kind.name(), version))
+}
+
 // These pairs require reader agreement before the writer can activate them.
 fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
     GatedEventKind::ALL
@@ -167,22 +190,6 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 NATIVE_BIND_VERSION,
             ),
             (
-                GatedEventKind::DeliverySessionBound.name(),
-                super::OWNED_BIND_VERSION,
-            ),
-            (
-                GatedEventKind::DeliveryReceiptRecorded.name(),
-                super::OWNED_DELIVERY_VERSION,
-            ),
-            (
-                GatedEventKind::DeliveryReceiptAfterEnd.name(),
-                super::OWNED_DELIVERY_VERSION,
-            ),
-            (
-                GatedEventKind::DeliveryInputNotSent.name(),
-                super::OWNED_DELIVERY_VERSION,
-            ),
-            (
                 GatedEventKind::DeliveryDeferred.name(),
                 PAYLOAD_SIZE_DEFERRAL_VERSION,
             ),
@@ -200,6 +207,7 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
             ),
             (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
+        .chain(owned_delivery_event_versions())
 }
 
 #[cfg(test)]
@@ -404,27 +412,7 @@ impl Storage {
         &self,
     ) -> Result<LedgerReaderLease, LedgerError> {
         let versions: Vec<_> = gated_event_versions()
-            .filter(|pair| {
-                ![
-                    (
-                        GatedEventKind::DeliverySessionBound.name(),
-                        super::OWNED_BIND_VERSION,
-                    ),
-                    (
-                        GatedEventKind::DeliveryReceiptRecorded.name(),
-                        super::OWNED_DELIVERY_VERSION,
-                    ),
-                    (
-                        GatedEventKind::DeliveryReceiptAfterEnd.name(),
-                        super::OWNED_DELIVERY_VERSION,
-                    ),
-                    (
-                        GatedEventKind::DeliveryInputNotSent.name(),
-                        super::OWNED_DELIVERY_VERSION,
-                    ),
-                ]
-                .contains(pair)
-            })
+            .filter(|pair| !owned_delivery_event_versions().any(|owned| owned == *pair))
             .collect();
         advertise(self, &versions, |_| {}).await
     }

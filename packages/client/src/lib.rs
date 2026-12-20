@@ -66,7 +66,9 @@ use azami_protocol::{
     WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
     WORKER_OWNED_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
-pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
+pub use azami_protocol::{
+    owned_delivery_receipt_command_id, start_run_id, valid_coordinator_guide_team_id,
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
