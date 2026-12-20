@@ -24,8 +24,6 @@ pub enum MessageNotice {
 pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
-const PENDING_NOTICE_LIMIT: i64 = 256;
-const PENDING_NOTICES_PER_RECIPIENT: i64 = 8;
 
 macro_rules! db {
     ($tx:expr, |$connection:ident| $query:expr, $error:expr) => {
@@ -144,82 +142,6 @@ pub(super) fn decode_retry(text: &str, version: i64) -> serde_json::Result<RunTr
     })
 }
 
-pub(super) async fn register(
-    tx: &mut LedgerWriteTx,
-    command: &str,
-    kind: NoticeKind<'_>,
-    endpoint: &MessageEndpoint,
-    destination: SeatBinding,
-    now: i64,
-) -> Result<MessageNotice, LedgerError> {
-    let (global, recipient) = db!(
-        tx,
-        |c| sqlx::query_as::<_, (i64, i64)>(
-            "SELECT COUNT(*), COUNT(CASE WHEN team_id = $1 AND member_id = $2 THEN 1 END)
-         FROM azami_message_notices WHERE state = 'pending' AND deadline_ms > $3
-           AND (guide_team_name IS NOT NULL) = $4"
-        )
-        .bind(&endpoint.team.0)
-        .bind(&endpoint.member.0)
-        .bind(now)
-        .bind(!matches!(kind, NoticeKind::Message(_)))
-        .fetch_one(c),
-        LedgerError::Read
-    )?;
-    register_with_capacity(
-        tx,
-        command,
-        kind,
-        endpoint,
-        destination,
-        now,
-        global < PENDING_NOTICE_LIMIT && recipient < PENDING_NOTICES_PER_RECIPIENT,
-    )
-    .await
-}
-
-/// Snapshot of ordinary Message notice capacity under the writer fence.
-pub(super) struct NoticeSlots {
-    total: i64,
-    by_recipient: HashMap<(String, String), i64>,
-}
-
-impl NoticeSlots {
-    pub(super) async fn load(tx: &mut LedgerWriteTx, now: i64) -> Result<Self, LedgerError> {
-        let counts = db!(
-            tx,
-            |connection| sqlx::query_as::<_, (String, String, i64)>(
-                "SELECT team_id, member_id, COUNT(*) FROM azami_message_notices
-                 WHERE state = 'pending' AND deadline_ms > $1 AND guide_team_name IS NULL
-                 GROUP BY team_id, member_id",
-            )
-            .bind(now)
-            .fetch_all(connection),
-            LedgerError::Read
-        )?;
-        Ok(Self {
-            total: counts.iter().map(|(_, _, count)| count).sum(),
-            by_recipient: counts
-                .into_iter()
-                .map(|(team, member, count)| ((team, member), count))
-                .collect(),
-        })
-    }
-
-    pub(super) fn take(&mut self, endpoint: &MessageEndpoint) -> bool {
-        let count = self
-            .by_recipient
-            .entry((endpoint.team.0.clone(), endpoint.member.0.clone()))
-            .or_default();
-        if self.total >= PENDING_NOTICE_LIMIT || *count >= PENDING_NOTICES_PER_RECIPIENT {
-            return false;
-        }
-        self.total += 1;
-        *count += 1;
-        true
-    }
-}
-
 pub(super) enum NoticeKind<'a> {
     Message(&'a str),
     CoordinatorGuide { id: &'a str, team_name: &'a str },
@@ -297,14 +219,13 @@ pub(super) async fn try_register_coordinator_guide(
     Ok(())
 }
 
-pub(super) async fn register_with_capacity(
+pub(super) async fn register(
     tx: &mut LedgerWriteTx,
     command: &str,
     kind: NoticeKind<'_>,
     endpoint: &MessageEndpoint,
     destination: SeatBinding,
     now: i64,
-    has_capacity: bool,
 ) -> Result<MessageNotice, LedgerError> {
     let (notice, guide_team_name) = match kind {
         NoticeKind::Message(message) => (message, None),
@@ -312,20 +233,13 @@ pub(super) async fn register_with_capacity(
         | NoticeKind::Formation { id, team_name } => (id, Some(team_name)),
     };
     let delivery = DeliveryId(format!("delivery:{notice}"));
-    let disposition = if has_capacity {
-        "pending"
-    } else {
-        "skipped_capacity"
-    };
-    if has_capacity {
-        register_notice_event(tx, notice, &delivery, endpoint, &destination, now).await?;
-    }
+    register_notice_event(tx, notice, &delivery, endpoint, &destination, now).await?;
     write!(
         tx,
         |c| sqlx::query(
             "INSERT INTO azami_message_notices
          (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state, guide_team_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)"
         )
         .bind(command)
         .bind(&delivery.0)
@@ -333,20 +247,15 @@ pub(super) async fn register_with_capacity(
         .bind(&endpoint.member.0)
         .bind(&destination.node_id)
         .bind(now.saturating_add(DEADLINE_MS))
-        .bind(disposition)
         .bind(guide_team_name)
         .execute(c),
         LedgerError::Write
     )?;
-    if has_capacity {
-        Ok(MessageNotice::Pending {
-            destination,
-            retrying: false,
-            codex_thread_missing: false,
-        })
-    } else {
-        Ok(MessageNotice::State(disposition))
-    }
+    Ok(MessageNotice::Pending {
+        destination,
+        retrying: false,
+        codex_thread_missing: false,
+    })
 }
 
 async fn register_notice_event(

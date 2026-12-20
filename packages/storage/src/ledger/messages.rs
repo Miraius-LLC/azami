@@ -20,7 +20,6 @@ use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const RATE_MS: i64 = 60_000;
 const CLEANUP_BATCH: i64 = 128;
 pub(super) const EVENT_KIND: &str = "message_recorded";
 
@@ -94,8 +93,6 @@ pub enum MessageError {
     BodyMissing,
     #[error("the Message page cursor is invalid for this mailbox")]
     Page,
-    #[error("the Message rate limit was reached")]
-    Rate { retry_after_ms: i64 },
     #[error("the Message capacity limit was reached")]
     Capacity,
     #[error("the Message ledger operation failed")]
@@ -1032,9 +1029,6 @@ impl Storage {
                 let legacy_route = !awaiting_session
                     && (legacy.is_none_or(|legacy| legacy(&binding))
                         || !direct::has_window(&mut tx, &recipient.endpoint).await?);
-                if legacy_route {
-                    check_rate(&mut tx, &intent, now).await?;
-                }
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,
@@ -1104,7 +1098,6 @@ impl Storage {
                     | MessageError::Secret
                     | MessageError::DestinationUnavailable
                     | MessageError::DestinationChanged
-                    | MessageError::Rate { .. }
                     | MessageError::Capacity),
                 ) => {
                     close_submission(&mut tx, command, true).await?;
@@ -1327,55 +1320,6 @@ impl<'a> SenderColumns<'a> {
             operator: None,
         }
     }
-}
-
-async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result<(), MessageError> {
-    check_sender_recipient_rate(
-        tx,
-        SenderColumns::member(&intent.source.endpoint),
-        &intent.recipient.endpoint,
-        now,
-    )
-    .await
-}
-
-async fn check_sender_recipient_rate(
-    tx: &mut LedgerWriteTx,
-    source: SenderColumns<'_>,
-    recipient: &MessageEndpoint,
-    now: i64,
-) -> Result<(), MessageError> {
-    let retry_from = query!(tx, |conn| {
-        sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT MAX(accepted_ms) FROM (
-                SELECT accepted_ms FROM (
-                    SELECT accepted_ms FROM azami_messages
-                    WHERE source_team = $1 AND source_member = $2 AND accepted_ms > $5
-                      AND source_operator IS NOT DISTINCT FROM $6 AND announcement <> 2
-                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 19
-                ) AS sender
-                UNION ALL
-                SELECT accepted_ms FROM (
-                    SELECT accepted_ms FROM azami_messages
-                    WHERE recipient_team = $3 AND recipient_member = $4 AND accepted_ms > $5
-                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 59
-                ) AS recipient
-            ) AS exceeded",
-        )
-        .bind(source.team)
-        .bind(source.member)
-        .bind(&recipient.team.0)
-        .bind(&recipient.member.0)
-        .bind(now - RATE_MS)
-        .bind(source.operator)
-        .fetch_one(conn)
-    })?;
-    if let Some(accepted_ms) = retry_from {
-        return Err(MessageError::Rate {
-            retry_after_ms: accepted_ms.saturating_add(RATE_MS).saturating_sub(now),
-        });
-    }
-    Ok(())
 }
 
 async fn charge_body(

@@ -7,9 +7,9 @@ use azami_protocol::{
     azami::v1::{
         CoordinatorAnnouncementReceipt, CoordinatorAnnouncementRecipient, ReadTeamMessage,
         SentTeamMessage, SentTeamMessagePage, TeamMessageItem, TeamMessagePage, TeamMessagePending,
-        TeamMessageReceipt, TeamMessageRefusal, TeamMessageResponse,
-        execute_formation_entry_request::Command, prepare_team_message::Destination,
-        team_message_request::Action, team_message_response::Result as WireResult,
+        TeamMessageReceipt, TeamMessageResponse, execute_formation_entry_request::Command,
+        prepare_team_message::Destination, team_message_request::Action,
+        team_message_response::Result as WireResult,
     },
     formation_entry::Intent,
 };
@@ -526,16 +526,6 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::FullIdRequired => ConnectError::not_found("message_full_id_required"),
         MessageError::BodyMissing => ConnectError::data_loss("message_body_missing"),
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
-        MessageError::Rate { retry_after_ms } => ConnectError::resource_exhausted(
-            "message_rate_limited",
-        )
-        .with_detail(ErrorDetail::from_message(
-            "azami.v1.TeamMessageRefusal",
-            &TeamMessageRefusal {
-                retry_after_ms: retry_after_ms.max(0) as u64,
-                ..Default::default()
-            },
-        )),
         MessageError::Capacity => ConnectError::resource_exhausted("message_capacity_exhausted"),
         MessageError::Storage => registry_unavailable(),
         MessageError::CommitUnknown => ConnectError::failed_precondition("message_commit_unknown"),

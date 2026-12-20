@@ -1993,8 +1993,8 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].team, first.team());
 
-    // Fill the first seat's eight pending slots using separate announcements.
-    for _ in 1..8 {
+    // Notices already waiting for a seat never suppress a later one.
+    for _ in 1..20 {
         let receipt = announce().await;
         assert!(matches!(
             receipt.recipients[0].notice,
@@ -2011,16 +2011,13 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
     .await;
     let receipt = announce().await;
     assert_eq!(receipt.recipients.len(), 4);
-    assert_eq!(
-        receipt.recipients[0].notice,
-        MessageNotice::State("skipped_capacity")
-    );
-    assert!(matches!(&receipt.recipients[1].notice,
-        MessageNotice::Pending { destination, .. } if destination == &second.binding));
-    assert_eq!(
-        receipt.recipients[2].notice,
-        MessageNotice::State("not_registered")
-    );
+    assert!(matches!(&receipt.recipients[0].notice,
+        MessageNotice::Pending { destination, .. } if destination == &first.binding));
+    // The next two Teams share that window, which is notified once.
+    assert_eq!(first.binding, second.binding);
+    for shared in &receipt.recipients[1..3] {
+        assert_eq!(shared.notice, MessageNotice::State("not_registered"));
+    }
     assert!(matches!(&receipt.recipients[3].notice,
         MessageNotice::Pending { destination, .. } if destination == &distinct.binding));
 }
@@ -2533,7 +2530,7 @@ async fn placement_changes(
 }
 
 async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRoute) {
-    // Fixture rows exercise the open caps without changing production limits.
+    // Fixture rows exercise the storage bounds without changing production values.
     for (cap, team, member) in [
         (
             64_i64,
@@ -2669,32 +2666,18 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
             .unwrap(),
         MessageOutcome::NotRecorded,
     );
-    for _ in 0..20 {
-        send(storage, lead, route.clone(), "Recent").await;
+    // Ordinary coordination sends bursts. None may be refused or lose its notice.
+    for _ in 0..70 {
+        let prepared = existing_prepare(storage, lead, route.clone(), "Burst").await;
+        let written = storage
+            .submit_message(lead.scope(), &prepared.command_id, "Burst")
+            .await
+            .unwrap();
+        assert!(
+            matches!(written.notice, MessageNotice::Pending { .. }),
+            "{written:?}"
+        );
     }
-    let throttled_route = route.clone();
-    let throttled = existing_prepare(storage, lead, route, "Wait for capacity").await;
-    assert!(matches!(
-        storage
-            .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
-            .await,
-        Err(MessageError::Rate {
-            retry_after_ms: 1..=60_000
-        })
-    ));
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(&mut tx, |conn| {
-        sqlx::query("UPDATE azami_messages SET accepted_ms = 1").execute(conn)
-    })
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(
-        storage
-            .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
-            .await,
-        Err(MessageError::NotRecorded),
-    );
-    send(storage, lead, throttled_route, "Wait for capacity").await;
 }
 
 async fn notice_scan_restores_each_team_once(storage: &Storage) {
@@ -5059,7 +5042,7 @@ async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
 }
 
 #[tokio::test]
-async fn one_message_sweep_frees_notice_capacity_in_later_teams() {
+async fn one_message_sweep_reconciles_notices_in_later_teams() {
     let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();

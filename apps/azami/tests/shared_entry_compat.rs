@@ -7863,6 +7863,96 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     }
 }
 
+#[tokio::test]
+async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let root = fixture.directory.path();
+    std::fs::write(root.join("native-delivery-windows"), "").unwrap();
+    std::fs::write(
+        root.join("fixture-leader-session"),
+        "b7f50e36-032b-4f94-ac73-5fafe2712690",
+    )
+    .unwrap();
+    let busy = root.join("home/reviewer-busy");
+    std::fs::write(&busy, "").unwrap();
+    let capture = root.join("home/native-input");
+    install_fixture_codex(root);
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        None,
+        "fixture",
+        REVIEW_SESSION,
+        None,
+    );
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+
+    let body = |index| format!("Message for the busy reviewer, number {index:02}.");
+    send_fixture_direct_message(&fixture, binary, &body(1)).await;
+    await_fixture_native_input(&capture, &body(1)).await;
+    assert!(
+        std::fs::read_to_string(&capture)
+            .unwrap()
+            .contains("turn/steer")
+    );
+    for index in 2..=22 {
+        send_fixture_direct_message(&fixture, binary, &body(index)).await;
+    }
+
+    let independent = "Message for the independent window.";
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &[
+            "message", "write", "member", "--member", "leader", "--team", TEAM,
+        ],
+        Some(independent),
+    )
+    .await;
+    await_fixture_native_input(&capture, independent).await;
+    let while_busy = std::fs::read_to_string(&capture).unwrap();
+    assert!(
+        while_busy
+            .lines()
+            .any(|line| { line.contains("thread/queue/add") && line.contains(independent) })
+    );
+    assert!(
+        !while_busy
+            .lines()
+            .any(|line| { line.contains("thread/queue/add") && line.contains("busy reviewer") })
+    );
+
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let captures = std::fs::read_to_string(&capture).unwrap();
+            let steered: Vec<_> = captures
+                .lines()
+                .filter(|line| line.contains("turn/steer") && line.contains("busy reviewer"))
+                .collect();
+            if steered.len() >= 22 {
+                assert_eq!(steered.len(), 22);
+                for index in 1..=22 {
+                    assert_eq!(
+                        steered
+                            .iter()
+                            .filter(|line| line.contains(&body(index)))
+                            .count(),
+                        1
+                    );
+                }
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("all 22 Messages reached the still-active window");
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
 async fn send_fixture_direct_message(
     fixture: &Fixture,
     cli: &Path,
@@ -7911,12 +8001,37 @@ case "$*" in
     case "$initialized" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
     IFS= read -r queue
     case "$queue" in
+      *'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) thread=6e688cde-8d18-440c-9a85-b77809b99a24 ;;
+      *'"threadId":"b7f50e36-032b-4f94-ac73-5fafe2712690"'*) thread=b7f50e36-032b-4f94-ac73-5fafe2712690 ;;
+      *) exit 1 ;;
+    esac
+    case "$queue" in
       *'"method":"thread/turns/list"'*)
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/reviewer-busy" ]; then
+          printf '%s\n' '{"id":3,"result":{"data":[{"id":"busy-turn","status":"inProgress"}]}}'
+          IFS= read -r steer
+          case "$steer" in *'"method":"turn/steer"'*'"expectedTurnId":"busy-turn"'*) ;; *) exit 1 ;; esac
+          printf '%s\n' "$steer" >> "$HOME/native-input"
+          printf '%s\n' '{"id":4,"result":{"turnId":"busy-turn"}}'
+          exit 0
+        fi
         printf '%s\n' '{"id":3,"result":{"data":[]}}'
         IFS= read -r queue
         ;;
+      *'"method":"thread/queue/list"'*)
+        printf '%s\n' '{"id":3,"result":{"data":[]}}'
+        IFS= read -r history
+        case "$history" in *'"method":"thread/read"'*'"includeTurns":true'*) ;; *) exit 1 ;; esac
+        status=idle
+        if [ -f "$HOME/reviewer-busy" ]; then status=active; fi
+        printf '{"id":4,"result":{"thread":{"id":"%s","status":{"type":"%s"},"turns":[]}}}\n' "$thread" "$status"
+        IFS= read -r queue
+        case "$queue" in *'"method":"thread/queue/list"'*) ;; *) exit 1 ;; esac
+        printf '%s\n' '{"id":5,"result":{"data":[]}}'
+        IFS= read -r queue || exit 0
+        ;;
     esac
-    case "$queue" in *'"method":"thread/queue/add"'*'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) ;; *) exit 1 ;; esac
+    case "$queue" in *'"method":"thread/queue/add"'*"\"threadId\":\"$thread\""*) ;; *) exit 1 ;; esac
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ -f "$HOME/lose-native-reply" ]; then
       while [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done

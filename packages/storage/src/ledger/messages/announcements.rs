@@ -4,10 +4,10 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
     MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
     NewLedgerEvent, RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage,
-    check_new_ids, check_sender_recipient_rate, close_submission, database_time_ms, direct, encode,
-    finish, intent_digest, load_team, message_id, message_notices, message_savepoint,
-    new_command_id, placement, preparation, record_message, recorded, recorded_range,
-    reserve_preparation, source, validate_message_body,
+    check_new_ids, close_submission, database_time_ms, direct, encode, finish, intent_digest,
+    load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
+    preparation, record_message, recorded, recorded_range, reserve_preparation, source,
+    validate_message_body,
 };
 use azami_formation::SeatingActor;
 use serde::{Deserialize, Serialize};
@@ -565,11 +565,6 @@ async fn write(
         return Err(MessageError::DestinationChanged);
     }
     let sender = intent.sender.columns();
-    for (placement, _, legacy_route) in &seats {
-        if *legacy_route {
-            check_sender_recipient_rate(tx, sender, &placement.endpoint, now).await?;
-        }
-    }
     if recorded_range(tx.connection(), id).await?.is_some() {
         return Err(MessageError::Conflict);
     }
@@ -584,11 +579,6 @@ async fn write(
         check_new_ids(&mut tx.0, &intent.children).await?;
     }
     let encoded = encode(&intent)?;
-    let mut notice_slots = if seats.iter().any(|(_, _, legacy_route)| *legacy_route) {
-        Some(message_notices::NoticeSlots::load(tx, now).await?)
-    } else {
-        None
-    };
     let mut notified_bindings = HashSet::new();
     let mut recipients = Vec::with_capacity(seats.len());
     for ((placement, binding, legacy_route), (index, command)) in seats.into_iter().zip(
@@ -657,24 +647,16 @@ async fn write(
         };
         let notice = if !legacy_route {
             direct_notice.expect("the direct route recorded a row")
-        } else if notified_bindings.contains(&binding) {
+        } else if !notified_bindings.insert(binding.clone()) {
             MessageNotice::State("not_registered")
         } else {
-            let has_capacity = notice_slots
-                .as_mut()
-                .expect("legacy recipients have notice slots")
-                .take(&endpoint);
-            if has_capacity {
-                notified_bindings.insert(binding.clone());
-            }
-            message_notices::register_with_capacity(
+            message_notices::register(
                 tx,
                 command,
                 message_notices::NoticeKind::Message(&event.event_id),
                 &endpoint,
                 binding,
                 now,
-                has_capacity,
             )
             .await?
         };
