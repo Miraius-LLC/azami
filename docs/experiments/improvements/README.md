@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | check | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
+| 2026-12-20 | server | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
 | 2026-12-20 | storage | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-19 | cli | Qualify targetless held Task waits after integration | Adopted | Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget. | [Record](../cli/open-task-wait-qualification.md) |
