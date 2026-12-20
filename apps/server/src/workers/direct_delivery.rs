@@ -2,8 +2,9 @@
 use super::*;
 use azami_formation::{ShortReference, message::MessageEndpoint};
 use azami_protocol::azami::v1::{
-    DeliveryAction, DeliveryPurpose, DirectDeliveryOutcome, DirectDeliveryService, Message,
-    ReportDirectDeliveryOutcomeRequest, ReportDirectDeliveryOutcomeResponse,
+    DeliveryAction, DeliveryPurpose, DirectDeliveryOutcome, DirectDeliveryRoute,
+    DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
+    ReportDirectDeliveryOutcomeResponse,
 };
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
@@ -230,11 +231,20 @@ impl DirectDeliveryService for WorkerTransport {
         {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         }
-        let pending = self
+        let (recorded, pending) = self
             .storage
             .record_direct_message_outcome(delivery, &node, window, (origin, &digest), failure)
             .await
             .map_err(team_messages::message_error)?;
+        if recorded {
+            let route = match request.route.as_known() {
+                Some(DirectDeliveryRoute::SessionQueue) => "session_queue",
+                Some(DirectDeliveryRoute::SessionSocket) => "session_socket",
+                Some(DirectDeliveryRoute::Terminal) => "terminal",
+                _ => "unknown",
+            };
+            tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
+        }
         self.connections.finish_direct_offer(
             &node,
             generation,

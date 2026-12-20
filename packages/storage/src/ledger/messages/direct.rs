@@ -394,7 +394,7 @@ impl Storage {
         window: &str,
         credential: (&str, &[u8; 32]),
         failure: Option<&str>,
-    ) -> Result<Option<MessageEndpoint>, MessageError> {
+    ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
         if let Some(reason) = failure {
             validate_message_body(reason.as_bytes())?;
         }
@@ -426,13 +426,13 @@ impl Storage {
                 .bind(delivery).bind(state).bind(now).bind(failure)
                 .bind(node).bind(window).fetch_optional(conn)
                 })?;
-            let (Some((sequence, kind)), Some(reason)) = (row, failure) else {
-                return Ok(None);
+            let Some((sequence, kind)) = row else {
+                return Ok((false, None));
             };
-            if kind != "message" {
-                return Ok(None);
+            if let Some(reason) = failure && kind == "message" {
+                return Ok((true, register_non_delivery(&mut tx, delivery, sequence, reason).await?));
             }
-            register_non_delivery(&mut tx, delivery, sequence, reason).await
+            Ok((true, None))
         }
         .await;
         finish(tx, result, true).await

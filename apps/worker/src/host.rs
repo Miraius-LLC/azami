@@ -91,6 +91,10 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
+    pub(crate) fn direct_input(&self) -> (Arc<dyn WorkerHost>, Arc<AgentCatalog>) {
+        (self.host.clone(), self.catalog.clone())
+    }
+
     pub(crate) fn for_host(
         host: Box<dyn WorkerHost>,
         connection_generation: Arc<str>,
@@ -169,6 +173,7 @@ impl ObservationReports {
         &mut self,
         worker: &ConnectedWorker,
         timing: WorkerTiming,
+        mut on_report: impl FnMut(&ObservationPayload),
         mut on_first_snapshot: impl FnMut(),
     ) -> ClientError {
         let mut accepted_snapshot = false;
@@ -180,6 +185,7 @@ impl ObservationReports {
                 Ok(report) => report,
                 Err(_) => return ClientError::Unavailable,
             };
+            on_report(&report.payload);
             let snapshot = matches!(&report.payload, ObservationPayload::Snapshot(_));
             let payload = match report.payload {
                 ObservationPayload::Snapshot(panes) => {
@@ -341,6 +347,11 @@ fn observed_pane(
     });
     ObservedPane {
         pane_id: pane.target.0.clone(),
+        window_id: pane
+            .window_id
+            .as_ref()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .cloned(),
         label: pane.label.clone(),
         session: session.into(),
         ..ObservedPane::default()
