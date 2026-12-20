@@ -248,9 +248,10 @@ pub struct RunEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunTransition {
-    Start(RunStart),
+    // Start facts occur once per Team. Keep them out of every Event slot.
+    Start(Box<RunStart>),
     StartWithSeating {
-        start: RunStart,
+        start: Box<RunStart>,
         operator_id: String,
         communication_tag: Option<String>,
         source_run: Option<RunId>,
@@ -729,8 +730,8 @@ impl Run {
             RunTransition::Start(start) | RunTransition::StartWithSeating { start, .. } => start,
             _ => return Err(ReplayError::MissingStart),
         };
-        let mut run =
-            Self::start(first.run.clone(), start.clone()).map_err(|source| invalid(0, source))?;
+        let mut run = Self::start(first.run.clone(), start.as_ref().clone())
+            .map_err(|source| invalid(0, source))?;
         let mut index = 1;
         if let RunTransition::StartWithSeating {
             operator_id,

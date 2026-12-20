@@ -427,7 +427,7 @@ mod tests {
         let id = RunId("recovery".into());
         let start = RunEvent {
             run: id,
-            transition: RunTransition::Start(RunStart {
+            transition: RunTransition::Start(Box::new(RunStart {
                 definition: FormationDefinition::from_toml(
                     "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
                 )
@@ -436,7 +436,7 @@ mod tests {
                 azami_version: "test".into(),
                 policy_version: "1".into(),
                 enrolled_create: None,
-            }),
+            })),
         };
         let mut run = Run::replay(&[start]).unwrap();
         let binding = SeatBinding {

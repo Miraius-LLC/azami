@@ -476,7 +476,7 @@ mod tests {
             panic!("fixture starts a Team");
         };
         let id = RunId(id.into());
-        let mut run = Run::start(id.clone(), start).unwrap();
+        let mut run = Run::start(id.clone(), *start).unwrap();
         if ended {
             run.apply(&RunEvent {
                 run: id,

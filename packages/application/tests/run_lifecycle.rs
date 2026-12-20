@@ -41,7 +41,7 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
         enrolled_create: None,
     };
     for (event_id, transition) in [
-        ("start", RunTransition::Start(start.clone())),
+        ("start", RunTransition::Start(Box::new(start.clone()))),
         (
             "seat",
             RunTransition::SeatMember {

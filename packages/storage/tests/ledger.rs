@@ -93,7 +93,7 @@ impl Fixture {
                 LedgerActor::default(),
                 RunTransition::StartWithSeating {
                     name: None,
-                    start,
+                    start: Box::new(start),
                     operator_id: "operator".into(),
                     communication_tag: None,
                     source_run: None,
@@ -2273,7 +2273,7 @@ async fn stale_coordinator_commands(f: Fixture) {
         LedgerActor::default(),
         RunTransition::StartWithSeating {
             name: None,
-            start: run.start_facts().clone(),
+            start: Box::new(run.start_facts().clone()),
             operator_id: "operator".into(),
             communication_tag: None,
             source_run: Some(f.run.clone()),

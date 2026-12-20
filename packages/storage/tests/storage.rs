@@ -124,7 +124,7 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
     };
     let mut live = Run::start(run_id.clone(), start.clone()).unwrap();
     let transitions = [
-        RunTransition::Start(start.clone()),
+        RunTransition::Start(Box::new(start.clone())),
         RunTransition::SeatMember {
             member: lead.clone(),
             role: RoleId("lead".into()),
@@ -434,7 +434,7 @@ fn start() -> NewLedgerEvent {
     event(
         "start",
         None,
-        RunTransition::Start(RunStart {
+        RunTransition::Start(Box::new(RunStart {
             definition: FormationDefinition::from_toml(
                 "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
             )
@@ -443,7 +443,7 @@ fn start() -> NewLedgerEvent {
             azami_version: "0.0.1".into(),
             policy_version: "1".into(),
             enrolled_create: None,
-        }),
+        })),
     )
 }
 
@@ -709,7 +709,7 @@ fn credential_test_event(id: &str, transition: RunTransition) -> NewLedgerEvent 
 }
 
 fn credential_test_start() -> RunTransition {
-    RunTransition::Start(RunStart {
+    RunTransition::Start(Box::new(RunStart {
         definition: FormationDefinition::from_toml(
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
         )
@@ -718,7 +718,7 @@ fn credential_test_start() -> RunTransition {
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
         enrolled_create: None,
-    })
+    }))
 }
 
 fn credential_test_seat(member: &str, role: &str) -> RunTransition {
