@@ -523,7 +523,9 @@ pub(super) async fn current_team_seats(
     tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<Vec<CurrentSeat>, LedgerError> {
-    const SQL: &str = current_seats!("seat.team_id = $1");
+    const SQL: &str = "SELECT team_id, member_id, node_id, pane_id, session_id,
+                        placement_event_id, window_id, CAST(NULL AS TEXT) AS team_name
+                       FROM azami_delivery_seats WHERE team_id = $1";
     match tx.connection() {
         LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
         LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,

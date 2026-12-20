@@ -1907,7 +1907,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
-    async fn a_stale_seating_notice_refreshes_the_session_without_the_quiet_wait() {
+    async fn stale_seating_notices_coalesce_into_one_immediate_observation() {
         use azami_plugin::{SubmissionOutcome, WorkerHost};
 
         let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -1932,26 +1932,35 @@ mod tests {
 
         timeout(Duration::from_secs(1), async {
             let provider = async {
-                let mut wire = accept(&listener).await;
-                let request = wire.frame().await.unwrap();
-                assert_eq!(request["method"], "pane.process_info");
-                send(&mut wire, json!({"id": request["id"], "result": {
-                    "type": "pane_process_info", "process_info": {"pane_id": "pane",
-                    "foreground_processes": [{"name":"codex","pid":123},{"name":"codex","pid":124}]}
-                }})).await;
+                for _ in 0..3 {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.process_info");
+                    send(
+                        &mut wire,
+                        json!({"id": request["id"], "result": {
+                            "type": "pane_process_info", "process_info": {"pane_id": "pane",
+                            "foreground_processes": [{"name":"codex","pid":123}]}
+                        }}),
+                    )
+                    .await;
+                    serve_snapshot(&listener, after.clone()).await;
+                }
                 serve_snapshot(&listener, after).await;
             };
             let worker = async {
-                assert_eq!(
-                    host.submit_seating_notice(
-                        &pane.target,
-                        pane.window_id.as_deref().unwrap(),
-                        "You joined the Team.",
-                        std::time::Instant::now() + Duration::from_secs(1),
-                    )
-                    .await,
-                    SubmissionOutcome::Unavailable
-                );
+                for _ in 0..3 {
+                    assert_eq!(
+                        host.submit_seating_notice(
+                            &pane.target,
+                            pane.window_id.as_deref().unwrap(),
+                            "You joined the Team.",
+                            std::time::Instant::now() + Duration::from_secs(1),
+                        )
+                        .await,
+                        SubmissionOutcome::Unavailable
+                    );
+                }
                 let ObservationChange::PaneUpdated(observed) =
                     observation.updates.next().await.unwrap()
                 else {
@@ -1965,6 +1974,12 @@ mod tests {
         })
         .await
         .expect("seating must wake the existing observation stream before its quiet refresh");
+
+        tokio::select! {
+            _ = observation.updates.next() => panic!("duplicate observation update"),
+            _ = listener.accept() => panic!("duplicate observation snapshot"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
     }
 
     #[tokio::test(start_paused = true)]

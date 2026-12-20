@@ -207,7 +207,7 @@ impl Storage {
         use_event: &ContinuationUse<'_>,
         expected: &ContinuationPlan,
         occurred_at: i64,
-        confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
+        confirm: impl AsyncFnOnce() -> (G, Result<Option<String>, LedgerError>),
     ) -> Result<ContinuationOutcome, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -230,12 +230,27 @@ impl Storage {
             )
             .await?;
             let (guard, checked) = confirm().await;
-            Ok((
-                checked
-                    .and_then(|()| use_event.check_fresh())
-                    .map(|()| (outcome, false)),
-                Some(guard),
-            ))
+            let result = async {
+                let window = checked?;
+                use_event.check_fresh()?;
+                // Without an observed window there is no evidence that this
+                // continuation left the original delivery window.
+                if let Some(window) = window.as_deref() {
+                    for team in outcome.teams.iter().filter(|team| team.moved) {
+                        super::messages::direct::record_moved_message_notices(
+                            &mut tx,
+                            &RunId(team.team.clone()),
+                            Some(&MemberId(team.member.clone())),
+                            Some(window),
+                        )
+                        .await?;
+                    }
+                    use_event.check_fresh()?;
+                }
+                Ok((outcome, false))
+            }
+            .await;
+            Ok((result, Some(guard)))
         }
         .await;
         let (result, guard) = result.unwrap_or_else(|error| (Err(error), None));

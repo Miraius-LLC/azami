@@ -4180,9 +4180,12 @@ async fn append_in_transaction(
             let window = projection
                 .seat_binding(member)
                 .and_then(|binding| binding.window_id.as_deref());
-            messages::direct::record_moved_message_notices(transaction, run, member, window)
+            messages::direct::record_moved_message_notices(transaction, run, Some(member), window)
                 .await?;
         }
+    }
+    if matches!(first.event.transition, RunTransition::End) {
+        messages::direct::record_moved_message_notices(transaction, run, None, None).await?;
     }
     if moves_coordinator {
         messages::direct::retarget_waiting_reports(transaction, &projection).await?;
