@@ -342,7 +342,7 @@ async fn initialized_lifecycle_excludes_repeated_attempts_and_terminal_retry_pro
 
 #[cfg(unix)]
 #[tokio::test]
-async fn receipt_initialization_failure_after_first_or_replacement_subscription_is_not_success() {
+async fn receipt_store_failure_leaves_first_and_replacement_connections_live() {
     use WorkerLifecycle::*;
     for replacement in [false, true] {
         let script = if replacement {
@@ -357,28 +357,43 @@ async fn receipt_initialization_failure_after_first_or_replacement_subscription_
             std::fs::remove_dir_all(directory.path()).unwrap();
         }
         let events = Mutex::new(Vec::new());
-        let result = run_connection_with_persistent_receipts_observed(
+        let stop = Notify::new();
+        let run = run_connection_with_persistent_receipts_observed(
             &client,
             store,
             immediate_timing(),
             None,
-            (pending(), |event| {
+            (stop.notified(), |event| {
                 events.lock().unwrap().push(event);
-                if event == Connected {
+                if event == Connected && replacement {
                     std::fs::remove_dir_all(directory.path()).unwrap();
+                }
+                if (event == Connected && !replacement) || event == Restored {
+                    stop.notify_one();
                 }
             }),
             async |_, _, _| panic!("no deliveries"),
             async || pending().await,
-        )
-        .await;
-        assert!(result.is_err());
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), run)
+                .await
+                .unwrap(),
+            Ok(())
+        );
         assert_eq!(
             *events.lock().unwrap(),
             if replacement {
-                vec![Subscribed, Connected, Interrupted, Subscribed, Failed]
+                vec![
+                    Subscribed,
+                    Connected,
+                    Interrupted,
+                    Subscribed,
+                    Restored,
+                    Stopping,
+                ]
             } else {
-                vec![Subscribed, Failed]
+                vec![Subscribed, Connected, Stopping]
             }
         );
         server.await.unwrap();
