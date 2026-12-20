@@ -1424,8 +1424,6 @@ mod tests {
 
     #[test]
     fn reconnect_drops_peer_evidence_when_herdr_changes_between_foreground_reads() {
-        use TerminalPeer;
-
         let foreground = |herdr_pid| ClaudeForeground {
             herdr: Some(TerminalPeer {
                 uid: 42,
@@ -1465,8 +1463,6 @@ mod tests {
 
     #[test]
     fn reconnect_recheck_refuses_a_conversation_switch_in_the_same_process() {
-        use super::{TerminalPeer, claude_identity};
-
         let target = TargetId("pane".into());
         let start = NonZeroU64::MIN;
         let observed = |session: &str| ClaudeObservation {
@@ -1865,16 +1861,8 @@ mod tests {
             &'a self,
             target: &'a TargetId,
             uid: u32,
-        ) -> HostFuture<
-            'a,
-            Result<
-                (
-                    Vec<azami_plugin::worker::TerminalProcess>,
-                    Option<TerminalPeer>,
-                ),
-                NativeRouteRejection,
-            >,
-        > {
+        ) -> HostFuture<'a, Result<azami_plugin::worker::StampedForeground, NativeRouteRejection>>
+        {
             use azami_plugin::worker::TerminalProcess;
             use std::sync::atomic::Ordering;
             assert_eq!(target.0, "pane");
