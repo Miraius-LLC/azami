@@ -544,6 +544,7 @@ mod tests {
         assert_eq!(client.image().unwrap(), expected);
     }
 
+    #[cfg(feature = "bundled-herdr")]
     #[tokio::test]
     async fn replacing_the_terminal_generation_never_runs_the_pane_query() {
         let mut path = rendezvous().unwrap().into_os_string();

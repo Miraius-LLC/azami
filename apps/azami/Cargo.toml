@@ -10,6 +10,10 @@ publish.workspace = true
 [package.metadata.dist]
 dist = true
 
+[features]
+default = ["bundled-herdr"]
+bundled-herdr = ["dep:azami-plugin-herdr"]
+
 [dependencies]
 azami-cli = { path = "../cli" }
 azami-client = { path = "../../packages/client" }
@@ -19,7 +23,7 @@ azami-i18n = { path = "../../packages/i18n" }
 azami-mcp = { path = "../mcp" }
 azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
-azami-plugin-herdr.workspace = true
+azami-plugin-herdr = { workspace = true, optional = true }
 azami-server.workspace = true
 azami-storage.workspace = true
 azami-worker = { path = "../worker" }

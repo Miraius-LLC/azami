@@ -950,7 +950,7 @@ pub(super) async fn run(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let adapter_id = Some(super::worker_service_adapter().id());
+    let adapter_id = super::worker_service_adapter().map(|adapter| adapter.id());
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let adapter_id: Option<&str> = None;
     let adapter_offered =

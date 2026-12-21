@@ -12,8 +12,9 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
-    time::Duration,
 };
+
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
@@ -28,7 +29,9 @@ const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 
 pub(crate) fn in_herdr() -> bool {
-    std::env::var_os("HERDR_SOCKET_PATH").is_some() && std::env::var_os("HERDR_PANE_ID").is_some()
+    cfg!(feature = "bundled-herdr")
+        && std::env::var_os("HERDR_SOCKET_PATH").is_some()
+        && std::env::var_os("HERDR_PANE_ID").is_some()
 }
 
 pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
@@ -42,6 +45,7 @@ pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
         )
         .into());
     }
+    #[cfg(feature = "bundled-herdr")]
     let directory = match (
         std::env::var_os("HERDR_SOCKET_PATH"),
         std::env::var("HERDR_PANE_ID").ok(),
@@ -53,9 +57,15 @@ pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?,
-        _ => Path::new("/tmp").join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())),
+        _ => local_directory(),
     };
+    #[cfg(not(feature = "bundled-herdr"))]
+    let directory = local_directory();
     launch(arguments, &directory)
+}
+
+fn local_directory() -> PathBuf {
+    Path::new("/tmp").join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple()))
 }
 
 fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError> {

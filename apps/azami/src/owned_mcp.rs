@@ -721,6 +721,9 @@ impl Launch {
 
     async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
         use std::io;
+        if !cfg!(feature = "bundled-herdr") {
+            return Ok(None);
+        }
         let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
             return Ok(None);
         };

@@ -85,6 +85,16 @@ jobs:
               fi
             ' sh "$database" "$fixture_check"
           done
+      - name: Verify the CLI without the bundled terminal plugin
+        shell: bash
+        run: |
+          dependencies="$(cargo tree --locked -p azami --no-default-features -e normal,build --prefix none)"
+          plugin='(^|[[:space:]])azami-plugin-herdr[[:space:]]'
+          if [[ "$dependencies" =~ $plugin ]]; then
+            echo "The terminal plugin is still in the standalone product dependency graph."
+            exit 1
+          fi
+          cargo run --quiet --locked -p azami --no-default-features -- team --help
       - name: Run workspace checks
         shell: bash
         env:

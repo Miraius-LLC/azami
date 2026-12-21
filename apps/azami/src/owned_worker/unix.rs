@@ -340,7 +340,7 @@ impl Launches {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-herdr"))]
 mod tests {
     use std::{
         path::Path,

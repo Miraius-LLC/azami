@@ -76,6 +76,12 @@ available for this task, and the task calls `mise run check:shared` with the cac
 enabled. The standard setup and pre-push hook work without sccache.
 See [Releasing](release.md) for the maintainer release workflow.
 
+The regular build includes the bundled Herdr integration. To check the CLI
+with no terminal plugin, run
+`cargo build --locked -p azami --no-default-features --bin azami`.
+CI checks that the standalone product dependency graph excludes the plugin
+and runs its Team help entry point.
+
 ## Verify on native Windows
 
 Use the pinned MSVC Rust toolchain with rustfmt and Clippy, Visual Studio

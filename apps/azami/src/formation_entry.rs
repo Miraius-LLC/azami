@@ -34,6 +34,7 @@ async fn prepare(
     .await
 }
 
+#[cfg(any(feature = "bundled-herdr", all(test, unix)))]
 async fn verify_picker_binding(
     host: &dyn azami_plugin::WorkerHost,
     origin: &MemberConnectionBinding,
@@ -100,6 +101,7 @@ async fn picker_distinguishes_missing_from_changed_member_observations() {
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
 pub(super) async fn picker_statuses(
     client: Client,
     host: &dyn azami_plugin::WorkerHost,
@@ -169,6 +171,7 @@ struct EntryPreparation<'a> {
     message: Option<MessagePreparation<'a>>,
 }
 
+#[cfg(feature = "bundled-herdr")]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,

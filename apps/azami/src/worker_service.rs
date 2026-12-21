@@ -1093,7 +1093,10 @@ fn configured_endpoint(
     if explicit.is_some() {
         return Ok(explicit);
     }
-    crate::worker_service_adapter()
+    let Some(adapter) = crate::worker_service_adapter() else {
+        return Ok(None);
+    };
+    adapter
         .endpoint(Some(&paths.home), xdg, false)
         .map(|endpoint| endpoint.map(|endpoint| endpoint.path))
         .map_err(|_| Error::ProviderUnavailable)
@@ -1102,7 +1105,12 @@ fn configured_endpoint(
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
     let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
-    let Some(approval) = local.worker_adapter(crate::worker_service_adapter().id()) else {
+    let Some(adapter) = crate::worker_service_adapter() else {
+        let mut plan = saved.clone();
+        set_adapter(&mut plan, None, "default")?;
+        return Ok(plan);
+    };
+    let Some(approval) = local.worker_adapter(adapter.id()) else {
         return Ok(saved.clone());
     };
     let endpoint = approved_endpoint(approval, || {
@@ -1357,6 +1365,9 @@ pub(crate) fn resolve_adapter(
     config: Option<&Path>,
     managed: bool,
 ) -> Result<Option<WorkerEndpoint>, Failure> {
+    let Some(adapter) = crate::worker_service_adapter() else {
+        return Ok(None);
+    };
     if managed && std::env::var_os(ADAPTER_DISABLED).as_deref() == Some(OsStr::new("1")) {
         return Ok(None);
     }
@@ -1366,7 +1377,7 @@ pub(crate) fn resolve_adapter(
             source: WORKER_PROVIDER_SOCKET_ENV,
         }));
     }
-    if !managed && let Some(approved) = local.worker_adapter(crate::worker_service_adapter().id()) {
+    if !managed && let Some(approved) = local.worker_adapter(adapter.id()) {
         if !approved.enabled {
             return Ok(None);
         }
@@ -1386,7 +1397,7 @@ pub(crate) fn resolve_adapter(
             source: "worker.provider_socket",
         }));
     }
-    crate::worker_service_adapter()
+    adapter
         .endpoint(home, config, !managed)
         .map_err(|error| Failure::InvalidConfiguration {
             diagnostic: error.diagnostic,
@@ -1394,10 +1405,10 @@ pub(crate) fn resolve_adapter(
 }
 
 async fn provider_available(path: &Path) -> bool {
-    crate::worker_service_adapter()
-        .probe(path, None)
-        .await
-        .is_ok()
+    let Some(adapter) = crate::worker_service_adapter() else {
+        return false;
+    };
+    adapter.probe(path, None).await.is_ok()
 }
 
 async fn verify_install_provider(
@@ -1409,10 +1420,8 @@ async fn verify_install_provider(
         return Ok(());
     };
     let expected = invoking_target.filter(|_| !saved && plan.provider_source == "default");
-    match crate::worker_service_adapter()
-        .probe(socket, expected)
-        .await
-    {
+    let adapter = crate::worker_service_adapter().ok_or(Error::ProviderUnavailable)?;
+    match adapter.probe(socket, expected).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(Error::ProviderTargetUnverified),
         Err(_) => Err(Error::ProviderUnavailable),
@@ -1420,7 +1429,7 @@ async fn verify_install_provider(
 }
 
 async fn verify_install_adapter(plan: &mut Plan, saved: bool) -> Result<(), Error> {
-    let target = crate::worker_service_adapter().invoking_target();
+    let target = crate::worker_service_adapter().and_then(|adapter| adapter.invoking_target());
     match verify_install_provider(plan, saved, target.as_deref()).await {
         Err(Error::ProviderUnavailable) if !saved && plan.provider_source == "default" => {
             set_adapter(plan, None, "default")
@@ -1525,7 +1534,8 @@ async fn plan(
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let local = service_config(paths, xdg.as_deref()).map_err(Failure::Service)?;
-    let approval = local.worker_adapter(crate::worker_service_adapter().id());
+    let approval =
+        crate::worker_service_adapter().and_then(|adapter| local.worker_adapter(adapter.id()));
     let config = config
         .map(|path| absolute(path, &cwd))
         .transpose()
@@ -2093,7 +2103,7 @@ pub(super) fn inspect_adapter_approval(
     plugin: &str,
     retry: &str,
 ) -> Result<(), Failure> {
-    if plugin == crate::worker_service_adapter().id()
+    if crate::worker_service_adapter().is_some_and(|adapter| plugin == adapter.id())
         && let Ok(paths) = service_paths()
         && paths
             .manifest()
@@ -2130,7 +2140,7 @@ pub(super) fn inspect_adapter_approval(
 }
 
 pub(super) fn setup_adapter_socket(plugin: &str, xdg: Option<&Path>) -> Option<PathBuf> {
-    if plugin != crate::worker_service_adapter().id() {
+    if plugin != crate::worker_service_adapter()?.id() {
         return None;
     }
     let paths = service_paths().ok()?;
@@ -2579,5 +2589,5 @@ mod tests;
 #[cfg(test)]
 mod path_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-herdr"))]
 mod adapter_tests;

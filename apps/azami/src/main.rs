@@ -7,7 +7,10 @@ mod code_enrollment;
 #[cfg(unix)]
 mod formation_copy;
 mod formation_entry;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
 mod herdr_picker;
 mod open_wait_checkpoint;
 #[cfg(unix)]
@@ -22,7 +25,11 @@ mod worker_output;
 mod worker_pairing;
 mod worker_trust;
 
-const SETUP_PLUGINS: &[&dyn azami_plugin::Plugin] = &[&azami_plugin_herdr::HerdrPlugin];
+#[cfg(feature = "bundled-herdr")]
+const PLUGINS: &[&dyn azami_plugin::Plugin] = &[&azami_plugin_herdr::HerdrPlugin];
+
+#[cfg(not(feature = "bundled-herdr"))]
+const PLUGINS: &[&dyn azami_plugin::Plugin] = &[];
 
 use std::{
     ffi::OsString,
@@ -62,16 +69,25 @@ mod managed_codex;
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
+// On Unix the standalone build retains the client protocol for local Codex,
+// while the owned relay currently needs the bundled adapter.
+#[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_mcp;
+#[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn worker_service_adapter() -> &'static dyn azami_plugin::worker::WorkerServiceAdapter {
-    &azami_plugin_herdr::service::ServiceAdapter
+fn worker_service_adapter() -> Option<&'static dyn azami_plugin::worker::WorkerServiceAdapter> {
+    #[cfg(feature = "bundled-herdr")]
+    {
+        Some(&azami_plugin_herdr::service::ServiceAdapter)
+    }
+    #[cfg(not(feature = "bundled-herdr"))]
+    None
 }
 
 fn main() -> ExitCode {
@@ -349,7 +365,7 @@ async fn run_invocation(
                 agent,
                 invocation.json,
                 &mut invocation.language,
-                SETUP_PLUGINS,
+                PLUGINS,
                 invocation.language_option.is_some(),
             )
             .await
@@ -1404,8 +1420,7 @@ async fn run_command(
 
             let check_command = readiness_retry_command(config_path);
             build_identity::log("server");
-            let herdr = azami_plugin_herdr::HerdrPlugin;
-            let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
+            let hooks = azami_core::Hooks::with_plugins(PLUGINS);
             azami_server::serve(config, &hooks).await.map_err(|error| {
                 if let Some(failure) = error
                     .get_ref()
@@ -1425,7 +1440,7 @@ async fn run_command(
         } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
         Command::Config {
             action: ConfigCommand::Plugin { action },
-        } => setup::manage_plugin(action, SETUP_PLUGINS, json, language, &mut *output).await,
+        } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
         Command::Login {
             server,
             with_worker,
@@ -1691,8 +1706,16 @@ async fn run_command(
             )
         }
         Command::HookReceipt => Ok(()),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(all(
+            feature = "bundled-herdr",
+            any(target_os = "macos", target_os = "linux")
+        ))]
         Command::HerdrPickerPopup => herdr_picker::run(language, json).await,
+        #[cfg(all(
+            not(feature = "bundled-herdr"),
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        Command::HerdrPickerPopup => Err(Failure::InvalidArguments),
     }
 }
 
@@ -2531,10 +2554,13 @@ impl MemberConfiguration {
         // Check for a local Member before reading Worker configuration. The
         // provider and the Worker still verify the pane session and server seat.
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
+        #[cfg(feature = "bundled-herdr")]
         let pane = std::env::var("HERDR_PANE_ID")
             .ok()
             .filter(|pane| !pane.trim().is_empty())
             .map(TargetId);
+        #[cfg(not(feature = "bundled-herdr"))]
+        let pane: Option<TargetId> = None;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let pane = pane.or_else(|| {
             claude_session
@@ -2693,10 +2719,17 @@ async fn observe_member_connection(
     };
     let deadline = member_phase_deadline(settings)?;
     let pane = &configuration.pane;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     let local = pane.0.starts_with("tty:");
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        not(any(target_os = "macos", target_os = "linux"))
+    ))]
     let local = false;
+    #[cfg(feature = "bundled-herdr")]
     let plugin = if local {
         None
     } else {
@@ -2709,6 +2742,7 @@ async fn observe_member_connection(
                 .claude_session
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str);
+            #[cfg(feature = "bundled-herdr")]
             if let Some(plugin) = &plugin {
                 return plugin.member_session(pane, caller).await;
             }
@@ -2717,7 +2751,10 @@ async fn observe_member_connection(
             }
             Ok(None)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "bundled-herdr",
+            not(any(target_os = "linux", target_os = "macos"))
+        ))]
         {
             let observation = plugin
                 .as_ref()
@@ -2726,6 +2763,11 @@ async fn observe_member_connection(
                 .await?;
             Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
         }
+        #[cfg(all(
+            not(feature = "bundled-herdr"),
+            not(any(target_os = "macos", target_os = "linux"))
+        ))]
+        Ok::<Option<SessionId>, azami_plugin::HostUnavailable>(None)
     };
     let session = tokio::time::timeout_at(deadline, observation)
         .await
@@ -2740,6 +2782,7 @@ async fn observe_member_connection(
             ))
         })?
         .ok_or_else(no_observation)?;
+    #[cfg(feature = "bundled-herdr")]
     if let Some(caller) = &configuration.claude_session
         && !local
         && !caller.to_str().is_some_and(|caller| {
@@ -2760,6 +2803,7 @@ async fn observe_member_connection(
         pane: pane.clone(),
         session: session.clone(),
     };
+    #[cfg(feature = "bundled-herdr")]
     let host: std::sync::Arc<dyn WorkerHost> = match plugin {
         Some(plugin) => std::sync::Arc::new(plugin),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2767,10 +2811,29 @@ async fn observe_member_connection(
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         None => unreachable!("native terminals are disabled on this platform"),
     };
-    Ok((host, binding))
+    #[cfg(all(
+        not(feature = "bundled-herdr"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
+    #[cfg(any(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    {
+        Ok((host, binding))
+    }
+    #[cfg(all(
+        not(feature = "bundled-herdr"),
+        not(any(target_os = "macos", target_os = "linux"))
+    ))]
+    {
+        let _ = binding;
+        Err(no_observation())
+    }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "bundled-herdr", unix))]
 fn member_host(
     settings: &ResolvedSettings<'_>,
 ) -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
@@ -3065,10 +3128,13 @@ async fn run_worker(
             use std::io::IsTerminal as _;
 
             let timing = timing()?;
+            #[cfg(feature = "bundled-herdr")]
             let explicit = settings.worker_provider_socket.as_ref();
+            #[cfg(feature = "bundled-herdr")]
             let herdr_socket = explicit
                 .map(|setting| setting.value.clone())
                 .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from));
+            #[cfg(feature = "bundled-herdr")]
             let host = herdr_socket.and_then(|socket| {
                 let executable = std::env::var_os("HERDR_BIN_PATH")
                     .map(PathBuf::from)
@@ -3093,6 +3159,9 @@ async fn run_worker(
                 .ok()
                 .map(std::sync::Arc::new)
             });
+            #[cfg(not(feature = "bundled-herdr"))]
+            let host: Option<std::sync::Arc<owned_worker::windows::WindowsOwnedHost>> = None;
+            #[cfg(feature = "bundled-herdr")]
             if explicit.is_some() && host.is_none() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
             }
@@ -3210,7 +3279,10 @@ async fn run_worker(
                 )?
                 .map(|endpoint| endpoint.path)
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             let native_host = adapter_endpoint
                 .as_ref()
                 .map(|path| {
@@ -3222,7 +3294,10 @@ async fn run_worker(
                         })
                 })
                 .transpose()?;
-            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                all(unix, not(any(target_os = "linux", target_os = "macos")))
+            ))]
             let plugin = {
                 let socket = settings
                     .worker_provider_socket
@@ -3235,15 +3310,31 @@ async fn run_worker(
                     })?;
                 Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             let local_host = std::sync::Arc::new(match native_host.clone() {
                 Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(terminal),
                 None => azami_worker::claude::ClaudeHost::new(None),
             });
+            #[cfg(all(
+                not(feature = "bundled-herdr"),
+                any(target_os = "linux", target_os = "macos")
+            ))]
+            let local_host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
-            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                all(unix, not(any(target_os = "linux", target_os = "macos")))
+            ))]
             let host = plugin;
+            #[cfg(all(
+                not(feature = "bundled-herdr"),
+                all(unix, not(any(target_os = "linux", target_os = "macos")))
+            ))]
+            let host: Option<std::sync::Arc<dyn WorkerHost>> = None;
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
@@ -3335,6 +3426,12 @@ async fn run_worker(
                                 local_host.clone(),
                                 adapter_endpoint.clone(),
                                 |receipt, executable, worker, generation| {
+                                    #[cfg(not(feature = "bundled-herdr"))]
+                                    {
+                                        let _ = (receipt, executable, worker, generation);
+                                        None
+                                    }
+                                    #[cfg(feature = "bundled-herdr")]
                                     start_unix_owned_dispatch(
                                         receipt,
                                         executable,
@@ -3371,7 +3468,9 @@ async fn run_worker(
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
                     .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
-                if let Some(socket) = &settings.worker_provider_socket {
+                if cfg!(feature = "bundled-herdr")
+                    && let Some(socket) = &settings.worker_provider_socket
+                {
                     listener
                         .publish_provider_socket(&socket.value)
                         .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
@@ -3427,7 +3526,10 @@ async fn run_worker(
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "macos", target_os = "linux")
+            ))]
             let _owned_relay = std::env::current_exe()
                 .and_then(std::fs::File::open)
                 .ok()
@@ -3553,7 +3655,10 @@ async fn run_worker(
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             let notices = worker_notices::WorkerNotices::new(json, language);
             build_identity::log("worker");
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "macos", target_os = "linux")
+            ))]
             let client = client.with_owned_task_delivery(_owned_relay.is_some());
             let result = worker_output
                 .run(&notices, async {
@@ -3708,7 +3813,10 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
     Ok(deadline)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
 fn start_unix_owned_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
