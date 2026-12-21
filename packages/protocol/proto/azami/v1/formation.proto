@@ -601,6 +601,8 @@ message ReconnectMemberSeatRequest {
   string foreground_launch = 5;
   repeated Source sources = 6;
   bool lookup = 7;
+  // The Worker-verified address, distinct from the terminal and session IDs.
+  optional string destination_window_id = 8;
 }
 
 message ReconnectMemberSeatResponse {

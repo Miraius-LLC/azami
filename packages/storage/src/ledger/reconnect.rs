@@ -168,7 +168,11 @@ impl Storage {
                 },
                 &mut run,
                 &rows,
-                (rebind::RebindDelivery::Native, true, None),
+                (
+                    rebind::RebindDelivery::Native,
+                    true,
+                    request.destination.window_id.as_deref(),
+                ),
             )
             .await?;
             let (guard, checked) = confirm().await;
@@ -233,7 +237,10 @@ impl Storage {
             else {
                 return Ok(None);
             };
-            if saved != destination
+            if saved.node_id != destination.node_id
+                || saved.pane_id != destination.pane_id
+                || saved.session_id != destination.session_id
+                || (saved.window_id.is_some() && saved.window_id != destination.window_id)
                 || member_entry::placement_event_id(&rows, member) != Some(expected.as_str())
             {
                 return Ok(None);
@@ -241,7 +248,7 @@ impl Storage {
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
             Ok(
-                (!run.is_ended() && run.seat_binding(member) == Some(destination)).then(|| {
+                (!run.is_ended() && run.seat_binding(member) == Some(saved)).then(|| {
                     ReconnectOutcome::Moved {
                         team,
                         member: member.clone(),

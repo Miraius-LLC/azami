@@ -30,13 +30,17 @@ impl WorkerTransport {
             node_id: node,
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
-            window_id: None,
+            window_id: request.destination_window_id,
         };
         let generation = &request.connection_generation;
         if !bounded(generation)
             || !bounded(&request.command_id)
             || !bounded(&destination.pane_id)
             || !bounded(&destination.session_id)
+            || destination
+                .window_id
+                .as_deref()
+                .is_some_and(|window| !bounded(window))
             || request.foreground_launch.len() != 64
             || !request
                 .foreground_launch
@@ -63,6 +67,19 @@ impl WorkerTransport {
                     };
                     if pane.observation.foreground_launch()
                         != Some(request.foreground_launch.as_str())
+                    {
+                        return None;
+                    }
+                    if let Some(window) = &destination.window_id
+                        && (pane.observation.window_id.as_ref() != Some(window)
+                            || observations
+                                .panes()
+                                .filter(|candidate| {
+                                    candidate.observation.window_id.as_ref() == Some(window)
+                                })
+                                .take(2)
+                                .count()
+                                != 1)
                     {
                         return None;
                     }

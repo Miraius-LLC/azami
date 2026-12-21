@@ -5570,6 +5570,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
         session_id: "current-claude".into(),
+        window_id: Some("current-window".into()),
         ..lead.binding.clone()
     };
     let credential = (ORIGIN, &lead.digest);
@@ -5787,6 +5788,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             .await
             .unwrap(),
         None
+    );
+    let retired_window = SeatBinding {
+        window_id: Some("retired-window".into()),
+        ..destination.clone()
+    };
+    assert_eq!(
+        storage
+            .recorded_reconnect(credential, command, &retired_window)
+            .await
+            .unwrap(),
+        None,
     );
     let rows = storage.read_run_events(&team).await.unwrap();
     let successors: Vec<_> = rows
