@@ -124,7 +124,11 @@ still requires exact non-submission evidence after admission.
 
 Initial seating, changes to seating, and rebind retain verified window
 identity independently of formation notices or delivery subscriptions.
-Historical seats continue to use the exact-session observation path.
+For a seat with a recorded conversation, a window ID saved from a later
+observation is auxiliary evidence in the current-seat row. Replaying Events
+does not reconstruct that evidence. Without a saved window ID, an authenticated
+observation must match the recorded conversation before the Server can save
+the window. The pane alone cannot establish a window match.
 
 When the authenticated Worker observes a different conversation in that same
 window, the Server records an ordinary Member rebind for each eligible Team.

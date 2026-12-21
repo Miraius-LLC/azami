@@ -107,6 +107,9 @@ async fn exercise_observed_rebind(url: &str) {
         }, |_| true,
     ).await.unwrap();
     let store = &transport.storage;
+    let unmarked = RunId("unmarked-window".into());
+    let before_unmarked = store.direct_seats_for_team(&unmarked).await.unwrap();
+    assert_eq!(before_unmarked["leader"].2, None);
     for pane in [
         "kept-window",
         "replaced-window",
@@ -432,6 +435,26 @@ async fn exercise_observed_rebind(url: &str) {
             .iter()
             .map(|row| &row.entry.event.transition)
             .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        store.direct_seats_for_team(&unmarked).await.unwrap(),
+        before_unmarked,
+        "a verified observation of another conversation must not fill the missing window ID"
+    );
+    let (unmarked_run, _) = store
+        .read_rebind_placement(
+            &unmarked,
+            &azami_storage::RebindAuthority::Owner("owner"),
+            &MemberId("leader".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unmarked_run
+            .seat_binding(&MemberId("leader".into()))
+            .unwrap()
+            .session_id,
+        session("unmarked-window")
     );
     for pane in [
         "replaced-window",
