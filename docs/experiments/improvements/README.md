@@ -93,6 +93,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | server | Explain the close delay without a delivery subscription | Declined | The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close. | [Record](../server/team-close-notice-wait.md) |
 | 2026-12-21 | worker | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
 | 2026-12-19 | client | Share type-independent Delivery RPC retry work | Declined | All dist pairs saved 128 bytes of .text against the registered 8 KiB floor. The Delivery reply symbol group was unchanged and both ELF files grew. | [Record](../client/delivery-reply-monomorphization.md) |
 | 2026-12-18 | check | Compare SSD and APFS RAM-backed SQLite test Ledgers | Declined | RAM shortened the four tests by 4.1% in paired median and increased median end-to-end time from 0.485 s to 2.211 s. | [Record](../check/sqlite-test-ramdisk.md#results) |
@@ -266,6 +267,7 @@ No recorded trials.
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
 - **Compare cold and warm reads with exact Event vector capacity** — Repeat the matched read workload if ordinary latency variation obscures the result. ([Record](../server/exact-history-capacity.md#reads))
 - **Calibrate retained Ledger history weight against live allocations** — Repeat with a dedicated disposable fixture matching the live Event mix and text-length distribution. ([Record](../server/history-weight.md))
+- **Explain the close delay without a delivery subscription** — Repeat the same Operator close and original Command ID in a disposable Ledger. Reopen timeout attribution if exit 9 occurs without a reply drop, or reconsider the ordering if post-close handoff is required and verified after seat removal. ([Record](../server/team-close-notice-wait.md))
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
