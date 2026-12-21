@@ -3080,8 +3080,9 @@ mod tests {
                     json!({"pane_id": "recipient",
                         "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "received-session"}}),
                 ]).await;
-                // The fake host never accepts a process lookup or a peer Connection.
-                drop(listener);
+                // Further lookups must not reach this fixture, even if a
+                // child process inherited the listener descriptor.
+                std::fs::remove_file(&socket).unwrap();
             }
         );
         assert_eq!(matched, Ok(ReceiptSessionMatch::Match));

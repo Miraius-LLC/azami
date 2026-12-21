@@ -2,6 +2,9 @@
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
+#[cfg(unix)]
+#[path = "support/socket.rs"]
+mod socket_fixture;
 mod support;
 
 use std::process::Command;
@@ -12444,11 +12447,13 @@ mod worker_connection {
             }
         }
 
-        // Leave both implicit socket paths behind with no listener.
-        drop(default_listener);
+        // Unlink the old address before replacing it with an endpoint that
+        // refuses connections, even if a child still holds the old listener.
+        std::fs::remove_file(&socket).unwrap();
+        let _unnamed_not_listening = crate::socket_fixture::bind_without_listening(&socket);
         let main = socket_directory.join("herdr/sessions/main/herdr.sock");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
-        drop(UnixListener::bind(&main).unwrap());
+        let _main_not_listening = crate::socket_fixture::bind_without_listening(&main);
         let named = socket_directory.join("herdr/sessions/work/herdr.sock");
         std::fs::create_dir_all(named.parent().unwrap()).unwrap();
 

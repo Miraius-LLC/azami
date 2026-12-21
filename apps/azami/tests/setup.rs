@@ -2,6 +2,9 @@
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/socket.rs"]
+mod socket_fixture;
 
 use std::{
     fs,
@@ -1803,17 +1806,9 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(socket).unwrap();
     let unnamed = directory.join("herdr.sock");
-    let default_listener = if stale_default || session.is_some() {
-        let listener = UnixListener::bind(unnamed).unwrap();
-        if stale_default {
-            drop(listener);
-            None
-        } else {
-            Some(listener)
-        }
-    } else {
-        None
-    };
+    let _stale_socket = stale_default.then(|| socket_fixture::bind_without_listening(&unnamed));
+    let default_listener =
+        (!stale_default && session.is_some()).then(|| UnixListener::bind(unnamed).unwrap());
     let mut command = AsyncCommand::from(env(root.path(), &[]));
     command
         .args(["setup", "--yes", "--json"])
