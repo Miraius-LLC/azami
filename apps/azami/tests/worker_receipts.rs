@@ -64,9 +64,12 @@ async fn foreground_worker_exposes_owned_delivery_until_its_relay_stops() {
 
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let root = directory.path();
+    let ledger = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = receipt_database_url(root, None).await;
+    let database_url = receipt_database_url(ledger.path(), None).await;
     let config = server_config(root.join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let client = Client::new(

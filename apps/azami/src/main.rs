@@ -1664,18 +1664,20 @@ async fn run_command(
                     arguments,
                 },
         } => {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let terminal = {
-                #[cfg(feature = "bundled-herdr")]
-                let pane = if json {
-                    None
-                } else {
-                    azami_plugin_herdr::current_unix_pane().await
-                };
-                #[cfg(not(feature = "bundled-herdr"))]
-                let pane = None;
-                pane
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            let terminal = if json {
+                None
+            } else {
+                azami_plugin_herdr::current_unix_pane().await
             };
+            #[cfg(all(
+                not(feature = "bundled-herdr"),
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            let terminal = None;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !json && team.is_none() && (!arguments.is_empty() || terminal.is_some()) {
                 return managed_codex::run(arguments, terminal)
@@ -1702,7 +1704,7 @@ async fn run_command(
                 .then(|| std::env::var("HERDR_PANE_ID").ok())
                 .flatten()
                 .filter(|id| !id.is_empty())
-                .map(TargetId);
+                .map(azami_plugin::TargetId);
             owned_codex::run(json, language, selection, target)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
