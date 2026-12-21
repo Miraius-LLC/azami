@@ -1833,7 +1833,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     stop_server(server).await;
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 #[tokio::test]
 async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
     verify_receipt_host_replacement(true).await;
@@ -1845,13 +1845,19 @@ async fn receipt_host_confirms_an_admitted_codex_receipt_without_a_herdr_socket(
     verify_receipt_host_replacement(false).await;
 }
 
-#[cfg(unix)]
+#[cfg(any(
+    all(unix, feature = "bundled-herdr"),
+    target_os = "macos",
+    target_os = "linux"
+))]
 async fn verify_receipt_host_replacement(herdr_present: bool) {
     use std::{
         process::Stdio,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    #[cfg(feature = "bundled-herdr")]
+    use tokio::io::AsyncBufReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
 
     use azami_client::{
         BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
@@ -2151,18 +2157,33 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
         );
     }
 
+    #[cfg(feature = "bundled-herdr")]
     let herdr_socket = root.path().join("herdr.sock");
+    #[cfg(feature = "bundled-herdr")]
     let herdr_listener =
         herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
+    #[cfg(feature = "bundled-herdr")]
     let terminal = std::sync::Arc::new(
         azami_plugin_herdr::HerdrWorkerProvider::default()
             .host(Some(&herdr_socket))
             .unwrap(),
     );
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        not(any(target_os = "macos", target_os = "linux"))
+    ))]
     let observer = terminal;
+    #[cfg(not(feature = "bundled-herdr"))]
+    let observer = {
+        assert!(!herdr_present);
+        azami_worker::claude::ClaudeHost::new(None)
+    };
+    #[cfg(feature = "bundled-herdr")]
     let snapshot = async {
         if let Some(listener) = herdr_listener {
             let (stream, _) = listener.accept().await.unwrap();
@@ -2181,6 +2202,8 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
                 .unwrap();
         }
     };
+    #[cfg(not(feature = "bundled-herdr"))]
+    let snapshot = std::future::ready(());
     let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(
             host.receive(&listener, Some(&observer), budget),

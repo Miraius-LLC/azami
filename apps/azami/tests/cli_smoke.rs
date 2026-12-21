@@ -3390,7 +3390,10 @@ mod worker_connection {
 
     #[cfg(unix)]
     mod owned_observations;
-    #[cfg(unix)]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     mod picker;
     #[cfg(unix)]
     mod private_ca;
@@ -4813,13 +4816,19 @@ mod worker_connection {
         assert!(server.await.unwrap_err().is_cancelled());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     #[tokio::test]
     async fn enrolled_team_create_uses_saved_origin() {
         enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create"), None).await;
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
@@ -4831,7 +4840,10 @@ mod worker_connection {
         .await;
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
     async fn enrolled_team_create_fixture(fixture: ServerFixture, popup: Option<picker::Scenario>) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
