@@ -198,6 +198,8 @@ impl WaitingRow {
                     .filter(|text| text.starts_with(DELIVERY_BODY_EXPIRED))
                     .map(|_| DELIVERY_BODY_EXPIRED)
             })?;
+        let legacy_unconfirmed =
+            reason == LEGACY_EXPIRED_UNCONFIRMED && !self.legacy_expiry_waiting;
         let reason = if self.original_body_expired
             && matches!(reason, CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
         {
@@ -244,7 +246,7 @@ impl WaitingRow {
                 .collect(),
             reason: reason.to_owned(),
             issue,
-            input_unknown: self.original_unknown.unwrap_or(true),
+            input_unknown: self.original_unknown.unwrap_or(true) || legacy_unconfirmed,
             delivered: self.original_delivered.unwrap_or(false),
         })
     }
@@ -1716,7 +1718,8 @@ pub(super) async fn notice_expired_messages(
     wake: &mut Vec<MessageEndpoint>,
 ) -> Result<(), MessageError> {
     let sql = format!(
-        "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id, COALESCE(d.reason = $3, FALSE)
+        "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id,
+              COALESCE(d.reason = $3, FALSE), COALESCE(d.offer_route = 'direct', FALSE)
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
          WHERE d.state = 'waiting' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
@@ -1727,13 +1730,13 @@ pub(super) async fn notice_expired_messages(
         super::MESSAGE_SWEEP_BATCH,
     );
     let expired = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, String, String, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
+        sqlx::query_as::<_, (String, String, String, bool, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(now)
             .bind(limit)
             .bind(CODEX_THREAD_MISSING)
             .fetch_all(conn)
     })?;
-    for (delivery, team, member, held_codex) in expired {
+    for (delivery, team, member, held_codex, direct) in expired {
         if !delivery
             .strip_prefix("delivery:message:")
             .is_some_and(|command| command.starts_with(window_notices::PREFIX))
@@ -1756,7 +1759,7 @@ pub(super) async fn notice_expired_messages(
                      JOIN azami_messages m ON m.sequence = d.message_sequence
                      WHERE d.delivery_id = $2 AND m.source_operator IS NULL
                      ON CONFLICT (delivery_id) DO UPDATE SET notice_body = excluded.notice_body
-                     WHERE excluded.notice_body LIKE '%' || $8 || '%'
+                     WHERE $9 AND NOT $3
                        AND azami_direct_deliveries.state = 'waiting'
                        AND azami_direct_deliveries.offer_route IS NULL
                      RETURNING team_id, member_id",
@@ -1769,6 +1772,7 @@ pub(super) async fn notice_expired_messages(
                 .bind(LEGACY_EXPIRED_UNCONFIRMED)
                 .bind(NON_DELIVERY_EXPIRED)
                 .bind(DELIVERY_BODY_EXPIRED)
+                .bind(direct)
                 .fetch_optional(conn)
             })?;
             if let Some((team, member)) = sender {
