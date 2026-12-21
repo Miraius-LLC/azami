@@ -87,6 +87,7 @@ async fn picker_distinguishes_missing_from_changed_member_observations() {
         origin: "http://127.0.0.1:7420".into(),
         pane: TargetId("pane".into()),
         session: SessionId("original".into()),
+        owned_generation: String::new(),
     };
     let deadline = Instant::now() + std::time::Duration::from_secs(1);
     for (observed, expected) in [

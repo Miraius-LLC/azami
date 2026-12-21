@@ -509,6 +509,7 @@ mod tests {
                 origin: "http://127.0.0.1:7420".into(),
                 pane: TargetId("lead-pane".into()),
                 session: SessionId("lead-session".into()),
+                owned_generation: String::new(),
             },
             status: ReadRunStatusResponse {
                 vacant_role_ids: vec!["review".into()],
