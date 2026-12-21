@@ -1136,7 +1136,16 @@ async fn reconnect_member(
         Err(_) => Reply::WorkerUnavailable,
     };
     let manual = || vec!["azami member rebind --help".into()];
+    let inspect = || {
+        format!(
+            "azami member reconnect --command-id {}",
+            azami_cli::quote_shell_word(&request.command),
+        )
+    };
     let retry = || {
+        if request.lookup {
+            return vec![inspect()];
+        }
         vec![request.team.as_ref().map_or_else(
             || "azami member reconnect".into(),
             |team| {
@@ -1146,12 +1155,6 @@ async fn reconnect_member(
                 )
             },
         )]
-    };
-    let inspect = || {
-        format!(
-            "azami member reconnect --command-id {}",
-            azami_cli::quote_shell_word(&request.command),
-        )
     };
     let (error, next) = match result {
         Reply::Moved { team, member } => {
