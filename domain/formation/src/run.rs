@@ -1840,18 +1840,21 @@ impl Run {
         member: &MemberId,
         destination: &SeatBinding,
     ) -> Result<(), TransitionError> {
-        if delivery.0.trim().is_empty() || self.seat_binding(member) != Some(destination) {
+        let seat = self
+            .seat_binding(member)
+            .filter(|seat| seat.same_pane_session(destination))
+            .ok_or(TransitionError::InvalidDeliveryDestination)?;
+        if delivery.0.trim().is_empty() {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
+        let destination = seat.clone();
         if self.deliveries.contains_key(delivery) {
             return Err(TransitionError::DuplicateDelivery);
         }
         self.message_notices
             .insert(delivery.clone(), member.clone());
-        self.deliveries.insert(
-            delivery.clone(),
-            DeliveryState::new(None, 0, destination.clone()),
-        );
+        self.deliveries
+            .insert(delivery.clone(), DeliveryState::new(None, 0, destination));
         Ok(())
     }
 
