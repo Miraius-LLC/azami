@@ -536,10 +536,11 @@ pub(in crate::ledger) async fn state(
     command: &str,
 ) -> Result<Option<MessageNotice>, MessageError> {
     let delivery = format!("delivery:{}", message_id(command));
+    let now = transaction_time_ms(tx).await?;
     let state = query!(tx, |conn| {
         sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
             "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
-                    m.body_swept = 1, d.started_ms IS NOT NULL,
+                    (m.body_swept = 1 OR m.expires_ms <= $2), d.started_ms IS NOT NULL,
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
                     COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
@@ -552,6 +553,7 @@ pub(in crate::ledger) async fn state(
                ))",
         )
         .bind(&delivery)
+        .bind(now)
         .fetch_optional(conn)
     })?;
     Ok(state.map(

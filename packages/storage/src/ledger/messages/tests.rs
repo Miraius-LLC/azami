@@ -1138,6 +1138,57 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                     && notice.input_unknown
             }))
     );
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_messages SET expires_ms = 1 WHERE command_id = $1 AND body_swept = 0",
+        )
+        .bind(&prepared.command_id)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let lookup = async || {
+        let MessageOutcome::Recorded(receipt) = storage
+            .lookup_message(sender.scope(), &prepared.command_id)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the saved Message");
+        };
+        receipt.notice
+    };
+    assert_eq!(
+        lookup().await,
+        MessageNotice::Direct {
+            compatibility: "expired",
+            stage: "unknown",
+            detail: None,
+            awaiting_outcome: None,
+        },
+        "the sender sees expiry even before a cleanup transaction runs"
+    );
+    storage
+        .record_direct_message_outcome(
+            &delivery,
+            node,
+            (window, None),
+            (ORIGIN, &[67; 32]),
+            crate::messages::DirectMessageOutcome::HandedOff,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup().await,
+        MessageNotice::Direct {
+            compatibility: "received",
+            stage: "handed_off",
+            detail: None,
+            awaiting_outcome: None,
+        },
+        "positive evidence takes precedence over expiry"
+    );
 }
 
 #[test]
