@@ -260,7 +260,7 @@ async fn exercise_observed_rebind(url: &str) {
             ),
         ),
     ] {
-        let (recorded, _) = store
+        let (recorded, _, _) = store
             .record_direct_message_outcome(
                 &messages[index],
                 "node",
