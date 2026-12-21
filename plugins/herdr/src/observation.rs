@@ -2449,47 +2449,6 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn rollout_fixture_child() {
-        use std::io::Write as _;
-        use std::process::{Command, Stdio};
-
-        let Some(path) = std::env::var_os("AZAMI_TEST_HERDR_ROLLOUT") else {
-            return;
-        };
-        let _rollout = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_HERDR_CHILD_ROLLOUT") {
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "observation::tests::rollout_fixture_child",
-                        "--nocapture"
-                    ])
-                    .env("AZAMI_TEST_HERDR_ROLLOUT", child_rollout)
-                    .env_remove("AZAMI_TEST_HERDR_CHILD_ROLLOUT")
-                    .env(
-                        "HOME",
-                        std::env::var_os("AZAMI_TEST_HERDR_CHILD_HOME").unwrap()
-                    )
-                    .stdin(Stdio::inherit())
-                    .stdout(Stdio::inherit())
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        } else {
-            println!("foreground={}", std::process::id());
-            std::io::stdout().flush().unwrap();
-            std::io::stdin().read_line(&mut String::new()).unwrap();
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
         use std::process::Stdio;
