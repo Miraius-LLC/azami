@@ -1064,8 +1064,20 @@ async fn forward_one(
                     && epoch == generation
                     && command == claim.request().command_id =>
                 {
-                    receipts.confirm_classified(&claim, settlement)?;
-                    return Ok(true);
+                    return match receipts.confirm_classified(&claim, settlement) {
+                        Ok(_) => Ok(true),
+                        Err(ReceiptHostError::Store(error)) => {
+                            emit(
+                                Priority::Important,
+                                format_args!(
+                                    "Could not settle the local Receipt, will retry: {error}"
+                                ),
+                            );
+                            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+                            Ok(false)
+                        }
+                        Err(error) => Err(error.into()),
+                    };
                 }
                 Some(FromChild::Receipt { .. }) => {
                     // A prior attempt timed out. A delayed result cannot

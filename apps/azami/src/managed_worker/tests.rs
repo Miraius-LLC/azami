@@ -448,6 +448,74 @@ fn new_child_defaults_to_v1_for_old_hosts() {
 }
 
 #[tokio::test]
+async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    fixture.save_receipt().await;
+    fixture
+        .save_receipt_for("later-delivery", "test-session")
+        .await;
+    let identity = child.identity.clone().unwrap();
+    let spool = fixture
+        .plan
+        .state
+        .join("hook-receipts")
+        .join(hex::encode(Sha256::digest(identity.origin.as_bytes())))
+        .join(hex::encode(Sha256::digest(identity.node.as_bytes())));
+    let held = spool.with_extension("held");
+    let activation = fixture.activation();
+
+    let accept = async |peer: &mut UnixStream, expected: &str| {
+        let ToChild::Receipt {
+            attempt,
+            generation,
+            receipt,
+        } = recv(peer).await.unwrap()
+        else {
+            panic!("expected a Receipt");
+        };
+        let command = receipt.into_request().command_id;
+        assert_eq!(command, expected);
+        send(
+            peer,
+            &FromChild::Receipt {
+                attempt,
+                generation,
+                command,
+                settlement: ReceiptSettlement::Accepted,
+            },
+        )
+        .await
+        .unwrap();
+        attempt
+    };
+
+    std::fs::rename(&spool, &held).unwrap();
+    let (failed, first_attempt) = tokio::join!(
+        forward_one(&mut child, &activation, false),
+        accept(&mut peer, "hook-turn-started:test-delivery"),
+    );
+    std::fs::rename(&held, &spool).unwrap();
+    assert!(!failed.unwrap());
+    assert_eq!(child.identity.as_ref(), Some(&identity));
+
+    let (later, _) = tokio::join!(
+        forward_one(&mut child, &activation, false),
+        accept(&mut peer, "hook-turn-started:later-delivery"),
+    );
+    assert!(later.unwrap());
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (retried, retry_attempt) = tokio::join!(
+        forward_one(&mut child, &activation, false),
+        accept(&mut peer, "hook-turn-started:test-delivery"),
+    );
+    assert!(retried.unwrap());
+    assert_ne!(first_attempt, retry_attempt);
+    assert!(fixture.receipts.claim(&identity).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     const LATE_LIMIT: usize = 64;
     let fixture = Fixture::new();
