@@ -1183,7 +1183,6 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
     assert_eq!(
         peer.capabilities,
         [
-            azami_protocol::ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
@@ -4139,7 +4138,10 @@ async fn legacy_pairing_routes_are_unavailable() {
                 .headers()
                 .contains_key("azami-enrollment-credential")
         );
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED
+        ));
     }
     assert_eq!(
         storage

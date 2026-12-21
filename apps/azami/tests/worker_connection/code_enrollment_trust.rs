@@ -297,8 +297,15 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     .await;
 
     store.save_client(origin, candidate.into()).unwrap();
-    let source = success(cli().args(["config", "explain"]).output().await.unwrap());
-    assert_eq!(source["result"]["credential_source"], "protected_file");
+    let target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+    assert_eq!(
+        store
+            .resolve(&target, None, None, true)
+            .unwrap()
+            .unwrap()
+            .source,
+        azami_config::CredentialSource::ProtectedFile
+    );
     let member = cli().args(["team", "list"]).output().await.unwrap();
     assert_eq!(member.status.code(), Some(15));
     let report: serde_json::Value = serde_json::from_slice(&member.stderr).unwrap();
@@ -582,9 +589,9 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     })
     .await
     .unwrap();
-    assert_eq!(output.0.code(), Some(78), "{}", output.1);
+    assert_eq!(output.0.code(), Some(2), "{}", output.1);
     assert!(
-        output.1.contains("legacy_operator_token_configured"),
+        output.1.contains("enrollment_credential_override"),
         "{}",
         output.1
     );
@@ -614,10 +621,7 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
         *origin
     );
     let operator = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
-    let operator_value = store
-        .resolve(&operator, None, None, false)
-        .unwrap()
-        .unwrap();
+    let operator_value = store.resolve(&operator, None, None, true).unwrap().unwrap();
     assert!(operator_value.secret.expose_secret() == operator_bearer);
     assert!(store.pending_enrollment(origin).unwrap().is_none());
 }

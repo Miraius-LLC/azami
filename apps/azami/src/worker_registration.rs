@@ -18,7 +18,7 @@ pub(crate) async fn revoke(origin: &str, node: &str, deadline_ms: u64) -> Result
     let target = CredentialTarget::new(origin, CredentialScope::Client)
         .map_err(super::worker_config_failure)?;
     let token = CredentialStore::from_environment()
-        .resolve(&target, None, None, false)
+        .resolve(&target, None, None, true)
         .map_err(super::worker_config_failure)?
         .ok_or(Failure::MissingOperatorCredential)?
         .secret;

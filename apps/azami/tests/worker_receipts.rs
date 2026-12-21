@@ -513,7 +513,6 @@ const RPC_DEADLINE_MS: u64 = 10_000;
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn foreground_owned_caller_cannot_write_after_relay_loss() {
-    use secrecy::ExposeSecret as _;
     use std::{fs, io::Write as _, os::unix::fs::symlink, process::Stdio};
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -1272,6 +1271,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let server = listeners.start(&config).await;
 
     let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    fixture_operator::FixtureOperator::register(&database_url, &origin, "test-operator").await;
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));

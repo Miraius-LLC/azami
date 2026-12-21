@@ -5885,7 +5885,7 @@ async fn check_wait_replacement(all_open: bool) {
         binary,
         false,
         fixture.health,
-        None,
+        fixture.listeners.as_ref(),
     )
     .await;
     trace.wait_for_calls(PREPARE_ENTRY, 1).await;

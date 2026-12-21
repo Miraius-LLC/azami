@@ -76,12 +76,9 @@ impl WorkerTransport {
     ) -> std::result::Result<Result<Reply>, ConnectError> {
         match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
             Ok((context, operation)) => {
-                let approver = if self.enrollment_origin.is_some() {
-                    registry::Approver::EnrolledClient
-                } else {
-                    registry::Approver::Bootstrap
-                };
-                context.execute_as(&self.storage, operation, approver).await
+                context
+                    .execute_as(&self.storage, operation, registry::Approver::EnrolledClient)
+                    .await
             }
             Err(refusal) => Ok(Err(refusal)),
         }
@@ -410,6 +407,8 @@ async fn retire_replaced_worker(connections: &WorkerConnections, reply: &Result<
     }) = reply
     {
         let _observations = connections.create_observations.write().await;
+        let gate = connections.authorization_gate(&worker.node_id);
+        let _gate = gate.lock().await;
         connections.revoke_credential(&worker.node_id, &worker.credential);
     }
 }

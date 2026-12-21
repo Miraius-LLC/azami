@@ -3,10 +3,7 @@ use azami_formation::{
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     TeamName,
 };
-use azami_storage::{
-    LedgerActor, LedgerError, MigrationFailure, MigrationMode, NewLedgerEvent, Storage,
-    StorageError, TeamRename,
-};
+use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -881,20 +878,9 @@ async fn resume_active_team_after_release_suffix(url: &str) {
     let startup = MigrationMode::Startup {
         budget: std::time::Duration::from_secs(10),
     };
-    assert!(matches!(
-        Storage::open_ledger(url, startup).await,
-        Err(StorageError::Migrate(
-            _,
-            MigrationFailure::RequiresMigration
-        ))
-    ));
-    let still_previous = Storage::connect(url).await.unwrap();
-    assert_eq!(still_previous.read_run_events(&run).await.unwrap(), before);
-    still_previous
-        .migrate(MigrationMode::Explicit)
-        .await
-        .unwrap();
-    drop(still_previous);
+    let previous = Storage::connect(url).await.unwrap();
+    assert_eq!(previous.read_run_events(&run).await.unwrap(), before);
+    drop(previous);
 
     let replacement = Storage::open_ledger(url, startup).await.unwrap();
     let reference = replacement

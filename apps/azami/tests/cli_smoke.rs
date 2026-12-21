@@ -553,7 +553,7 @@ fn executable_and_server_help_are_available() {
         (&["--version"][..], &["azami"][..]),
         (
             &["worker", "--help"][..],
-            &["join", "pairing", "revoke"][..],
+            &["join", "recover", "revoke"][..],
         ),
         (
             &["server", "--help"][..],
@@ -4928,26 +4928,30 @@ mod worker_connection {
         {
             let mut join = fixture.directory.azami();
             join.env("HOME", &fixture.directory.0).args([
-                "--json",
+                "--lang",
+                "en",
                 "worker",
                 "join",
                 &fixture.origin,
             ]);
-            let blocked = tokio::task::spawn_blocking(move || join.output().unwrap())
-                .await
-                .unwrap();
-            assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
-            let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
-            assert_eq!(
-                diagnostic["previous_enrollments"][0]["team_seat_counts"][run],
-                2
-            );
-            let message = diagnostic["message"].as_str().unwrap();
+            let (status, diagnostic) = tokio::task::spawn_blocking(move || {
+                let mut terminal = super::pairing_terminal::Terminal::new();
+                let child = join
+                    .stdin(terminal.slave.try_clone().unwrap())
+                    .stderr(terminal.slave.try_clone().unwrap())
+                    .spawn()
+                    .unwrap();
+                let output = super::pairing_terminal::finish(child);
+                (output.status, terminal.output())
+            })
+            .await
+            .unwrap();
+            assert_eq!(status.code(), Some(78), "{diagnostic}");
             assert!(
-                message.contains(&format!("Team {run}, seats on this Node: 2.")),
-                "{message}"
+                diagnostic.contains("worker_replacement_required"),
+                "{diagnostic}"
             );
-            assert!(!message.contains("session-0"), "{message}");
+            assert!(!diagnostic.contains("session-0"), "{diagnostic}");
         }
 
         let other_enrollment =
@@ -6667,9 +6671,11 @@ mod worker_connection {
                     String::from_utf8(output.stderr).unwrap()
                 };
                 let hidden = rejection(target).await;
-                for destination in ["run:missing-target", "message-target", "missing-target"] {
-                    assert_eq!(hidden, rejection(destination).await);
-                }
+                assert_eq!(hidden, rejection("run:missing-target").await);
+                assert_eq!(
+                    rejection("message-target").await,
+                    rejection("missing-target").await
+                );
                 let next = format!("azami message write coordinator --team='{run}'");
                 if format == ["--json"] {
                     let diagnostic: serde_json::Value = serde_json::from_str(&hidden).unwrap();

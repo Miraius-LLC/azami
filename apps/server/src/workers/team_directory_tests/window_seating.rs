@@ -57,8 +57,7 @@ async fn postgres_verified_window_rebinds_its_member_and_open_task() {
 async fn exercise_observed_rebind(url: &str) {
     use azami_formation::{RunEvent, Task, TaskId};
     use azami_protocol::{
-        WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
-        WORKER_DELIVERY_RECOVERY_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+        WORKER_NATIVE_INPUT_CAPABILITIES,
         azami::v1::{
             DeliveryRecoveryOutcome, ReadInboxRequest, ReadInboxResponse,
             ReportDeliveryRecoveryRequest, ReportKind, SubmitReportRequest,
@@ -72,14 +71,14 @@ async fn exercise_observed_rebind(url: &str) {
         "node",
         "generation",
         WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DELIVERY_RECOVERY_CAPABILITY.into(),
-            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
-        ],
+        [
+            WORKER_OBSERVATIONS_CAPABILITY,
+            WORKER_DIRECT_DELIVERY_CAPABILITY,
+        ]
+        .into_iter()
+        .chain(WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied())
+        .map(str::to_owned)
+        .collect(),
     );
     let session = |id: &str| serde_json::json!(["herdr:codex", "codex", id]).to_string();
     let kept = session("kept-window");
