@@ -1128,6 +1128,7 @@ cli-message-announcement-response-too-large = 記録は0件です。結果が通
 cli-command-member-rebind = エージェントの会話が変わった Member の席を立て直します。
 cli-command-member-reconnect = 同じペインで Claude Code を起動し直した後、自分の席をつなぎ直します。
 cli-member-rebind-preview = 新しい会話にこの Member の席と、有効期限内の非公開 Message を読む権限が移ります。
+cli-member-rebind-other-team-seats = 他の Team の席:
 cli-member-rebind-no-candidates = 確認済みの候補がありません。Member の Worker で新しい会話を始め、候補を表示し直してください。
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task

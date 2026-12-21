@@ -121,3 +121,22 @@ NOT acknowledge a successor or authorize another submission.
 
 - **WHEN** Receipt evidence contradicts definitive non-submission or fails the original admission correlation
 - **THEN** the existing rejection and diagnosis apply without changing any successor
+
+### Requirement: Rank verified replacement candidates by context
+
+The preview SHALL order candidates by previous window or exact Role label,
+then by observed workspace of a current seat in the selected Team on that
+Node, then by remaining candidates. It SHALL identify current seats of
+other active same-owner Teams in each candidate window. Ranking and
+annotations SHALL affect only the preview.
+
+#### Scenario: Another Team has a seat in a verified replacement window
+
+- **WHEN** the coordinator previews a rebind and a verified candidate already has a seat in another active Team of the same owner
+- **THEN** the preview retains the candidate, ranks it by window, Role label and workspace evidence, and identifies the other Team and Member
+- **AND** it does not identify seats belonging to another owner or change the existing reference and commit checks
+
+#### Scenario: A host supplies no workspace evidence
+
+- **WHEN** a candidate neither matches the previous window or Role label nor has a workspace observed for the selected Team
+- **THEN** the preview shows it with the remaining candidates

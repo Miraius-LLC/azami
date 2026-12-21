@@ -332,6 +332,8 @@ struct Changes {
 fn observation(pane: &str) -> PaneObservation {
     PaneObservation {
         target: TargetId(pane.to_owned()),
+        window_id: None,
+        workspace_id: None,
         label: None,
         session: None,
     }

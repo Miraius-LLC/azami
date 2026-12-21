@@ -1128,6 +1128,7 @@ cli-message-announcement-response-too-large = No Messages recorded. The receipt 
 cli-command-member-rebind = Restore an existing Member's seat after its agent session changes.
 cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
 cli-member-rebind-preview = The replacement session will receive this Member's seat and access to its unexpired private Messages.
+cli-member-rebind-other-team-seats = Other Team seats:
 cli-member-rebind-no-candidates = No verified replacement is available. Start the replacement session on the Member's Worker and run this preview again.
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending

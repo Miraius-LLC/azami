@@ -27,6 +27,7 @@ impl SessionObservation {
 pub struct PaneObservation {
     pub pane_id: String,
     pub window_id: Option<String>,
+    pub workspace_id: Option<Box<str>>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
     // Keep owned evidence out of legacy Member credentials and Delivery.
@@ -586,6 +587,7 @@ mod tests {
         PaneObservation {
             pane_id: PANE.into(),
             window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
@@ -978,6 +980,7 @@ mod receipt_time_tests {
         let pane = |id: &str| PaneObservation {
             pane_id: id.into(),
             window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: None,

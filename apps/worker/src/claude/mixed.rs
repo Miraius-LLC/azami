@@ -555,6 +555,7 @@ mod tests {
         let observation = PaneObservation {
             target: target.clone(),
             window_id: Some(window_id.into()),
+            workspace_id: None,
             label: None,
             session: Some(SessionObservation {
                 window_rebind_verified: false,

@@ -54,6 +54,7 @@ fn pane(target: &str, session: &str) -> PaneObservation {
     PaneObservation {
         target: TargetId(target.to_owned()),
         window_id: None,
+        workspace_id: None,
         label: None,
         session: Some(SessionObservation {
             window_rebind_verified: false,

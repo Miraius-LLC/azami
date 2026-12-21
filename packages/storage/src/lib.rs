@@ -28,7 +28,8 @@ pub use ledger::member_entry::{
     RecordedMemberCommand, placement_event_id,
 };
 pub use ledger::rebind::{
-    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindReferenceTarget,
+    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindPreviewSeat,
+    RebindReferenceTarget,
 };
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;

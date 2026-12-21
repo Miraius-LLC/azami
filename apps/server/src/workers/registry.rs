@@ -1301,10 +1301,21 @@ impl WorkerConnections {
     }
 
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(None)
+    }
+
+    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(Some(node))
+    }
+
+    fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
         for (node_id, node) in nodes.iter() {
+            if requested.is_some_and(|requested| requested != node_id) {
+                continue;
+            }
             let current = node.projection.is_current() && node.has_live_connection(now);
             let freshness = if current {
                 ObservationFreshness::Current
@@ -1319,6 +1330,12 @@ impl WorkerConnections {
                         node_id: node_id.clone(),
                         pane: ObservedPane {
                             pane_id: observation.pane_id.clone(),
+                            window_id: requested
+                                .and(observation.window_id.as_deref())
+                                .map(str::to_owned),
+                            workspace_id: requested
+                                .and(observation.workspace_id.as_deref())
+                                .map(str::to_owned),
                             label: observation.label.clone(),
                             session: ObservedSession {
                                 session_id: launch.session(),
@@ -1344,6 +1361,9 @@ impl WorkerConnections {
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
+                        workspace_id: requested
+                            .and(observation.workspace_id.as_deref())
+                            .map(str::to_owned),
                         label: observation.label.clone(),
                         session: observation
                             .session
@@ -1914,6 +1934,10 @@ fn projectable_pane(
 ) -> Result<PaneObservation, ConnectError> {
     let mut projection = PaneObservation {
         window_id: pane.window_id.filter(|id| !id.is_empty()),
+        workspace_id: pane
+            .workspace_id
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .map(String::into_boxed_str),
         pane_id: pane.pane_id,
         label: pane.label,
         session: None,
@@ -2429,6 +2453,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
+                        workspace_id: None,
                         label: None,
                         owned_launch: None,
                         session: Some(SessionObservation {
@@ -2501,6 +2526,7 @@ mod tests {
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
             window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
@@ -2567,6 +2593,7 @@ mod tests {
                         owned_launch: None,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
+                        workspace_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
@@ -2604,6 +2631,7 @@ mod tests {
                     owned_launch: None,
                     pane_id: old.pane_id.clone(),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: None,
                 }),
@@ -2662,6 +2690,7 @@ mod tests {
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         window_id: None,
+                        workspace_id: None,
                         pane_id: binding.pane_id.clone(),
                         label: None,
                         owned_launch: None,
@@ -2698,6 +2727,7 @@ mod tests {
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
                     window_id: None,
+                    workspace_id: None,
                     pane_id: old.pane_id.clone(),
                     label: None,
                     owned_launch: None,
@@ -2825,6 +2855,7 @@ mod tests {
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
                     window_id: None,
+                    workspace_id: None,
                     pane_id: destination.pane_id.clone(),
                     label: None,
                     owned_launch: None,
@@ -2908,6 +2939,7 @@ mod tests {
                     owned_launch: None,
                     pane_id: destination.pane_id.clone(),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
                         window_rebind_verified: false,
@@ -3593,6 +3625,7 @@ mod member_status_tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
                     window_id: None,
+                    workspace_id: None,
                     label: Some("Review".into()),
                     owned_launch: None,
                     session: Some(SessionObservation {

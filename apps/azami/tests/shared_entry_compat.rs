@@ -1375,11 +1375,20 @@ fn start_fake_herdr_with_reviewer_and_process(
                         } else {
                             serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":review})
                         };
-                        serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))},
-                            {"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity},
-                            {"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
-                        ]}})
+                        let mut panes = vec![
+                            serde_json::json!({"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"workspace_id":"team-workspace","agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))}),
+                            serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":"team-workspace","label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
+                            serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}),
+                        ];
+                        if review_session == "review-replacement" {
+                            panes.push(serde_json::json!({
+                                "pane_id":"zz-team-workspace",
+                                "terminal_id":"terminal-team-workspace",
+                                "workspace_id":"team-workspace",
+                                "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"same-workspace-session"}
+                            }));
+                        }
+                        serde_json::json!({"type":"session_snapshot","snapshot":{"panes":panes}})
                     }
                     Some("pane.process_info")
                         if request["params"]["pane_id"] == REVIEW_PANE && foreground.is_some() =>
@@ -7537,10 +7546,14 @@ async fn check_member_rebind(database: Option<&str>) {
     })
     .await
     .unwrap();
-    let successor_window = observations
+    let successor = observations
         .iter()
         .find(|view| view.pane.pane_id == SUCCESSOR_PANE)
-        .and_then(|view| view.pane.window_id.clone())
+        .unwrap();
+    let successor_window = successor
+        .pane
+        .window_id
+        .clone()
         .expect("the replacement Worker observes the new seat window");
     for seat in &mut seats {
         let current = observations
@@ -7560,6 +7573,13 @@ async fn check_member_rebind(database: Option<&str>) {
     let before = successful_member(&fixture, binary, PANE, &preview, None).await;
     assert!(!before.to_string().contains(MESSAGE_BODY));
     let candidates = before["result"]["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|row| row["target_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [REVIEW_PANE, "zz-team-workspace", SUCCESSOR_PANE],
+    );
     assert_eq!(
         candidates
             .iter()
@@ -7583,6 +7603,14 @@ async fn check_member_rebind(database: Option<&str>) {
         )
         .await;
     assert_eq!(wrong.1["code"], "target_session_ineligible");
+    seats[1].target = SeatTarget {
+        node_id: successor.node_id.clone(),
+        pane_id: successor.pane.pane_id.clone(),
+        session_id: successor.pane.session.session_id.clone(),
+        binding_revision: successor.binding_revision.clone().unwrap(),
+        ..Default::default()
+    }
+    .into();
     let other_team = operator.start_run(StartRunRequest {
         team_name: "rebind-reference-scope".into(),
         command_id: "rebind-reference-scope".into(),
@@ -7590,6 +7618,40 @@ async fn check_member_rebind(database: Option<&str>) {
         initial_seats: seats,
         ..Default::default()
     }).await.unwrap();
+    let annotated = successful_member(&fixture, binary, PANE, &preview, None).await;
+    let candidates = annotated["result"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates[0]["target_id"], REVIEW_PANE);
+    assert_eq!(
+        candidates
+            .iter()
+            .find(|row| row["target_id"] == SUCCESSOR_PANE)
+            .unwrap()["other_team_seats"],
+        serde_json::json!([{
+            "team_id": other_team.run_id,
+            "team_name": "rebind-reference-scope",
+            "member_id": "reviewer",
+        }]),
+    );
+    for (language, notice) in [
+        ("en", "Other Team seats: rebind-reference-scope / reviewer"),
+        ("ja", "他の Team の席: rebind-reference-scope / reviewer"),
+    ] {
+        let output = fixture_command(fixture.directory.path(), binary)
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", PANE)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .args(["--lang", language])
+            .args(preview)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.lines().any(|line| line.trim_start() == notice),
+            "{text}"
+        );
+    }
     let wrong_team = fixture
         .invoke_from(
             binary,

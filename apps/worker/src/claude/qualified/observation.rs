@@ -546,6 +546,7 @@ mod tests {
         );
         let pane = PaneObservation {
             window_id: None,
+            workspace_id: None,
             target: target.clone(),
             label: None,
             session: Some(SessionObservation {
@@ -622,6 +623,7 @@ mod tests {
                     name.clone(),
                     PaneObservation {
                         window_id: None,
+                        workspace_id: None,
                         target: TargetId(name),
                         label: None,
                         session: Some(SessionObservation {

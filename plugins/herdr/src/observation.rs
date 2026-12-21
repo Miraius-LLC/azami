@@ -1373,6 +1373,7 @@ struct SessionSnapshot {
 struct Pane {
     pane_id: String,
     terminal_id: Option<String>,
+    workspace_id: Option<String>,
     label: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
@@ -1428,6 +1429,7 @@ impl Pane {
         Ok(PaneObservation {
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
+            workspace_id: self.workspace_id,
             label: self.label,
             session,
         })
@@ -2221,6 +2223,7 @@ mod tests {
             let mut listener = UnixListener::bind(&socket).unwrap();
             let pane = PaneObservation {
                 target: TargetId("pane".into()),
+                workspace_id: None,
                 window_id: Some(window_identity(
                     &window_namespace(&socket).unwrap(),
                     "initial",
@@ -2827,6 +2830,7 @@ mod tests {
                     PaneObservation {
                         target: TargetId(name),
                         window_id: None,
+                        workspace_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             window_rebind_verified: false,

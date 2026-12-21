@@ -12553,6 +12553,10 @@ pub struct ObservedPane {
     ///
     /// Field 4: `window_id`
     pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Opaque display grouping within this Node. It grants no seat authority.
+    ///
+    /// Field 5: `workspace_id`
+    pub workspace_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12563,6 +12567,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("label", &self.label)
             .field("session", &self.session)
             .field("window_id", &self.window_id)
+            .field("workspace_id", &self.workspace_id)
             .finish()
     }
 }
@@ -12592,6 +12597,16 @@ impl ObservedPane {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.window_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::workspace_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_workspace_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.workspace_id = Some(value.into());
         self
     }
 }
@@ -12632,6 +12647,9 @@ impl ::buffa::Message for ObservedPane {
         if let Some(ref v) = self.window_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.workspace_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12658,6 +12676,9 @@ impl ::buffa::Message for ObservedPane {
         }
         if let Some(ref v) = self.window_id {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(ref v) = self.workspace_id {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12712,6 +12733,18 @@ impl ::buffa::Message for ObservedPane {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .workspace_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12724,6 +12757,7 @@ impl ::buffa::Message for ObservedPane {
         self.label = ::core::option::Option::None;
         self.session = ::buffa::MessageField::none();
         self.window_id = ::core::option::Option::None;
+        self.workspace_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -31093,6 +31127,8 @@ pub struct MemberRebindCandidate {
     pub short_session_id: ::buffa::alloc::string::String,
     /// Field 5: `target`
     pub target: ::buffa::alloc::string::String,
+    /// Field 6: `other_team_seats`
+    pub other_team_seats: ::buffa::alloc::vec::Vec<RebindCandidateSeat>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -31104,6 +31140,7 @@ impl ::core::fmt::Debug for MemberRebindCandidate {
             .field("label", &self.label)
             .field("short_session_id", &self.short_session_id)
             .field("target", &self.target)
+            .field("other_team_seats", &self.other_team_seats)
             .finish()
     }
 }
@@ -31142,7 +31179,7 @@ impl ::buffa::Message for MemberRebindCandidate {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -31163,12 +31200,20 @@ impl ::buffa::Message for MemberRebindCandidate {
         if !self.target.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.target) as u64;
         }
+        for v in &self.other_team_seats {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -31187,6 +31232,14 @@ impl ::buffa::Message for MemberRebindCandidate {
         }
         if !self.target.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.target, buf);
+        }
+        for v in &self.other_team_seats {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -31239,6 +31292,18 @@ impl ::buffa::Message for MemberRebindCandidate {
                 )?;
                 ::buffa::types::merge_string(&mut self.target, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.other_team_seats.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -31252,11 +31317,161 @@ impl ::buffa::Message for MemberRebindCandidate {
         self.label = ::core::option::Option::None;
         self.short_session_id.clear();
         self.target.clear();
+        self.other_team_seats.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for MemberRebindCandidate {
     const PROTO_FQN: &'static str = "azami.v1.MemberRebindCandidate";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct RebindCandidateSeat {
+    /// Field 1: `team_id`
+    pub team_id: ::buffa::alloc::string::String,
+    /// Field 2: `team_name`
+    pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 3: `member_id`
+    pub member_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RebindCandidateSeat {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RebindCandidateSeat")
+            .field("team_id", &self.team_id)
+            .field("team_name", &self.team_name)
+            .field("member_id", &self.member_id)
+            .finish()
+    }
+}
+impl RebindCandidateSeat {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RebindCandidateSeat";
+}
+impl RebindCandidateSeat {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::team_name`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_team_name(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.team_name = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(RebindCandidateSeat);
+impl ::buffa::MessageName for RebindCandidateSeat {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "RebindCandidateSeat";
+    const FULL_NAME: &'static str = "azami.v1.RebindCandidateSeat";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RebindCandidateSeat";
+}
+impl ::buffa::Message for RebindCandidateSeat {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.team_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+        }
+        if let Some(ref v) = self.team_name {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if !self.member_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.team_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.team_id, buf);
+        }
+        if let Some(ref v) = self.team_name {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if !self.member_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.member_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.team_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .team_name
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.member_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.team_id.clear();
+        self.team_name = ::core::option::Option::None;
+        self.member_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RebindCandidateSeat {
+    const PROTO_FQN: &'static str = "azami.v1.RebindCandidateSeat";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -55957,6 +56172,10 @@ pub mod __buffa {
             ///
             /// Field 4: `window_id`
             pub window_id: ::core::option::Option<&'a str>,
+            /// Opaque display grouping within this Node. It grants no seat authority.
+            ///
+            /// Field 5: `workspace_id`
+            pub workspace_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -56041,6 +56260,13 @@ pub mod __buffa {
                         )?;
                         view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.workspace_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -56082,6 +56308,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     window_id: self.window_id.map(|s| s.to_string()),
+                    workspace_id: self.workspace_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56115,6 +56342,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.window_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.workspace_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56142,6 +56372,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.window_id {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if let Some(ref v) = self.workspace_id {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56265,6 +56498,13 @@ pub mod __buffa {
             #[must_use]
             pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().window_id
+            }
+            /// Opaque display grouping within this Node. It grants no seat authority.
+            ///
+            /// Field 5: `workspace_id`
+            #[must_use]
+            pub fn workspace_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().workspace_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>
@@ -90998,6 +91238,11 @@ pub mod __buffa {
             pub short_session_id: &'a str,
             /// Field 5: `target`
             pub target: &'a str,
+            /// Field 6: `other_team_seats`
+            pub other_team_seats: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::RebindCandidateSeatView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MemberRebindCandidateView<'a> {
@@ -91071,6 +91316,26 @@ pub mod __buffa {
                         )?;
                         view.target = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::RebindCandidateSeatView,
+                            >(),
+                        )?;
+                        view.other_team_seats
+                            .push(
+                                <super::super::__buffa::view::RebindCandidateSeatView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -91105,6 +91370,11 @@ pub mod __buffa {
                     label: self.label.map(|s| s.to_string()),
                     short_session_id: self.short_session_id.to_string(),
                     target: self.target.to_string(),
+                    other_team_seats: self
+                        .other_team_seats
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -91115,7 +91385,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for MemberRebindCandidateView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -91143,13 +91413,21 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.target) as u64;
                 }
+                for v in &self.other_team_seats {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -91168,6 +91446,14 @@ pub mod __buffa {
                 }
                 if !self.target.is_empty() {
                     ::buffa::types::put_string_field(5u32, &self.target, buf);
+                }
+                for v in &self.other_team_seats {
+                    ::buffa::types::put_len_delimited_header(
+                        6u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -91289,6 +91575,16 @@ pub mod __buffa {
             pub fn target(&self) -> &'_ str {
                 self.0.reborrow().target
             }
+            /// Field 6: `other_team_seats`
+            #[must_use]
+            pub fn other_team_seats(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::RebindCandidateSeatView<'_>,
+            > {
+                &self.0.reborrow().other_team_seats
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<MemberRebindCandidateView<'static>>,
@@ -91315,6 +91611,287 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::MemberRebindCandidate {
             type View<'a> = MemberRebindCandidateView<'a>;
             type ViewHandle = MemberRebindCandidateOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct RebindCandidateSeatView<'a> {
+            /// Field 1: `team_id`
+            pub team_id: &'a str,
+            /// Field 2: `team_name`
+            pub team_name: ::core::option::Option<&'a str>,
+            /// Field 3: `member_id`
+            pub member_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for RebindCandidateSeatView<'a> {
+            type Owned = super::super::RebindCandidateSeat;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::RebindCandidateSeat,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::RebindCandidateSeat,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::RebindCandidateSeat {
+                    team_id: self.team_id.to_string(),
+                    team_name: self.team_name.map(|s| s.to_string()),
+                    member_id: self.member_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for RebindCandidateSeatView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.team_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+                }
+                if let Some(ref v) = self.team_name {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if !self.member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.team_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.team_id, buf);
+                }
+                if let Some(ref v) = self.team_name {
+                    ::buffa::types::put_string_field(2u32, v, buf);
+                }
+                if !self.member_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.member_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for RebindCandidateSeatView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "RebindCandidateSeat";
+            const FULL_NAME: &'static str = "azami.v1.RebindCandidateSeat";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RebindCandidateSeat";
+        }
+        ::buffa::impl_default_view_instance!(RebindCandidateSeatView);
+        ::buffa::impl_view_reborrow!(RebindCandidateSeatView);
+        /** Self-contained, `'static` owned view of a `RebindCandidateSeat` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`RebindCandidateSeatView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`RebindCandidateSeatView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct RebindCandidateSeatOwnedView(
+            ::buffa::OwnedView<RebindCandidateSeatView<'static>>,
+        );
+        impl RebindCandidateSeatOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RebindCandidateSeatOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RebindCandidateSeatOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::RebindCandidateSeat,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RebindCandidateSeatOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`RebindCandidateSeatView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &RebindCandidateSeatView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::RebindCandidateSeat {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `team_id`
+            #[must_use]
+            pub fn team_id(&self) -> &'_ str {
+                self.0.reborrow().team_id
+            }
+            /// Field 2: `team_name`
+            #[must_use]
+            pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().team_name
+            }
+            /// Field 3: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> &'_ str {
+                self.0.reborrow().member_id
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<RebindCandidateSeatView<'static>>>
+        for RebindCandidateSeatOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<RebindCandidateSeatView<'static>>,
+            ) -> Self {
+                RebindCandidateSeatOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<RebindCandidateSeatOwnedView>
+        for ::buffa::OwnedView<RebindCandidateSeatView<'static>> {
+            fn from(wrapper: RebindCandidateSeatOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<RebindCandidateSeatView<'static>>>
+        for RebindCandidateSeatOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<RebindCandidateSeatView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::RebindCandidateSeat {
+            type View<'a> = RebindCandidateSeatView<'a>;
+            type ViewHandle = RebindCandidateSeatOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct MemberRebindPreviewView<'a> {
@@ -104360,6 +104937,10 @@ pub use self::__buffa::view::RebindMemberOwnedView;
 pub use self::__buffa::view::MemberRebindCandidateView;
 #[doc(inline)]
 pub use self::__buffa::view::MemberRebindCandidateOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::RebindCandidateSeatView;
+#[doc(inline)]
+pub use self::__buffa::view::RebindCandidateSeatOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::MemberRebindPreviewView;
 #[doc(inline)]

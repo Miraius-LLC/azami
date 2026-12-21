@@ -41,6 +41,7 @@ impl WorkerHost for OwnedHost {
         let number = self.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
         let pane = PaneObservation {
             window_id: None,
+            workspace_id: None,
             target: TargetId("owned-pane".into()),
             label: Some(format!("snapshot-{number}")),
             session: None,
@@ -50,6 +51,7 @@ impl WorkerHost for OwnedHost {
                 panes: vec![
                     PaneObservation {
                         window_id: None,
+                        workspace_id: None,
                         target: TargetId("lead-pane".into()),
                         label: None,
                         session: Some(SessionObservation {
@@ -394,6 +396,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
     );
     let pane = |id: &str, session: &str| PaneObservation {
         window_id: None,
+        workspace_id: None,
         target: TargetId(id.into()),
         label: None,
         session: Some(SessionObservation {

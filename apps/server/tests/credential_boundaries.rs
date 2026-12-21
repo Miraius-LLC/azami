@@ -21,6 +21,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     let returned = binding("a", "new-a");
     let pane = |seat: &MemberBinding| PaneObservation {
         window_id: None,
+        workspace_id: None,
         pane_id: seat.pane_id.clone(),
         label: None,
         owned_launch: None,
@@ -89,6 +90,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
         owned_launch: None,
         pane_id: seat.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         session: Some(SessionObservation {
             window_rebind_verified: false,
@@ -175,6 +177,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     let pane = |session_id: &str| PaneObservation {
         pane_id: binding.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {
@@ -347,6 +350,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     let observed = |binding: &SeatBinding| PaneObservation {
         pane_id: binding.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {

@@ -691,6 +691,9 @@ message ObservedPane {
 
   // Opaque provider identity for this window's lifetime across conversations.
   optional string window_id = 4;
+
+  // Opaque display grouping within this Node. It grants no seat authority.
+  optional string workspace_id = 5;
 }
 
 message ObservedSession {
@@ -1908,6 +1911,13 @@ message MemberRebindCandidate {
   optional string label = 3;
   string short_session_id = 4;
   string target = 5;
+  repeated RebindCandidateSeat other_team_seats = 6;
+}
+
+message RebindCandidateSeat {
+  string team_id = 1;
+  optional string team_name = 2;
+  string member_id = 3;
 }
 
 message MemberRebindPreview {

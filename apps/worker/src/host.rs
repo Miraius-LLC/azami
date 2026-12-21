@@ -464,6 +464,7 @@ impl MixedObservations {
                 &PaneObservation {
                     target: TargetId(id.clone()),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: None,
                 },
@@ -664,6 +665,11 @@ fn observed_pane(
             .as_ref()
             .filter(|id| !id.is_empty() && id.len() <= 256)
             .cloned(),
+        workspace_id: pane
+            .workspace_id
+            .as_ref()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .cloned(),
         label: pane.label.clone(),
         ..ObservedPane::default()
     };
@@ -750,6 +756,7 @@ mod tests {
         PaneObservation {
             target: TargetId(id.into()),
             window_id: None,
+            workspace_id: None,
             label: Some("window".into()),
             session: Some(SessionObservation {
                 window_rebind_verified: false,

@@ -6608,6 +6608,7 @@ mod worker_connection {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
                     window_id: None,
+                    workspace_id: None,
                     session: Some(azami_plugin::SessionObservation {
                         window_rebind_verified: false,
                         id: Self::session(name),

@@ -762,6 +762,8 @@ pub struct PaneObservation {
     pub target: TargetId,
     /// The opaque identity of this window for its lifetime.
     pub window_id: Option<String>,
+    /// An opaque, Node-local grouping for display, when the host reports one.
+    pub workspace_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
 }

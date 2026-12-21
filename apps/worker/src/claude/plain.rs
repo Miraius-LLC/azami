@@ -52,6 +52,7 @@ impl Route {
         PaneObservation {
             target: self.identity.target.clone(),
             window_id: Some(self.identity.target.0.clone()),
+            workspace_id: None,
             label: Some(if self.identity.agent_label == "codex" {
                 format!("Codex ({})", self.pid)
             } else {

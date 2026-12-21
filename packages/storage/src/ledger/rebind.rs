@@ -1,5 +1,7 @@
 //! Same-Member placement changes under the shared Ledger writer.
 
+use std::collections::HashMap;
+
 use super::*;
 use crate::MemberPlacement;
 use azami_formation::{DeliveryRecoveryProof, ShortReference};
@@ -17,6 +19,15 @@ fn same_window_agent(old: &str, new: &str) -> bool {
 }
 
 const REBIND_REFERENCE_MS: i64 = 5 * 60 * 1000;
+
+#[derive(sqlx::FromRow)]
+pub struct RebindPreviewSeat {
+    pub team_id: String,
+    pub team_name: Option<String>,
+    pub member_id: String,
+    pub pane_id: String,
+    pub window_id: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct RebindReferenceTarget {
@@ -178,6 +189,70 @@ pub struct ObservedWindowRebind {
 }
 
 impl Storage {
+    /// Read display context on the Node after the rebind authority has been verified.
+    /// The owner comes from the authorized Team, never from the preview request.
+    ///
+    /// # Errors
+    /// Returns a Ledger error if the seat projection cannot be read.
+    pub async fn read_rebind_preview_seats(
+        &self,
+        team: &RunId,
+        node: &str,
+        owner: Option<&str>,
+    ) -> Result<Vec<RebindPreviewSeat>, LedgerError> {
+        const SQL: &str =
+            "SELECT s.team_id, n.name AS team_name, s.member_id, s.pane_id, s.window_id
+             FROM azami_delivery_seats s LEFT JOIN azami_active_team_names n ON n.run_id = s.team_id
+             WHERE s.node_id = $1 AND (s.team_id = $2 OR n.operator_id = $3 OR n.run_id IS NULL)
+             ORDER BY s.team_id, s.member_id";
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let seats = reference_query!(
+                tx.0,
+                |conn| sqlx::query_as::<_, RebindPreviewSeat>(SQL)
+                    .bind(node)
+                    .bind(&team.0)
+                    .bind(owner)
+                    .fetch_all(conn),
+                LedgerError::Read
+            )?;
+            let mut visible = Vec::new();
+            let mut unnamed_teams = HashMap::new();
+            for seat in seats {
+                if seat.team_id == team.0 || seat.team_name.is_some() {
+                    visible.push(seat);
+                } else if let Some(owner) = owner {
+                    // Older, unnamed Teams have no row in the active name projection.
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        unnamed_teams.entry(seat.team_id.clone())
+                    {
+                        let start = reference_query!(
+                            tx.0,
+                            |conn| sqlx::query_as::<_, EventRow>(READ_MESSAGE_TEAM_START)
+                                .bind(&seat.team_id)
+                                .fetch_optional(conn),
+                            LedgerError::Read
+                        )?;
+                        let owned = start.map(EventRow::decode).transpose()?.is_some_and(|row| {
+                            matches!(
+                                row.entry.event.transition,
+                                RunTransition::StartWithSeating { operator_id, .. }
+                                    if operator_id == owner
+                            )
+                        });
+                        entry.insert(owned);
+                    }
+                    if unnamed_teams[&seat.team_id] {
+                        visible.push(seat);
+                    }
+                }
+            }
+            Ok(visible)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Carry existing placements to the current conversation of a verified window.
     ///
     /// The observation guard is acquired after the writer and keeps the verified

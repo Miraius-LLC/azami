@@ -44,6 +44,7 @@ impl WorkerHost for Host {
                 panes: vec![PaneObservation {
                     target: TargetId("pane".into()),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
                         window_rebind_verified: false,

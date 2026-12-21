@@ -1,9 +1,11 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
+use std::collections::HashSet;
+
 use azami_formation::{MemberId, RunId, SeatBinding, ShortReference};
 use azami_protocol::azami::v1::{
-    MemberRebindCandidate, MemberRebindPreview, MemberRebindResult, PickerSeat, RebindMember,
-    RegisteredRebindDelivery,
+    MemberRebindCandidate, MemberRebindPreview, MemberRebindResult, ObservedPane, PickerSeat,
+    RebindCandidateSeat, RebindMember, RegisteredRebindDelivery,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_storage::RebindDelivery;
@@ -27,6 +29,63 @@ struct Target {
     target: String,
     session: String,
     revision: String,
+}
+
+fn matches_window(pane: &ObservedPane, target: &str, window: Option<&str>) -> bool {
+    match window {
+        Some(window) => pane.window_id.as_deref() == Some(window),
+        None => pane.pane_id == target,
+    }
+}
+
+fn candidate_rank(
+    pane: &ObservedPane,
+    previous_target: &str,
+    previous_window: Option<&str>,
+    role: &str,
+    team_workspaces: &HashSet<&str>,
+) -> u8 {
+    if matches_window(pane, previous_target, previous_window) || pane.label.as_deref() == Some(role)
+    {
+        0
+    } else if pane
+        .workspace_id
+        .as_deref()
+        .is_some_and(|workspace| team_workspaces.contains(workspace))
+    {
+        1
+    } else {
+        2
+    }
+}
+
+#[test]
+fn rebind_candidate_rank_uses_window_role_and_workspace_evidence() {
+    let workspaces = HashSet::from(["team-workspace"]);
+    let rank =
+        |target: &str, window: Option<&str>, label: Option<&str>, workspace: Option<&str>| {
+            candidate_rank(
+                &ObservedPane {
+                    pane_id: target.into(),
+                    window_id: window.map(str::to_owned),
+                    label: label.map(str::to_owned),
+                    workspace_id: workspace.map(str::to_owned),
+                    ..Default::default()
+                },
+                "old-target",
+                Some("old-window"),
+                "review",
+                &workspaces,
+            )
+        };
+    assert_eq!(rank("moved", Some("old-window"), None, None), 0);
+    assert_eq!(rank("other", None, Some("review"), Some("elsewhere")), 0);
+    assert_eq!(
+        rank("other", None, Some("reviewer"), Some("team-workspace")),
+        1
+    );
+    assert_eq!(rank("old-target", Some("reused-window"), None, None), 2);
+    assert_eq!(rank("other", None, None, Some("elsewhere")), 2);
 }
 
 impl Target {
@@ -132,46 +191,96 @@ impl WorkerTransport {
             .await?;
         let old = run.seat_binding(&member).ok_or(LedgerError::InvalidEvent)?;
         let role = run.member_role(&member).ok_or(LedgerError::InvalidEvent)?;
+        let seats = self
+            .storage
+            .read_rebind_preview_seats(team, &old.node_id, run.operator_id())
+            .await?;
+        let team_seats: Vec<_> = seats.iter().filter(|seat| seat.team_id == team.0).collect();
+        let previous_window = team_seats
+            .iter()
+            .find(|seat| seat.member_id == member.0 && seat.pane_id == old.pane_id)
+            .and_then(|seat| seat.window_id.as_deref())
+            .or(old.window_id.as_deref());
+        let observations = self.connections.rebind_observations(&old.node_id);
+        let team_workspaces: HashSet<_> = observations
+            .iter()
+            .filter_map(|observation| observation.pane.as_option())
+            .filter(|pane| {
+                team_seats
+                    .iter()
+                    .any(|seat| matches_window(pane, &seat.pane_id, seat.window_id.as_deref()))
+            })
+            .filter_map(|pane| pane.workspace_id.as_deref())
+            .collect();
         let mut candidates = Vec::new();
-        let mut confirmed = Vec::new();
         let epoch = self.rebind_epoch.as_ref().ok_or(LedgerError::Read)?;
         let owner = matches!(authority, RebindAuthority::Owner(_));
-        for mut observation in self.connections.picker_observations() {
+        for observation in &observations {
             let (Some(revision), Some(pane)) = (
-                observation.binding_revision.take(),
-                observation.pane.into_option(),
+                observation.binding_revision.as_ref(),
+                observation.pane.as_option(),
             ) else {
                 continue;
             };
-            let Some(session) = pane.session.into_option() else {
+            let Some(session) = pane.session.as_option() else {
                 continue;
             };
             let target = RebindReferenceTarget {
                 previous: event.clone(),
-                node: observation.node_id,
-                pane: pane.pane_id,
-                session: session.session_id,
-                revision,
+                node: observation.node_id.clone(),
+                pane: pane.pane_id.clone(),
+                session: session.session_id.clone(),
+                revision: revision.clone(),
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
             if (!owner || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
-                && self
+                && let Ok(window) = self
                     .connections
                     .check_rebind(old, &binding, &target.revision)
-                    .is_ok()
             {
-                candidates.push(MemberRebindCandidate {
-                    short_session_id: short_session_id(&target.session),
-                    node_id: target.node.clone(),
-                    target_id: target.pane.clone(),
-                    label: pane.label,
-                    ..Default::default()
-                });
-                confirmed.push(target);
+                let other_team_seats = seats
+                    .iter()
+                    .filter(|seat| seat.team_id != team.0)
+                    .filter(|seat| match seat.window_id.as_deref() {
+                        Some(seated_window) => window.as_deref() == Some(seated_window),
+                        None => seat.pane_id == target.pane,
+                    })
+                    .map(|seat| RebindCandidateSeat {
+                        team_id: seat.team_id.clone(),
+                        team_name: seat.team_name.clone(),
+                        member_id: seat.member_id.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                candidates.push((
+                    candidate_rank(
+                        pane,
+                        &old.pane_id,
+                        previous_window,
+                        &role.0,
+                        &team_workspaces,
+                    ),
+                    MemberRebindCandidate {
+                        short_session_id: short_session_id(&target.session),
+                        node_id: target.node.clone(),
+                        target_id: target.pane.clone(),
+                        label: pane.label.clone(),
+                        other_team_seats,
+                        ..Default::default()
+                    },
+                    target,
+                ));
             }
         }
+        candidates.sort_by(|(left_rank, left, _), (right_rank, right, _)| {
+            (left_rank, &left.target_id).cmp(&(right_rank, &right.target_id))
+        });
+        let (mut candidates, confirmed): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .map(|(_, candidate, target)| (candidate, target))
+            .unzip();
         let references = self
             .storage
             .save_rebind_references(team, &member, authority, &confirmed)

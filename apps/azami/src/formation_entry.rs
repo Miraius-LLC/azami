@@ -2219,6 +2219,9 @@ pub(super) async fn rebind_member(
                     "node_id": candidate.node_id, "target_id": candidate.target_id, "label": candidate.label,
                     "short_session_id": candidate.short_session_id, "target": candidate.target,
                     "next_command": format!("{}{operator}", candidate_command(&candidate.target)),
+                    "other_team_seats": candidate.other_team_seats.iter().map(|seat| serde_json::json!({
+                        "team_id": seat.team_id, "team_name": seat.team_name, "member_id": seat.member_id,
+                    })).collect::<Vec<_>>(),
                 })).collect();
                 azami_cli::write_json(&mut output, &serde_json::json!({"result":{
                     "team_id": selected.run, "previous": seat_value(seat), "candidates": candidates,
@@ -2239,6 +2242,25 @@ pub(super) async fn rebind_member(
                         candidate.label.as_deref().unwrap_or("").escape_debug(),
                         candidate.short_session_id.escape_debug()
                     ))?;
+                    if !candidate.other_team_seats.is_empty() {
+                        let seats = candidate
+                            .other_team_seats
+                            .iter()
+                            .map(|seat| {
+                                let team = seat.team_name.as_deref().unwrap_or(&seat.team_id);
+                                format!(
+                                    "{} / {}",
+                                    team.escape_debug(),
+                                    seat.member_id.escape_debug()
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        line(format!(
+                            "  {} {seats}",
+                            rebind_message(language, "other-team-seats")
+                        ))?;
+                    }
                     line(format!(
                         "  {}{operator}",
                         candidate_command(&candidate.target)
