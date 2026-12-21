@@ -359,6 +359,60 @@ async fn named_report_prepare_history_contract(
     assert_eq!(cold[0].seat.run, team);
     assert_eq!((statements, rows), (1, 2));
 
+    let member = MemberId("member".into());
+    let task = TaskId("task:report-prepare".into());
+    let delivery = DeliveryId("delivery:report-prepare".into());
+    super::delivery_scan_tests::append_events(
+        storage,
+        &team.0,
+        binding,
+        [
+            (
+                "report-prepare-issue".into(),
+                RunTransition::IssueTask {
+                    by: member.clone(),
+                    task: Task {
+                        id: task.clone(),
+                        member,
+                        summary: "Check the named Prepare snapshot".into(),
+                        touching: vec![],
+                        acceptance: vec!["A report arrives after recovery".into()],
+                    },
+                },
+            ),
+            (
+                delivery.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: delivery.clone(),
+                    task,
+                    destination: binding.clone(),
+                },
+            ),
+            (
+                "report-prepare-offer".into(),
+                RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: delivery.clone(),
+                    generation: "original".into(),
+                    previous_generation: None,
+                },
+            ),
+        ],
+    )
+    .await;
+    let mut skipped = HashSet::new();
+    let (scanned, statements, rows) = counted_rows(storage.pending_delivery_reoffers(
+        &binding.node_id,
+        "replacement",
+        0,
+        &mut skipped,
+    ))
+    .await;
+    let (_, candidates) = scanned.unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].delivery, delivery);
+    assert_eq!((statements, rows), (1, 3));
+
     let (warm, statements, rows) = counted_rows(prepare()).await;
     assert_eq!(warm.unwrap(), cold);
     assert_eq!((statements, rows), (0, 0));

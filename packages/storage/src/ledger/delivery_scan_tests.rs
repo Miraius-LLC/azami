@@ -263,7 +263,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     assert!(skipped.is_empty());
 }
 
-async fn append_events(
+pub(super) async fn append_events(
     storage: &Storage,
     team: &str,
     binding: &SeatBinding,
