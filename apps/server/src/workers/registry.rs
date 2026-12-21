@@ -2382,8 +2382,21 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        let deadline = if self
+            .connections
+            .recovery_check_pending(&self.node, &self.generation)
+        {
+            self.next_scan
+        } else {
+            self.deferred
+                .next_first_check()
+                .map_or(self.next_scan, |due| {
+                    let remaining = due.saturating_duration_since(self.connections.recovery_now());
+                    self.next_scan.min(Instant::now() + remaining)
+                })
+        };
         tokio::select! {
-            () = sleep_until(self.next_scan.min(self.next_message_scan)) => true,
+            () = sleep_until(deadline.min(self.next_message_scan)) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
@@ -2483,6 +2496,7 @@ mod tests {
             Ok(true),
             "an eligible Message scan must wake the stream"
         );
+        assert!(Instant::now() >= recovery.next_message_scan);
     }
 
     #[test]

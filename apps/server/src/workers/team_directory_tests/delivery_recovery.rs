@@ -52,6 +52,194 @@ async fn delivery_recovery_capabilities_on_sqlite() {
 }
 
 #[tokio::test]
+async fn first_check_and_retry_share_registration_order() {
+    let fixture = Fixture::new().await;
+    let run = RunId("a".into());
+    fixture.seed(&run.0, "owner").await;
+    let generation = "shared-recovery-order";
+    let credential = digest("directory-worker");
+    connect(
+        &fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let transport = &fixture.transport;
+    let create = async |name| {
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: name,
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                Task {
+                    id: TaskId(format!("task:{name}")),
+                    member: MemberId("leader".into()),
+                    summary: "Check in registration order".into(),
+                    touching: vec![],
+                    acceptance: vec!["One result".into()],
+                },
+                |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+            )
+            .await
+            .unwrap();
+    };
+    let clock = Instant::now();
+    let set_clock = |seconds| {
+        *transport.connections.recovery_clock.lock().unwrap() =
+            Some(clock + Duration::from_secs(seconds));
+    };
+    set_clock(0);
+    create("older").await;
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let scheduled = async |delivery| {
+        timeout(NORMAL_WAIT, async {
+            while transport
+                .connections
+                .recovery_next_retry(delivery)
+                .is_none()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    tokio::select! {
+        () = scheduled("delivery:older") => {},
+        offer = stream.next() => panic!("unexpected offer: {offer:?}"),
+    }
+    set_clock(1);
+    let check = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(check.delivery_id, "delivery:older");
+    transport
+        .connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (generation, &check.recovery_check_id, &check.delivery_id),
+            azami_formation::DeliveryRecoveryOutcome::Unavailable,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    set_clock(2);
+    create("newer").await;
+    tokio::select! {
+        () = scheduled("delivery:newer") => {},
+        offer = stream.next() => panic!("unexpected offer: {offer:?}"),
+    }
+    set_clock(3);
+    let retry = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(retry.delivery_id, "delivery:older");
+    assert_ne!(retry.recovery_check_id, check.recovery_check_id);
+}
+
+#[tokio::test]
+async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
+    let fixture = Fixture::new().await;
+    let run = RunId("a".into());
+    fixture.seed(&run.0, "owner").await;
+    let generation = "deferred-first-check";
+    connect(
+        &fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let transport = &fixture.transport;
+    let command = RunCommand {
+        run: &run,
+        command_id: "deferred-first-check",
+        occurred_at: now_ms().unwrap(),
+    };
+    let task = TaskId("task:deferred-first-check".into());
+    transport
+        .lifecycle
+        .create_task_with_fenced_delivery(
+            &command,
+            &principal(&run),
+            Task {
+                id: task.clone(),
+                member: MemberId("leader".into()),
+                summary: "Recover only while eligible".into(),
+                touching: vec![],
+                acceptance: vec!["One result".into()],
+            },
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
+        .await
+        .unwrap();
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, digest("directory-worker")),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let clock = Instant::now();
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+    tokio::select! {
+        offer = stream.next() => panic!("offered before its due time: {offer:?}"),
+        scheduled = timeout(NORMAL_WAIT, async {
+            while transport.connections.recovery_next_retry("delivery:deferred-first-check").is_none() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }) => scheduled.unwrap(),
+    }
+    transport
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                command_id: "cancel-before-first-check",
+                ..command
+            },
+            &principal(&run),
+            task,
+            "The Task is no longer needed".into(),
+        )
+        .await
+        .unwrap();
+    let cancelled = transport.storage.read_run_events(&run).await.unwrap();
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
+    assert!(
+        timeout(Duration::from_millis(1300), stream.next())
+            .await
+            .is_err()
+    );
+    let after = transport.storage.read_run_events(&run).await.unwrap();
+    let new_events = after.strip_prefix(cancelled.as_slice()).unwrap();
+    assert!(new_events.iter().all(|event| matches!(
+        &event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            delivery,
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+            ..
+        } if delivery.0 == "delivery:cancel:cancel-before-first-check"
+    )));
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_delivery_recovery_capabilities() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
