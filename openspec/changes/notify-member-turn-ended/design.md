@@ -100,7 +100,9 @@ delivery-failure notices about automated notices. The supplemental
 facts add neither a separate queue nor a scan of Teams or windows.
 
 SQLite 0024 and PostgreSQL 0020 add the empty pending-fact table and
-its Team index. The addressed path keeps the existing Operator Message
+its Team index. Message and Delivery require a recipient, so they cannot
+store a verified loss while the coordinator has no addressable seat.
+The addressed path keeps the existing Operator Message
 Event and payload version. Sweeping a body leaves the addressed
 Message and Delivery evidence available to Team status, so that path
 does not write supplemental rows.

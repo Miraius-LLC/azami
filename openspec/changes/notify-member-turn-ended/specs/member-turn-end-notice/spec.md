@@ -56,8 +56,8 @@ Operator SHALL see the applicable facts in Team status.
 In stage 2, Azami SHALL notify the current coordinator once per open
 Task Delivery intent when a check published on the current Worker
 subscription has no matching response that claimed the same entry
-before the existing deadline and still qualifies at the write decision. The notice SHALL
-describe the missed check without asserting input or turn start.
+before the existing deadline and still qualifies at the write decision.
+The notice SHALL describe the missed check without asserting input or turn start.
 
 #### Scenario: A published check goes unanswered
 
@@ -65,6 +65,7 @@ describe the missed check without asserting input or turn start.
 - **AND** the Node, generation, Delivery head and open Task still qualify at the write decision
 - **THEN** Azami records one notice through the existing route and continues ordinary recovery
 - **AND** the other expiry path cannot consume the check or record another notice
+- **AND** a matching response arriving after that expiry claim cannot suppress the notice, even if it arrives before the notice writer runs
 
 #### Scenario: The response claims the check before storage is available
 
