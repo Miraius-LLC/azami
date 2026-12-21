@@ -529,16 +529,20 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
         drop(input);
         // The first frame can still be in flight. Drain output during shutdown.
         let mut bytes = Vec::new();
-        let result = pairing_terminal::finish_with(child, || bytes.extend(output.read_output()));
+        let result = pairing_terminal::finish_with(child, |until| {
+            output.read_output(&mut bytes, until);
+        });
         let screen = String::from_utf8_lossy(&bytes);
         assert!(result.status.success(), "{screen}");
         assert!(screen.contains("\x1b[?1049l"), "{screen}");
     }
     #[cfg(not(feature = "bundled-herdr"))]
     {
-        let result = pairing_terminal::finish_with(child, || {
-            assert!(!String::from_utf8_lossy(&output.read_output()).contains("\x1b[?1049h"));
+        let mut bytes = Vec::new();
+        let result = pairing_terminal::finish_with(child, |until| {
+            output.read_output(&mut bytes, until);
         });
+        assert!(!String::from_utf8_lossy(&bytes).contains("\x1b[?1049h"));
         assert_eq!(result.status.code(), Some(2), "{result:?}");
     }
     assert!(!root.path().join("config").exists());
@@ -549,11 +553,14 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
     use std::{
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         time::{Duration, Instant},
     };
 
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        io::Errno,
+    };
 
     for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
         let root = setup_root();
@@ -595,26 +602,35 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         // pending until the PTY shared by stdin and stderr is gone.
         let mut fds = [PollFd::new(&listener, PollFlags::IN)];
         let deadline = Instant::now() + Duration::from_secs(5);
-        let ready = loop {
+        let mut connection = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                break false;
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("setup did not inspect the confirmed server");
             }
             let timeout = Timespec {
                 tv_sec: remaining.as_secs() as i64,
                 tv_nsec: remaining.subsec_nanos().into(),
             };
             match poll(&mut fds, Some(&timeout)) {
-                Err(rustix::io::Errno::INTR) => continue,
-                result => break result.unwrap() != 0,
-            }
+                Ok(0) | Err(Errno::INTR) => continue,
+                result => result.unwrap(),
+            };
+            // The standard library retries accept internally. Return to
+            // the same deadline when the fixture's accept is interrupted.
+            #[cfg(target_os = "linux")]
+            let accepted = rustix::net::accept_with(&listener, rustix::net::SocketFlags::CLOEXEC);
+            #[cfg(not(target_os = "linux"))]
+            let accepted = rustix::net::accept(&listener);
+            let socket = match accepted {
+                Err(Errno::INTR) => continue,
+                result => result.unwrap(),
+            };
+            #[cfg(not(target_os = "linux"))]
+            rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC).unwrap();
+            break TcpStream::from(socket);
         };
-        if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("setup did not inspect the confirmed server");
-        }
-        let (mut connection, _) = listener.accept().unwrap();
         drop(terminal);
         drop(listener);
         // A fatal TLS handshake alert ends inspection without retrying a
