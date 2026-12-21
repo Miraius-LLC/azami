@@ -3,8 +3,8 @@ date = "2026-12-21"
 topic = "worker"
 trial_kind = "latency"
 title = "Measure managed Worker image pinning on Linux"
-status = "On hold"
-reason = "The Linux cohort ran during a reserved host window. Its results are excluded pending a repeat in an available window."
+status = "Adopted"
+reason = "The repeat after the reservation found a 1.40 ms paired median difference within A/A variation. Keep direct copying under the existing supervisor ordering."
 revisit_when = "Repeat with the same image size, filesystem, and pin entry point if a process launch can overlap the managed host's pin."
 +++
 
@@ -107,12 +107,40 @@ The raw whole-case `wait4` high-water column is flat at 19,600 KiB
 across all cases and provides no discrimination. The sampled totals
 can miss short peaks.
 
+### Repeat after the host window reopened
+
+After operations released the host reservation, rerun the original four
+warm-ups, 20 A/A pairs, and 40 alternating A/B pairs. The source image,
+harness binary, and fixture lockfile have the same digests as in the
+excluded cohort. All samples completed with protocol 3. The one-minute
+load was 5.94 before and 5.34 after. One other shared-queue job ran
+throughout the cohort.
+
+| Metric | Direct p50 / p95 / max | Subprocess p50 / p95 / max | Paired median B−A | Absolute A/A median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Full pin (ms) | 48.73 / 51.52 / 53.28 | 50.78 / 52.98 / 53.25 | +1.40 | 1.44 / 20.38 |
+| Copy phase (ms) | 11.07 / 11.84 / 15.47 | 12.38 / 13.73 / 14.00 | +1.26 | 0.63 / 3.09 |
+| Sampled summed peak RSS (MiB) | 7.12 / 9.61 / 9.88 | 6.92 / 9.32 / 9.77 | −0.12 | 1.26 / 4.09 |
+
+The full-pin difference does not separate from ordinary variation on
+this host. The p95 of absolute A/A differences includes spikes, and the
+paired median B−A is also below the median absolute A/A difference.
+The sampled group RSS differences are within the repeat spread. The
+copy subprocess itself peaked at 2,012–2,016 KiB across five runs, with
+a median of 2,016 KiB (1.97 MiB).
+
+[Repeat paired samples](fixtures/managed-image-pin/authorized-pin.csv)
+have SHA-256
+`0e693e4e62685cccd397c176e4d39c38661e2c55878d4bf229da52d295794fb3`.
+[Repeat copy-only peak RSS](fixtures/managed-image-pin/authorized-copy-rss-kib.txt)
+has SHA-256
+`2d0aba873fe514cff0a78f5666ed85d4e50ef547588d32f735deb627c64a7a79`.
+
 ## Decision
 
-The candidate keeps the in-process production copy. This choice rests
-on source review pending valid Linux measurements and verification. The
-managed supervisor already orders startup, replacement, probe, and child
-launch. An additional
+Keep the in-process production copy. The repeat's full-pin latency
+and sampled peak RSS changes fell within A/A variation. The managed
+supervisor already orders startup, replacement, probe, and child launch. An additional
 lock would repeat that ordering on the known entry points. Extending
 a lock across all hypothetical future spawn sites would create a new
 constraint with no current caller to protect. Keep the Linux test
@@ -125,10 +153,10 @@ everyday branch.
 
 On macOS, release `264a082f2` passed 18 managed Worker unit tests
 and everyday `3c1008591` passed 14. Both passed `azami` all-target Clippy
-with warnings denied. The Linux runs reported the same unit-test counts
-and a passing installer-disconnect replacement integration test on each
-branch. Those Linux runs were in the reserved window and are excluded
-from verification. Repeat them at default parallelism.
+with warnings denied. After the reservation, Linux repeated the same
+unit-test counts at default parallelism. The installer-disconnect
+replacement integration test also passed on each branch. The reserved
+window runs remain excluded.
 
 ## Revisit conditions
 
