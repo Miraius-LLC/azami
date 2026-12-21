@@ -254,22 +254,33 @@ impl WorkerTransport {
                     messages: page
                         .messages
                         .into_iter()
-                        .map(|item| SentTeamMessage {
-                            receipt: TeamMessageReceipt {
-                                message_id: item.message_id,
-                                source_team_id: scope.team.0.clone(),
-                                source_member_id: scope.member.0.clone(),
-                                recipient_team_id: item.recipient.team.0,
-                                recipient_member_id: item.recipient.member.0,
-                                accepted_unix_ms: item.accepted_ms,
-                                delivery_stage: Some(item.stage),
-                                notice_reason: item.reason,
+                        .map(|item| {
+                            let stage = item
+                                .awaiting_outcome_at
+                                .as_deref()
+                                .map(|node| {
+                                    let delivery = format!("delivery:{}", item.message_id);
+                                    self.stage_with_live_offer(&item.stage, Some((node, &delivery)))
+                                        .to_owned()
+                                })
+                                .unwrap_or(item.stage);
+                            SentTeamMessage {
+                                receipt: TeamMessageReceipt {
+                                    message_id: item.message_id,
+                                    source_team_id: scope.team.0.clone(),
+                                    source_member_id: scope.member.0.clone(),
+                                    recipient_team_id: item.recipient.team.0,
+                                    recipient_member_id: item.recipient.member.0,
+                                    accepted_unix_ms: item.accepted_ms,
+                                    delivery_stage: Some(stage),
+                                    notice_reason: item.reason,
+                                    ..Default::default()
+                                }
+                                .into(),
+                                preview: item.preview,
+                                delivery_unix_ms: item.delivery_ms,
                                 ..Default::default()
                             }
-                            .into(),
-                            preview: item.preview,
-                            delivery_unix_ms: item.delivery_ms,
-                            ..Default::default()
                         })
                         .collect(),
                     ..Default::default()
@@ -501,12 +512,12 @@ impl WorkerTransport {
             ..
         } = notice
         {
-            if let Some((node, delivery)) = awaiting_outcome
-                && self.connections.has_unresolved_direct_offer(node, delivery)
-            {
-                return "waiting";
-            }
-            return stage;
+            return self.stage_with_live_offer(
+                stage,
+                awaiting_outcome
+                    .as_ref()
+                    .map(|(node, delivery)| (node.as_str(), delivery.as_str())),
+            );
         }
         match code {
             "received" => "handed_off",
@@ -518,6 +529,19 @@ impl WorkerTransport {
             | "observation_unavailable"
             | "awaiting_first_turn" => "waiting",
             _ => "unknown",
+        }
+    }
+    fn stage_with_live_offer<'a>(
+        &self,
+        stage: &'a str,
+        awaiting_outcome: Option<(&str, &str)>,
+    ) -> &'a str {
+        if awaiting_outcome.is_some_and(|(node, delivery)| {
+            self.connections.has_unresolved_direct_offer(node, delivery)
+        }) {
+            "waiting"
+        } else {
+            stage
         }
     }
 }

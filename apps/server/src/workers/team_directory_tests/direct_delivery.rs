@@ -884,6 +884,79 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         return;
     }
+    use azami_protocol::azami::v1::{
+        ListSentTeamMessages, TeamMessageRequest,
+        execute_formation_entry_response::Result as Entry, team_message_request::Action,
+        team_message_response::Result as MessageResult,
+    };
+    let list_sent = async |seat: &str, undelivered: bool| {
+        let message = TeamMessageRequest {
+            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
+                undelivered,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let intent = Intent::MessageRead(&message);
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: seat.into(),
+                    pane_id: seat.into(),
+                    session_id: seat.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let response = fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::ReadMessage(Box::new(message))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Entry::Message(response)) = response.result else {
+            panic!("expected Message response")
+        };
+        let Some(MessageResult::Sent(page)) = response.result else {
+            panic!("expected sent Messages")
+        };
+        page
+    };
+    let assert_sender_stage = async |id: &str, expected: &str| {
+        let receipt = lookup(id).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some(expected));
+        for undelivered in [false, true] {
+            let page = list_sent("a", undelivered).await;
+            let sent = page
+                .messages
+                .iter()
+                .find(|row| row.receipt.message_id == id)
+                .expect("unresolved Message should be listed");
+            assert_eq!(sent.receipt.delivery_stage, receipt.delivery_stage);
+        }
+    };
+
     observe(
         "generation",
         2,
@@ -909,10 +982,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(original.message.message_id, message);
     assert_eq!(original.message.body, "全文が届きます。\nSecond line.");
     assert!(!original.short_reference.is_empty());
-    assert_eq!(
-        lookup(&message).await.delivery_stage.as_deref(),
-        Some("waiting")
-    );
+    assert_sender_stage(&message, "waiting").await;
 
     // Leaving the first pane unanswered does not delay an unrelated pane.
     let other = send("run:c", "Independent window").await;
@@ -963,6 +1033,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
+    assert_sender_stage(&message, "unknown").await;
     let held_reason = "Delivery cannot be checked until the recipient's Worker is updated.";
     for held in [&original, &later_offer] {
         let notice = next(&mut old).await;
@@ -1153,65 +1224,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         waiting.len()
     );
 
-    use azami_protocol::azami::v1::{
-        ListSentTeamMessages, TeamMessageRequest,
-        execute_formation_entry_response::Result as Entry, team_message_request::Action,
-        team_message_response::Result as MessageResult,
-    };
-    let list_sent = async |seat: &str, undelivered: bool| {
-        let message = TeamMessageRequest {
-            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
-                undelivered,
-                ..Default::default()
-            }))),
-            ..Default::default()
-        };
-        let intent = Intent::MessageRead(&message);
-        let response = fixture
-            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-            .body(
-                encode_proto(&PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    team_id: seat.into(),
-                    pane_id: seat.into(),
-                    session_id: seat.into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
-        let response = fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, proof)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(Command::ReadMessage(Box::new(message))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let response: ExecuteFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        let Some(Entry::Message(response)) = response.result else {
-            panic!("expected Message response")
-        };
-        let Some(MessageResult::Sent(page)) = response.result else {
-            panic!("expected sent Messages")
-        };
-        page
-    };
     let sent = list_sent("a", false).await;
     assert_eq!(sent.messages.len(), 4);
     assert!(
