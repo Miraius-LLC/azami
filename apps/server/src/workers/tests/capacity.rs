@@ -301,7 +301,7 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
                 node,
                 &DeliveryCommand {
                     delivery: &delivery,
-                    command_id: &format!("received-{index}"),
+                    command_id: &format!("capacity-burst-received-{index}"),
                     occurred_at: 3,
                 },
                 None,
