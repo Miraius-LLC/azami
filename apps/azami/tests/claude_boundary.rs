@@ -1,4 +1,7 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -48,6 +51,10 @@ impl Fixture {
         stream
     }
 
+    async fn empty_foreground(&self) {
+        self.request("pane.process_info", json!({"type": "pane_process_info", "process_info": {"pane_id": "pane", "foreground_processes": []}})).await;
+    }
+
     async fn snapshot(&self, panes: Vec<Value>) {
         self.request(
             "session.snapshot",
@@ -84,6 +91,7 @@ async fn worker_start_with_raw_herdr_observations_never_publishes_unverified_cla
                     .request("events.subscribe", json!({"type": "subscription_started"}))
                     .await;
                 fixture.snapshot(vec![claude_pane("pane", "raw")]).await;
+                fixture.empty_foreground().await;
                 subscription
             }
         );
@@ -95,7 +103,12 @@ async fn worker_start_with_raw_herdr_observations_never_publishes_unverified_cla
             .unwrap();
         let (change, ()) = tokio::join!(
             observations.next_change(),
-            fixture.snapshot(vec![claude_pane("pane", "raw-replacement")])
+            async {
+                let mut updated = claude_pane("pane", "raw-replacement");
+                updated["label"] = json!("Updated pane");
+                fixture.snapshot(vec![updated]).await;
+                fixture.empty_foreground().await;
+            }
         );
         assert!(matches!(change.unwrap(), ObservationChange::PaneUpdated(pane) if pane.session.is_none()));
         assert!(observations.current_pane(&target).unwrap().session.is_none());
@@ -110,7 +123,7 @@ async fn late_receipt_matches_exactly_one_raw_session_without_a_foreground_query
     let terminal = HerdrWorkerProvider::new(fixture.socket.clone())
         .host(None)
         .unwrap();
-    let host = ClaudeHost::new(Arc::new(terminal));
+    let host = ClaudeHost::with_terminal(Arc::new(terminal));
 
     for (other_session, expected) in [
         ("blocked", ReceiptSessionMatch::Match),

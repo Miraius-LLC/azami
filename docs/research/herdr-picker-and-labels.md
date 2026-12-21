@@ -121,8 +121,8 @@ needed for this choice.
   [key handling](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/app.rs#L8787-L8805),
   [tab renderer](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/render/tabs.rs#L44).
 - In the inspected Herdr configuration, `prefix+a` invokes
-  `clauth.open` and `prefix+f` invokes
-  `agent-room.open-formation-picker`. Herdr binds an action via
+  `clauth.open` and `prefix+f` opens the picker of an earlier coordination
+  tool. Herdr binds an action via
   `[[keys.command]]` with a key, `type = "plugin_action"` and the
   qualified action ID in `command`. The installed help also lists
   `herdr plugin action invoke <ACTION_ID>`, which works as a launch
@@ -144,7 +144,7 @@ needed for this choice.
   one qualified Azami open action so users can invoke it without a
   binding or bind an unused chord in their Herdr configuration.
   Reuse `prefix+f` only if the operator deliberately transfers it
-  from agent-room. If another popup or Herdr modal is active, explain
+  from the earlier tool. If another popup or Herdr modal is active, explain
   that it needs to be closed first so the open can be retried.
 
 This follow-up inspected manifests, source, key assignments and CLI

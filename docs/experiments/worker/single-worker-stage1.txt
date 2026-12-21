@@ -1,0 +1,33 @@
+Linux baseline: b500d6c59c86952d467568f8d74aeade8f246cfc.
+Linux candidate: 345fdafc006022072853a3d837107d0b21faec70.
+macOS candidate: 7575e6b845cec7bbec64e13a8fcbfd81b394cadb.
+Only fixture processes and temporary enrollments were used.
+
+Linux A/B:
+azami 0.0.3-dev (commit 345fdafc006022072853a3d837107d0b21faec70; source clean)
+{"platform": "Linux", "trial": 1, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "pss_kib": [14215, 19502]}
+{"platform": "Linux", "trial": 2, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "pss_kib": [13803]}
+{"platform": "Linux", "trial": 3, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "pss_kib": [14044]}
+{"platform": "Linux", "trial": 4, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "pss_kib": [14687, 19564]}
+completed after 2s; exit=0
+
+macOS isolated launchd:
+{"platform": "Darwin", "trial": 1, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "Physical footprint": "9664K", "Physical footprint (peak)": "9664K", "rss_kib": 20704}
+{"platform": "Darwin", "trial": 2, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "Physical footprint": "9520K", "Physical footprint (peak)": "9520K", "rss_kib": 20560}
+completed after 4s; exit=0
+
+Linux focused service tests:
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 99 filtered out; finished in 0.37s
+test native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_binding ... ok
+test accepted_hook_receipt_recovers_after_server_and_worker_replacement ... ok
+test result: ok. 17 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 4.06s
+
+The PostgreSQL scenarios are the five ignored application tests. They were not run.
+
+macOS focused service tests (after fixture correction):
+50 passed, 0 failed, 3 ignored; exit 0.
+The three ignored tests explicitly register a disposable LaunchAgent. The stage-one service probe above uses a separate disposable LaunchAgent.
+
+Linux focused hook Receipt tests (final quarantine regression):
+test delivery::hook_receipts::tests::rejected_late_evidence_does_not_settle_a_different_ordinary_receipt ... ok
+19 passed, 0 failed, 0 ignored; exit 0.

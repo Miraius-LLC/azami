@@ -196,7 +196,8 @@ async fn owned_seating_contract(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(60),
-        ServerCredentialLifetimes::resolve(None).unwrap(),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     ));
     let workers = &transport.connections;
     let lifecycle = &transport.lifecycle;
@@ -218,6 +219,7 @@ async fn owned_seating_contract(url: &str) {
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
+        crate::config::TokenHashes::default(),
         false,
         crate::ApiAdmission {
             reader,
@@ -377,6 +379,7 @@ async fn owned_seating_contract(url: &str) {
                 member: MemberId("gate-lead".into()),
                 role: RoleId("lead".into()),
                 binding: SeatBinding {
+                    window_id: None,
                     node_id: SOURCE.into(),
                     pane_id: "lead".into(),
                     session_id: "lead-session".into(),

@@ -1,31 +1,11 @@
-use crate::compatibility::database_failure;
-use sqlx::migrate::{Migrate, MigrateError, Migration, Migrator};
+use crate::compatibility::{database_failure, migration_error};
+use crate::{Backend, MigrationFailure};
+use sqlx::migrate::{Migrate, Migration, Migrator};
 use sqlx::{Database, Encode, Executor, IntoArguments, Type};
 use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::{Backend, MigrationFailure};
-
-// Stage B adds run_roles_added v1 without a database migration. Reader
-// registration may activate it before the first Role write. After activation
-// binaries without that codec cannot reopen this ledger.
-// Deferred recovery adds reader-gated Event kinds without a schema migration.
-// Historical deferrals remain readable; unsupported readers block activation
-// and cannot rejoin after activation.
-// Cancellation notices add cancellation_notice_registered v1 under the same
-// reader gate. cancellation_notice_unsupported v1 adds a separately gated
-// reason without extending frozen delivery_deferred v1. Previous generic deferrals
-// retain their original meaning; no inference/backfill or table migration occurs.
-// Cancel and notice registration activate and commit together.
-// Codex thread-store deferrals use delivery_deferred v4 with a v1 fallback.
-// Other detailed deferrals use delivery_deferred v3. Until all readers support it,
-// writers keep recording the compatible base reason without a schema migration.
-// Change the generation only when older binaries cannot use the ledger.
-// Assignment cancellation extends the versioned Event registry. Reader
-// agreement gates the new Event; it requires no database migration.
-// Member recovery gates the placement and cross-binding Delivery Events
-// independently of schema migrations. Earlier Events retain their meaning.
 const SERVER_GENERATION: i64 = 1;
 const BASELINE_GENERATION: i64 = 1;
 const BASELINE_VERSION: i64 = 1;
@@ -46,7 +26,6 @@ const UPDATE_MINIMUM: &str =
 
 #[derive(Clone, Copy)]
 struct Policy {
-    fresh_bound: Duration,
     // Only reviewed additive migrations can run at startup on an existing ledger.
     additive_upgrade_bound: Option<Duration>,
     minimum: i64,
@@ -54,165 +33,162 @@ struct Policy {
 
 fn policy(backend: Backend, version: i64) -> Option<Policy> {
     match (backend, version) {
-        // The baseline runs SELECT 1 in both adapters. Allow one second for
-        // that round trip and the first migration record on an empty database.
+        // The baseline runs SELECT 1 in both adapters.
         (_, BASELINE_VERSION) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // SQLite creates an empty event table and its index without a backfill.
         (Backend::Sqlite, SQLITE_LEDGER_EVENTS_VERSION) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // Building the command index over existing events can exceed startup time.
         (Backend::Sqlite, 3) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Nullable columns preserve the existing event envelope and require no backfill.
         (Backend::Sqlite, 4) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // The Event registry starts empty and leaves historical events untouched.
         (Backend::Sqlite, 5) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // Worker registrations add an empty table without changing ledger Events.
         (Backend::Sqlite, 6) | (Backend::Postgres, 2) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // The PostgreSQL ledger starts with empty tables and indexes. The
         // existing Worker registrations and compatibility floor remain valid.
         (Backend::Postgres, POSTGRES_LEDGER_EVENTS_VERSION) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // A new content table leaves Event history and older codecs intact.
         // Version 2 report writes are activated by the Event registry.
         (Backend::Sqlite, 7) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // Add empty Message tables and indexes and seed the quota counter.
         // Existing Events are not scanned. MessageRecorded has its own reader gate.
         (Backend::Sqlite, 9) | (Backend::Postgres, 5) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
         // Add an empty notice table and its index without scanning existing Events.
         (Backend::Sqlite, 10) | (Backend::Postgres, 6) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
         // Announcement metadata is additive and existing Messages remain direct.
         (Backend::Sqlite, 11) | (Backend::Postgres, 7) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
         // The empty reservation table has no historical backfill. Its writer
         // is enabled only after every live reader supports restart holds.
         (Backend::Sqlite, 12) | (Backend::Postgres, 8) => Some(Policy {
-            fresh_bound: Duration::from_millis(250),
             additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
         // The Task index is built over an empty Event table on fresh startup.
         // Indexing existing Events still requires an explicit migration.
         (Backend::Sqlite, 13) => Some(Policy {
-            fresh_bound: Duration::from_millis(50),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         (Backend::Postgres, 9) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Delivery reference registration starts empty and does not rewrite Events.
         (Backend::Sqlite, 14) => Some(Policy {
-            fresh_bound: Duration::from_millis(25),
             additive_upgrade_bound: Some(Duration::from_millis(100)),
             minimum: BASELINE_GENERATION,
         }),
         (Backend::Postgres, 10) => Some(Policy {
-            fresh_bound: Duration::from_millis(100),
             additive_upgrade_bound: Some(Duration::from_millis(100)),
             minimum: BASELINE_GENERATION,
         }),
         // Validate (PostgreSQL) or rebuild (SQLite) the notice foreign key
         // without rewriting Events. Require an explicit migration.
         (Backend::Sqlite, 16) | (Backend::Postgres, 12) => Some(Policy {
-            fresh_bound: Duration::from_millis(50),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Continuation ordering, scope and results start in empty tables.
         // The Worker-attributed rebind envelope has its own reader gate.
         (Backend::Sqlite, 17) | (Backend::Postgres, 13) => Some(Policy {
-            fresh_bound: Duration::from_millis(250),
             additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
         // Code enrollment reserves the existing Worker digests in a new registry.
         // Require an explicit upgrade for the backfill. Event codecs are unchanged.
         (Backend::Sqlite, 18) | (Backend::Postgres, 14) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Worker display names add one nullable column without a historical backfill.
         (Backend::Sqlite, 19) | (Backend::Postgres, 15) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // Populate the current delivery seats without modifying the Event history.
+        // Backfill on an existing Ledger requires an explicit migration.
+        (Backend::Sqlite, 20) | (Backend::Postgres, 16) => Some(Policy {
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        // A window identity is established from live observations after migration.
+        (Backend::Sqlite, 21) | (Backend::Postgres, 17) => Some(Policy {
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // Record the route chosen at offer time and index direct hook evidence.
+        (Backend::Sqlite, 22) | (Backend::Postgres, 18) => Some(Policy {
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // This explicit upgrade retains existing delivery evidence. SQLite
+        // copies its delivery table; PostgreSQL retains the old rows in place.
+        (Backend::Sqlite, 23) | (Backend::Postgres, 19) => Some(Policy {
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        // Pending window loss facts start empty; existing Messages still own addressed outcomes.
+        (Backend::Sqlite, 24) | (Backend::Postgres, 20) => Some(Policy {
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
         // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
-            fresh_bound: Duration::from_millis(match backend {
-                Backend::Sqlite => 750,
-                Backend::Postgres => 1000,
-            }),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 997) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
         (_, 999) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
         (_, 1000) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION + 1,
         }),
-        // Preview storage starts empty and leaves Events untouched. On a fresh
-        // ledger its two DDL statements follow the empty Delivery reference table.
+        // Preview storage starts empty and leaves Events untouched.
         (Backend::Sqlite, 15) | (Backend::Postgres, 11) => Some(Policy {
-            fresh_bound: Duration::from_millis(25),
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
@@ -259,19 +235,8 @@ impl Relations {
     }
 }
 
-fn migration_error(
-    deadline: Option<Instant>,
-    error: MigrateError,
-    fallback: MigrationFailure,
-) -> MigrationFailure {
-    match error {
-        MigrateError::Execute(error) | MigrateError::ExecuteMigration(error, _) => {
-            database_failure(deadline, &error, fallback)
-        }
-        _ => fallback,
-    }
-}
-
+// The same absolute deadline constrains pool acquisition, backend locks, and
+// schema work. Keep rollback outside the deadline so it can finish first.
 enum MetadataWrite {
     Initialize(i64),
     RaiseMinimum(i64),
@@ -376,21 +341,17 @@ pub(super) async fn plan<'a>(
             return Err(MigrationFailure::Apply);
         }
         next_minimum = next_minimum.max(rule.minimum);
-        if deadline.is_some() {
-            let limit = if fresh {
-                Some(rule.fresh_bound)
-            } else if rule.minimum <= previous_minimum {
-                rule.additive_upgrade_bound
-            } else {
-                None
-            };
-            bound = bound.saturating_add(limit.ok_or(MigrationFailure::RequiresMigration)?);
+        if deadline.is_some() && !fresh {
+            let limit = rule
+                .additive_upgrade_bound
+                .filter(|_| rule.minimum <= previous_minimum)
+                .ok_or(MigrationFailure::RequiresMigration)?;
+            bound = bound.saturating_add(limit);
         }
     }
-    // The SQLite adapter classifies the destination inside BEGIN IMMEDIATE.
-    // Empty SQLite initialization uses the remaining deadline directly.
+    // Fresh initialization uses the remaining deadline directly.
     if let Some(deadline) = deadline
-        && (backend != Backend::Sqlite || !fresh)
+        && !fresh
         && !pending.is_empty()
         && bound > deadline.saturating_duration_since(Instant::now())
     {

@@ -1,563 +1,698 @@
-//! Terminal application launched by the Herdr plugin manifest.
-
-mod terminal;
-#[cfg(test)]
-mod tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod terminal;
 
 use std::{
-    collections::HashSet,
-    env, fs,
-    io::{self, Read as _},
+    collections::{HashMap, HashSet, VecDeque},
+    env,
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     path::{Path, PathBuf},
 };
 
-use azami_plugin::picker::{
-    Activity, Formation, Host, Outcome, Pane, PaneState, PickerError, Review, Settings, Target,
-    Team, TeamDetail,
-};
-use crossterm::event::KeyCode;
+use azami_plugin::SessionId;
 use serde::Deserialize;
+use tokio::{
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
 
-fn error_message(error: PickerError) -> &'static str {
-    match error {
-        PickerError::SourceUnavailable => "herdr-picker-create-connect",
-        PickerError::ReadFailed => "herdr-picker-read-error",
-        PickerError::MissingDraft => "herdr-picker-required",
-        PickerError::InvalidTeamName => "herdr-picker-name-invalid",
-        PickerError::DraftTargetChanged => "herdr-picker-changed",
-        PickerError::ConflictingSeats => "herdr-picker-conflict",
-        PickerError::CoordinatorUnassigned => "herdr-picker-coordinator-required",
-        PickerError::CoordinatorNotSource => "herdr-picker-coordinator-local",
-        PickerError::MissingServerOrigin => "herdr-picker-endpoint-help",
-        PickerError::MissingOperatorCredential => "herdr-picker-operator-missing",
-        PickerError::UnreadableOperatorCredential => "herdr-picker-operator-unreadable",
-        PickerError::OperatorConnectionFailed => "herdr-picker-operator-endpoint",
-        PickerError::InvalidSettings => "herdr-picker-settings-error",
-        PickerError::ProtocolIncompatible => "herdr-picker-incompatible",
-        PickerError::ReadDenied => "herdr-picker-denied",
-        PickerError::TeamNameConflict => "herdr-picker-create-name-conflict",
-        PickerError::SeatingChanged => "herdr-picker-create-changed",
-        PickerError::CreateDenied => "herdr-picker-create-denied",
-        PickerError::CreateConnectionFailed => "herdr-picker-create-connection",
-        PickerError::LedgerContainsSecret => "herdr-picker-secret",
-        PickerError::CreateRefused => "herdr-picker-create-refused",
-        PickerError::PendingCreate => "herdr-picker-unknown-next",
-    }
-}
+use crate::{
+    HerdrWorkerHost, HerdrWorkerProvider,
+    observation::{
+        AgentSession, read_during_continuity, read_snapshot, subscribe_lifecycle, window_identity,
+        window_namespace,
+    },
+};
 
-#[derive(Default)]
-struct Draft {
-    path: String,
-    source: String,
-    name: String,
-    formation: Option<Formation>,
-    placements: Vec<(Target, usize)>,
-    focus: usize,
-}
-
-impl Draft {
-    fn load(&mut self, host: &dyn Host) -> bool {
-        let Ok(source) = fs::read_to_string(&self.path) else {
-            return false;
-        };
-        let Some((formation, changed)) = host.formation(&source, &self.source) else {
-            return false;
-        };
-        if changed {
-            self.placements.clear();
-        }
-        self.formation = Some(formation);
-        self.source = source;
-        true
-    }
-
-    fn choice(&self, binding: &Target) -> Option<usize> {
-        self.placements
-            .iter()
-            .find(|(target, _)| target == binding)
-            .map(|(_, role)| *role)
-    }
-
-    fn cycle(&mut self, panes: &[Pane], forward: bool) {
-        let Some(binding) = panes.get(self.focus).and_then(|pane| pane.binding.as_ref()) else {
-            return;
-        };
-        let count = self
-            .formation
-            .as_ref()
-            .map_or(0, |formation| formation.roles.len());
-        let current = self.choice(binding).map_or(0, |role| role + 1);
-        let next = if forward {
-            (current + 1) % (count + 1)
-        } else if current == 0 {
-            count
-        } else {
-            current - 1
-        };
-        self.placements.retain(|(target, _)| target != binding);
-        if let Some(role) = next.checked_sub(1) {
-            self.placements.push((binding.clone(), role));
-        }
-    }
-
-    fn reconcile(&mut self, panes: &[Pane]) -> bool {
-        let available: HashSet<_> = panes
-            .iter()
-            .filter_map(|pane| pane.binding.as_ref())
-            .collect();
-        let before = self.placements.len();
-        self.placements
-            .retain(|(target, _)| available.contains(target));
-        self.focus = self.focus.min(panes.len().saturating_sub(1));
-        before != self.placements.len()
-    }
-}
-
-fn open_shortcuts() -> Option<Vec<String>> {
-    let path = env::var_os("HERDR_CONFIG_PATH")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let directory = env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-            Some(directory.join("herdr/config.toml"))
-        })?;
-    read_open_shortcuts(&path)
-}
-
-const HERDR_CONFIG_LIMIT: u64 = 256 * 1024;
-
-fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
-    use rustix::fs::{Mode, OFlags, open};
-
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() && metadata.len() <= HERDR_CONFIG_LIMIT => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
-        _ => return None,
-    }
-    // The path may change after metadata inspection. Never wait for a FIFO writer.
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = fs::File::from(open(path, flags, Mode::empty()).ok()?);
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut config = String::new();
-    file.take(HERDR_CONFIG_LIMIT + 1)
-        .read_to_string(&mut config)
-        .ok()?;
-    if config.len() as u64 > HERDR_CONFIG_LIMIT {
-        return None;
-    }
-    configured_open_shortcuts(config.trim_prefix('\u{feff}'))
-}
-
-fn configured_open_shortcuts(config: &str) -> Option<Vec<String>> {
-    let config: toml::Table = toml::from_str(config).ok()?;
-    let commands = config
-        .get("keys")
-        .and_then(|keys| keys.get("command"))
-        .and_then(toml::Value::as_array);
-    let mut shortcuts = Vec::new();
-    for command in commands.into_iter().flatten() {
-        if command.get("type").and_then(toml::Value::as_str) == Some("plugin_action")
-            && command.get("command").and_then(toml::Value::as_str) == Some("azami.open")
-            && let Some(keys) = command.get("key")
-        {
-            let keys = keys
-                .as_array()
-                .map_or(std::slice::from_ref(keys), Vec::as_slice);
-            for key in keys.iter().filter_map(toml::Value::as_str) {
-                if !key.trim().is_empty() && !shortcuts.iter().any(|shortcut| shortcut == key) {
-                    shortcuts.push(key.to_owned());
-                }
-            }
-        }
-    }
-    Some(shortcuts)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Picker,
-    Teams,
-    Settings,
-}
-
-impl Tab {
-    const ALL: [Self; 3] = [Self::Picker, Self::Teams, Self::Settings];
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Picker => "herdr-picker-tab-picker",
-            Self::Teams => "herdr-picker-tab-teams",
-            Self::Settings => "herdr-picker-tab-settings",
-        }
-    }
-
-    fn switch(self, back: bool) -> Self {
-        let index = self as usize;
-        Self::ALL[(index + if back { 2 } else { 1 }) % 3]
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Edit {
-    File,
-    Name,
-}
-
-struct Editing {
-    field: Edit,
-    value: String,
-}
-
-struct Teams {
-    rows: Vec<Team>,
-    focus: usize,
-    next: String,
-    detail: Option<TeamDetail>,
-    loaded: bool,
-}
-
-impl Teams {
-    fn new() -> Self {
-        Self {
-            rows: Vec::new(),
-            focus: 0,
-            next: String::new(),
-            detail: None,
-            loaded: false,
-        }
-    }
-}
-
-pub struct Popup {
-    tab: Tab,
-    draft: Draft,
-    edit: Option<Editing>,
-    review: Option<Review>,
-    panes: Vec<Pane>,
-    teams: Teams,
-    settings: Option<Settings>,
-    teams_error: Option<&'static str>,
-    message: Option<&'static str>,
-    pane_message: Option<&'static str>,
-    source_pane: Option<String>,
-    enrolled: bool,
-    outcome: Option<Outcome>,
-    workspace: Option<String>,
-    open_shortcuts: Option<Vec<String>>,
-    directory: Option<PathBuf>,
-}
-
-impl Popup {
-    fn start(context: azami_plugin::picker::Context) -> Self {
-        Self {
-            tab: Tab::Picker,
-            draft: Draft::default(),
-            edit: None,
-            review: None,
-            panes: Vec::new(),
-            teams: Teams::new(),
-            settings: context.settings,
-            teams_error: context.teams_error.map(error_message),
-            message: None,
-            pane_message: None,
-            source_pane: None,
-            enrolled: false,
-            outcome: None,
-            workspace: None,
-            open_shortcuts: Some(Vec::new()),
-            directory: None,
-        }
-    }
-
-    async fn read_panes(&mut self, host: &mut dyn Host) {
-        self.pane_message = None;
-        let Some(pane) = self.source_pane.clone() else {
-            self.pane_message = Some("herdr-picker-create-window");
-            return;
-        };
-        let view = host.panes(pane).await;
-        self.enrolled = view.enrolled;
-        match view.panes {
-            Ok(panes) => {
-                self.panes = panes;
-                if self.draft.reconcile(&self.panes) {
-                    self.review = None;
-                    self.message = Some("herdr-picker-changed");
-                }
-                if !self.panes.iter().any(|pane| pane.source) {
-                    self.pane_message = Some("herdr-picker-source-occupied");
-                }
-            }
-            Err(message) => {
-                self.clear_panes();
-                self.pane_message = Some(error_message(message));
-            }
-        }
-    }
-
-    fn clear_panes(&mut self) {
-        for pane in &mut self.panes {
-            pane.state = PaneState::Stale;
-            pane.binding = None;
-            pane.source = false;
-        }
-        self.draft.reconcile(&self.panes);
-        self.review = None;
-    }
-
-    async fn read_teams(&mut self, host: &mut dyn Host, more: bool) {
-        if self.teams_error.is_some() {
-            self.message = self.teams_error;
-            return;
-        }
-        let page_token = if more {
-            if self.teams.next.is_empty() {
-                return;
-            }
-            self.teams.next.clone()
-        } else {
-            String::new()
-        };
-        let selected = self
-            .teams
-            .rows
-            .get(self.teams.focus)
-            .map(|row| row.id.clone());
-        match host.teams(page_token).await {
-            Ok(page) => {
-                if !more {
-                    self.teams.rows.clear();
-                    self.teams.detail = None;
-                }
-                let mut known: HashSet<_> =
-                    self.teams.rows.iter().map(|row| row.id.clone()).collect();
-                self.teams.rows.extend(
-                    page.teams
-                        .into_iter()
-                        .filter(|row| known.insert(row.id.clone())),
-                );
-                self.teams.next = page.next;
-                self.teams.focus = selected
-                    .and_then(|id| self.teams.rows.iter().position(|row| row.id == id))
-                    .unwrap_or_default();
-                self.teams.loaded = true;
-            }
-            Err(error) => {
-                self.teams = Teams::new();
-                self.message = Some(error_message(error));
-            }
-        }
-    }
-
-    async fn read_team(&mut self, host: &dyn Host) {
-        self.teams.detail = None;
-        if self.teams_error.is_none()
-            && let Some(row) = self.teams.rows.get(self.teams.focus)
-        {
-            match host.team(row.id.clone()).await {
-                Ok(detail) => self.teams.detail = Some(detail),
-                Err(error) => self.message = Some(error_message(error)),
-            }
-        }
-    }
-
-    fn begin_review(&mut self, host: &mut dyn Host) {
-        match host.preview(&self.draft.name, &self.draft.source, &self.draft.placements) {
-            Ok(review) => self.review = Some(review),
-            Err(error) => self.message = Some(error_message(error)),
-        }
-    }
-
-    async fn confirm_create(&mut self, host: &mut dyn Host) {
-        if !self.enrolled {
-            self.message = Some("herdr-picker-create-connect");
-            return;
-        }
-        if self.review.take().is_none() {
-            return;
-        }
-        match host.apply().await {
-            Ok(outcome) => self.outcome = Some(outcome),
-            Err(error) => self.message = Some(error_message(error)),
-        }
-    }
-
-    async fn key(&mut self, host: &mut dyn Host, key: KeyCode) -> bool {
-        self.message = None;
-        if let Some(edit) = &mut self.edit {
-            match key {
-                KeyCode::Esc => self.edit = None,
-                KeyCode::Enter => {
-                    let Some(edit) = self.edit.take() else {
-                        return true;
-                    };
-                    match edit.field {
-                        Edit::File => {
-                            let path = self.directory.as_ref().map_or_else(
-                                || PathBuf::from(&edit.value),
-                                |directory| directory.join(&edit.value),
-                            );
-                            let old = std::mem::replace(
-                                &mut self.draft.path,
-                                path.to_string_lossy().into_owned(),
-                            );
-                            if !self.draft.load(host) {
-                                self.draft.path = old;
-                                self.message = Some("herdr-picker-file-error");
-                            }
-                        }
-                        Edit::Name => self.draft.name = edit.value,
-                    }
-                }
-                KeyCode::Backspace => {
-                    edit.value.pop();
-                }
-                KeyCode::Char(character) if !character.is_control() && edit.value.len() < 4096 => {
-                    edit.value.push(character)
-                }
-                _ => {}
-            }
-            return true;
-        }
-        if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
-            self.tab = self.tab.switch(key == KeyCode::BackTab);
-            if self.tab == Tab::Teams && !self.teams.loaded {
-                self.read_teams(host, false).await;
-            }
-            return true;
-        }
-        if key == KeyCode::Esc {
-            if self.tab == Tab::Picker && self.review.take().is_some() {
-                return true;
-            }
-            return false;
-        }
-        match self.tab {
-            Tab::Picker if self.outcome.is_some() => {
-                if matches!(self.outcome, Some(Outcome::Unknown { .. }))
-                    && key == KeyCode::Enter
-                    && let Some(team) = host.lookup().await
-                {
-                    self.outcome = Some(Outcome::Created(team));
-                }
-            }
-            Tab::Picker if self.review.is_some() => {
-                if matches!(key, KeyCode::Char('c' | 'C')) {
-                    self.confirm_create(host).await;
-                }
-            }
-            Tab::Picker => match key {
-                KeyCode::Char('f' | 'F') => {
-                    let value = if self.draft.path.is_empty() {
-                        self.directory
-                            .as_deref()
-                            .and_then(|path| path.to_str())
-                            .map(|path| format!("{path}/"))
-                            .unwrap_or_default()
-                    } else {
-                        self.draft.path.clone()
-                    };
-                    self.edit = Some(Editing {
-                        field: Edit::File,
-                        value,
-                    });
-                }
-                KeyCode::Char('n' | 'N') => {
-                    self.edit = Some(Editing {
-                        field: Edit::Name,
-                        value: self.draft.name.clone(),
-                    })
-                }
-                KeyCode::Char('r' | 'R') => self.read_panes(host).await,
-                KeyCode::Up => self.draft.focus = self.draft.focus.saturating_sub(1),
-                KeyCode::Down => {
-                    self.draft.focus =
-                        (self.draft.focus + 1).min(self.panes.len().saturating_sub(1))
-                }
-                KeyCode::Left | KeyCode::Right => {
-                    self.draft.cycle(&self.panes, key == KeyCode::Right)
-                }
-                KeyCode::Enter => self.begin_review(host),
-                _ => {}
-            },
-            Tab::Teams => match key {
-                KeyCode::Up | KeyCode::Down => {
-                    self.teams.focus = if key == KeyCode::Up {
-                        self.teams.focus.saturating_sub(1)
-                    } else {
-                        (self.teams.focus + 1).min(self.teams.rows.len().saturating_sub(1))
-                    };
-                    self.teams.detail = None;
-                }
-                KeyCode::Enter => self.read_team(host).await,
-                KeyCode::Char('r' | 'R') => self.read_teams(host, false).await,
-                KeyCode::Char('m' | 'M') => self.read_teams(host, true).await,
-                _ => {}
-            },
-            Tab::Settings => {}
-        }
-        true
-    }
-}
-
-#[derive(Default, Deserialize)]
-struct Context {
-    focused_pane_id: Option<String>,
-    workspace_label: Option<String>,
-    tab_label: Option<String>,
+/// The context of the window that opened the picker.
+#[derive(Clone, Default, Deserialize)]
+pub struct PickerOrigin {
+    #[serde(rename = "focused_pane_id")]
+    pub pane: Option<String>,
+    workspace_id: Option<String>,
     workspace_cwd: Option<PathBuf>,
     focused_pane_cwd: Option<PathBuf>,
 }
 
-/// Shared product presentation used by the picker and setup.
-pub struct Display<'a> {
-    pub label: &'a dyn Fn(&str) -> String,
-    pub language: &'static str,
-    pub logo_rows: usize,
-    pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
-    pub clip: fn(&str, u16) -> String,
-    pub plain: fn(&str) -> String,
-    pub wrap: fn(&str, u16) -> Vec<String>,
-}
-
-impl Popup {
-    pub async fn open(host: &mut dyn Host) -> Self {
-        let context = env::var("HERDR_PLUGIN_CONTEXT_JSON")
+impl PickerOrigin {
+    #[must_use]
+    pub fn capture() -> Self {
+        env::var("HERDR_PLUGIN_CONTEXT_JSON")
             .ok()
-            .and_then(|json| serde_json::from_str::<Context>(&json).ok())
-            .unwrap_or_default();
-        let mut popup = Popup::start(host.context());
-        popup.open_shortcuts = open_shortcuts();
-        popup.source_pane = context
-            .focused_pane_id
-            .filter(|pane| !pane.trim().is_empty());
-        popup.directory = context.focused_pane_cwd.or(context.workspace_cwd);
-        if let Some(directory) = &popup.directory {
-            popup.draft.path = directory
-                .join("formation.toml")
-                .to_string_lossy()
-                .into_owned();
-            if !popup.draft.load(host) {
-                popup.draft.path.clear();
-            }
-        }
-        popup.workspace = match (context.workspace_label, context.tab_label) {
-            (Some(workspace), Some(tab)) => Some(format!("{workspace} / {tab}")),
-            (workspace, tab) => workspace.or(tab),
-        };
-        popup.read_panes(host).await;
-        popup
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default()
     }
 
-    pub async fn run(
+    #[must_use]
+    pub fn directory(&self) -> Option<&Path> {
+        self.focused_pane_cwd
+            .as_deref()
+            .or(self.workspace_cwd.as_deref())
+    }
+
+    /// Read the picker from the same Herdr socket used by the Worker.
+    ///
+    /// # Errors
+    /// Returns an error if the picker belongs to another Herdr session or
+    /// the Worker host cannot provide the invoking window.
+    pub async fn snapshot(
+        &self,
+        host: &HerdrWorkerHost,
+        deadline: Instant,
+        preview: impl Fn(Vec<PickerWindow>),
+    ) -> Result<PickerSnapshot, PickerSnapshotError> {
+        let source = self
+            .pane
+            .as_deref()
+            .ok_or(PickerSnapshotError::Unavailable)?;
+        let picker = env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|picker| picker != source);
+        let mut snapshot = read_from_worker(host, deadline, None, |snapshot| {
+            if snapshot.panes.iter().any(|pane| {
+                pane.pane_id == source
+                    && self
+                        .workspace_id
+                        .as_deref()
+                        .is_none_or(|id| id == pane.workspace_id)
+            }) {
+                preview(snapshot.window_rows(source, None, picker.as_deref()));
+            }
+        })
+        .await?;
+        let pane = snapshot
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id == source)
+            .filter(|pane| {
+                self.workspace_id
+                    .as_deref()
+                    .is_none_or(|workspace| pane.workspace_id == workspace)
+            })
+            .ok_or(PickerSnapshotError::Unavailable)?;
+        let session = pane.session();
+        if let Some(picker) = picker {
+            snapshot.panes.retain(|pane| pane.pane_id != picker);
+        }
+        Ok(PickerSnapshot {
+            source: source.into(),
+            session,
+            snapshot,
+        })
+    }
+}
+
+/// Recheck selected local seats without doing Git or Server work.
+///
+/// # Errors
+/// Returns an error if the current Worker Herdr connection cannot be read
+/// or does not belong to the session that launched Picker.
+pub async fn selected_sessions_match(
+    host: &HerdrWorkerHost,
+    seats: &[SelectedSeat<'_>],
+    deadline: Instant,
+) -> Result<bool, PickerSnapshotError> {
+    if seats.is_empty() {
+        return Ok(true);
+    }
+    let snapshot = read_from_worker(host, deadline, Some(seats), |_| {}).await?;
+    Ok(seats.iter().all(|selected| {
+        let mut matching = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.pane_id == selected.pane);
+        matching.next().is_some_and(|pane| {
+            selected.matches(pane.session().as_ref(), pane.window_id.as_deref())
+        }) && matching.next().is_none()
+    }))
+}
+
+pub struct SelectedSeat<'a> {
+    pub pane: &'a str,
+    pub session: &'a str,
+    pub window: Option<&'a str>,
+}
+
+impl SelectedSeat<'_> {
+    #[must_use]
+    pub fn matches(&self, session: Option<&SessionId>, window: Option<&str>) -> bool {
+        if self.session.is_empty() {
+            session.is_none() && self.window.is_some() && self.window == window
+        } else {
+            session.is_some_and(|session| session.0 == self.session)
+        }
+    }
+}
+
+async fn read_from_worker(
+    host: &HerdrWorkerHost,
+    deadline: Instant,
+    seats: Option<&[SelectedSeat<'_>]>,
+    preview: impl Fn(&Snapshot),
+) -> Result<Snapshot, PickerSnapshotError> {
+    let opening = HerdrWorkerProvider::default()
+        .host(None)
+        .map_err(|_| PickerSnapshotError::Unavailable)?;
+    let socket = host.socket_path();
+    let matches = timeout_at(deadline, same_socket(&opening.socket_path(), &socket))
+        .await
+        .map_err(|_| PickerSnapshotError::TimedOut)??;
+    if !matches {
+        return Err(PickerSnapshotError::DifferentHost);
+    }
+    timeout_at(
+        deadline,
+        picker_snapshot(&socket, deadline, seats, &preview),
+    )
+    .await
+    .map_err(|_| PickerSnapshotError::TimedOut)?
+    .map_err(|_| {
+        if Instant::now() >= deadline {
+            PickerSnapshotError::TimedOut
+        } else {
+            PickerSnapshotError::Unavailable
+        }
+    })
+}
+
+async fn picker_snapshot(
+    socket: &Path,
+    deadline: Instant,
+    seats: Option<&[SelectedSeat<'_>]>,
+    preview: &impl Fn(&Snapshot),
+) -> Result<Snapshot, azami_plugin::ContinuityLost> {
+    let mut lifecycle = subscribe_lifecycle(socket).await?;
+    read_during_continuity(&mut lifecycle, || async {
+        let namespace = window_namespace(socket);
+        let mut snapshot: Snapshot = read_snapshot(socket).await?;
+        let namespace =
+            namespace.filter(|before| window_namespace(socket).as_ref() == Some(before));
+        if let Some(seats) = seats {
+            snapshot
+                .panes
+                .retain(|pane| seats.iter().any(|seat| pane.pane_id == seat.pane));
+        }
+        if let Some(namespace) = namespace {
+            for pane in &mut snapshot.panes {
+                pane.window_id = pane
+                    .terminal_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| window_identity(&namespace, id));
+            }
+        }
+        preview(&snapshot);
+        snapshot.resolve_native_sessions(socket, deadline).await;
+        Ok(snapshot)
+    })
+    .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PickerSnapshotError {
+    #[error("Herdr window list could not be read before the deadline")]
+    TimedOut,
+    #[error("Herdr window list is unavailable")]
+    Unavailable,
+    #[error("The launching Herdr session differs from the Worker's session")]
+    DifferentHost,
+}
+
+async fn same_socket(opening: &Path, worker: &Path) -> Result<bool, PickerSnapshotError> {
+    let (opening, worker) = tokio::join!(tokio::fs::metadata(opening), tokio::fs::metadata(worker));
+    let opening = opening.map_err(|_| PickerSnapshotError::Unavailable)?;
+    let worker = worker.map_err(|_| PickerSnapshotError::Unavailable)?;
+    Ok(opening.file_type().is_socket()
+        && worker.file_type().is_socket()
+        && (opening.dev(), opening.ino()) == (worker.dev(), worker.ino()))
+}
+
+pub struct PickerSnapshot {
+    source: String,
+    session: Option<SessionId>,
+    snapshot: Snapshot,
+}
+
+impl PickerSnapshot {
+    #[must_use]
+    pub fn source_session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
+    }
+
+    pub async fn windows(self, deadline: Instant) -> Vec<PickerWindow> {
+        self.snapshot.windows(&self.source, deadline).await
+    }
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Activity {
+    Idle,
+    Working,
+    Blocked,
+    #[default]
+    Unknown,
+}
+
+impl Activity {
+    #[must_use]
+    pub fn observed(status: Option<&str>) -> Self {
+        match status {
+            Some("idle" | "done") => Self::Idle,
+            Some("working") => Self::Working,
+            Some("blocked") => Self::Blocked,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PickerAgent {
+    Claude,
+    Codex,
+}
+
+/// Display metadata only. Seating still requires a binding from the Server.
+#[derive(Clone)]
+pub struct PickerWindow {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub group_id: String,
+    pub nearby: bool,
+    pub activity: Activity,
+    pub agent: Option<PickerAgent>,
+    pub session: Option<SessionId>,
+    pub window_id: Option<String>,
+    pub repo_unverified: bool,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    panes: Vec<Pane>,
+    tabs: Vec<Tab>,
+    workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+struct Pane {
+    pane_id: String,
+    workspace_id: String,
+    tab_id: String,
+    label: Option<String>,
+    title: Option<String>,
+    cwd: Option<PathBuf>,
+    foreground_cwd: Option<PathBuf>,
+    agent_status: Option<String>,
+    agent_session: Option<AgentSession>,
+    terminal_id: Option<String>,
+    #[serde(skip)]
+    window_id: Option<String>,
+    #[serde(skip)]
+    native_session: Option<SessionId>,
+}
+
+impl Pane {
+    fn directory(&self) -> Option<&Path> {
+        self.foreground_cwd.as_deref().or(self.cwd.as_deref())
+    }
+
+    fn session(&self) -> Option<SessionId> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self
+            .agent_session
+            .as_ref()
+            .is_some_and(AgentSession::is_claude)
+        {
+            return self.native_session.clone();
+        }
+        self.native_session.clone().or_else(|| {
+            self.agent_session
+                .as_ref()
+                .and_then(AgentSession::binding_id)
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Tab {
+    tab_id: String,
+    workspace_id: String,
+    number: u64,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Workspace {
+    workspace_id: String,
+    number: u64,
+    label: Option<String>,
+}
+
+impl Snapshot {
+    async fn resolve_native_sessions(&mut self, socket: &Path, deadline: Instant) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.resolve_native_sessions_with(
+            socket,
+            deadline,
+            |socket, target, expected| async move {
+                let observed = crate::worker::resolve_claude(&socket, &target).await.ok()?;
+                (!observed.continuity_only || expected.as_ref() == Some(&observed.identity.binding))
+                    .then_some(observed.identity.binding)
+            },
+        )
+        .await;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = (socket, deadline);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn resolve_native_sessions_with<F>(
         &mut self,
-        host: &mut dyn Host,
-        output: &mut impl io::Write,
-        display: &Display<'_>,
-    ) -> io::Result<()> {
-        terminal::run(self, host, output, display).await
+        socket: &Path,
+        deadline: Instant,
+        resolve: impl Fn(PathBuf, azami_plugin::TargetId, Option<SessionId>) -> F,
+    ) where
+        F: std::future::Future<Output = Option<SessionId>> + Send + 'static,
+    {
+        use std::time::Duration;
+        let mut panes = self.panes.iter().enumerate().filter(|(_, pane)| {
+            pane.agent_session
+                .as_ref()
+                .is_none_or(AgentSession::is_claude)
+        });
+        let mut pending = JoinSet::new();
+        let mut resolved = Vec::new();
+        loop {
+            while pending.len() < 8 && Instant::now() < deadline {
+                let Some((index, pane)) = panes.next() else {
+                    break;
+                };
+                let reading = resolve(
+                    socket.to_owned(),
+                    azami_plugin::TargetId(pane.pane_id.clone()),
+                    pane.agent_session
+                        .as_ref()
+                        .and_then(AgentSession::binding_id),
+                );
+                pending.spawn(async move {
+                    let until = deadline.min(Instant::now() + Duration::from_millis(225));
+                    (index, timeout_at(until, reading).await.ok().flatten())
+                });
+            }
+            match timeout_at(deadline, pending.join_next()).await {
+                Ok(Some(Ok(entry))) => resolved.push(entry),
+                Ok(Some(Err(_))) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        for (index, session) in resolved {
+            self.panes[index].native_session = session;
+        }
+    }
+
+    async fn windows(self, source: &str, deadline: Instant) -> Vec<PickerWindow> {
+        let Some(origin) = self.panes.iter().find(|pane| pane.pane_id == source) else {
+            return Vec::new();
+        };
+        let workspace = &origin.workspace_id;
+        let mut paths = HashSet::new();
+        let mut directories = VecDeque::new();
+        for path in origin.directory().into_iter().chain(
+            self.panes
+                .iter()
+                .filter(|pane| &pane.workspace_id == workspace)
+                .filter_map(Pane::directory),
+        ) {
+            if paths.insert(path) {
+                directories.push_back(path.to_owned());
+            }
+        }
+        let repositories = repositories(directories, deadline).await;
+        self.window_rows(source, Some(&repositories), None)
+    }
+
+    fn window_rows(
+        &self,
+        source: &str,
+        repositories: Option<&HashMap<PathBuf, PathBuf>>,
+        excluded: Option<&str>,
+    ) -> Vec<PickerWindow> {
+        let Some(origin) = self.panes.iter().find(|pane| pane.pane_id == source) else {
+            return Vec::new();
+        };
+        let workspace = &origin.workspace_id;
+        let lookup = |pane: &Pane| pane.directory().and_then(|path| repositories?.get(path));
+        let repository = lookup(origin);
+        let mut panes: Vec<_> = self
+            .panes
+            .iter()
+            .filter(|pane| Some(pane.pane_id.as_str()) != excluded)
+            .collect();
+        panes.sort_by_key(|pane| {
+            let workspace = self
+                .workspaces
+                .iter()
+                .find(|ws| ws.workspace_id == pane.workspace_id);
+            let tab = self.tabs.iter().find(|tab| tab.tab_id == pane.tab_id);
+            (
+                workspace.map_or(u64::MAX, |ws| ws.number),
+                tab.map_or(u64::MAX, |tab| tab.number),
+            )
+        });
+        let mut windows = Vec::new();
+        for pane in panes {
+            let same_workspace = &pane.workspace_id == workspace;
+            let pane_repo = lookup(pane);
+            let repo_unverified = repositories.is_some()
+                && same_workspace
+                && (pane_repo.is_none() || repository.is_none());
+            let nearby = pane.pane_id == source
+                || (same_workspace
+                    && (repositories.is_none()
+                        || (repository.is_some() && pane_repo == repository)));
+            let tab = self
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == pane.tab_id && tab.workspace_id == pane.workspace_id);
+            let tab_label = tab
+                .and_then(|tab| tab.label.as_deref())
+                .filter(|label| !label.is_empty());
+            let workspace_label = self
+                .workspaces
+                .iter()
+                .find(|ws| ws.workspace_id == pane.workspace_id)
+                .and_then(|ws| ws.label.as_deref())
+                .filter(|label| !label.is_empty());
+            let group = if nearby {
+                tab_label.unwrap_or_default().to_owned()
+            } else {
+                [workspace_label, tab_label]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            };
+            windows.push(PickerWindow {
+                id: pane.pane_id.clone(),
+                name: pane
+                    .label
+                    .as_ref()
+                    .filter(|label| !label.is_empty())
+                    .or(pane.title.as_ref())
+                    .cloned()
+                    .unwrap_or_default(),
+                group,
+                group_id: pane.tab_id.clone(),
+                nearby,
+                activity: Activity::observed(pane.agent_status.as_deref()),
+                agent: match pane.agent_session.as_ref().map(AgentSession::agent) {
+                    Some("claude") => Some(PickerAgent::Claude),
+                    Some("codex") => Some(PickerAgent::Codex),
+                    _ if pane.native_session.is_some() => Some(PickerAgent::Claude),
+                    _ => None,
+                },
+                session: pane.session(),
+                window_id: pane.window_id.clone(),
+                repo_unverified,
+            });
+        }
+        windows
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) async fn native_window_fixture<F>(
+    socket: &Path,
+    resolve: impl Fn(PathBuf, azami_plugin::TargetId, Option<SessionId>) -> F,
+) -> PickerWindow
+where
+    F: std::future::Future<Output = Option<SessionId>> + Send + 'static,
+{
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let mut snapshot: Snapshot = read_snapshot(socket).await.unwrap();
+    assert!(snapshot.panes[0].agent_session.is_none());
+    snapshot
+        .resolve_native_sessions_with(socket, deadline, resolve)
+        .await;
+    snapshot.windows("pane", deadline).await.pop().unwrap()
+}
+
+async fn repositories(
+    mut directories: VecDeque<PathBuf>,
+    deadline: Instant,
+) -> HashMap<PathBuf, PathBuf> {
+    const PARALLEL_GIT_READS: usize = 8;
+    let mut reads = JoinSet::new();
+    let mut found = HashMap::new();
+    loop {
+        while reads.len() < PARALLEL_GIT_READS && Instant::now() < deadline {
+            let Some(path) = directories.pop_front() else {
+                break;
+            };
+            reads.spawn(async move {
+                let repo = git_common_dir(&path).await;
+                (path, repo)
+            });
+        }
+        match timeout_at(deadline, reads.join_next()).await {
+            Ok(Some(Ok((path, Some(repo))))) => {
+                found.insert(path, repo);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    found
+}
+
+async fn git_common_dir(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let output = tokio::process::Command::new("git")
+        .stdin(std::process::Stdio::null())
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(
+        output.stdout.strip_suffix(b"\n")?,
+    ));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::process::Command;
+
+    fn git(path: &Path, args: &[&str]) {
+        assert!(
+            Command::new("git")
+                .current_dir(path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[tokio::test]
+    async fn location_uses_workspace_and_git_common_dir_and_sorts_tabs() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let other = root.path().join("other");
+        let linked = root.path().join("linked");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        git(&repo, &["init", "--quiet"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "Fixture",
+            ],
+        );
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["init", "--quiet"]);
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "workspaces":[
+                {"workspace_id":"one","number":1,"label":"Project"},
+                {"workspace_id":"two","number":2,"label":"Other Workspace"}
+            ],
+            "tabs":[
+                {"tab_id":"later","workspace_id":"one","number":2,"label":"Later"},
+                {"tab_id":"early","workspace_id":"one","number":1,"label":"Earlier"},
+                {"tab_id":"elsewhere","workspace_id":"two","number":1,"label":"Elsewhere"}
+            ],
+            "panes":[
+                {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo,"agent_status":"done"},
+                {"pane_id":"origin","workspace_id":"one","tab_id":"later","cwd":repo,"agent_status":"idle"},
+                {"pane_id":"other-repo","workspace_id":"one","tab_id":"early","cwd":repo,"foreground_cwd":other,"agent_status":"blocked"},
+                {"pane_id":"worktree","workspace_id":"one","tab_id":"early","cwd":linked,"agent_status":"working"},
+                {"pane_id":"unknown","workspace_id":"one","tab_id":"later","cwd":root.path()}
+            ]
+        })).unwrap();
+        let windows = snapshot
+            .windows("origin", Instant::now() + std::time::Duration::from_secs(2))
+            .await;
+        let nearby: Vec<_> = windows.iter().filter(|window| window.nearby).collect();
+        assert_eq!(
+            nearby
+                .iter()
+                .map(|window| (window.id.as_str(), window.group.as_str()))
+                .collect::<Vec<_>>(),
+            [("worktree", "Earlier"), ("origin", "Later")]
+        );
+        assert!(nearby[0].activity == Activity::Working && nearby[1].activity == Activity::Idle);
+        assert!(
+            windows
+                .iter()
+                .any(|window| window.id == "other-workspace" && window.activity == Activity::Idle)
+        );
+        assert!(
+            windows
+                .iter()
+                .find(|window| window.id == "other-repo")
+                .unwrap()
+                .activity
+                == Activity::Blocked
+        );
+        assert!(
+            windows
+                .iter()
+                .find(|window| window.id == "unknown")
+                .unwrap()
+                .activity
+                == Activity::Unknown
+        );
     }
 }

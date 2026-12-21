@@ -19,7 +19,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
-    continuation::{ContinuationIngress, VerifiedContinuationUse},
+    continuation::{ContinuationIngress, VerifiedContinuationUse, report_discard},
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::LocalHookReport,
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
@@ -54,6 +54,7 @@ const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
 const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
 const CONTINUATION_CHILD_VERSION: u32 = 3;
+const ADAPTER_STATUS_CHILD_VERSION: u32 = 7;
 // Version 4 keyed reconnect replies by Command ID. Skip that version when
 // negotiating so mixed builds cannot use its reconnect framing.
 const CHILD_VERSION: u32 = 5;
@@ -79,6 +80,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "3" => Ok(CONTINUATION_CHILD_VERSION),
         Some(value) if value == "5" => Ok(CHILD_VERSION),
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
+        Some(value) if value == "7" => Ok(ADAPTER_STATUS_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -173,6 +175,8 @@ enum FromChild {
         node: String,
         generation: String,
         retirement_ready: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adapter: Option<AdapterReport>,
     },
     Opened {
         generation: String,
@@ -220,6 +224,11 @@ struct Install {
     inspect: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct AdapterReport {
+    pub endpoint: Option<PathBuf>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Status {
     pub delivery_pid: Option<u32>,
@@ -229,6 +238,8 @@ pub(crate) struct Status {
     pub receipt_intake_fault: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Admission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AdapterReport>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -368,6 +379,7 @@ impl AdmissionStatus {
 
 struct HostStatus {
     delivery: Option<(u32, String)>,
+    adapter: Option<AdapterReport>,
     admission: AdmissionStatus,
     recovery_pending: bool,
     stopping: Option<Admission>,
@@ -377,6 +389,7 @@ impl HostStatus {
     fn new() -> Self {
         Self {
             delivery: None,
+            adapter: None,
             admission: AdmissionStatus::new(),
             recovery_pending: false,
             stopping: None,
@@ -389,6 +402,7 @@ impl HostStatus {
             .id()
             .map(|pid| (pid, child.fingerprint.clone()));
         self.admission = child.admission.clone();
+        self.adapter = child.adapter.clone();
     }
 
     fn snapshot(&self, intake_fault: &AtomicBool) -> Status {
@@ -406,6 +420,7 @@ impl HostStatus {
             recovery_pending: self.recovery_pending,
             receipt_intake_fault: intake_fault.load(Ordering::Acquire),
             admission: Some(admission),
+            adapter: self.adapter.clone().filter(|_| delivery_ready),
         }
     }
 }
@@ -539,14 +554,19 @@ fn fingerprint_file(file: &mut std::fs::File) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    fingerprint_reader(file)
+}
+
+fn fingerprint_reader(mut input: impl io::Read) -> io::Result<String> {
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 8192];
     loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => digest.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
-        digest.update(&buffer[..count]);
     }
     Ok(digest
         .finalize()
@@ -702,6 +722,7 @@ struct DeliveryChild {
     _image: tempfile::TempDir,
     link: Link<FromChild>,
     identity: Option<ReceiptChild>,
+    adapter: Option<AdapterReport>,
     opened: bool,
     admission: AdmissionStatus,
     instance: String,
@@ -725,6 +746,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let mut supported = None;
     for offered in [
+        ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
         CONTINUATION_CHILD_VERSION,
@@ -763,6 +785,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
+        ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
         CONTINUATION_CHILD_VERSION,
@@ -863,6 +886,7 @@ async fn spawn_child(
         _image: image.directory,
         link: host_child_link(stream, observed, incoming_reconnects),
         identity: None,
+        adapter: None,
         opened: false,
         admission,
         instance: token,
@@ -887,6 +911,7 @@ impl DeliveryChild {
             node,
             generation,
             retirement_ready,
+            adapter,
         } = message
         else {
             return Err(Error::Protocol);
@@ -956,6 +981,14 @@ impl DeliveryChild {
             }
         }
         self.opened = true;
+        self.adapter = adapter.filter(|_| self.protocol_version >= ADAPTER_STATUS_CHILD_VERSION);
+        let mut status = context
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if status.delivery.as_ref().map(|(pid, _)| *pid) == self.process.id() {
+            status.adapter = self.adapter.clone();
+        }
         self.admission.record(AdmissionState::Open);
         Ok(())
     }
@@ -967,6 +1000,7 @@ impl DeliveryChild {
             .clear();
 
         self.opened = false;
+        self.adapter = None;
         if let Some(identity) = self.identity.take() {
             receipts.detach(&identity);
         }
@@ -1035,8 +1069,20 @@ async fn forward_one(
                     && epoch == generation
                     && command == claim.request().command_id =>
                 {
-                    receipts.confirm_classified(&claim, settlement)?;
-                    return Ok(true);
+                    return match receipts.confirm_classified(&claim, settlement) {
+                        Ok(_) => Ok(true),
+                        Err(ReceiptHostError::Store(error)) => {
+                            emit(
+                                Priority::Important,
+                                format_args!(
+                                    "Could not settle the local Receipt, will retry: {error}"
+                                ),
+                            );
+                            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+                            Ok(false)
+                        }
+                        Err(error) => Err(error.into()),
+                    };
                 }
                 Some(FromChild::Receipt { .. }) => {
                     // A prior attempt timed out. A delayed result cannot
@@ -1231,8 +1277,12 @@ fn installer_present(installer: &UnixStream) -> bool {
     let mut byte = [0];
     // The installer sends exactly one frame and then waits for a reply.
     // Peek at the socket itself even if the reactor has yet to report EOF.
+    installer_waiting(|| recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT))
+}
+
+fn installer_waiting(peek: impl FnMut() -> rustix::io::Result<(usize, usize)>) -> bool {
     matches!(
-        recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        rustix::io::retry_on_intr(peek),
         Err(rustix::io::Errno::AGAIN)
     )
 }
@@ -1490,9 +1540,16 @@ pub(crate) async fn run_host(
                                     peer,
                                     provider,
                                     child.generation,
-                                    move |evidence| async move {
-                                        let _ =
-                                            uses.try_send(LocalSeatRequest::Continuation(evidence));
+                                    move |evidence, deadline| async move {
+                                        let prompt = evidence.prompt_id().to_owned();
+                                        let send =
+                                            uses.send(LocalSeatRequest::Continuation(evidence));
+                                        if !matches!(
+                                            tokio::time::timeout_at(deadline, send).await,
+                                            Ok(Ok(()))
+                                        ) {
+                                            report_discard(&prompt, "relay_wait_expired");
+                                        }
                                     },
                                 );
                             }
@@ -1555,17 +1612,30 @@ pub(crate) async fn run_host(
         status: &status,
         stop,
     };
-    let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
-    tokio::pin!(host);
-    let host = tokio::select! {
-        biased;
-        () = shutdown => {
-            activation.mark_stopping();
-            stop_signal.send_replace(true);
-            host.await
+    let host = {
+        let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
+        tokio::pin!(host);
+        tokio::select! {
+            biased;
+            () = shutdown => {
+                activation.mark_stopping();
+                stop_signal.send_replace(true);
+                host.await
+            }
+            result = &mut host => result,
         }
-        result = &mut host => result,
     };
+    continuation_uses.close();
+    while let Ok(request) = continuation_uses.try_recv() {
+        match request {
+            LocalSeatRequest::Continuation(evidence) => {
+                report_discard(evidence.prompt_id(), "relay_stopped")
+            }
+            LocalSeatRequest::Reconnect(_, reply) => {
+                let _ = reply.send(ReconnectReply::WorkerUnavailable);
+            }
+        }
+    }
     receipt_task.abort();
     if let Some(task) = observation_task {
         task.abort();
@@ -1780,10 +1850,12 @@ async fn serve_host(
 
 pub(crate) async fn run_child(
     token: String,
+    receipt_data_directory: PathBuf,
     client: &Client,
     timing: WorkerTiming,
-    (provider, start_owned): (
+    (provider, endpoint, start_owned): (
         Arc<azami_worker::claude::ClaudeHost>,
+        Option<PathBuf>,
         impl FnOnce(
             &Path,
             &std::fs::File,
@@ -1873,6 +1945,7 @@ pub(crate) async fn run_child(
             ready,
             retirements,
             admission,
+            receipt_data_directory,
         },
     );
     let bridge = async {
@@ -1886,6 +1959,7 @@ pub(crate) async fn run_child(
             (
                 version,
                 std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
+                AdapterReport { endpoint },
             ),
             (provider, &active),
         )
@@ -1903,7 +1977,7 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
-    (version, replacing): (u32, bool),
+    (version, replacing, adapter): (u32, bool, AdapterReport),
     (provider, active): (
         Arc<azami_worker::claude::ClaudeHost>,
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
@@ -1954,7 +2028,9 @@ async fn child_bridge(
                     false
                 };
                 let origin = azami_config::canonical_worker_origin(&origin).ok_or(Error::Protocol)?;
-                link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready }).await?;
+                link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready,
+                    adapter: (version >= ADAPTER_STATUS_CHILD_VERSION).then(|| adapter.clone()),
+                }).await?;
                 worker = None;
                 pending_open = Some((connection, open, opened));
             }

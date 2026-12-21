@@ -1,18 +1,26 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::worker::{CodexThreadProbe, codex_launch_directory, dedicated_codex_socket};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::claude_process::ProcessConversation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
-use azami_plugin::worker::NativeSessionIdentity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    NativeRouteRejection, PaneQualification, PaneQualifier, TerminalForeground, TerminalInventory,
-    TerminalPane, TerminalPeer, TerminalProcess,
+    NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory, TerminalPane,
+    TerminalPeer, TerminalProcess,
 };
+use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
     ObservationSubscription, ObservationUpdates, PaneObservation, SessionId, SessionObservation,
@@ -20,6 +28,7 @@ use azami_plugin::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -35,43 +44,108 @@ const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) type PaneLaunches = BTreeMap<String, azami_plugin::worker::OwnedLaunch>;
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ClaudeEvidence {
+    owner: ProcessConversation,
+    continuity_only: bool,
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-type ObservationSources = (
-    Option<Box<dyn PaneQualifier>>,
-    Option<tokio::sync::watch::Receiver<PaneLaunches>>,
-);
+impl ClaudeEvidence {
+    fn qualified(
+        panes: &Panes,
+        evidence: BTreeMap<String, azami_plugin::worker::PaneQualification>,
+    ) -> BTreeMap<String, Self> {
+        evidence
+            .into_iter()
+            .filter_map(|(id, evidence)| {
+                let session = &panes.get(&id)?.session.as_ref()?.id;
+                let [source, provider, session] =
+                    serde_json::from_str::<[String; 3]>(&session.0).ok()?;
+                (source == "herdr:claude" && provider == "claude").then_some((
+                    id,
+                    Self {
+                        owner: ProcessConversation {
+                            pid: evidence.process.0,
+                            generation: evidence.process.1,
+                            session_id: session,
+                        },
+                        continuity_only: evidence.continuity_only,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    fn process(&self) -> (u32, std::num::NonZeroU64) {
+        (self.owner.pid, self.owner.generation)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone)]
+struct KnownPaneStart {
+    pane_id: String,
+    retry_interrupted: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Default)]
+struct ClaudeReconciliation {
+    known_cursor: Option<KnownPaneStart>,
+    discovery_cursor: Option<String>,
+    evidence: BTreeMap<String, ClaudeEvidence>,
+    provider_sessions: BTreeMap<String, Option<SessionId>>,
+}
 
 #[cfg(test)]
 async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    observe_qualified(
-        socket,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        (None, None),
-    )
-    .await
+    observe_terminal(socket, Arc::default()).await
 }
 
-pub(crate) async fn observe_qualified(
+#[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+pub(crate) async fn observe_terminal(
     socket: Arc<PathBuf>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] sources: ObservationSources,
+    refresh: Arc<tokio::sync::Notify>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
     subscribe(
         socket,
+        refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        sources,
+        (None, None, None),
     )
     .await
     .map(Updates::into_subscription)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type PaneLaunches = BTreeMap<String, azami_plugin::worker::OwnedLaunch>;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type ObservationSources = (
+    Option<Box<dyn PaneQualifier>>,
+    Option<tokio::sync::watch::Receiver<PaneLaunches>>,
+    Option<CodexThreadProbe>,
+);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn observe_qualified(
+    socket: Arc<PathBuf>,
+    refresh: Arc<tokio::sync::Notify>,
+    sources: ObservationSources,
+) -> Result<ObservationSubscription, HostUnavailable> {
+    subscribe(socket, refresh, sources)
+        .await
+        .map(Updates::into_subscription)
+}
+
 async fn subscribe(
     socket: Arc<PathBuf>,
+    refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    (mut qualifier, mut owned): ObservationSources,
+    (mut qualifier, mut owned, codex_thread): ObservationSources,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
-    let (stream, current) = tokio::time::timeout_at(deadline, async {
+    let (stream, mut current) = tokio::time::timeout_at(deadline, async {
         let mut stream = subscribe_lifecycle(&socket).await?;
         let panes = read_stable_snapshot(&socket, &mut stream).await?;
         Ok::<_, ContinuityLost>((stream, panes))
@@ -83,17 +157,38 @@ async fn subscribe(
     })?
     .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut current = current;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let qualified = if let Some(qualifier) = &mut qualifier {
-        qualifier
-            .reconcile(&mut current, &Panes::new(), deadline.into_std())
-            .await
-    } else {
-        BTreeMap::new()
+    let (claude, continuity_only) = {
+        let mut claude = ClaudeReconciliation::default();
+        if let Some(qualifier) = &mut qualifier {
+            let evidence = qualifier
+                .reconcile(&mut current, &Panes::new(), deadline.into_std())
+                .await;
+            claude.evidence = ClaudeEvidence::qualified(&current, evidence);
+        } else {
+            claude
+                .refresh(&socket, &mut current, &Panes::new(), deadline)
+                .await;
+        }
+        let continuity_only = claude.continuity_only();
+        (claude, continuity_only)
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    verify_window_rebinds(
+        &socket,
+        &mut current,
+        &claude.evidence,
+        deadline,
+        codex_thread,
+    )
+    .await;
+
     Ok(Updates {
         socket,
+        refresh,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        qualifier,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        codex_thread,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_owned: owned
             .as_mut()
@@ -102,35 +197,375 @@ async fn subscribe(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         owned,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        qualifier,
+        reported_continuity: continuity_only.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        reported: qualified.clone(),
+        reported_claude: claude.evidence.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        qualified,
+        claude,
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        reported_continuity: BTreeSet::new(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        continuity_only,
         stream,
         current,
         pending: VecDeque::new(),
+        window_layout_changed: false,
         needs_refresh: false,
         reconcile_at: Instant::now() + QUIET_RECONCILIATION_INTERVAL,
         ended: None,
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn verify_window_rebinds(
+    socket: &Path,
+    current: &mut Panes,
+    claude: &BTreeMap<String, ClaudeEvidence>,
+    deadline: Instant,
+    codex_thread: Option<CodexThreadProbe>,
+) {
+    for (id, pane) in current {
+        let limit = deadline.min(Instant::now() + Duration::from_millis(150));
+        if qualify_dedicated_codex(socket, pane, codex_thread, limit).await {
+            continue;
+        }
+        if let Some(owner) = prove_window_session(socket, pane, claude.get(id), limit).await
+            && let Some(session) = &mut pane.session
+        {
+            session.window_rebind_verified = owner == session.id;
+            session.id = owner;
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn snapshot_deadline() -> Instant {
+    Instant::now() + OBSERVATION_SNAPSHOT_BUDGET
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn qualify_dedicated_codex(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    probe: Option<CodexThreadProbe>,
+    deadline: Instant,
+) -> bool {
+    let Some(probe) = probe else { return false };
+    let Some(window) = pane.window_id.as_deref() else {
+        return false;
+    };
+    let Some(directory) = codex_launch_directory(window) else {
+        return false;
+    };
+    if pane
+        .session
+        .as_ref()
+        .is_some_and(|session| session.agent_label.as_deref() != Some("codex"))
+        || std::fs::symlink_metadata(directory)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+
+    // A dedicated launch can be unready even when Herdr has an earlier ID.
+    // Clear that report before waiting for the listener and its thread.
+    let activity = pane.session.take().and_then(|session| session.activity);
+    if Instant::now() >= deadline {
+        return true;
+    }
+    let discover = || dedicated_codex_socket(socket, &pane.target, window);
+    if let Ok(Some(id)) = tokio::time::timeout_at(deadline, async {
+        let endpoint = discover().await.ok()??;
+        let id = probe(&endpoint).await?;
+        (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+            && discover().await.ok()?.as_ref() == Some(&endpoint))
+        .then_some(id)
+    })
+    .await
+    {
+        pane.session = Some(SessionObservation {
+            window_rebind_verified: false,
+            id: session_binding("herdr:codex", "codex", &id),
+            agent_label: Some("codex".into()),
+            activity,
+        });
+    }
+    true
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn prove_window_session(
+    socket: &Path,
+    pane: &PaneObservation,
+    claude: Option<&ClaudeEvidence>,
+    deadline: Instant,
+) -> Option<SessionId> {
+    let session = pane.session.as_ref()?;
+    let agent @ ("codex" | "claude") = session.agent_label.as_deref()? else {
+        return None;
+    };
+    if agent == "claude" && claude.is_none() {
+        return None;
+    }
+    prove_in_current_window(socket, pane, deadline, async {
+        let processes = foreground_processes(socket, &pane.target).await.ok()?;
+        let [process] = processes.as_slice() else {
+            return None;
+        };
+        if process.name != agent {
+            return None;
+        }
+        let (pid, claude) = (process.pid, claude.cloned());
+        tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref()))
+            .await
+            .ok()?
+    })
+    .await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn prove_in_current_window(
+    socket: &Path,
+    pane: &PaneObservation,
+    deadline: Instant,
+    prove: impl Future<Output = Option<SessionId>>,
+) -> Option<SessionId> {
+    let window = pane.window_id.as_ref()?;
+    if Instant::now() >= deadline {
+        return None;
+    }
+    tokio::time::timeout_at(deadline, async {
+        // Each observation includes the socket generation in the window ID.
+        if window_id_at(socket, &pane.target).await.ok()?.as_ref() != Some(window) {
+            return None;
+        }
+        let owner = prove.await?;
+        (window_id_at(socket, &pane.target).await.ok()?.as_ref() == Some(window)).then_some(owner)
+    })
+    .await
+    .ok()?
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn foreground_conversation(pid: u32, claude: Option<&ClaudeEvidence>) -> Option<SessionId> {
+    use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
+
+    let uid = worker_effective_uid()?;
+    let (generation, parent) = process_stamp(pid, uid)?;
+    let terminal = process_terminal(pid, uid)?;
+    if terminal.1 == 0 || terminal.1 != terminal.2 || terminal.3 {
+        return None;
+    }
+    // A tool agent may inherit the same pane variables. Never treat a
+    // descendant of another agent on the terminal as its replacement.
+    let mut ancestor = parent;
+    while ancestor > 1 {
+        let Some((_, next)) = process_stamp(ancestor, uid) else {
+            break;
+        };
+        if process_terminal(ancestor, uid).is_some_and(|tty| tty.0 == terminal.0)
+            && process_arguments(ancestor)
+                .and_then(|args| args.into_iter().next())
+                .and_then(|arg| Path::new(&arg).file_name().map(std::ffi::OsStr::to_owned))
+                .is_some_and(|name| name == "codex" || name == "claude")
+        {
+            return None;
+        }
+        ancestor = next;
+    }
+    let owner = if let Some(claude) = claude {
+        let config = azami_plugin::claude_process::claude_process_config(pid)?;
+        (!claude.continuity_only
+            && claude.process() == (pid, generation)
+            && claude.owner.still_registered(&config, uid))
+        .then(|| session_binding("herdr:claude", "claude", &claude.owner.session_id))
+    } else {
+        codex_rollout_session(pid).map(|id| session_binding("herdr:codex", "codex", &id))
+    }?;
+    (verified_terminal_without_stopped_jobs(pid)
+        && process_terminal(pid, uid) == Some(terminal)
+        && process_stamp(pid, uid) == Some((generation, parent)))
+    .then_some(owner)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn codex_rollout_session(pid: u32) -> Option<String> {
+    use azami_plugin::claude_process::claude_process_environment;
+
+    let sessions = claude_process_environment(pid, |entries| {
+        let mut home = None;
+        let mut codex_home = None;
+        for entry in entries {
+            if let Some(value) = entry.strip_prefix(b"CODEX_HOME=") {
+                codex_home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
+            } else if let Some(value) = entry.strip_prefix(b"HOME=") {
+                home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
+            }
+        }
+        codex_home
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(|| home.map(|home| home.join(".codex")))
+            .filter(|path| path.is_absolute())
+    })??
+    .join("sessions")
+    .canonicalize()
+    .ok()?;
+    let paths = codex_append_paths(pid)?;
+    if codex_append_paths(pid)? != paths {
+        return None;
+    }
+    let mut ids = paths
+        .into_values()
+        .filter_map(|path| {
+            let name = path.strip_prefix(&sessions).ok()?.file_name()?.to_str()?;
+            let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+            let id = stem.get(stem.len().checked_sub(36)?..)?;
+            id.bytes()
+                .enumerate()
+                .all(|(i, byte)| match i {
+                    8 | 13 | 18 | 23 => byte == b'-',
+                    _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+                })
+                .then(|| id.to_owned())
+        })
+        .collect::<BTreeSet<_>>();
+    (ids.len() == 1).then(|| ids.pop_first()).flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
+    codex_append_paths_in(&Path::new("/proc").join(pid.to_string()))
+}
+
+#[cfg(target_os = "linux")]
+fn codex_append_paths_in(root: &Path) -> Option<BTreeMap<i32, PathBuf>> {
+    let append = rustix::fs::OFlags::APPEND.bits();
+    let mut paths = BTreeMap::new();
+    for fd in std::fs::read_dir(root.join("fd")).ok()? {
+        let fd = fd.ok()?;
+        let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name())).ok()?;
+        let flags = u32::from_str_radix(
+            info.lines()
+                .find_map(|line| line.strip_prefix("flags:\t"))?,
+            8,
+        )
+        .ok()?;
+        if flags & append != 0 && flags & 3 != 0 {
+            paths.insert(
+                fd.file_name().to_str()?.parse().ok()?,
+                std::fs::read_link(fd.path()).ok()?,
+            );
+        }
+    }
+    Some(paths)
+}
+
+#[cfg(target_os = "macos")]
+fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
+    use proc_pidinfo::{
+        Pid, ProcFDInfo, ProcFDType, VnodeFdInfoWithPath, proc_pidfdinfo, proc_pidinfo_list,
+    };
+    // Darwin exposes FWRITE and FAPPEND in the kernel file flags.
+    const FWRITE_APPEND: u32 = 0x02 | 0x08;
+    let pid = Pid(pid);
+    let mut paths = BTreeMap::new();
+    for fd in proc_pidinfo_list::<ProcFDInfo>(pid).ok()? {
+        if fd.fd_type().ok()? == ProcFDType::VNODE {
+            let vnode = proc_pidfdinfo::<VnodeFdInfoWithPath>(pid, fd.proc_fd).ok()??;
+            if vnode.pfi.fi_openflags & FWRITE_APPEND == FWRITE_APPEND {
+                let path = vnode.path().ok()?;
+                if !path.is_absolute() {
+                    return None;
+                }
+                paths.insert(fd.proc_fd.0, path.to_owned());
+            }
+        }
+    }
+    Some(paths)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
+    use azami_plugin::claude_process::{process_ids, process_stamp, worker_effective_uid};
+
+    let Some(uid) = worker_effective_uid() else {
+        return false;
+    };
+    let Some(before) = process_stamp(pid, uid) else {
+        return false;
+    };
+    let Some(terminal) = process_terminal(pid, uid) else {
+        return false;
+    };
+    let (device, group, foreground, stopped) = terminal;
+    let processes = process_ids();
+    group != 0
+        && group == foreground
+        && !stopped
+        && processes.contains(&pid)
+        && !processes
+            .into_iter()
+            .any(|other| process_terminal(other, uid).is_some_and(|job| job.0 == device && job.3))
+        && process_terminal(pid, uid) == Some(terminal)
+        && process_stamp(pid, uid) == Some(before)
+}
+
+#[cfg(target_os = "macos")]
+fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+    // Darwin sys/proc.h defines SSTOP as 4.
+    const SSTOP: u32 = 4;
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
+    (info.pbi_pid.0 == pid && info.pbi_uid == uid && info.e_tdev != u32::MAX).then_some((
+        info.e_tdev,
+        info.pbi_pgid,
+        info.e_tpgid,
+        info.pbi_status == SSTOP,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
+    let root = PathBuf::from("/proc").join(pid.to_string());
+    if root.metadata().ok()?.uid() != uid {
+        return None;
+    }
+    let stat = std::fs::read_to_string(root.join("stat")).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split_ascii_whitespace();
+    let stopped = matches!(fields.next()?, "T" | "t");
+    let group = fields.nth(1)?.parse().ok()?;
+    let device = fields.nth(1)?.parse::<i32>().ok()?;
+    let foreground = fields.next()?.parse().ok()?;
+    (device != 0).then_some((
+        u32::from_ne_bytes(device.to_ne_bytes()),
+        group,
+        foreground,
+        stopped,
+    ))
+}
+
 struct Updates {
     socket: Arc<PathBuf>,
+    refresh: Arc<tokio::sync::Notify>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    qualifier: Option<Box<dyn PaneQualifier>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    codex_thread: Option<CodexThreadProbe>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    claude: ClaudeReconciliation,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    continuity_only: BTreeSet<String>,
+    reported_continuity: BTreeSet<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_claude: BTreeMap<String, ClaudeEvidence>,
     owned: Option<tokio::sync::watch::Receiver<PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_owned: PaneLaunches,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    qualifier: Option<Box<dyn PaneQualifier>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    qualified: BTreeMap<String, PaneQualification>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    reported: BTreeMap<String, PaneQualification>,
     pending: VecDeque<ObservationChange>,
+    window_layout_changed: bool,
     needs_refresh: bool,
     reconcile_at: Instant,
     ended: Option<ContinuityLost>,
@@ -158,7 +593,7 @@ impl Updates {
             tracing::warn!("Herdr observation snapshot timed out; continuity lost");
             Err(ContinuityLost::Gap)
         });
-        let refreshed = match result {
+        let mut refreshed = match result {
             Ok(refreshed) => refreshed,
             Err(lost) => {
                 self.ended = Some(lost);
@@ -166,22 +601,52 @@ impl Updates {
             }
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let mut refreshed = refreshed;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(qualifier) = &mut self.qualifier {
-            self.qualified = qualifier
-                .reconcile(&mut refreshed, &self.current, deadline.into_std())
-                .await;
-        }
-        self.pending = differences(&self.current, &refreshed);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for (id, pane) in &refreshed {
-            if self.reported.get(id) != self.qualified.get(id) && self.current.get(id) == Some(pane)
-            {
-                self.pending
-                    .push_back(ObservationChange::PaneUpdated(pane.clone()));
+        {
+            if let Some(qualifier) = &mut self.qualifier {
+                let evidence = qualifier
+                    .reconcile(&mut refreshed, &self.current, deadline.into_std())
+                    .await;
+                self.claude.evidence = ClaudeEvidence::qualified(&refreshed, evidence);
+            } else {
+                self.claude
+                    .refresh(&self.socket, &mut refreshed, &self.current, deadline)
+                    .await;
             }
+            let continuity_only = self.claude.continuity_only();
+            verify_window_rebinds(
+                &self.socket,
+                &mut refreshed,
+                &self.claude.evidence,
+                deadline,
+                self.codex_thread,
+            )
+            .await;
+            self.pending = differences(&self.current, &refreshed);
+            for id in refreshed.keys() {
+                let old = self.reported_claude.get(id);
+                let new = self.claude.evidence.get(id);
+                if old == new {
+                    continue;
+                }
+                if let Some(pane) = refreshed.get(id)
+                    && self.current.get(id) == Some(pane)
+                {
+                    self.pending
+                        .push_back(ObservationChange::PaneUpdated(pane.clone()));
+                }
+            }
+            self.continuity_only = continuity_only;
         }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            self.pending = differences(&self.current, &refreshed);
+        }
+        self.window_layout_changed = self.current.len() != refreshed.len()
+            || refreshed.iter().any(|(id, pane)| {
+                self.current
+                    .get(id)
+                    .is_none_or(|old| old.window_id != pane.window_id)
+            });
         self.current = refreshed;
         self.needs_refresh = false;
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
@@ -213,11 +678,16 @@ impl ObservationUpdates for Updates {
         self.reported_owned.get(&target.0).cloned()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn window_layout_changed(&self) -> bool {
+        self.window_layout_changed && self.pending.is_empty()
+    }
+
+    fn refresh_has_pending_changes(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn continuity_only(&self, target: &TargetId) -> bool {
-        self.reported
-            .get(&target.0)
-            .is_some_and(|evidence| evidence.continuity_only)
+        self.reported_continuity.contains(&target.0)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -225,9 +695,14 @@ impl ObservationUpdates for Updates {
         &self,
         target: &TargetId,
     ) -> Option<(u32, std::num::NonZeroU64)> {
-        self.reported
-            .get(&target.0)
-            .map(|evidence| evidence.process)
+        let evidence = self.reported_claude.get(&target.0)?;
+        (!evidence.continuity_only).then_some(evidence.process())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        let evidence = self.reported_claude.get(&target.0)?;
+        (!evidence.continuity_only).then_some(evidence.owner.session_id.as_str())
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -247,12 +722,27 @@ impl ObservationUpdates for Updates {
                             _ => None,
                         };
                         if let Some(id) = id {
-                            if let Some(evidence) = self.qualified.get(id) {
-                                self.reported.insert(id.clone(), *evidence);
+                            if let Some(evidence) = self.claude.evidence.get(id) {
+                                self.reported_claude.insert(id.clone(), evidence.clone());
                             } else {
-                                self.reported.remove(id);
+                                self.reported_claude.remove(id);
                             }
                         }
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    match &change {
+                        ObservationChange::PaneUpdated(pane)
+                            if self.continuity_only.contains(&pane.target.0) =>
+                        {
+                            self.reported_continuity.insert(pane.target.0.clone());
+                        }
+                        ObservationChange::PaneUpdated(pane) => {
+                            self.reported_continuity.remove(&pane.target.0);
+                        }
+                        ObservationChange::PaneRemoved(target) => {
+                            self.reported_continuity.remove(&target.0);
+                        }
+                        _ => {}
                     }
                     return Ok(change);
                 }
@@ -268,15 +758,13 @@ impl ObservationUpdates for Updates {
                     };
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let owned_changed = std::future::pending::<()>();
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let native_changed = async {
-                        match &self.qualifier {
-                            Some(qualifier) => qualifier.changed().await,
-                            None => std::future::pending().await,
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(qualifier) = &self.qualifier {
+                            return qualifier.changed().await;
                         }
+                        self.refresh.notified().await;
                     };
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let native_changed = std::future::pending::<()>();
                     let result = tokio::select! {
                         event = self.stream.event() => event,
                         () = native_changed => Ok(()),
@@ -295,7 +783,201 @@ impl ObservationUpdates for Updates {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn session_at(
+impl ClaudeReconciliation {
+    fn continuity_only(&self) -> BTreeSet<String> {
+        self.evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.continuity_only)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn refresh(
+        &mut self,
+        socket: &Path,
+        panes: &mut Panes,
+        previous: &Panes,
+        deadline: Instant,
+    ) {
+        self.reconcile(socket, panes, previous, deadline, |socket, pane, prior| {
+            Box::pin(resolve_claude_pane(socket, pane, prior))
+        })
+        .await;
+    }
+
+    async fn reconcile(
+        &mut self,
+        socket: &Path,
+        panes: &mut Panes,
+        previous: &Panes,
+        deadline: Instant,
+        mut resolve: impl for<'a> FnMut(
+            &'a Path,
+            &'a mut PaneObservation,
+            Option<&'a SessionId>,
+        ) -> HostFuture<'a, Option<ClaudeEvidence>>
+        + Send,
+    ) {
+        const DISCOVERY_BATCH: usize = 8;
+        const PANE_BUDGET: Duration = Duration::from_millis(225);
+        let provider_sessions: BTreeMap<_, _> = panes
+            .iter()
+            .filter(|(_, pane)| claude_candidate(pane))
+            .map(|(id, pane)| {
+                (
+                    id.clone(),
+                    pane.session.as_ref().map(|session| session.id.clone()),
+                )
+            })
+            .collect();
+        let cold = previous.is_empty();
+        let earlier = std::mem::take(&mut self.evidence);
+        let (mut known, unknown): (Vec<_>, Vec<_>) = provider_sessions.keys().partition(|id| {
+            provider_sessions.get(*id).is_some_and(Option::is_some)
+                || earlier.contains_key(*id)
+                || self
+                    .provider_sessions
+                    .get(*id)
+                    .is_some_and(|prior| Some(prior) != provider_sessions.get(*id))
+        });
+        // Resume after a budget cutoff. On a fresh pass, check changed provider
+        // facts first. Unchecked panes lose their input evidence in either order.
+        let resume = self.known_cursor.take();
+        if let Some(start) = &resume {
+            let first = known.partition_point(|id| **id < start.pane_id);
+            known.rotate_left(first);
+        } else {
+            known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
+        }
+        let first = unknown.partition_point(|id| {
+            self.discovery_cursor
+                .as_ref()
+                .is_some_and(|cursor| *id <= cursor)
+        });
+        let discover = unknown
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(DISCOVERY_BATCH.min(unknown.len()))
+            .copied();
+        let known_deadline = if unknown.is_empty() {
+            deadline
+        } else {
+            deadline - PANE_BUDGET.min(deadline.saturating_duration_since(Instant::now()) / 2)
+        };
+        let known = known.into_iter().map(|id| (id, known_deadline, false));
+        let discover = discover.map(|id| (id, deadline, true));
+        for (id, deadline, discovering) in known.chain(discover) {
+            let retry_interrupted = resume
+                .as_ref()
+                .is_some_and(|start| start.retry_interrupted && start.pane_id == *id);
+            if Instant::now() >= deadline {
+                if discovering {
+                    break;
+                }
+                self.known_cursor.get_or_insert_with(|| KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted,
+                });
+                continue;
+            }
+            if discovering {
+                self.discovery_cursor = Some(id.clone());
+            }
+            let pane = panes.get_mut(id).expect("candidate came from panes");
+            let prior = previous
+                .get(id)
+                .and_then(|pane| pane.session.as_ref())
+                .map(|session| &session.id);
+            let pane_deadline = Instant::now() + PANE_BUDGET;
+            let evidence =
+                tokio::time::timeout_at(deadline.min(pane_deadline), resolve(socket, pane, prior))
+                    .await;
+            if !discovering && !retry_interrupted && evidence.is_err() && deadline < pane_deadline {
+                self.known_cursor = Some(KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted: true,
+                });
+            }
+            let evidence = evidence.ok().flatten();
+            if let Some(evidence) = evidence
+                && (!evidence.continuity_only
+                    || cold
+                    || (earlier
+                        .get(id)
+                        .is_some_and(|old| old.process() == evidence.process())
+                        && pane
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| prior == Some(&session.id))))
+            {
+                self.evidence.insert(id.clone(), evidence);
+            }
+        }
+        // A reported Claude identity requires fresh evidence in this refresh.
+        for id in provider_sessions
+            .keys()
+            .filter(|id| !self.evidence.contains_key(*id))
+        {
+            panes
+                .get_mut(id)
+                .expect("candidate came from panes")
+                .session = None;
+        }
+        self.provider_sessions = provider_sessions;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn claude_candidate(pane: &PaneObservation) -> bool {
+    pane.session.as_ref().is_none_or(|session| {
+        session
+            .agent_label
+            .as_deref()
+            .is_none_or(|label| label == "claude")
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn resolve_claude_pane(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    prior: Option<&SessionId>,
+) -> Option<ClaudeEvidence> {
+    if !claude_candidate(pane) {
+        return None;
+    }
+    let mut process = None;
+    pane.session = match crate::worker::resolve_claude(socket, &pane.target).await {
+        Ok(observed)
+            if !observed.continuity_only
+                || prior == Some(&observed.identity.binding)
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == observed.identity.binding) =>
+        {
+            process = Some(ClaudeEvidence {
+                owner: observed.conversation,
+                continuity_only: observed.continuity_only,
+            });
+            Some(SessionObservation {
+                window_rebind_verified: false,
+                id: observed.identity.binding,
+                agent_label: Some(observed.identity.agent_label),
+                activity: pane
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.activity.clone()),
+            })
+        }
+        _ => None,
+    };
+    process
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn raw_pane_at(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Option<PaneObservation>, HostUnavailable> {
@@ -308,6 +990,35 @@ pub(crate) async fn session_at(
         .remove(&target.0))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn session_at(
+    socket: &Path,
+    target: &TargetId,
+    expected: Option<&SessionId>,
+) -> Result<Option<PaneObservation>, HostUnavailable> {
+    let mut events = subscribe_lifecycle(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let mut pane = read_stable_snapshot(socket, &mut events)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0);
+    if let Some(pane) = &mut pane {
+        resolve_claude_pane(socket, pane, expected).await;
+    }
+    Ok(pane)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity {
+    NativeSessionIdentity {
+        target: target.clone(),
+        binding: claude_binding(&session),
+        agent_label: "claude".into(),
+        id: session,
+    }
+}
+
 fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange> {
     let removed = previous
         .iter()
@@ -317,10 +1028,10 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
         .iter()
         .filter(|(id, pane)| previous.get(*id) != Some(*pane))
         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone()));
-    removed.chain(updated).collect()
+    updated.chain(removed).collect()
 }
 
-async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
+pub(crate) async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
     wire.request(
         SUBSCRIPTION_ID,
@@ -339,13 +1050,22 @@ async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
         .await?;
     Ok(wire)
 }
-
 // Herdr has no shared snapshot/event sequence. Only publish a snapshot
 // whose request completed without an observed invalidation on the same
 // subscription. Discard that subscription on a gap.
 async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
+    read_during_continuity(stream, || snapshot(socket)).await
+}
+
+pub(crate) async fn read_during_continuity<T, F>(
+    stream: &mut Wire,
+    mut read: impl FnMut() -> F,
+) -> Result<T, ContinuityLost>
+where
+    F: std::future::Future<Output = Result<T, ContinuityLost>>,
+{
     for _ in 0..SNAPSHOT_ATTEMPTS {
-        let reading = snapshot(socket);
+        let reading = read();
         tokio::pin!(reading);
         let mut dirty = false;
         loop {
@@ -370,40 +1090,250 @@ async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes,
 }
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
+    let namespace = window_namespace(socket);
+    let snapshot = read_snapshot::<SessionSnapshot>(socket).await?;
+    let namespace = namespace.filter(|before| window_namespace(socket).as_ref() == Some(before));
     let mut panes = Panes::new();
-    for pane in read_snapshot(socket).await?.panes {
+    for pane in snapshot.panes {
         let key = pane.pane_id.clone();
-        if panes.insert(key, pane.into_observation()?).is_some() {
+        let mut observation = pane.into_observation()?;
+        if let Some(namespace) = &namespace
+            && let Some(terminal) = observation.window_id.take()
+        {
+            observation.window_id = Some(window_identity(namespace, &terminal));
+        } else {
+            observation.window_id = None;
+        }
+        if panes.insert(key, observation).is_some() {
             return Err(ContinuityLost::Gap);
         }
     }
     Ok(panes)
 }
 
-async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
-    let mut wire = Wire::connect(socket).await?;
+pub(crate) fn window_identity(namespace: &[u8; 32], terminal: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(namespace);
+    digest.update(terminal.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+pub(crate) fn window_namespace(socket: &Path) -> Option<[u8; 32]> {
+    let path = socket.canonicalize().ok()?;
+    let metadata = path.metadata().ok()?;
+    if !metadata.file_type().is_socket() {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"herdr window v1");
+    digest.update(metadata.dev().to_be_bytes());
+    digest.update(metadata.ino().to_be_bytes());
+    digest.update(metadata.ctime().to_be_bytes());
+    digest.update(metadata.ctime_nsec().to_be_bytes());
+    digest.update(path.as_os_str().as_bytes());
+    Some(digest.finalize().into())
+}
+
+pub(crate) async fn window_id_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    Ok(snapshot(socket)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0)
+        .and_then(|pane| pane.window_id))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn fresh_window_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    let namespace = window_namespace(socket).ok_or(HostUnavailable)?;
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    if window_namespace(socket) != Some(namespace) {
+        return Err(HostUnavailable);
+    }
+    let mut panes = snapshot
+        .panes
+        .into_iter()
+        .filter(|pane| pane.pane_id == target.0);
+    let Some(pane) = panes.next() else {
+        return Ok(None);
+    };
+    if panes.next().is_some() {
+        return Err(HostUnavailable);
+    }
+    Ok(pane
+        .terminal_id
+        .filter(|terminal| !terminal.is_empty() && pane.agent_session.is_none())
+        .map(|terminal| window_identity(&namespace, &terminal)))
+}
+
+pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+) -> Result<T, ContinuityLost> {
+    read_snapshot_from(Wire::connect(socket).await?).await
+}
+
+async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
+    mut wire: Wire,
+) -> Result<T, ContinuityLost> {
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
-    let snapshot: SnapshotResponse =
+    let snapshot: SnapshotResponse<T> =
         serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
     Ok(snapshot.snapshot)
+}
+
+pub(crate) async fn receipt_snapshot_match(
+    socket: &Path,
+    id: &str,
+    agent: Option<&str>,
+) -> Result<ReceiptSessionMatch, HostUnavailable> {
+    let wire = match UnixStream::connect(socket).await {
+        Ok(stream) => Wire::from_stream(stream),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(ReceiptSessionMatch::ObserverAbsent);
+        }
+        Err(_) => return Err(HostUnavailable),
+    };
+    let snapshot = read_snapshot_from::<SessionSnapshot>(wire)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    Ok(ReceiptSessionMatch::from_count(
+        native_identities(snapshot)?
+            .iter()
+            .filter(|identity| {
+                identity.id == id && agent.is_none_or(|agent| identity.agent_label == agent)
+            })
+            .count(),
+    ))
 }
 
 pub(crate) async fn native_sessions(
     socket: &Path,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    native_identities(read_snapshot(socket).await.map_err(|_| HostUnavailable)?)
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let candidates = snapshot
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.agent_session
+                .as_ref()
+                .is_none_or(|session| session.agent == "claude")
+        })
+        .map(|pane| TargetId(pane.pane_id.clone()))
+        .collect::<Vec<_>>();
+    let identities = native_identities(snapshot)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let identities = {
+        let mut identities = identities;
+        identities.retain(|identity| identity.agent_label != "claude");
+        for target in candidates {
+            if let Ok(observed) = crate::worker::resolve_claude(socket, &target).await
+                && !observed.continuity_only
+            {
+                identities.push(observed.identity);
+            }
+        }
+        identities
+    };
+    Ok(identities)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn native_sessions_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
+    let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    if let Some(pane) = panes.remove(&target.0)
+        && let Some(session) = &pane.session
+        && let Some(agent) = session.agent_label.as_deref()
+        && agent != "claude"
+    {
+        let binding = if agent == "codex" {
+            // A process-bound observation takes precedence over a hook report.
+            prove_window_session(
+                socket,
+                &pane,
+                None,
+                Instant::now() + Duration::from_millis(150),
+            )
+            .await
+            .unwrap_or_else(|| session.id.clone())
+        } else {
+            session.id.clone()
+        };
+        let [_, agent_label, id] =
+            serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
+        return Ok(vec![NativeSessionIdentity {
+            target: pane.target,
+            binding,
+            agent_label,
+            id,
+        }]);
+    }
+    Ok(crate::worker::resolve_claude(socket, target)
+        .await
+        .ok()
+        .filter(|observed| !observed.continuity_only)
+        .map(|observed| observed.identity)
+        .into_iter()
+        .collect())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn inventory(
     socket: &Path,
     target: Option<&TargetId>,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<TerminalInventory, HostUnavailable> {
-    let mut snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    let namespace = if target.and(codex_thread).is_some() {
+        Some(window_namespace(socket).ok_or(HostUnavailable)?)
+    } else {
+        None
+    };
+    let mut snapshot: SessionSnapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(target) = target {
         snapshot.panes.retain(|pane| pane.pane_id == target.0);
+    }
+    if let (Some(namespace), [raw]) = (namespace, snapshot.panes.as_mut_slice()) {
+        if window_namespace(socket) != Some(namespace) {
+            return Err(HostUnavailable);
+        }
+        let mut pane = raw
+            .clone()
+            .into_observation()
+            .map_err(|_| HostUnavailable)?;
+        pane.window_id = pane
+            .window_id
+            .map(|terminal| window_identity(&namespace, &terminal));
+        if qualify_dedicated_codex(socket, &mut pane, codex_thread, snapshot_deadline()).await {
+            raw.agent_session = pane.session.and_then(|session| {
+                let [source, agent, value] =
+                    serde_json::from_str::<[String; 3]>(&session.id.0).ok()?;
+                Some(AgentSession {
+                    source,
+                    agent,
+                    value,
+                    kind: "id".into(),
+                })
+            });
+        }
     }
     let candidates = snapshot
         .panes
@@ -446,11 +1376,7 @@ fn native_identities(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Debug, Deserialize, Eq, PartialEq)]
-pub(crate) struct ForegroundProcess {
-    pub(crate) name: String,
-    pub(crate) pid: u32,
-}
+use azami_plugin::claude_process::ForegroundProcess;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn foreground_processes(
@@ -542,8 +1468,8 @@ async fn query_foreground(
 }
 
 #[derive(Deserialize)]
-struct SnapshotResponse {
-    snapshot: SessionSnapshot,
+struct SnapshotResponse<T> {
+    snapshot: T,
 }
 
 #[derive(Deserialize)]
@@ -551,16 +1477,18 @@ struct SessionSnapshot {
     panes: Vec<Pane>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Pane {
     pane_id: String,
+    terminal_id: Option<String>,
+    workspace_id: Option<String>,
     label: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
 }
 
-#[derive(Deserialize)]
-struct AgentSession {
+#[derive(Clone, Deserialize)]
+pub(crate) struct AgentSession {
     agent: String,
     source: String,
     kind: String,
@@ -568,10 +1496,23 @@ struct AgentSession {
 }
 
 impl AgentSession {
-    fn binding_id(&self) -> Option<SessionId> {
+    pub(crate) fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn is_claude(&self) -> bool {
+        self.agent == "claude"
+    }
+
+    pub(crate) fn binding_id(&self) -> Option<SessionId> {
         (self.kind == "id" && !self.value.is_empty())
             .then(|| session_binding(&self.source, &self.agent, &self.value))
     }
+}
+
+pub(crate) fn claude_binding(session: &str) -> SessionId {
+    session_binding("herdr:claude", "claude", session)
 }
 
 fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
@@ -587,6 +1528,7 @@ impl Pane {
         // the provider boundary, with the agent and source as their namespace.
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
+                window_rebind_verified: false,
                 id: session.binding_id()?,
                 agent_label: Some(session.agent),
                 activity: self.agent_status,
@@ -594,13 +1536,235 @@ impl Pane {
         });
         Ok(PaneObservation {
             target: TargetId(self.pane_id),
+            window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
+            workspace_id: self.workspace_id,
             label: self.label,
             session,
         })
     }
 }
 
-struct Wire {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum SeatingNoticeWait {
+    #[error("window_or_conversation_changed")]
+    WindowOrConversationChanged,
+    #[error("screen_unavailable")]
+    ScreenUnavailable,
+    #[error("draft_visible")]
+    DraftVisible,
+    #[error("unrecognized_codex_screen")]
+    UnrecognizedScreen,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn check_seating_screen(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<(), SeatingNoticeWait> {
+    let unavailable = |_| SeatingNoticeWait::ScreenUnavailable;
+    let mut wire = Wire::connect(socket).await.map_err(unavailable)?;
+    wire.request(
+        "seating-screen",
+        "pane.read",
+        json!({"pane_id": target.0, "source": "visible", "format": "ansi"}),
+    )
+    .await
+    .map_err(unavailable)?;
+    let reply = wire
+        .response("seating-screen", "pane_read")
+        .await
+        .map_err(unavailable)?;
+    let read = &reply["read"];
+    if read["pane_id"].as_str() != Some(target.0.as_str())
+        || read["source"].as_str() != Some("visible")
+        || read["format"].as_str() != Some("ansi")
+        || read["truncated"].as_bool() != Some(false)
+    {
+        return Err(SeatingNoticeWait::ScreenUnavailable);
+    }
+    check_fresh_codex_screen(
+        read["text"]
+            .as_str()
+            .ok_or(SeatingNoticeWait::ScreenUnavailable)?,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
+    use SeatingNoticeWait::{DraftVisible, UnrecognizedScreen};
+
+    let rows: Vec<_> = screen
+        .lines()
+        .map(|row| sgr_text(row).map(|text| (row, text)))
+        .collect::<Option<_>>()
+        .ok_or(UnrecognizedScreen)?;
+    let mut rows = rows.iter().filter(|(_, text)| !text.trim().is_empty());
+    let (_, header) = rows.next().ok_or(UnrecognizedScreen)?;
+    let version = header
+        .trim()
+        .strip_prefix(">_ OpenAI Codex (v")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .ok_or(UnrecognizedScreen)?;
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || !parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(UnrecognizedScreen);
+    }
+    let (_, directory) = rows.next().ok_or(UnrecognizedScreen)?;
+    let directory = directory.trim();
+    if !directory.starts_with(['/', '~']) {
+        return Err(UnrecognizedScreen);
+    }
+
+    // The startup space contains either artwork or the welcome menu.
+    // Require their observed shapes so transcript output is refused.
+    let border = |text: &str| text.chars().count() >= 3 && text.chars().all(|ch| ch == '─');
+    let mut welcome_menu = false;
+    let open = loop {
+        let (_, text) = rows.next().ok_or(UnrecognizedScreen)?;
+        if border(text) {
+            break text;
+        }
+        let text = text.trim();
+        if text == "To get started, describe a task or try one of these commands:" {
+            welcome_menu = true;
+        } else if welcome_menu {
+            let (command, description) = text.split_once(" - ").ok_or(UnrecognizedScreen)?;
+            if !command.strip_prefix('/').is_some_and(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+            }) || description.is_empty()
+            {
+                return Err(UnrecognizedScreen);
+            }
+        } else if !text
+            .chars()
+            .all(|ch| ch == ' ' || ('⠀'..='⣿').contains(&ch))
+        {
+            return Err(UnrecognizedScreen);
+        }
+    };
+    let (ansi, input) = rows.next().ok_or(UnrecognizedScreen)?;
+    let prompt = input.strip_prefix('›').ok_or(UnrecognizedScreen)?;
+    let (_, close) = rows.next().ok_or(UnrecognizedScreen)?;
+    if close != open {
+        return Err(DraftVisible);
+    }
+
+    // Herdr's ANSI renderer resets each style run. The placeholder alone is
+    // dim; typing the same words yields an ordinary text run.
+    if ansi
+        .strip_suffix("\x1b[0m")
+        .and_then(|row| row.rsplit_once("\x1b[2m"))
+        .is_some_and(|(prefix, placeholder)| {
+            placeholder == "Ask Codex to do anything"
+                && sgr_text(prefix).is_some_and(|text| text == "› ")
+        })
+    {
+        if let Some((ansi_status, status)) = rows.next() {
+            let (model, cwd) = status.trim().split_once(" · ").ok_or(UnrecognizedScreen)?;
+            let (ansi_model, ansi_cwd) = ansi_status.split_once(" · ").ok_or(UnrecognizedScreen)?;
+            if cwd != directory
+                || !ansi_model.contains("\x1b[38;")
+                || !ansi_cwd.contains("\x1b[38;")
+                || model.is_empty()
+                || !model
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
+            {
+                return Err(UnrecognizedScreen);
+            }
+            if let Some((_, shortcuts)) = rows.next() {
+                let shortcuts = shortcuts.trim();
+                let shortcuts = shortcuts
+                    .strip_prefix("← for agents · ")
+                    .unwrap_or(shortcuts);
+                let rest = shortcuts
+                    .strip_prefix("? for shortcuts")
+                    .ok_or(UnrecognizedScreen)?
+                    .trim();
+                if !rest.is_empty() {
+                    let (count, label) = rest
+                        .strip_prefix("⚠ ")
+                        .and_then(|warning| warning.split_once(' '))
+                        .ok_or(UnrecognizedScreen)?;
+                    if count.parse::<u32>().is_err()
+                        || !matches!(label, "warning · f2 to view" | "warnings · f2 to view")
+                    {
+                        return Err(UnrecognizedScreen);
+                    }
+                }
+            }
+            if rows.next().is_some() {
+                return Err(UnrecognizedScreen);
+            }
+        }
+        return Ok(());
+    }
+    if prompt.trim().is_empty() {
+        Err(UnrecognizedScreen)
+    } else {
+        Err(DraftVisible)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn sgr_text(row: &str) -> Option<String> {
+    let mut runs = row.split("\x1b[");
+    let mut text = runs.next()?.to_owned();
+    for run in runs {
+        let (style, visible) = run.split_once('m')?;
+        if !style
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b';')
+        {
+            return None;
+        }
+        text.push_str(visible);
+    }
+    (!text.chars().any(char::is_control)).then_some(text)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn seating_prompt_before(
+    socket: &Path,
+    deadline: Instant,
+    params: Value,
+) -> Result<Value, azami_plugin::SubmissionOutcome> {
+    use azami_plugin::{NonSubmissionReason, SubmissionOutcome};
+
+    let method = "agent.prompt";
+    let elapsed = SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired);
+    if Instant::now() >= deadline {
+        return Err(elapsed);
+    }
+    let mut wire = tokio::time::timeout_at(deadline, Wire::connect(socket))
+        .await
+        .map_err(|_| elapsed.clone())?
+        .map_err(|_| SubmissionOutcome::Unavailable)?;
+    if Instant::now() >= deadline {
+        return Err(elapsed);
+    }
+    // Herdr closes the connection after each ordinary request. A lost reply
+    // once writing has started cannot prove that no input was sent.
+    tokio::time::timeout_at(deadline, async {
+        wire.request(method, method, params).await.ok()?;
+        let frame = wire.frame().await.ok()?;
+        (frame["id"] == method).then_some(frame)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(SubmissionOutcome::Uncertain)
+}
+
+pub(crate) struct Wire {
     socket: BufReader<UnixStream>,
     frame: Vec<u8>,
 }
@@ -610,10 +1774,14 @@ impl Wire {
         let socket = UnixStream::connect(path)
             .await
             .map_err(|_| ContinuityLost::Disconnected)?;
-        Ok(Self {
-            socket: BufReader::new(socket),
+        Ok(Self::from_stream(socket))
+    }
+
+    fn from_stream(stream: UnixStream) -> Self {
+        Self {
+            socket: BufReader::new(stream),
             frame: Vec::new(),
-        })
+        }
     }
 
     async fn request(
@@ -716,6 +1884,240 @@ mod tests {
         wire.socket.get_mut().write_all(&payload).await.unwrap();
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seating_screen_requires_a_known_header_and_checks_the_entire_footer() {
+        let empty = concat!(
+            ">_ OpenAI Codex (v0.179.0)\n     ~/project\n────\n",
+            "› \x1b[2mAsk Codex to do anything\x1b[0m\n────\n",
+            "  \x1b[38;2;246;226;183mGPT-6-Sol default\x1b[0m · \x1b[38;2;171;223;167m~/project\x1b[0m\n",
+            "  ← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view\n",
+        );
+        assert_eq!(check_fresh_codex_screen(empty), Ok(()));
+        for unknown in [
+            format!("{empty}────\n› A draft in a second box\n────"),
+            empty.replace("(v0.179.0)", "(version unavailable)"),
+            empty.replace("(v0.179.0)", "(vunknown)"),
+            empty.replace("\x1b[2m", ""),
+            empty.replace("\x1b[38;2;246;226;183m", ""),
+        ] {
+            assert!(check_fresh_codex_screen(&unknown).is_err(), "{unknown:?}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn seating_notice_writes_once_only_to_fresh_foreground_codex() {
+        use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
+        use std::num::NonZeroU64;
+
+        let fresh = ">_ OpenAI Codex (v0.179.0)\n     ~/project\n\n  ⣀⣤⣤⣤⣀\n";
+        let prompt = "\x1b[0m\x1b[1m›\x1b[0m ";
+        let empty =
+            format!("{fresh}────\n{prompt}\x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n────");
+        let draft = |text| format!("{fresh}────\n{prompt}{text}\n────");
+        let menu = empty.replace(
+            "  ⣀⣤⣤⣤⣀",
+            "  To get started, describe a task or try one of these commands:\n\n  /init - create instructions",
+        );
+        let one = draft("A draft");
+        let multi = draft("first line\n  second line");
+        let japanese = draft("日本語の書きかけ");
+        let looks_empty = draft("Ask Codex to do anything");
+        let established = empty.replacen("  ⣀⣤⣤⣤⣀", "• Earlier reply", 1);
+        for (foreground, terminal, has_session, screen, window_after_read, reply, should_submit) in [
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("original", false)),
+                true,
+                true,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(menu.as_str()),
+                Some(("original", false)),
+                true,
+                true,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("original", false)),
+                false,
+                true,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("replacement", false)),
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                Some(("original", true)),
+                true,
+                false,
+            ),
+            ("zsh", "original", false, None, None, true, false),
+            ("codex", "replacement", false, None, None, true, false),
+            ("codex", "original", true, None, None, true, false),
+            ("codex", "original", false, None, None, true, false),
+            ("codex", "original", false, Some(&one), None, true, false),
+            ("codex", "original", false, Some(&multi), None, true, false),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&japanese),
+                None,
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&looks_empty),
+                None,
+                true,
+                false,
+            ),
+            (
+                "codex",
+                "original",
+                false,
+                Some(&established),
+                None,
+                true,
+                false,
+            ),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("notice.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let window = window_identity(&window_namespace(&socket).unwrap(), "original");
+            let host = crate::worker::HerdrWorkerProvider::new(socket)
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let target = TargetId("pane".into());
+            let notice = "azami: You joined team test.";
+            let snapshot_response = async |terminal, has_session: bool| {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "session.snapshot");
+                let session = has_session.then(|| json!({
+                    "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "already-started"
+                }));
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {"type": "session_snapshot", "snapshot": {
+                            "panes": [{
+                                "pane_id": "pane", "terminal_id": terminal, "agent_session": session
+                            }]
+                        }}
+                    }),
+                )
+                .await;
+            };
+            let serve = async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {"type": "pane_process_info", "process_info": {
+                            "pane_id": "pane",
+                            "foreground_processes": [{"name": foreground, "pid": 123}]
+                        }}
+                    }),
+                )
+                .await;
+                if foreground == "codex" {
+                    snapshot_response(terminal, has_session).await;
+                }
+                if foreground == "codex" && terminal == "original" && !has_session {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.read");
+                    assert_eq!(
+                        request["params"],
+                        json!({"pane_id": "pane", "source": "visible", "format": "ansi"})
+                    );
+                    if let Some(screen) = screen {
+                        send(
+                            &mut wire,
+                            json!({
+                                "id": request["id"], "result": {"type": "pane_read", "read": {
+                                    "pane_id": "pane", "source": "visible", "format": "ansi",
+                                    "truncated": false, "text": screen
+                                }}
+                            }),
+                        )
+                        .await;
+                    }
+                }
+                if let Some((terminal, has_session)) = window_after_read {
+                    snapshot_response(terminal, has_session).await;
+                }
+                if should_submit {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "agent.prompt");
+                    assert_eq!(request["params"], json!({"target": "pane", "text": notice}));
+                    if reply {
+                        send(
+                            &mut wire,
+                            json!({
+                                "id": request["id"], "result": {"type": "agent_prompted"}
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            };
+            let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    host.submit_seating_notice(
+                        &target,
+                        &window,
+                        notice,
+                        std::time::Instant::now() + Duration::from_secs(2),
+                    ),
+                    serve,
+                )
+            })
+            .await
+            .unwrap();
+            match (should_submit, reply) {
+                (true, true) => assert!(matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_))),
+                (true, false) => assert_eq!(outcome, SubmissionOutcome::Uncertain),
+                (false, _) => assert_eq!(outcome, SubmissionOutcome::Unavailable),
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_observation_preserves_every_foreground_process() {
@@ -777,9 +2179,84 @@ mod tests {
         serve_panes(listener, vec![pane]).await;
     }
 
+    #[tokio::test]
+    async fn window_identity_tracks_the_terminal_and_named_session() {
+        use azami_plugin::worker::{ProviderSettings, WorkerHost, WorkerProvider};
+        use std::num::NonZeroU64;
+
+        async fn observed_window(listener: &UnixListener, path: &Path, session: &str) -> String {
+            let host = crate::worker::HerdrWorkerProvider::new(path.to_path_buf())
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let host: Arc<dyn WorkerHost> = Arc::from(host);
+            let publish = async {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({
+                        "pane_id": "w1:p1",
+                        "terminal_id": "terminal",
+                        "agent_session": {
+                            "agent": "codex", "source": "herdr:codex", "kind": "id", "value": session,
+                        },
+                    })],
+                )
+                .await;
+            };
+            let target = TargetId("w1:p1".into());
+            let (identity, ()) = tokio::join!(WorkerHost::window_id_at(&host, &target), publish);
+            identity.unwrap().unwrap()
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let first_path = directory.path().join("first.sock");
+        let second_path = directory.path().join("second.sock");
+        let first = UnixListener::bind(&first_path).unwrap();
+        let second = UnixListener::bind(&second_path).unwrap();
+        let expected = observed_window(&first, &first_path, "original").await;
+        assert_eq!(observed_window(&first, &first_path, "new").await, expected);
+        assert_ne!(
+            observed_window(&second, &second_path, "original").await,
+            expected
+        );
+    }
+
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
+        let process_probes = panes
+            .iter()
+            .filter(|pane| {
+                let session = &pane["agent_session"];
+                session.is_null()
+                    || (pane["terminal_id"].is_string()
+                        && matches!(session["agent"].as_str(), Some("codex" | "claude")))
+            })
+            .map(|pane| {
+                (
+                    pane["pane_id"].clone(),
+                    pane["agent_session"]["agent"] == "codex",
+                )
+            })
+            .collect::<Vec<_>>();
         let (mut wire, request) = accept_snapshot(listener).await;
-        reply_snapshot(&mut wire, &request, panes).await;
+        reply_snapshot(&mut wire, &request, panes.clone()).await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for (id, window_check) in process_probes {
+            if window_check {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(&mut wire, &request, panes.clone()).await;
+            }
+            let mut wire = accept(listener).await;
+            let request = wire.frame().await.unwrap();
+            assert_eq!(request["method"], "pane.process_info");
+            send(
+                &mut wire,
+                json!({"id": request["id"], "result": {
+                    "type": "pane_process_info",
+                    "process_info": {"pane_id": id, "foreground_processes": []}
+                }}),
+            )
+            .await;
+        }
     }
 
     async fn accept_snapshot(listener: &UnixListener) -> (Wire, Value) {
@@ -843,107 +2320,319 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn owner_channel_changes_emit_updates_without_a_herdr_event() {
-        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
-
-        timeout(Duration::from_secs(5), async {
+    async fn rebind_proof_stays_with_the_snapshot_window_and_socket_generation() {
+        for (terminal_after, reconnect, verified) in [
+            ("initial", false, true),
+            ("replacement", false, false),
+            ("initial", true, false),
+        ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
-            let path = Arc::new(directory.path().join("herdr.sock"));
-            let listener = UnixListener::bind(path.as_ref()).unwrap();
-            let (send, receive) = tokio::sync::watch::channel(BTreeMap::new());
-            let (mut subscription, _stream) = tokio::join!(
-                observe_qualified(path, (None, Some(receive))),
-                subscribe(&listener, "fixture"),
-            );
-            let subscription = subscription.as_mut().unwrap();
-            let target = TargetId("w1:p1".into());
-            let launch = OwnedLaunch {
-                provider: OwnedLaunchProvider::Codex,
-                id: [1; 16],
-                connection_generation: "generation".into(),
-                task_delivery_supported: false,
+            let socket = directory.path().join("herdr.sock");
+            let mut listener = UnixListener::bind(&socket).unwrap();
+            let pane = PaneObservation {
+                target: TargetId("pane".into()),
+                workspace_id: None,
+                window_id: Some(window_identity(
+                    &window_namespace(&socket).unwrap(),
+                    "initial",
+                )),
+                label: None,
+                session: None,
             };
-            send.send_replace(BTreeMap::from([(target.0.clone(), launch.clone())]));
-            assert!(matches!(subscription.updates.next().await.unwrap(),
-                ObservationChange::PaneUpdated(pane) if pane.target == target));
-            assert_eq!(subscription.updates.owned_launch(&target), Some(launch));
-            send.send_replace(BTreeMap::new());
-            assert!(matches!(subscription.updates.next().await.unwrap(),
-                ObservationChange::PaneUpdated(pane) if pane.target == target));
-            assert_eq!(subscription.updates.owned_launch(&target), None);
-        })
-        .await
-        .unwrap();
+            let (observed, ready) = tokio::sync::oneshot::channel();
+            let (proving, started) = tokio::sync::oneshot::channel();
+            let snapshot = async |listener: &UnixListener, terminal: &str| {
+                let (mut wire, request) = accept_snapshot(listener).await;
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({"pane_id":"pane", "terminal_id":terminal})],
+                )
+                .await;
+            };
+            let serve = async {
+                snapshot(&listener, "initial").await;
+                started.await.unwrap();
+                if reconnect {
+                    std::fs::remove_file(&socket).unwrap();
+                    listener = UnixListener::bind(&socket).unwrap();
+                }
+                observed.send(()).unwrap();
+                snapshot(&listener, terminal_after).await;
+            };
+            let check = prove_in_current_window(
+                &socket,
+                &pane,
+                Instant::now() + Duration::from_secs(2),
+                async {
+                    proving.send(()).unwrap();
+                    ready.await.unwrap();
+                    Some(SessionId("verified-session".into()))
+                },
+            );
+            let (result, ()) =
+                timeout(Duration::from_secs(3), async { tokio::join!(check, serve) })
+                    .await
+                    .unwrap();
+            assert_eq!(result.is_some(), verified);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rollout_fixture_child() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let Some(path) = std::env::var_os("AZAMI_TEST_HERDR_ROLLOUT") else {
+            return;
+        };
+        let _rollout = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_HERDR_CHILD_ROLLOUT") {
+            assert!(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "observation::tests::rollout_fixture_child",
+                        "--nocapture"
+                    ])
+                    .env("AZAMI_TEST_HERDR_ROLLOUT", child_rollout)
+                    .env_remove("AZAMI_TEST_HERDR_CHILD_ROLLOUT")
+                    .env(
+                        "HOME",
+                        std::env::var_os("AZAMI_TEST_HERDR_CHILD_HOME").unwrap()
+                    )
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            println!("foreground={}", std::process::id());
+            std::io::stdout().flush().unwrap();
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn native_refresh_publishes_changed_evidence_without_a_terminal_event() {
-        struct FixtureQualifier {
-            changed: Arc<tokio::sync::Notify>,
-            birth: std::num::NonZeroU64,
-        }
+    async fn dedicated_lookup_deadline_withholds_a_previously_reported_session() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = hex::encode(Sha256::digest(
+            fixture.path().as_os_str().as_encoded_bytes(),
+        ));
+        let directory = codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let mut pane = PaneObservation {
+            target: TargetId("pane".into()),
+            window_id: Some(window),
+            workspace_id: None,
+            label: None,
+            session: Some(SessionObservation {
+                window_rebind_verified: false,
+                id: session_binding("herdr:codex", "codex", "previous"),
+                agent_label: Some("codex".into()),
+                activity: None,
+            }),
+        };
+        let qualified = qualify_dedicated_codex(
+            &fixture.path().join("herdr.sock"),
+            &mut pane,
+            Some(|_| Box::pin(std::future::pending())),
+            Instant::now(),
+        )
+        .await;
+        std::fs::remove_dir(directory).unwrap();
+        assert!(qualified);
+        assert!(pane.session.is_none());
+    }
 
-        impl PaneQualifier for FixtureQualifier {
-            fn reconcile<'a>(
-                &'a mut self,
-                panes: &'a mut Panes,
-                _: &'a Panes,
-                _: std::time::Instant,
-            ) -> HostFuture<'a, BTreeMap<String, PaneQualification>> {
-                let evidence = PaneQualification {
-                    process: (1, self.birth),
-                    continuity_only: false,
-                };
-                self.birth = self.birth.checked_add(1).unwrap();
-                Box::pin(std::future::ready(
-                    panes.keys().map(|id| (id.clone(), evidence)).collect(),
-                ))
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
+        use std::process::Stdio;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = directory.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let foreground = "00000000-0000-0000-0000-000000000001";
+        let child = "00000000-0000-0000-0000-000000000002";
+        let rollout = sessions.join(format!("rollout-fixture-{foreground}.jsonl"));
+        let mut terminal = tokio::process::Command::new("/usr/bin/script");
+        // The PTY wrapper execs the test binary: SIP can hide a system shell's environment.
+        let launch = r#"exec "$AZAMI_TEST_HERDR_TEST_EXECUTABLE" --exact observation::tests::rollout_fixture_child --nocapture"#;
+        #[cfg(target_os = "macos")]
+        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", launch]);
+        #[cfg(target_os = "linux")]
+        terminal.args(["-q", "-c", launch, "/dev/null"]);
+        let mut terminal = terminal
+            .env("SHELL", "/bin/sh")
+            .env("CODEX_HOME", directory.path())
+            .env("AZAMI_TEST_HERDR_ROLLOUT", rollout)
+            .env(
+                "AZAMI_TEST_HERDR_TEST_EXECUTABLE",
+                std::env::current_exe().unwrap(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(terminal.stdout.take().unwrap()).lines();
+        let pid = timeout(Duration::from_secs(3), async {
+            while let Some(line) = output.next_line().await.unwrap() {
+                if let Some(pid) = line.trim().strip_prefix("foreground=") {
+                    return pid.parse::<u32>().unwrap();
+                }
             }
-
-            fn changed(&self) -> HostFuture<'_, ()> {
-                Box::pin(self.changed.notified())
-            }
-        }
-
-        timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir_in("/tmp").unwrap();
-            let path = Arc::new(directory.path().join("herdr.sock"));
-            let listener = UnixListener::bind(path.as_ref()).unwrap();
-            let changed = Arc::new(tokio::sync::Notify::new());
-            let qualifier = FixtureQualifier {
-                changed: changed.clone(),
-                birth: std::num::NonZeroU64::MIN,
-            };
-            let (observed, _stream) = tokio::join!(
-                observe_qualified(path, (Some(Box::new(qualifier)), None)),
-                subscribe(&listener, "fixture"),
-            );
-            let mut observed = observed.unwrap();
-            let pane = observed.initial.panes[0].clone();
-            assert_eq!(
-                observed.updates.qualified_foreground_process(&pane.target),
-                Some((1, std::num::NonZeroU64::MIN))
-            );
-            changed.notify_one();
-            let (update, ()) = tokio::join!(
-                observed.updates.next(),
-                serve_snapshot(
-                    &listener,
-                    json!({"pane_id": pane.target.0, "label": "fixture"})
-                ),
-            );
-            assert_eq!(
-                update.unwrap(),
-                ObservationChange::PaneUpdated(pane.clone())
-            );
-            assert_eq!(
-                observed.updates.qualified_foreground_process(&pane.target),
-                Some((1, std::num::NonZeroU64::new(2).unwrap()))
-            );
+            panic!("the foreground process did not start");
         })
         .await
         .unwrap();
+
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let target = TargetId("pane".into());
+        let serve = async {
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                match request["method"].as_str() {
+                    Some("session.snapshot") => reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({
+                            "pane_id":"pane", "terminal_id":"terminal",
+                            "agent_session":{"agent":"codex", "source":"herdr:codex", "kind":"id", "value":child}
+                        })],
+                    ).await,
+                    Some("pane.process_info") => send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type":"pane_process_info", "process_info":{
+                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":pid}]
+                        }}
+                    })).await,
+                    _ => panic!("unexpected request: {request}"),
+                }
+            }
+        };
+        let check = async {
+            let mut panes = snapshot(&socket).await.unwrap();
+            verify_window_rebinds(
+                &socket,
+                &mut panes,
+                &BTreeMap::new(),
+                Instant::now() + Duration::from_secs(2),
+                None,
+            )
+            .await;
+            let observed = panes.remove(&target.0).unwrap().session.unwrap();
+            assert_eq!(
+                observed.id,
+                session_binding("herdr:codex", "codex", foreground)
+            );
+            assert!(!observed.window_rebind_verified);
+            let native = native_sessions_at(&socket, &target).await.unwrap();
+            assert_eq!(native.len(), 1);
+            assert_eq!(native[0].id, foreground);
+            assert_eq!(native[0].binding, observed.id);
+        };
+        tokio::select! {
+            check = timeout(Duration::from_secs(3), check) => check.unwrap(),
+            () = serve => unreachable!(),
+        }
+        let mut input = terminal.stdin.take().unwrap();
+        input.write_all(b"done\n").await.unwrap();
+        assert!(
+            timeout(Duration::from_secs(3), terminal.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_incomplete_fd_scan_cannot_prove_the_rollout() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir(root.join("fd")).unwrap();
+        std::fs::create_dir(root.join("fdinfo")).unwrap();
+        std::os::unix::fs::symlink("/sessions/rollout.jsonl", root.join("fd/3")).unwrap();
+        std::fs::write(root.join("fdinfo/3"), "flags:\t02001\n").unwrap();
+        assert_eq!(codex_append_paths_in(root).unwrap().len(), 1);
+
+        // One remaining candidate cannot stand in for a descriptor whose
+        // flags or path disappeared during the scan.
+        std::fs::File::create(root.join("fd/4")).unwrap();
+        assert!(codex_append_paths_in(root).is_none());
+        std::fs::write(root.join("fdinfo/4"), "flags:\t02001\n").unwrap();
+        assert!(codex_append_paths_in(root).is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_child_rollout_cannot_identify_the_foreground_codex() {
+        use std::process::Stdio;
+
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join("parent");
+        let child = directory.path().join("child");
+        let outer_id = "00000000-0000-0000-0000-000000000001";
+        let inner_id = "00000000-0000-0000-0000-000000000002";
+        let rollout = |profile: &Path, id| {
+            let sessions = profile.join(".codex/sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            sessions.join(format!("rollout-2026-12-21T00-00-00-{id}.jsonl"))
+        };
+        let outer_rollout = rollout(&parent, outer_id);
+        let inner_rollout = rollout(&child, inner_id);
+        let mut outer = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "observation::tests::rollout_fixture_child",
+                "--nocapture",
+            ])
+            .env_remove("CODEX_HOME")
+            .env("HOME", &parent)
+            .env("AZAMI_TEST_HERDR_ROLLOUT", outer_rollout)
+            .env("AZAMI_TEST_HERDR_CHILD_HOME", child)
+            .env("AZAMI_TEST_HERDR_CHILD_ROLLOUT", inner_rollout)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut output = BufReader::new(outer.stdout.take().unwrap()).lines();
+        let pid = tokio::time::timeout_at(deadline, async {
+            while let Some(line) = output.next_line().await.unwrap() {
+                if let Some(pid) = line.trim().strip_prefix("foreground=") {
+                    return pid.parse::<u32>().unwrap();
+                }
+            }
+            panic!("the inner fixture exited before reporting its PID");
+        })
+        .await
+        .expect("the inner fixture did not report its PID before the deadline");
+        let outer_session = codex_rollout_session(outer.id().unwrap());
+        let inner_session = codex_rollout_session(pid);
+        drop(outer.stdin.take());
+        assert!(
+            tokio::time::timeout_at(deadline, outer.wait())
+                .await
+                .expect("the rollout fixture did not exit before the deadline")
+                .unwrap()
+                .success()
+        );
+        assert_eq!(outer_session.as_deref(), Some(outer_id));
+        assert_eq!(inner_session.as_deref(), Some(inner_id));
     }
 
     #[tokio::test]
@@ -955,6 +2644,7 @@ mod tests {
             let pane = |id, status| {
                 json!({
                     "pane_id": id,
+                    "terminal_id": id,
                     "agent_status": status,
                     "agent_session": {
                         "kind": "id", "source": "herdr:codex", "agent": "codex", "value": id
@@ -981,6 +2671,7 @@ mod tests {
                 panic!("expected an added pane");
             };
             assert_eq!(added.target.0, "second");
+            let window_id = added.window_id.expect("the original pane has a window ID");
 
             send(&mut host, json!({"event": "pane_closed", "data": {}})).await;
             let (change, ()) = tokio::join!(
@@ -991,9 +2682,106 @@ mod tests {
                 change.unwrap(),
                 ObservationChange::PaneRemoved(TargetId("first".into()))
             );
+
+            let mut moved = pane("moved", "idle");
+            moved["terminal_id"] = json!("second");
+            send(&mut host, json!({"event": "pane_created", "data": {}})).await;
+            let (change, ()) =
+                tokio::join!(observed.updates.next(), serve_panes(&listener, vec![moved]));
+            let ObservationChange::PaneUpdated(added) = change.unwrap() else {
+                panic!("the new pane must arrive before the old one is removed");
+            };
+            assert_eq!(added.target.0, "moved");
+            assert_eq!(added.window_id.as_deref(), Some(window_id.as_str()));
+            assert!(!observed.updates.window_layout_changed());
+            assert!(observed.updates.refresh_has_pending_changes());
+            assert_eq!(
+                observed.updates.next().await.unwrap(),
+                ObservationChange::PaneRemoved(TargetId("second".into()))
+            );
+            assert!(observed.updates.window_layout_changed());
+            assert!(!observed.updates.refresh_has_pending_changes());
         })
         .await
         .expect("provider must apply lifecycle changes without resubscribing");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn stale_seating_notices_coalesce_into_one_immediate_observation() {
+        use azami_plugin::{SubmissionOutcome, WorkerHost};
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let host = crate::worker::HerdrWorkerProvider::new(path.clone())
+            .host(None)
+            .unwrap();
+        let initial = json!({"pane_id":"pane", "terminal_id":"terminal"});
+        let fixture = async {
+            let subscription = accept_subscription(&listener).await;
+            serve_snapshot(&listener, initial.clone()).await;
+            subscription
+        };
+        let (observation, _subscription) = tokio::join!(host.observe(), fixture);
+        let mut observation = observation.unwrap();
+        let pane = &observation.initial.panes[0];
+        let after = json!({
+            "pane_id":"pane", "terminal_id":"terminal",
+            "agent_session":{"agent":"codex", "source":"herdr:codex", "kind":"id", "value":"session"}
+        });
+
+        timeout(Duration::from_secs(1), async {
+            let provider = async {
+                for _ in 0..3 {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.process_info");
+                    send(
+                        &mut wire,
+                        json!({"id": request["id"], "result": {
+                            "type": "pane_process_info", "process_info": {"pane_id": "pane",
+                            "foreground_processes": [{"name":"codex","pid":123}]}
+                        }}),
+                    )
+                    .await;
+                    let (mut wire, request) = accept_snapshot(&listener).await;
+                    reply_snapshot(&mut wire, &request, vec![after.clone()]).await;
+                }
+                serve_snapshot(&listener, after).await;
+            };
+            let worker = async {
+                for _ in 0..3 {
+                    assert_eq!(
+                        host.submit_seating_notice(
+                            &pane.target,
+                            pane.window_id.as_deref().unwrap(),
+                            "You joined the Team.",
+                            std::time::Instant::now() + Duration::from_secs(1),
+                        )
+                        .await,
+                        SubmissionOutcome::Unavailable
+                    );
+                }
+                let ObservationChange::PaneUpdated(observed) =
+                    observation.updates.next().await.unwrap()
+                else {
+                    panic!("expected the original pane with its current session");
+                };
+                assert_eq!(observed.target, pane.target);
+                assert_eq!(observed.window_id, pane.window_id);
+                assert!(observed.session.is_some());
+            };
+            tokio::join!(provider, worker);
+        })
+        .await
+        .expect("seating must wake the existing observation stream before its quiet refresh");
+
+        tokio::select! {
+            _ = observation.updates.next() => panic!("duplicate observation update"),
+            _ = listener.accept() => panic!("duplicate observation snapshot"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1231,5 +3019,272 @@ mod tests {
         })
         .await
         .expect("snapshot fixture must finish before the measurement deadline");
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn claude_panes(total: u32) -> Panes {
+        (0..total)
+            .map(|index| {
+                let name = format!("pane-{index}");
+                (
+                    name.clone(),
+                    PaneObservation {
+                        target: TargetId(name),
+                        window_id: None,
+                        workspace_id: None,
+                        label: None,
+                        session: Some(SessionObservation {
+                            window_rebind_verified: false,
+                            id: SessionId("A".into()),
+                            agent_label: Some("claude".into()),
+                            activity: None,
+                        }),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn snapshot_keeps_finished_checks_and_resumes_at_the_first_unchecked_pane() {
+        let raw = claude_panes(9);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            owner: ProcessConversation {
+                pid: 1,
+                generation: std::num::NonZeroU64::MIN,
+                session_id: "A".into(),
+            },
+            continuity_only: false,
+        };
+
+        for expected in [
+            Some("pane-1"),
+            Some("pane-3"),
+            Some("pane-5"),
+            None,
+            Some("pane-8"),
+        ] {
+            let mut refreshed = raw.clone();
+            let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+            // Charge snapshot collection to the same clock as the pane checks.
+            tokio::time::sleep(Duration::from_millis(1725)).await;
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    deadline,
+                    |_, pane, _| {
+                        let fast = matches!(
+                            pane.target.0.as_str(),
+                            "pane-1" | "pane-3" | "pane-5" | "pane-8"
+                        );
+                        let proof = proof.clone();
+                        Box::pin(async move {
+                            if !fast {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
+                            Some(proof)
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(Instant::now(), deadline);
+            assert!(refreshed["pane-0"].session.is_none());
+            let observed: Vec<_> = refreshed
+                .iter()
+                .filter(|(_, pane)| pane.session.is_some())
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert_eq!(observed, expected.into_iter().collect::<Vec<_>>());
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn the_last_pane_interrupted_by_the_refresh_deadline_starts_next() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for expected in ["pane-0", "pane-1"] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(250),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 100 } else { 200 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                owner: ProcessConversation {
+                                    pid: 1,
+                                    generation: std::num::NonZeroU64::MIN,
+                                    session_id: "A".into(),
+                                },
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed[expected].session.is_some());
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_pane_interrupted_twice_yields_to_the_next_pane() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for fast_is_seen in [false, false, true] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(100),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 150 } else { 10 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                owner: ProcessConversation {
+                                    pid: 1,
+                                    generation: std::num::NonZeroU64::MIN,
+                                    session_id: "A".into(),
+                                },
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed["pane-0"].session.is_none());
+            assert_eq!(refreshed["pane-1"].session.is_some(), fast_is_seen);
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn changed_ninth_pane_is_checked_first_and_its_old_identity_is_withdrawn() {
+        let raw = claude_panes(9);
+        let mut previous = raw.clone();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            owner: ProcessConversation {
+                pid: 1,
+                generation: std::num::NonZeroU64::MIN,
+                session_id: "A".into(),
+            },
+            continuity_only: false,
+        };
+        state
+            .reconcile(
+                Path::new("unused"),
+                &mut previous,
+                &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                |_, _, _| Box::pin(std::future::ready(Some(proof.clone()))),
+            )
+            .await;
+        assert_eq!(state.evidence.len(), 9);
+
+        for replacement in [Some(SessionId("B".into())), None] {
+            let mut refreshed = raw.clone();
+            refreshed.get_mut("pane-8").unwrap().session =
+                replacement.map(|id| SessionObservation {
+                    window_rebind_verified: false,
+                    id,
+                    agent_label: Some("claude".into()),
+                    activity: None,
+                });
+            let mut checked = Vec::new();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                    |_, pane, _| {
+                        checked.push(pane.target.clone());
+                        let changed = pane.target.0 == "pane-8";
+                        let proof = proof.clone();
+                        Box::pin(async move {
+                            if changed {
+                                tokio::time::sleep(OBSERVATION_SNAPSHOT_BUDGET).await;
+                            }
+                            Some(proof)
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(checked[0].0, "pane-8");
+            assert!(refreshed["pane-8"].session.is_none());
+            assert!(differences(&previous, &refreshed).iter().any(
+                |change| matches!(change, ObservationChange::PaneUpdated(pane)
+                    if pane.target.0 == "pane-8" && pane.session.is_none())
+            ));
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn cold_snapshot_reports_a_corroborated_seat_without_a_listening_socket() {
+        let mut panes = claude_panes(1);
+        let mut state = ClaudeReconciliation::default();
+        state
+            .reconcile(
+                Path::new("unused"),
+                &mut panes,
+                &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                |_, pane, prior| {
+                    assert!(prior.is_none());
+                    assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
+                    Box::pin(std::future::ready(Some(ClaudeEvidence {
+                        owner: ProcessConversation {
+                            pid: 1,
+                            generation: std::num::NonZeroU64::MIN,
+                            session_id: "A".into(),
+                        },
+                        continuity_only: true,
+                    })))
+                },
+            )
+            .await;
+        assert_eq!(panes["pane-0"].session.as_ref().unwrap().id.0, "A");
+        assert_eq!(state.continuity_only(), BTreeSet::from(["pane-0".into()]));
+    }
+    #[tokio::test]
+    async fn receipt_checks_only_snapshot_identity_when_another_pane_cannot_answer() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = fixture.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (matched, ()) = tokio::join!(
+            receipt_snapshot_match(&socket, "received-session", None),
+            async {
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                reply_snapshot(&mut wire, &request, vec![
+                    json!({"pane_id": "blocked-peer",
+                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "blocked"}}),
+                    json!({"pane_id": "recipient",
+                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "received-session"}}),
+                ]).await;
+                // Further lookups must not reach this fixture, even if a
+                // child process inherited the listener descriptor.
+                std::fs::remove_file(&socket).unwrap();
+            }
+        );
+        assert_eq!(matched, Ok(ReceiptSessionMatch::Match));
     }
 }

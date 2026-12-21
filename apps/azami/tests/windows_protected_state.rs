@@ -58,30 +58,19 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
                 fs::write(file, b"preserve").unwrap();
             }
         }
-        let mut retired = command(root, &origin);
-        retired.args(["operator", "save"]);
-        let (exit, report) = diagnostic(retired).await;
-        assert_eq!(exit, Some(2), "{report}");
-        assert_eq!(report["retry_safe"], false);
-
-        let mut forget = command(root, &origin);
-        forget.args(["operator", "forget"]);
-        let (exit, report) = diagnostic(forget).await;
-        assert_eq!(exit, Some(69), "{report}");
-        assert_eq!(report["code"], "local_protected_state_unsupported");
-        assert_eq!(report["retry_safe"], false);
-
         for args in [
-            &["login", &origin][..],
+            &["operator", "save"][..],
+            &["operator", "forget"],
+            &["login", &origin],
             &["login", &origin, "--with-worker"],
             &["approve", &origin],
             &["worker", "join", &origin],
         ] {
-            let mut request = command(root, &origin);
-            request.args(args);
-            let (exit, report) = diagnostic(request).await;
-            assert_eq!(exit, Some(2), "{args:?}: {report}");
-            assert_eq!(report["code"], "enrollment_terminal_required");
+            let mut command = command(root, &origin);
+            command.args(args);
+            let (exit, report) = diagnostic(command).await;
+            assert_eq!(exit, Some(69), "{args:?}: {report}");
+            assert_eq!(report["code"], "local_protected_state_unsupported");
             assert_eq!(report["retry_safe"], false);
         }
         let mut invalid = command(root, &origin);
@@ -120,6 +109,7 @@ async fn explicit_operator_approval_does_not_require_worker_local_app_data() {
     let mut explicit = command(scratch.path(), &origin);
     explicit
         .env_remove("LOCALAPPDATA")
+        .env("AZAMI_TOKEN", "fixture-operator")
         .args(["approve", &origin]);
     let (exit, report) = diagnostic(explicit).await;
     assert_eq!(exit, Some(2), "{report}");
@@ -148,9 +138,10 @@ async fn explicit_operator_preserves_matching_private_trust_and_missing_token_di
     assert_eq!(exit, Some(12), "{report}");
     assert_eq!(report["code"], "client_authentication_failed");
 
-    let _saved = fixture_operator::FixtureOperator::save(root, &origin, "fixture-operator");
     let mut explicit = command(root, &origin);
-    explicit.args(["team", "list", "--operator"]);
+    explicit
+        .env("AZAMI_TOKEN", "fixture-operator")
+        .args(["team", "list", "--operator"]);
     let (exit, report) = diagnostic(explicit).await;
     assert_eq!(exit, Some(69), "{report}");
     assert_eq!(report["code"], "local_protected_state_unsupported");
@@ -181,6 +172,7 @@ async fn explicit_operator_checks_the_ca_at_the_userprofile_config_root() {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("AZAMI_SERVER_URL")
         .env("USERPROFILE", root)
+        .env("AZAMI_TOKEN", "fixture-operator")
         .args(["team", "list", "--operator"]);
     let (exit, report) = diagnostic(explicit).await;
     assert_eq!(exit, Some(69), "{report}");
@@ -220,10 +212,11 @@ async fn unusable_matching_private_ca_is_not_treated_as_absent() {
         std::io::ErrorKind::NotFound
     );
 
-    let _saved = fixture_operator::FixtureOperator::save(root, &origin, "fixture-operator");
     let explicit = || {
         let mut command = command(root, &origin);
-        command.args(["team", "list", "--operator"]);
+        command
+            .env("AZAMI_TOKEN", "fixture-operator")
+            .args(["team", "list", "--operator"]);
         command
     };
     let (exit, report) = diagnostic(explicit()).await;

@@ -19,6 +19,7 @@ const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
     DeliveryFencedOfferReserved,
+    RunStartedWithCommunication,
     RunStartedWithName,
     TeamRenamed,
     RunEnded,
@@ -29,6 +30,7 @@ pub(super) enum GatedEventKind {
     MemberTransferred,
     MemberReseated,
     MemberRebound,
+    MemberSessionAttached,
     MessageNoticeRebound,
     AssignmentHandedOverByOperator,
     AssignmentCanceled,
@@ -56,7 +58,8 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 33] = [
+        Self::RunStartedWithCommunication,
         Self::RunStartedWithName,
         Self::TeamRenamed,
         Self::RunEnded,
@@ -67,6 +70,7 @@ impl GatedEventKind {
         Self::MemberTransferred,
         Self::MemberReseated,
         Self::MemberRebound,
+        Self::MemberSessionAttached,
         Self::MessageNoticeRebound,
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
@@ -94,6 +98,7 @@ impl GatedEventKind {
         match self {
             Self::RunStartedWithName => "run_started_with_name",
             Self::TeamRenamed => "team_renamed",
+            Self::RunStartedWithCommunication => "run_started_with_communication",
             Self::RunEnded => "run_ended",
             Self::RunRolesAdded => "run_roles_added",
             Self::SeatingPlanApplied => "seating_plan_applied",
@@ -101,6 +106,7 @@ impl GatedEventKind {
             Self::MemberUnseated => "member_unseated",
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
+            Self::MemberSessionAttached => "member_session_attached",
             Self::MemberRebound => "member_rebound",
             Self::MessageNoticeRebound => "message_notice_rebound",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
@@ -157,10 +163,6 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         .into_iter()
         .map(|kind| (kind.name(), SCHEMA_VERSION))
         .chain([
-            // The first v0.0.3 Server activates this pair on an empty
-            // baseline. Keep the admission promise while the row codec
-            // rejects unnamed Team starts.
-            ("run_started_with_communication", SCHEMA_VERSION),
             // Writers without the restart table's hold checks must retire
             // before the first reservation, even though it isn't an Event.
             (super::managed_restart::READER_CAPABILITY, SCHEMA_VERSION),
@@ -171,6 +173,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
             (
                 GatedEventKind::MemberRebound.name(),
                 super::CONTINUATION_REBIND_VERSION,
+            ),
+            (
+                GatedEventKind::DeliveryReboundRegistered.name(),
+                super::UNADMITTED_REBIND_VERSION,
             ),
             (
                 GatedEventKind::MessageNoticeRebound.name(),
@@ -805,7 +811,7 @@ pub(super) async fn require_active(
 pub(super) async fn database_time(
     transaction: &mut Transaction<'_, Sqlite>,
 ) -> Result<i64, LedgerError> {
-    sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
+    sqlx::query_scalar(super::SQLITE_DATABASE_TIME)
         .fetch_one(&mut **transaction)
         .await
         .map_err(|_| LedgerError::Read)

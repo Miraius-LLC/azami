@@ -209,10 +209,9 @@ fn report_rows_keep_their_version_and_envelope_errors() {
     assert_eq!(decoded.entry.event.transition, expected);
     assert_eq!(decoded.report_body_digest.as_deref(), Some(DIGEST));
 
-    assert_eq!(
-        row(1, SCHEMA_VERSION, REPORT.into()).decode(),
-        Err(LedgerError::UnsupportedSchemaVersion(SCHEMA_VERSION))
-    );
+    let legacy = row(1, SCHEMA_VERSION, REPORT.into()).decode().unwrap();
+    assert_eq!(legacy.entry.event.transition, expected);
+    assert_eq!(legacy.report_body_digest, None);
     assert_eq!(v1::encode(&expected).unwrap(), REPORT);
 
     let unknown = row(1, 999, envelope(REPORT));
@@ -258,20 +257,15 @@ fn measure_report_decoders() {
         .collect();
 
     for row in &rows {
-        if row.schema_version == VERSION {
-            let decoded = row.clone().decode().unwrap();
+        let decoded = row.clone().decode().unwrap();
+        let expected = if row.schema_version == VERSION {
             let (facts, digest) = old_envelope(&row.transition).unwrap();
             assert_eq!(decoded.report_body_digest.as_deref(), Some(digest.as_str()));
-            assert_eq!(
-                decoded.entry.event.transition,
-                old_report_facts(&facts).unwrap()
-            );
+            old_report_facts(&facts)
         } else {
-            assert_eq!(
-                v1::decode(&row.transition).unwrap(),
-                old_report_facts(&row.transition).unwrap()
-            );
-        }
+            old_report_facts(&row.transition)
+        };
+        assert_eq!(decoded.entry.event.transition, expected.unwrap());
     }
 
     emit_column_bytes(&rows);

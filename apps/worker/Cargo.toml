@@ -28,7 +28,7 @@ getrandom = "0.4"
 tempfile = "3"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 nix = { version = "0.32", features = ["user"] }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket"] }
@@ -40,6 +40,9 @@ azami-i18n = { path = "../../packages/i18n" }
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["resource", "socket"] }
 
 [dev-dependencies]
 buffa = "0.9.2"

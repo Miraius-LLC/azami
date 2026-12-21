@@ -61,6 +61,9 @@ pub enum SkillsCommand {
     },
 }
 
+/// The removal outcome for one agent's recorded skill installation.
+pub type SkillRemoval = (Agent, Result<(), SkillsError>);
+
 /// An installable skill. Plugin contributions carry a separate owner.
 pub struct Bundle {
     plugin: Option<&'static str>,
@@ -119,6 +122,11 @@ impl Bundle {
         })
     }
 
+    /// Check the selected skill destinations without creating files or locks.
+    pub fn preflight_install(&self) -> Result<(), SkillsError> {
+        storage::Context::environment(None)?.inspect_contribution(self)
+    }
+
     /// Install this contribution for a selected agent or detected agents.
     ///
     /// Returns the resulting entries and reports destinations skipped by
@@ -153,6 +161,15 @@ impl Bundle {
         )
     }
 
+    /// Remove each recorded installation independently. A changed copy
+    /// stays in place without blocking cleanup of other agent copies.
+    pub fn uninstall_per_agent(
+        &self,
+        notice: impl FnMut(Agent, &Path, Notice),
+    ) -> Result<Vec<SkillRemoval>, SkillsError> {
+        Ok(storage::Context::environment(None)?.uninstall_contribution(self, notice))
+    }
+
     fn backup_prefix(&self, agent: Agent) -> String {
         match self.plugin {
             Some(plugin) => format!("{}.{}.{}.", agent.name(), plugin, self.name),
@@ -177,6 +194,8 @@ pub enum SkillsError {
     NoAgent,
     #[error("HOME must be an absolute existing directory.")]
     Home,
+    #[error("CODEX_HOME must resolve to an existing directory.")]
+    CodexHome,
     #[error("Unsupported skill discovery layout at {0:?}.")]
     Layout(PathBuf),
     #[error("Codex configuration disables {skill}. Review {config:?} before installing.")]
@@ -226,6 +245,7 @@ impl SkillsError {
             | Self::CrossDevice(path)
             | Self::Io { path, .. }
             | Self::DisabledByCodex { config: path, .. } => Some(path),
+            Self::CodexHome => Some(std::path::Path::new("CODEX_HOME")),
             Self::NoAgent | Self::Home => None,
         }
     }
@@ -241,6 +261,7 @@ impl SkillsError {
             Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
                 ("skills_layout_unsupported", false, "azami skills show", 2)
             }
+            Self::CodexHome => ("skills_layout_unsupported", false, "azami skills status", 2),
             Self::DisabledByCodex { .. } => {
                 ("skills_codex_disabled", false, "azami skills show", 2)
             }
@@ -255,6 +276,7 @@ impl SkillsError {
         let (key, path) = match self {
             Self::NoAgent => ("cli-skills-agent-required", None),
             Self::Home => ("cli-skills-home", None),
+            Self::CodexHome => ("cli-skills-codex-home", None),
             Self::Layout(p) => ("cli-skills-layout", Some(p)),
             Self::DisabledByCodex { skill, config } => {
                 let path = format!("{config:?}");

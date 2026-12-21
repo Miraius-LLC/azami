@@ -208,3 +208,17 @@ Use versioned Ledger reader admission for the placement and cross-binding
 lineage changes. Preserve the meaning of earlier Events and retained
 Delivery evidence. Do not rewrite older histories or add another queue.
 The managed fresh-launch proposal remains independent.
+
+## Rank the preview without changing eligibility
+
+Rank the verified previous window first, then an exact Role label or a
+previous target without a recorded window, then the opaque workspace
+identities of observed seats in the selected Team. Workspace identity is
+optional display context from the host plugin, scoped to the Node.
+Workspace grouping and same-owner Team seat annotations match the
+recorded window when available. Older seats with no window identity need
+both the recorded target and the recorded session to match.
+Keep an otherwise eligible window even if another Team uses it. The
+vacancy rule applies within a Team, and the same window can intentionally
+hold seats for different Teams. The existing reference and final checks
+still govern placement.

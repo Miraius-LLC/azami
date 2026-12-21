@@ -136,7 +136,7 @@ impl Context {
             fs::canonicalize(value)
                 .ok()
                 .filter(|path| path.is_dir())
-                .ok_or_else(|| SkillsError::Layout("CODEX_HOME".into()))?
+                .ok_or(SkillsError::CodexHome)?
         } else {
             home.join(".codex")
         };
@@ -368,6 +368,39 @@ impl Context {
         let preferences = self.preflight(&selected, &BUNDLES)?;
         self.check_targets(&selected, &BUNDLES, false, false, &preferences.disabled)
             .map(|_| ())
+    }
+
+    pub(super) fn inspect_contribution(&self, bundle: &Bundle) -> Result<(), SkillsError> {
+        let bundles = std::slice::from_ref(bundle);
+        let preferences = self.preflight(&self.detected, bundles)?;
+        self.check_targets(&self.detected, bundles, false, true, &preferences.disabled)
+            .map(|_| ())
+    }
+
+    pub(super) fn uninstall_contribution(
+        &self,
+        bundle: &Bundle,
+        mut notice: impl FnMut(Agent, &Path, Notice),
+    ) -> Vec<SkillRemoval> {
+        [Agent::Codex, Agent::Claude]
+            .into_iter()
+            .filter_map(|agent| {
+                let destination = self.path(agent, bundle);
+                let result = match exists(&destination) {
+                    Ok(false) => return None,
+                    Ok(true) if self.recorded(agent, bundle) => self
+                        .run_bundles(
+                            SkillsCommand::Uninstall { agent: Some(agent) },
+                            std::slice::from_ref(bundle),
+                            &mut notice,
+                        )
+                        .map(|_| ()),
+                    Ok(true) => Err(SkillsError::Conflict(destination)),
+                    Err(error) => Err(error),
+                };
+                Some((agent, result))
+            })
+            .collect()
     }
 
     pub fn run(

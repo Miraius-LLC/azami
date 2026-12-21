@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{
     Router,
     extract::{ConnectInfo, Path, State},
-    routing::delete,
+    routing::{delete, post},
 };
 use azami_protocol::azami::v1::{
     CancelCodeEnrollmentByOperatorRequest, CodeEnrollmentApprovalStatusRequest,
@@ -27,12 +27,19 @@ use connectrpc::{
     ConnectError, Encodable, RequestContext, Response, ServiceRequest, ServiceResult,
 };
 use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
 
 use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest, registry_unavailable};
 
 type Result<T> = std::result::Result<T, registry::Refusal>;
 
 impl WorkerTransport {
+    pub(crate) fn recovery_router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route("/enrollment/recovery-reset", post(reset))
+            .with_state(self)
+    }
+
     pub(super) fn enrollment_management(self: Arc<Self>) -> Router {
         Router::new()
             .route("/enrollment/clients/{credential}", delete(revoke_client))
@@ -66,6 +73,7 @@ impl WorkerTransport {
             origin,
             source,
             key,
+            legacy_client: self.hashes.client,
         })
     }
 
@@ -76,9 +84,12 @@ impl WorkerTransport {
     ) -> std::result::Result<Result<Reply>, ConnectError> {
         match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
             Ok((context, operation)) => {
-                context
-                    .execute_as(&self.storage, operation, registry::Approver::EnrolledClient)
-                    .await
+                let approver = if self.enrollment_origin.is_some() {
+                    registry::Approver::EnrolledClient
+                } else {
+                    registry::Approver::Bootstrap
+                };
+                context.execute_as(&self.storage, operation, approver).await
             }
             Err(refusal) => Ok(Err(refusal)),
         }
@@ -109,8 +120,12 @@ impl WorkerTransport {
     }
 
     fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
-        self.enrolled_client_bearer(ctx.headers())
-            .ok_or(registry::Refusal::AuthorityRejected)
+        if self.enrollment_origin.is_some() {
+            self.enrolled_client_bearer(ctx.headers())
+        } else {
+            legacy_deployment_authority(self, ctx.headers())
+        }
+        .ok_or(registry::Refusal::AuthorityRejected)
     }
 }
 
@@ -118,6 +133,7 @@ struct CodeContext {
     origin: String,
     source: String,
     key: CredentialDigest,
+    legacy_client: Option<CredentialDigest>,
 }
 
 impl CodeContext {
@@ -142,6 +158,7 @@ impl CodeContext {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
+                    legacy_client: self.legacy_client.as_ref(),
                 },
                 operation,
                 approver,
@@ -157,12 +174,61 @@ impl CodeContext {
     }
 }
 
+fn legacy_deployment_authority(
+    transport: &WorkerTransport,
+    headers: &axum::http::HeaderMap,
+) -> Option<CredentialDigest> {
+    if transport.enrollment_origin.is_some() {
+        return None;
+    }
+    let actual = digest(crate::bearer_token(headers)?);
+    transport
+        .hashes
+        .client
+        .filter(|expected| bool::from(expected.ct_eq(&actual)))
+}
+
+async fn reset(
+    State(transport): State<Arc<WorkerTransport>>,
+    headers: axum::http::HeaderMap,
+) -> std::result::Result<axum::http::StatusCode, ConnectError> {
+    let authority = legacy_deployment_authority(&transport, &headers).ok_or_else(|| {
+        ConnectError::permission_denied("Enrollment reset requires a fresh deployment Operator")
+    })?;
+    if !transport
+        .storage
+        .reset_enrollment_registry(&authority)
+        .await
+        .map_err(|_| registry_unavailable())?
+    {
+        return Err(ConnectError::failed_precondition(
+            "Enrollment reset requires a fresh deployment Operator",
+        ));
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 async fn revoke_client(
     State(transport): State<Arc<WorkerTransport>>,
     Path(id): Path<String>,
     axum::Extension(origin): axum::Extension<RequestOrigin>,
     headers: axum::http::HeaderMap,
 ) -> std::result::Result<axum::http::StatusCode, ConnectError> {
+    if transport.enrollment_origin.is_none() {
+        let authority = legacy_deployment_authority(&transport, &headers).ok_or_else(|| {
+            ConnectError::permission_denied("Enrollment revocation requires a deployment Operator")
+        })?;
+        let changed = transport
+            .storage
+            .revoke_enrolled_client(&origin.0, &id, &authority)
+            .await
+            .map_err(|_| registry_unavailable())?;
+        return if changed {
+            Ok(axum::http::StatusCode::NO_CONTENT)
+        } else {
+            Err(ConnectError::not_found("Client registration is not active"))
+        };
+    }
     let credential = self_credential(&transport, &origin, &headers)?;
     let changed = transport
         .storage
@@ -407,8 +473,6 @@ async fn retire_replaced_worker(connections: &WorkerConnections, reply: &Result<
     }) = reply
     {
         let _observations = connections.create_observations.write().await;
-        let gate = connections.authorization_gate(&worker.node_id);
-        let _gate = gate.lock().await;
         connections.revoke_credential(&worker.node_id, &worker.credential);
     }
 }

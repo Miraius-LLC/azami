@@ -23,7 +23,7 @@ fn protected_storage_refusals_share_one_public_classification() {
 }
 
 #[test]
-fn enrollment_approval_refusal_distinguishes_operator_and_local_administration() {
+fn enrollment_approval_refusal_points_to_the_initial_server_token() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -34,19 +34,21 @@ fn enrollment_approval_refusal_distinguishes_operator_and_local_administration()
         next: "azami approve".into(),
         approving: true,
     };
-    for (language, enrolled) in [
-        (Language::English, "enrolled Operator"),
-        (Language::Japanese, "登録済みの Operator"),
+    for (language, token) in [
+        (
+            Language::English,
+            "initial Operator token configured for the server",
+        ),
+        (Language::Japanese, "サーバー設定の初期 Operator トークン"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami approve"]);
-        for expected in [enrolled, "azami server admin approve"] {
+        for expected in [token, "AZAMI_TOKEN", "client_token_sha256"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }
-        assert!(!report.message.contains("AZAMI_TOKEN"));
     }
 }
 
@@ -223,8 +225,8 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             true,
             "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
-            "The server call exceeded its deadline. When retrying, pass the original Report body on standard input.",
-            "サーバー呼び出しが期限を超えました。 再試行するときは、元と同じ Report 本文を標準入力で渡してください。",
+            "The server call exceeded its deadline. Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.",
+            "サーバー呼び出しが期限を超えました。 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。",
         ),
         (
             Failure::ReportInput,
@@ -254,13 +256,55 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。",
         ),
         (
+            Failure::WorkerStdinUnreadable {
+                next_command: "azami worker revoke --help",
+            },
+            "invalid_configuration",
+            false,
+            "azami worker revoke --help",
+            78,
+            "Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.",
+            "Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。",
+        ),
+        (
+            Failure::WorkerInputEncoding {
+                next_command: "azami worker revoke --help",
+            },
+            "invalid_configuration",
+            false,
+            "azami worker revoke --help",
+            78,
+            "The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.",
+            "標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。",
+        ),
+        (
+            Failure::WorkerInputTooLong {
+                next_command: "azami worker join --help",
+            },
+            "client_authentication_failed",
+            false,
+            "azami worker join --help",
+            12,
+            "The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.",
+            "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
+        ),
+        (
+            Failure::WorkerPairingTerminalRequired,
+            "invalid_arguments",
+            false,
+            "azami worker pairing --help",
+            2,
+            "Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.",
+            "Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。",
+        ),
+        (
             Failure::InvalidWorkerNodeId,
             "invalid_configuration",
             false,
             "azami worker revoke --help",
             78,
-            "Use the Node ID from code registration or Worker status. It must contain hexadecimal digits and may start with node:.",
-            "コード登録か Worker の状態表示にある Node ID を使ってください。16 進数字を指定し、先頭に node: を付けることもできます。",
+            "The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.",
+            "Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。",
         ),
         (
             Failure::WorkerCredentialStore,
@@ -316,9 +360,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_pane_context_missing",
             "client_member_credential_rejected",
             15,
-            "azami member show",
-            "before observation",
-            "観察に進む前",
+            "azami help team",
+            "move to your seated agent pane before trying again",
+            "着席済みのエージェントの窓に移ってから",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
@@ -608,7 +652,11 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             retry_command: "azami server check-ready".into(),
         },
         Failure::WorkerInputCancelled,
+        Failure::WorkerEnrollmentInterrupted,
+        Failure::WorkerEnrollmentOutcomeUnknown,
+        Failure::WorkerPairingOutcomeUnknown,
         Failure::WorkerRevocationOutcomeUnknown,
+        Failure::WorkerReplacementRequired { previous: vec![] },
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
@@ -630,9 +678,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             command_id: "cmd-1".into(),
             inspect_command: "azami team show --team=fixture".into(),
-            error: ClientError::OutcomeUnknown,
+            error: Box::new(ClientError::OutcomeUnknown),
             retry_command: "azami team close".into(),
         },
         Failure::CheckFailed {
@@ -740,6 +789,48 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
 }
 
 #[test]
+fn unconfirmed_enrollment_requires_recovery_before_another_attempt() {
+    for (failure, code, exit) in [
+        (
+            Failure::WorkerEnrollmentInterrupted,
+            "worker_enrollment_interrupted",
+            130,
+        ),
+        (
+            Failure::WorkerEnrollmentOutcomeUnknown,
+            "client_outcome_unknown",
+            9,
+        ),
+    ] {
+        for (language, may_be_enrolled, no_reuse) in [
+            (
+                Language::English,
+                "Enrollment may have completed",
+                "Do not reuse the pairing input",
+            ),
+            (
+                Language::Japanese,
+                "登録が完了した可能性",
+                "ペアリング入力は使い回さないでください",
+            ),
+        ] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert!(!report.retry_safe);
+            assert_eq!(
+                report.next_commands,
+                ["azami worker revoke --help", "azami worker recover --help"]
+            );
+            assert!(report.message.contains(may_be_enrolled));
+            assert!(report.message.contains(no_reuse));
+            assert!(report.message.contains("azami worker recover SERVER"));
+            assert!(report.message.contains("azami worker revoke SERVER NODE"));
+        }
+    }
+}
+
+#[test]
 fn task_error_mapping_covers_only_registered_assignment_codes() {
     let mapping = [
         ("assignment_not_found", "task_not_found"),
@@ -815,8 +906,9 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         as_member: "lead".into(),
     };
     let failure = Failure::RunEnd {
+        unconfirmed_correction_roles: Vec::new(),
         command_id: "original".into(),
-        error: ClientError::Unavailable,
+        error: Box::new(ClientError::Unavailable),
         inspect_command: "azami team show --team='run:a'".into(),
         retry_command: "azami team close --team='run:a' --command-id='original'".into(),
     }
@@ -850,8 +942,9 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         azami_client::ClientError::OutcomeUnknown,
     ] {
         let failure = Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             command_id: "close:fixture".into(),
-            error,
+            error: Box::new(error),
             inspect_command: "azami team show --team=run:fixture".into(),
             retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),
         }
@@ -991,7 +1084,7 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
 
 #[test]
 fn unverified_install_pane_explains_how_to_select_the_socket() {
-    let failure = Failure::Service(ServiceFailure::ProviderPaneUnverified);
+    let failure = Failure::Service(ServiceFailure::ProviderTargetUnverified);
     let en = failure.report();
     let ja = failure.terminal_report(Language::Japanese);
     for report in [&en, &ja] {
@@ -1003,6 +1096,45 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
     }
     assert!(en.message.contains("before registration"));
     assert!(ja.message.contains("登録前に停止"));
+}
+
+#[test]
+fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages() {
+    for (failure, code, en, ja, command) in [
+        (
+            Failure::WorkerEnrollmentCredentialSaveFailed {
+                node_id: "node-example".into(),
+                revoke_command: "azami worker revoke SERVER NODE".into(),
+            },
+            "worker_credential_save_failed",
+            "could not save its new Worker credential",
+            "資格情報を保存できません",
+            "azami worker revoke SERVER NODE",
+        ),
+        (
+            Failure::WorkerEnrollmentOriginSaveFailed {
+                node_id: "node-example".into(),
+                recover_command: "azami worker recover SERVER".into(),
+                error: std::io::Error::other("private write failure detail"),
+            },
+            "worker_origin_save_failed",
+            "could not save its server origin",
+            "サーバーのアドレスを保存できません",
+            "azami worker recover SERVER",
+        ),
+    ] {
+        for (language, expected) in [(Language::English, en), (Language::Japanese, ja)] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, 78);
+            assert!(!report.retry_safe);
+            assert_eq!(report.node_id, Some("node-example"));
+            assert_eq!(report.next_commands, [command]);
+            assert!(report.message.contains("node-example"));
+            assert!(report.message.contains(expected));
+            assert!(!report.to_string().contains("private write failure detail"));
+        }
+    }
 }
 
 #[test]
@@ -1293,6 +1425,61 @@ fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
         Some("あと約 5 秒待って、同じコマンドを再実行してください。"),
     );
     assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
+}
+
+#[test]
+fn unknown_write_exact_retry_preserves_the_exit_and_json_contract() {
+    let failure = || Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "report",
+        command_id: Some("report-once".into()),
+        inspect_command: Some("azami task read task:fixture --history".into()),
+    };
+    let original = serde_json::to_value(failure().report()).unwrap();
+    assert!(original.get("retry_same_command").is_none());
+    let command = "azami task write 'task:fixture' --team='run:fixture' -k result -c 'report-once'";
+    let retry = failure().with_same_command_retry(command.into(), true);
+    for (language, uncertain, history, duplicate, stdin) in [
+        (
+            Language::English,
+            "may have recorded",
+            "Task history",
+            "not be recorded twice",
+            "standard input",
+        ),
+        (
+            Language::Japanese,
+            "可能性があります",
+            "Task の履歴",
+            "二重には記録されません",
+            "標準入力",
+        ),
+    ] {
+        let report = retry.terminal_report(language);
+        assert!(report.message.contains(duplicate), "{}", report.message);
+        assert!(report.message.contains(stdin), "{}", report.message);
+        let uncertainty = report.message.find(uncertain).unwrap();
+        let inspect = report.message.find(history).unwrap();
+        let repeat = report.message.find(stdin).unwrap();
+        assert!(
+            uncertainty < inspect && inspect < repeat,
+            "{}",
+            report.message
+        );
+        let terminal = report.to_string();
+        assert!(
+            terminal.contains(&format!(
+                "next: azami task read task:fixture --history\nretry: {command}",
+            )),
+            "{terminal}"
+        );
+        let json = serde_json::to_value(report).unwrap();
+        for field in ["code", "exit_code", "retry_safe"] {
+            assert_eq!(json[field], original[field]);
+        }
+        assert_eq!(json["retry_same_command"], command);
+        assert_eq!(json["next_commands"], original["next_commands"]);
+    }
 }
 
 #[test]

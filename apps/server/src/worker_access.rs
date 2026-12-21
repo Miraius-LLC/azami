@@ -12,6 +12,24 @@ use azami_formation::{MemberId, Run};
 
 use crate::observations::{BindingRevision, ObservationProjection};
 
+/// Principal identified by the server's authentication boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerPrincipal {
+    Operator,
+    CoordinatorMember,
+    Member,
+    Worker,
+}
+
+/// Authority to enroll or revoke Workers and exclude repositories.
+pub struct WorkerManagement(());
+
+impl WorkerManagement {
+    pub fn authorize(principal: WorkerPrincipal) -> Option<Self> {
+        (principal == WorkerPrincipal::Operator).then_some(Self(()))
+    }
+}
+
 /// The repository and Node associated with a current seat in an active Run.
 pub struct ActiveRepositorySeat<'a> {
     pub run_id: &'a str,

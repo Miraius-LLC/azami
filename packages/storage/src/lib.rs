@@ -27,20 +27,22 @@ pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
-    RecordedMemberCommand, placement_event_id,
+    RecordedMemberCommand, StatusHistoryTarget, placement_event_id,
 };
-pub use ledger::messages;
 pub use ledger::rebind::{
-    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindReferenceTarget,
+    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindPreviewSeat,
+    RebindReferenceTarget,
 };
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
+pub use ledger::writer_history::HistoryEvents;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
-    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
+    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
+pub use ledger::{ClosureRecipient, FormationNotice, messages};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
 pub use postgres::{
@@ -102,6 +104,8 @@ type OwnedCommitPause = (
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
+    notice_history: ledger::NoticeHistory,
+    writer_histories: ledger::writer_history::WriterHistories,
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
@@ -163,6 +167,8 @@ impl Storage {
     ) -> Self {
         Self {
             pool,
+            notice_history: ledger::NoticeHistory::default(),
+            writer_histories: ledger::writer_history::WriterHistories::default(),
             writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
@@ -278,7 +284,7 @@ pub const MIGRATION_STARTUP_BUDGET: Duration = Duration::from_secs(11);
 pub enum MigrationMode {
     /// Apply only the plan that fits within the time remaining before readiness.
     Startup { budget: Duration },
-    /// Initialize an empty Ledger or verify the current baseline.
+    /// Initialize a verified pre-contract ledger and apply pending migrations.
     Explicit,
 }
 
@@ -370,7 +376,7 @@ impl std::fmt::Display for MigrationRemediation {
             }
             Self::RunMigration => "Run the separate migration command before startup.",
             Self::RetryStartup => "Check database contention before retrying server startup.",
-            Self::UseCompatibleRelease => "Open the previous Ledger with its matching release. Select a separate empty destination for this release.",
+            Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",
             Self::RecoverLedger => {
                 "Follow the recovery instructions for the ledger before restarting."
             }

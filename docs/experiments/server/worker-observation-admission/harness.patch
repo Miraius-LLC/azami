@@ -1,0 +1,221 @@
+diff --git a/apps/server/src/workers.rs b/apps/server/src/workers.rs
+index c5aac3cd0..9fc4f695a 100644
+--- a/apps/server/src/workers.rs
++++ b/apps/server/src/workers.rs
+@@ -1371,7 +1371,11 @@ impl WorkerService for WorkerTransport {
+         ctx: RequestContext,
+         request: ServiceRequest<'_, ReportObservationsRequest>,
+     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
++        #[cfg(test)]
++        let wait_started = Instant::now();
+         let _admission = self.admission.lock().await;
++        #[cfg(test)]
++        let admitted = Instant::now();
+         let (origin, digest) = request_credential(&ctx)?;
+         let node = self.authenticate_credential(origin, &digest).await?;
+         let request = request.to_owned_message();
+@@ -1385,6 +1389,8 @@ impl WorkerService for WorkerTransport {
+             .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
+             .flatten()
+             .filter(|transport| transport.window_task_notice_renderer.is_some());
++        #[cfg(test)]
++        let read_started = Instant::now();
+         let seated = if notice_transport.is_some() {
+             match self.storage.seated_window_ids(&node).await {
+                 Ok(seated) => Some(seated),
+@@ -1396,6 +1402,8 @@ impl WorkerService for WorkerTransport {
+         } else {
+             None
+         };
++        #[cfg(test)]
++        let read_elapsed = read_started.elapsed();
+         let _observations = self.connections.create_observations.write().await;
+         let gate = self.connections.authorization_gate(&node);
+         let authorization = gate.lock().await;
+@@ -1414,7 +1422,20 @@ impl WorkerService for WorkerTransport {
+         });
+         drop(authorization);
+         drop(_observations);
++        #[cfg(test)]
++        let held = admitted.elapsed();
+         drop(_admission);
++        #[cfg(test)]
++        if matches!(node.as_str(), "node") || node.starts_with("h6-node-") {
++            if std::env::var_os("AZAMI_H6_MODE").is_some() {
++                eprintln!(
++                    "H6,{sequence},{node},{},{},{}",
++                    admitted.duration_since(wait_started).as_nanos(),
++                    read_elapsed.as_nanos(),
++                    held.as_nanos()
++                );
++            }
++        }
+         let _observation_response = notice_transport
+             .zip(lost_windows.filter(|windows| !windows.is_empty()))
+             .map(|(transport, windows)| {
+diff --git a/apps/server/src/workers/team_directory_tests.rs b/apps/server/src/workers/team_directory_tests.rs
+index fc3a502a8..3a14e69d9 100644
+--- a/apps/server/src/workers/team_directory_tests.rs
++++ b/apps/server/src/workers/team_directory_tests.rs
+@@ -14,6 +14,161 @@ mod delivery_recovery;
+ mod direct_delivery;
+ mod window_seating;
+
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++#[ignore = "isolated PostgreSQL observation admission measurement"]
++async fn measure_seated_window_admission() {
++    use futures_util::future::join_all;
++    let mode = std::env::var("AZAMI_H6_MODE").unwrap();
++    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
++    fn render(
++        _: Option<&str>,
++        _: &RunId,
++        _: &MemberId,
++        _: &[&azami_formation::TaskId],
++    ) -> Option<String> {
++        panic!("an unchanged snapshot cannot emit a loss notice")
++    }
++    let fixture = Fixture::with_notice_renderer(
++        &url,
++        match mode.as_str() {
++            "A" => Some(render as crate::WindowTaskNoticeRenderer),
++            "B" => None,
++            _ => panic!("expected A or B"),
++        },
++    )
++    .await;
++    let storage = &fixture.transport.storage;
++    let run = RunId("h6-team".into());
++    let actor = SeatingActor::Operator {
++        operator_id: "owner".into(),
++    };
++    let mut toml = "version = 1\nid = 'h6'\ncoordinator = 'role-0'\n".to_owned();
++    let mut seats = Vec::new();
++    let mut workers = Vec::new();
++    for worker in 0..6_u8 {
++        let node = if worker == 0 {
++            "node".to_owned()
++        } else {
++            format!("h6-node-{worker}")
++        };
++        let bearer = if worker == 0 {
++            "directory-worker".to_owned()
++        } else {
++            format!("h6-worker-{worker}")
++        };
++        if worker != 0 {
++            let code = [worker + 30; 32];
++            storage
++                .create_worker_pairing(&node, &fixture.origin, &code, Duration::from_secs(60))
++                .await
++                .unwrap();
++            storage
++                .redeem_worker_pairing(&fixture.origin, &code, &digest(&bearer))
++                .await
++                .unwrap();
++            fixture.transport.connections.connect(
++                &node,
++                "generation",
++                WorkerResources::default(),
++                vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
++            );
++        }
++        let mut panes = Vec::new();
++        for seat in (2 * worker)..(2 * worker + 2) {
++            let role = format!("role-{seat}");
++            toml.push_str(&format!("[[roles]]\nid = '{role}'\n"));
++            let pane = format!("pane-{seat}");
++            let window = format!("window-{seat}");
++            let session = format!("session-{seat}");
++            seats.push(SeatingChange::Add {
++                role: RoleId(role),
++                member: MemberId(format!("member-{seat}")),
++                binding: SeatBinding {
++                    node_id: node.clone(),
++                    pane_id: pane.clone(),
++                    window_id: Some(window.clone()),
++                    session_id: session.clone(),
++                },
++            });
++            panes.push(ObservedPane {
++                pane_id: pane,
++                window_id: Some(window),
++                session: ObservedSession {
++                    session_id: session,
++                    ..Default::default()
++                }
++                .into(),
++                ..Default::default()
++            });
++        }
++        workers.push((node, bearer, panes));
++    }
++    fixture
++        .transport
++        .lifecycle
++        .start_with_seating(
++            &SeatingCommand {
++                run: &run,
++                command_id: "h6-seed",
++                occurred_at: 1,
++                actor: &actor,
++            },
++            InitialSeating {
++                start: RunStart {
++                    definition: FormationDefinition::from_toml(&toml).unwrap(),
++                    definition_digest: "fixture".into(),
++                    azami_version: "test".into(),
++                    policy_version: "1".into(),
++                    enrolled_create: None,
++                },
++                operator_id: "owner".into(),
++                communication_tag: None,
++                source_run: None,
++                seats,
++            },
++            |_| true,
++        )
++        .await
++        .unwrap();
++
++    for (node, _, panes) in &workers {
++        for pane in panes {
++            storage
++                .remember_direct_window(
++                    node,
++                    &pane.pane_id,
++                    &pane.session.session_id,
++                    pane.window_id.as_deref().unwrap(),
++                )
++                .await
++                .unwrap();
++        }
++        assert_eq!(storage.seated_window_ids(node).await.unwrap().len(), 2);
++    }
++    for sequence in 1..=25 {
++        join_all(workers.iter().map(|(_, bearer, panes)| {
++            let fixture = &fixture;
++            async move {
++                let response = fixture.rpc("WorkerService/ReportObservations", bearer)
++                    .body(encode_proto(&ReportObservationsRequest {
++                        connection_generation: "generation".into(),
++                        sequence,
++                        report: Some(report_observations_request::Report::Snapshot(Box::new(
++                            ObservationSnapshot { panes: panes.clone(), ..Default::default() }
++                        ))),
++                        ..Default::default()
++                    }).unwrap())
++                    .send().await.unwrap().error_for_status().unwrap();
++                let response: ReportObservationsResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
++                assert_eq!(
++                    response.outcome,
++                    Some(azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(sequence)),
++                );
++            }
++        })).await;
++    }
++}
++
+ struct Fixture {
+     transport: Arc<WorkerTransport>,
+     origin: String,

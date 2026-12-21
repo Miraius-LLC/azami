@@ -237,6 +237,7 @@ impl WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let binding = SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: request.pane_id,
             session_id: request.binding_session_id,
@@ -382,6 +383,10 @@ impl WorkerTransport {
                     )
                     .await
                     .map_err(ledger_error)?;
+                self.withdraw_moved_direct_offers(&RunId(result.run_id.clone()))
+                    .await;
+                self.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                    .await;
                 Ok(status(result))
             }
             Some(ManagedClaudePhase::NoStart | ManagedClaudePhase::Unseated) => {
@@ -389,7 +394,8 @@ impl WorkerTransport {
                     parent: key.parent.clone(),
                     session: request.exited_session_id,
                 };
-                self.storage
+                let result = self
+                    .storage
                     .finish_managed_restart_unseated(
                         &node,
                         (origin, &digest),
@@ -398,8 +404,10 @@ impl WorkerTransport {
                         parent_live,
                     )
                     .await
-                    .map(status)
-                    .map_err(ledger_error)
+                    .map_err(ledger_error)?;
+                self.withdraw_moved_direct_offers(&RunId(result.run_id.clone()))
+                    .await;
+                Ok(status(result))
             }
             _ => Err(ConnectError::invalid_argument("invalid_arguments")),
         }
@@ -426,13 +434,22 @@ mod tests {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let origin = "http://127.0.0.1:8000";
         let token = [2; 32];
-        azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &token)
+        storage
+            .create_worker_pairing("node", origin, &[1; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(origin, &[1; 32], &token)
             .await
             .unwrap();
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None).unwrap(),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
         );
         transport.connections.connect(
             "node",
@@ -444,16 +461,19 @@ mod tests {
         let coordinator = MemberId("leader".into());
         let member = MemberId("member".into());
         let leader = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "lead".into(),
             session_id: "lead-session".into(),
         };
         let old = SeatBinding {
+            window_id: None,
             pane_id: "member".into(),
             session_id: "old-session".into(),
             ..leader.clone()
         };
         let replacement = SeatBinding {
+            window_id: None,
             session_id: "replacement-session".into(),
             ..old.clone()
         };

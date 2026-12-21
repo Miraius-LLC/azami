@@ -40,6 +40,7 @@ type Stored = (
 
 pub(crate) struct Control {
     pub authority: Option<Vec<u8>>,
+    worker: Option<Vec<u8>>,
     pub recovery: i32,
     pub(super) code_key: Option<Vec<u8>>,
 }
@@ -50,16 +51,25 @@ impl Control {
             .as_ref()
             .is_some_and(|id| equal(id, &authority_id(digest)))
     }
+
+    pub(crate) fn conflicts(&self, digest: &Digest) -> bool {
+        self.authorizes(digest)
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|id| equal(id, &binding(b"static-worker", &[digest])))
+    }
 }
 
 pub(crate) async fn control(tx: &mut LedgerWriteTx) -> Result<Control, LedgerError> {
-    let (authority, recovery, code_key) = sql!(tx, |conn| {
+    let (authority, worker, recovery, code_key) = sql!(tx, |conn| {
         sqlx::query_as(
-        "SELECT authority, recovery, code_key FROM azami_enrollment_control WHERE singleton = 1"
+        "SELECT authority, static_worker, recovery, code_key FROM azami_enrollment_control WHERE singleton = 1"
     ).fetch_one(conn)
     })?;
     Ok(Control {
         authority,
+        worker,
         recovery,
         code_key,
     })
@@ -68,9 +78,18 @@ pub(crate) async fn control(tx: &mut LedgerWriteTx) -> Result<Control, LedgerErr
 pub(super) async fn configure(
     tx: &mut LedgerWriteTx,
     authority: Option<&Digest>,
+    legacy_client: Option<&Digest>,
+    worker: Option<&Digest>,
     key: Option<&Digest>,
     recovery: bool,
 ) -> Result<(), LedgerError> {
+    // Reservations include active credentials and pending candidates across origins.
+    // Check even when the durable bootstrap and code-key configuration is unchanged.
+    if let Some(legacy_client) = legacy_client
+        && is_reserved(tx, legacy_client).await?
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
     let previous = control(tx).await?;
     if recovery {
         if previous.recovery == 0 {
@@ -84,21 +103,28 @@ pub(super) async fn configure(
     if previous.recovery == 1 {
         return Err(LedgerError::InvalidCommand);
     }
-    if previous.recovery == 2 && !authority.is_some_and(|digest| previous.authorizes(digest)) {
+    if previous.recovery == 2
+        && (!authority.is_some_and(|digest| previous.authorizes(digest)) || worker.is_some())
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
+    if authority.is_some() && authority == worker {
         return Err(LedgerError::InvalidCommand);
     }
     let authority_tag = authority.map(authority_id);
+    let worker_tag = worker.map(|digest| binding(b"static-worker", &[digest]));
     let code_key_tag = key.map(key_id);
     if previous.recovery == 0
         && previous.authority.as_deref() == authority_tag.as_ref().map(|id| id.as_slice())
+        && previous.worker.as_deref() == worker_tag.as_ref().map(|id| id.as_slice())
         && previous.code_key.as_deref() == code_key_tag.as_ref().map(|id| id.as_slice())
     {
         return Ok(());
     }
-    if let Some(digest) = authority
-        && (is_reserved(tx, digest).await? || retired_bootstrap(tx, digest).await?)
-    {
-        return Err(LedgerError::InvalidCommand);
+    for digest in [authority, worker].into_iter().flatten() {
+        if is_reserved(tx, digest).await? || was_static(tx, digest).await? {
+            return Err(LedgerError::InvalidCommand);
+        }
     }
     if previous.code_key.is_some()
         && previous.code_key.as_deref() != code_key_tag.as_ref().map(|id| id.as_slice())
@@ -125,10 +151,11 @@ pub(super) async fn configure(
         .execute(conn))?;
     }
     exec!(tx, |conn| sqlx::query(
-        "UPDATE azami_enrollment_control SET authority = $1,
-         code_key = $2, recovery = 0 WHERE singleton = 1"
+        "UPDATE azami_enrollment_control SET authority = $1, static_worker = $2,
+         code_key = $3, recovery = 0 WHERE singleton = 1"
     )
     .bind(authority_tag.as_ref().map(|id| id.as_slice()))
+    .bind(worker_tag.as_ref().map(|id| id.as_slice()))
     .bind(code_key_tag.as_ref().map(|id| id.as_slice()))
     .execute(conn))?;
     Ok(())
@@ -142,7 +169,7 @@ pub(super) async fn reset(tx: &mut LedgerWriteTx, authority: &Digest) -> Result<
     if previous.recovery != 1
         || previous.authorizes(authority)
         || is_reserved(tx, authority).await?
-        || retired_bootstrap(tx, authority).await?
+        || was_static(tx, authority).await?
     {
         return Ok(false);
     }
@@ -151,8 +178,9 @@ pub(super) async fn reset(tx: &mut LedgerWriteTx, authority: &Digest) -> Result<
     )
     .execute(conn))?;
     exec!(tx, |conn| {
-        sqlx::query("UPDATE azami_worker_registrations SET revoked = TRUE, worker_digest = NULL")
-            .execute(conn)
+        sqlx::query(
+        "UPDATE azami_worker_registrations SET revoked = TRUE, pairing_digest = NULL, worker_digest = NULL"
+    ).execute(conn)
     })?;
     exec!(tx, |conn| sqlx::query(
         "DELETE FROM azami_enrollment_digests WHERE attempt_id IN
@@ -167,7 +195,7 @@ pub(super) async fn reset(tx: &mut LedgerWriteTx, authority: &Digest) -> Result<
         "DELETE FROM azami_enrollment_budget"
     )
     .execute(conn))?;
-    if let Some(id) = previous.authority {
+    for id in [previous.authority, previous.worker].into_iter().flatten() {
         exec!(tx, |conn| sqlx::query(
             "INSERT INTO azami_enrollment_retired_static (id) VALUES ($1) ON CONFLICT DO NOTHING"
         )
@@ -177,10 +205,8 @@ pub(super) async fn reset(tx: &mut LedgerWriteTx, authority: &Digest) -> Result<
     let id = authority_id(authority);
     exec!(tx, |conn| {
         sqlx::query(
-            "UPDATE azami_enrollment_control SET authority = $1, recovery = 2 WHERE singleton = 1",
-        )
-        .bind(id.as_slice())
-        .execute(conn)
+        "UPDATE azami_enrollment_control SET authority = $1, static_worker = NULL, recovery = 2 WHERE singleton = 1"
+    ).bind(id.as_slice()).execute(conn)
     })?;
     Ok(true)
 }
@@ -422,15 +448,17 @@ pub(super) async fn pending_replacement(
     Ok(id.is_some())
 }
 
-pub(super) async fn retired_bootstrap(
+pub(crate) async fn was_static(
     tx: &mut LedgerWriteTx,
     digest: &Digest,
 ) -> Result<bool, LedgerError> {
     let operator = authority_id(digest);
+    let worker = binding(b"static-worker", &[digest]);
     let row = sql!(tx, |conn| sqlx::query_scalar::<_, Vec<u8>>(
-        "SELECT id FROM azami_enrollment_retired_static WHERE id = $1"
+        "SELECT id FROM azami_enrollment_retired_static WHERE id IN ($1, $2) LIMIT 1"
     )
     .bind(operator.as_slice())
+    .bind(worker.as_slice())
     .fetch_optional(conn))?;
     Ok(row.is_some())
 }
@@ -477,21 +505,6 @@ pub(super) async fn worker_digest(
         .transpose()
 }
 
-pub(crate) async fn insert_enrolled_client(
-    tx: &mut LedgerWriteTx,
-    id: &str,
-    origin: &str,
-    digest: &Digest,
-) -> Result<(), LedgerError> {
-    exec!(tx, |conn| sqlx::query(
-        "INSERT INTO azami_enrollment_clients (credential_id, origin, digest) VALUES ($1, $2, $3)"
-    )
-    .bind(id)
-    .bind(origin)
-    .bind(digest.as_slice())
-    .execute(conn))
-}
-
 pub(super) async fn activate(
     tx: &mut LedgerWriteTx,
     row: &Row,
@@ -500,7 +513,11 @@ pub(super) async fn activate(
 ) -> Result<(), LedgerError> {
     match candidate.scope {
         Scope::Client => {
-            insert_enrolled_client(tx, &candidate.credential_id, &row.origin, digest).await?;
+            exec!(tx, |conn| {
+                sqlx::query(
+                "INSERT INTO azami_enrollment_clients (credential_id, origin, digest) VALUES ($1, $2, $3)"
+            ).bind(&candidate.credential_id).bind(&row.origin).bind(digest.as_slice()).execute(conn)
+            })?;
         }
         Scope::Worker => {
             let node = candidate
@@ -510,11 +527,15 @@ pub(super) async fn activate(
             if row.record.replacement.is_some() {
                 exec!(tx, |conn| {
                     sqlx::query(
-                    "UPDATE azami_worker_registrations SET worker_digest = $1 WHERE origin = $2 AND node_id = $3"
+                    "UPDATE azami_worker_registrations SET worker_digest = $1, pairing_digest = NULL WHERE origin = $2 AND node_id = $3"
                 ).bind(digest.as_slice()).bind(&row.origin).bind(node).execute(conn)
                 })?;
             } else {
-                crate::workers::insert_enrolled_worker(tx, node, &row.origin, digest).await?;
+                exec!(tx, |conn| {
+                    sqlx::query(
+                    "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms) VALUES ($1, $2, $3, 0)"
+                ).bind(node).bind(&row.origin).bind(digest.as_slice()).execute(conn)
+                })?;
             }
         }
     }
@@ -635,4 +656,20 @@ pub(super) async fn clear_review_fixture_budget(storage: &Storage, credential: &
     .execute(conn))
     .unwrap();
     tx.commit_confirmed().await.unwrap();
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) async fn insert_enrolled_client(
+    tx: &mut LedgerWriteTx,
+    id: &str,
+    origin: &str,
+    digest: &Digest,
+) -> Result<(), LedgerError> {
+    exec!(tx, |conn| sqlx::query(
+        "INSERT INTO azami_enrollment_clients (credential_id, origin, digest) VALUES ($1, $2, $3)"
+    )
+    .bind(id)
+    .bind(origin)
+    .bind(digest.as_slice())
+    .execute(conn))
 }

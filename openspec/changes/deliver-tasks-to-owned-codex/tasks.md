@@ -52,6 +52,9 @@ and Windows stays manual.
   correlated Receipt, Task list and Result, then coordinator read and
   close. Verify a deferred Task starts when idle without a user nudge.
   Check stock Codex and Claude Code traffic alongside manual panes.
+  On macOS also run the
+  [ordinary terminal fixture](../../../apps/azami/tests/owned_codex_terminal_round_trip.rs)
+  with the terminal plugin excluded and a foreground Worker.
 
 ## 3. Stage B: qualify workflow parity
 

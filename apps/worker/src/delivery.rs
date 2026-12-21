@@ -1,6 +1,9 @@
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Instant, SystemTime},
 };
 
@@ -12,10 +15,47 @@ use azami_client::{
     DeliveryWaitingDetail, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
     ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
 };
-use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
+use azami_message::DeliveryFrame;
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
+
+pub(crate) enum DirectInput {
+    Unobserved,
+    #[cfg(unix)]
+    Terminal,
+    #[cfg(unix)]
+    Window(DirectWindowError),
+    #[cfg(unix)]
+    Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
+    #[cfg(unix)]
+    CodexAwaitingPickup,
+    #[cfg(unix)]
+    CodexThreadMissing,
+    #[cfg(unix)]
+    CodexBusy,
+    #[cfg(unix)]
+    CodexRecheckOnReconnect,
+    #[cfg(unix)]
+    CodexEndpointUnavailable,
+}
+
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DirectWindowError {
+    #[error("The delivery did not identify its destination window.")]
+    MissingOfferIdentity,
+    #[error("The Worker could not identify the recipient's current window.")]
+    Unavailable,
+    #[error("The recipient's window changed before input.")]
+    Changed,
+    #[error("A saved start Receipt is awaiting confirmation.")]
+    SavedStartReceipt,
+    #[error("The saved start Receipt could not be checked before input.")]
+    ReceiptCheckUnavailable,
+    #[error("Could not verify the dedicated Codex listener and conversation before input.")]
+    CodexUnavailable,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OfferRejection {
@@ -29,11 +69,49 @@ pub(crate) enum OfferRejection {
     Payload,
 }
 
+pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
+    offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+        && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
+        && offer.message.as_option().is_none()
+}
+
+pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
+    offer.delivery_id.starts_with("non-delivery:task-notice:")
+}
+
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
+        Some(DeliveryAction::SeatingNotice) => {
+            if offer.delivery_id.is_empty()
+                || offer.pane_id.is_empty()
+                || !offer.expected_session_id.is_empty()
+                || offer
+                    .window_id
+                    .as_deref()
+                    .is_none_or(|id| id.is_empty() || id.len() > 256)
+            {
+                return Err(OfferRejection::Binding);
+            }
+            if offer.seating_notice.as_option().is_none()
+                || offer.message.as_option().is_some()
+                || !offer.assignment_id.is_empty()
+            {
+                return Err(OfferRejection::Payload);
+            }
+            return Ok(());
+        }
+        Some(DeliveryAction::DirectHandOff | DeliveryAction::WithdrawDirect) => {
+            if offer.delivery_id.is_empty() || offer.pane_id.is_empty() {
+                return Err(OfferRejection::Binding);
+            }
+            return Ok(());
+        }
         Some(DeliveryAction::FencedHandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
+    }
+    if offer.seating_notice.as_option().is_some() {
+        return Err(OfferRejection::Payload);
     }
     if offer.delivery_id.is_empty()
         || offer.pane_id.is_empty()
@@ -42,6 +120,18 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
             && offer.recovery_check_id.is_empty())
     {
         return Err(OfferRejection::Binding);
+    }
+    if is_codex_delivery_check(offer) {
+        return if offer
+            .window_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty() && id.len() <= 256)
+            && offer.assignment_id.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(OfferRejection::Binding)
+        };
     }
     let session = azami_client::ExternalSession::classify(&offer.expected_session_id);
     if !(session.is_native() && offer.owned_binding_revision.is_none()
@@ -133,7 +223,7 @@ pub(crate) async fn defer_capacity_offer(
     if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
         return report_recovery(worker, offer, RecoveryOutcome::AtCapacity).await;
     }
-    if offer.action.as_known() != Some(DeliveryAction::FencedHandOff) {
+    if !matches!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff)) {
         return Ok(());
     }
     if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
@@ -249,16 +339,30 @@ pub struct DeliveryInputGate {
     open: AtomicBool,
     closed: tokio::sync::Notify,
     admission_started: AtomicBool,
+    pub(crate) worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
 }
 
 impl DeliveryInputGate {
+    #[cfg(test)]
     pub(crate) fn for_offer(offer: &Delivery, connection_generation: &str) -> Self {
+        Self::with_worker_receipt(offer, connection_generation, Arc::default())
+    }
+
+    pub(crate) fn with_worker_receipt(
+        offer: &Delivery,
+        connection_generation: &str,
+        worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
+    ) -> Self {
         Self {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
-            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::FencedHandOff)),
+            open: AtomicBool::new(matches!(
+                offer.action.as_known(),
+                Some(DeliveryAction::FencedHandOff)
+            )),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
+            worker_receipt,
         }
     }
 
@@ -504,39 +608,6 @@ impl DeliveryDisposition {
         )
         .await
     }
-
-    /// Look up proof for an earlier offer without sending input.
-    ///
-    /// Use the Delivery ID as the handoff key's correlation key, and reuse the
-    /// original receipt command ID if it may already have committed.
-    /// # Errors
-    /// Returns a client error if confirmed evidence cannot be recorded.
-    pub async fn reconcile_receipt(
-        adapter: &dyn HandoffAdapter,
-        worker: &ConnectedWorker,
-        command_id: &str,
-        key: HandoffKey<'_>,
-        deadline: Instant,
-    ) -> Result<Option<String>, ClientError> {
-        match lookup_receipt(adapter, command_id, key, deadline).await? {
-            Some(receipt) => worker.record_delivery_receipt(receipt).await.map(Some),
-            None => Ok(None),
-        }
-    }
-}
-
-async fn lookup_receipt(
-    adapter: &dyn HandoffAdapter,
-    command_id: &str,
-    key: HandoffKey<'_>,
-    deadline: Instant,
-) -> Result<Option<RecordDeliveryReceiptRequest>, ClientError> {
-    match adapter.lookup_evidence(key, deadline).await {
-        HandoffOutcome::Confirmed(evidence) => {
-            pane_receipt(command_id, key.correlation_key, evidence.observed_at).map(Some)
-        }
-        HandoffOutcome::Uncertain | HandoffOutcome::ProvenNonSubmission(_) => Ok(None),
-    }
 }
 
 fn pane_receipt(
@@ -703,10 +774,54 @@ fn classify(
     }
 }
 
+#[cfg(all(test, unix))]
+mod socket_fixture {
+    use std::{
+        io::{ErrorKind, Read as _},
+        os::fd::{AsRawFd as _, OwnedFd},
+        path::Path,
+    };
+
+    pub(super) fn bind_without_listening(path: &Path) -> OwnedFd {
+        use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, bind, socket};
+
+        // Leave a socket inode that refuses connections even if a child
+        // inherits the descriptor. Dropping a listening socket cannot do that.
+        let socket = socket(
+            AddressFamily::Unix,
+            SockType::Stream,
+            SockFlag::empty(),
+            None,
+        )
+        .unwrap();
+        bind(socket.as_raw_fd(), &UnixAddr::new(path).unwrap()).unwrap();
+        socket
+    }
+
+    pub(super) fn buffered_input(mut peer: std::os::unix::net::UnixStream) -> Vec<u8> {
+        // Once the sender has finished, inspect all queued bytes even if an
+        // inherited descriptor keeps the stream open.
+        peer.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        match peer.read_to_end(&mut bytes) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => panic!("could not read fixture input: {error}"),
+        }
+        bytes
+    }
+}
+
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
-    use std::{borrow::Cow, path::PathBuf, process::Stdio, sync::OnceLock, time::Duration};
+    use std::{
+        borrow::Cow,
+        path::PathBuf,
+        process::Stdio,
+        sync::{OnceLock, atomic::AtomicU8},
+        time::Duration,
+    };
 
     use azami_agent_runtime::AgentCatalog;
     use azami_client::{BindDeliverySessionRequest, DeliveryPurpose};
@@ -721,6 +836,18 @@ pub mod native_input {
     use super::*;
 
     mod codex;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CodexReconciliation {
+        None,
+        Check,
+        WaitForListener,
+    }
+
+    struct CodexHistoryCheck<'a> {
+        reference: &'a str,
+        scans: &'a AtomicU8,
+    }
 
     /// Route definitions and presentation messages for native Delivery.
     pub struct RuntimeCatalog {
@@ -1003,12 +1130,60 @@ pub mod native_input {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(ObservationUnavailable)?;
-        // Leave most of the configured window for the first observation and
-        // still allow one brief recheck even if that observation times out.
-        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let agent = if let Some(peer) = peer_pid {
+            use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
+
+            let id = evidence.session_id.clone();
+            let caller = until(
+                deadline,
+                tokio::task::spawn_blocking(move || receipt_hook_caller(peer, &id)),
+            )
+            .await
+            .and_then(Result::ok)
+            .ok_or(ObservationUnavailable)?;
+            match caller {
+                ReceiptHookCaller::Claude(true) => return Ok(request),
+                ReceiptHookCaller::Claude(false) => return Err(SessionMismatch),
+                ReceiptHookCaller::Codex => {
+                    match until(
+                        deadline,
+                        host.native_codex_hook_matches(peer, &evidence.session_id),
+                    )
+                    .await
+                    {
+                        Some(Some(true)) => return Ok(request),
+                        Some(Some(false)) => return Err(SessionMismatch),
+                        Some(None) => Some("codex"),
+                        None => return Err(ObservationUnavailable),
+                    }
+                }
+                ReceiptHookCaller::Unknown => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let agent = {
+            let _ = peer_pid;
+            None
+        };
+        // Split the time left after caller classification between the observation
+        // and one recheck without extending the original deadline.
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now().into_std());
+        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(remaining / 2);
         let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
         let first_deadline = deadline - retry_reserve;
-        let observed = || host.receipt_session_match(&evidence.session_id, peer_pid);
+        use azami_plugin::worker::ReceiptSessionMatch;
+        let observed = || async {
+            let observed = host
+                .receipt_session_match(&evidence.session_id, agent)
+                .await?;
+            if observed == ReceiptSessionMatch::ObserverAbsent && agent.is_none() {
+                return Err(azami_plugin::HostUnavailable);
+            }
+            Ok(observed)
+        };
         let matches = match until(first_deadline, observed()).await {
             Some(Ok(matches)) => matches,
             _ => {
@@ -1019,10 +1194,11 @@ pub mod native_input {
                     .ok_or(ObservationUnavailable)?
             }
         };
-        use azami_plugin::worker::ReceiptSessionMatch;
         match matches {
             ReceiptSessionMatch::Match => Ok(request),
-            ReceiptSessionMatch::Missing => Err(SessionMissing),
+            ReceiptSessionMatch::Missing | ReceiptSessionMatch::ObserverAbsent => {
+                Err(SessionMissing)
+            }
             ReceiptSessionMatch::Mismatch => Err(SessionMismatch),
         }
     }
@@ -1040,6 +1216,366 @@ pub mod native_input {
         budget: Duration,
     ) -> Result<(), ClientError> {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
+    }
+
+    /// Submit the body to the route of the agent currently at the target.
+    pub(crate) async fn try_direct_input<
+        F: Future<Output = Result<(), DirectWindowError>> + Send,
+    >(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        offer: &Delivery,
+        target: &TargetId,
+        text: &str,
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
+        (watch, check_receipt): (
+            impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+            impl Fn() -> F,
+        ),
+    ) -> DirectInput {
+        try_direct_input_with(
+            host,
+            agents,
+            offer,
+            target,
+            text,
+            (deadline, reconciliation, codex_unconfirmed, history_scans),
+            (codex_queue, watch, check_receipt),
+        )
+        .await
+        .unwrap_or_else(DirectInput::Window)
+    }
+
+    async fn try_direct_input_with<F: Future<Output = Result<(), DirectWindowError>> + Send>(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        offer: &Delivery,
+        target: &TargetId,
+        text: &str,
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
+        (find_queue, watch, check_receipt): (
+            impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
+            impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+            impl Fn() -> F,
+        ),
+    ) -> Result<DirectInput, DirectWindowError> {
+        use azami_client::DirectDeliveryRoute as Route;
+
+        let expected_window = offer
+            .window_id
+            .as_deref()
+            .filter(|id| valid_window_id(id))
+            .ok_or(DirectWindowError::MissingOfferIdentity)?;
+        let task_notice_recheck = is_task_failure_notice(offer)
+            && (offer.action.as_known() == Some(azami_client::DeliveryAction::Reconcile)
+                || reconciliation != CodexReconciliation::None);
+        if task_notice_recheck {
+            check_receipt().await?;
+        }
+        let codex_unconfirmed = codex_unconfirmed || task_notice_recheck;
+        let verify_window = || verify_direct_window(host, target, expected_window, deadline);
+        let unobserved = || {
+            if codex_unconfirmed {
+                DirectInput::CodexRecheckOnReconnect
+            } else {
+                DirectInput::Unobserved
+            }
+        };
+        let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
+            return Ok(unobserved());
+        };
+        let mut sessions = sessions
+            .into_iter()
+            .filter(|session| session.target == *target);
+        let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
+            return Ok(unobserved());
+        };
+        if identity.agent_label.is_empty() {
+            return Ok(unobserved());
+        }
+        let route = agents
+            .resolve(&identity.agent_label)
+            .and_then(|agent| agent.native_routes.first());
+        if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
+        {
+            return Err(DirectWindowError::Changed);
+        }
+        if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
+            return Ok(DirectInput::CodexRecheckOnReconnect);
+        }
+        let Some(route) = route else {
+            verify_window().await?;
+            return Ok(DirectInput::Terminal);
+        };
+        match route {
+            NativeRoute::SessionQueue => {
+                let reconcile = reconciliation != CodexReconciliation::None || task_notice_recheck;
+                let same_thread = offer.expected_session_id == identity.id
+                    || offer.expected_session_id == identity.binding.0;
+                if reconcile && (!same_thread || offer.short_reference.is_empty()) {
+                    return Ok(DirectInput::CodexRecheckOnReconnect);
+                }
+                if !offer.expected_session_id.is_empty() && !same_thread {
+                    return Ok(DirectInput::Native(
+                        Route::SessionQueue,
+                        SubmissionOutcome::Unavailable,
+                    ));
+                }
+                let endpoint = match until(
+                    deadline,
+                    host.native_socket_for_window(&identity, expected_window),
+                )
+                .await
+                {
+                    Some(Ok(Some(window))) => {
+                        verify_window().await?;
+                        Ok(CodexQueue {
+                            executable: PathBuf::new(),
+                            socket: Some(window.path.clone()),
+                            window: Some(window),
+                        })
+                    }
+                    Some(Ok(None)) => find_queue(&identity.id, deadline).await,
+                    Some(Err(reason)) => Err(reason),
+                    None => Err(NativeRouteRejection::DeadlineExpired),
+                };
+                let outcome = match endpoint {
+                    Ok(endpoint)
+                        if reconciliation == CodexReconciliation::WaitForListener
+                            && endpoint.socket.is_none() =>
+                    {
+                        return Ok(DirectInput::CodexEndpointUnavailable);
+                    }
+                    Err(NativeRouteRejection::SocketMissing) if reconcile => {
+                        return Ok(DirectInput::CodexEndpointUnavailable);
+                    }
+                    Ok(endpoint)
+                        if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
+                    {
+                        let session = SessionId(identity.id.clone());
+                        match submit_codex(
+                            &endpoint,
+                            &identity.id,
+                            &offer.delivery_id,
+                            (
+                                Some(&offer.delivery_id),
+                                offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage),
+                            ),
+                            Submission {
+                                target,
+                                expected_session: &session,
+                                text,
+                                deadline,
+                            },
+                            (
+                                || !watch(&identity.id, Route::SessionQueue),
+                                async || {
+                                    verify_window().await.map_err(DirectQueueError::Window)?;
+                                    if let Some(window) = &endpoint.window {
+                                        let current = until(deadline, host.native_sessions_at(target))
+                                            .await
+                                            .and_then(Result::ok)
+                                            .ok_or(DirectQueueError::Window(DirectWindowError::Unavailable))?;
+                                        if bound_session(current, target, &identity.binding)
+                                            .and_then(|live| compare_native_identity(&identity, &live))
+                                            .is_err()
+                                            || !matches!(until(deadline, host.native_socket_for_window(&identity, expected_window)).await,
+                                                Some(Ok(Some(live))) if live == *window)
+                                        {
+                                            return Err(DirectQueueError::Window(DirectWindowError::Unavailable));
+                                        }
+                                    }
+                                    if !reconcile {
+                                        check_receipt().await.map_err(DirectQueueError::Window)?;
+                                    }
+                                    Ok(())
+                                },
+                                reconcile.then_some(CodexHistoryCheck {
+                                    reference: &offer.short_reference,
+                                    scans: history_scans,
+                                }),
+                                (
+                                    !offer.recovery_check_id.is_empty(),
+                                    host.native_session_is_foreground(&identity),
+                                ),
+                            ),
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(codex::QueueReply::Accepted)
+                                if !offer.delivery_id.starts_with("delivery:message:") =>
+                            {
+                                return Ok(DirectInput::Native(
+                                    Route::CodexQueued,
+                                    confirmed_handoff(),
+                                ));
+                            }
+                            Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
+                                return Ok(DirectInput::CodexAwaitingPickup);
+                            }
+                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
+                            Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
+                            Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
+                                return Ok(DirectInput::CodexRecheckOnReconnect);
+                            }
+                            Ok(codex::QueueReply::Refused) => {
+                                SubmissionOutcome::DefinitiveNonSubmission(
+                                    NonSubmissionReason::RejectedBeforeInput,
+                                )
+                            }
+                            Ok(codex::QueueReply::Uncertain)
+                                if reconcile && endpoint.socket.is_none() =>
+                            {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
+                            }
+                            Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                            Ok(codex::QueueReply::EndpointUnavailable) => {
+                                return Ok(DirectInput::CodexEndpointUnavailable);
+                            }
+                            Err(DirectQueueError::BeforeInput(NonSubmissionReason::RejectedBeforeInput))
+                                if endpoint.window.is_some() =>
+                            {
+                                return Err(DirectWindowError::CodexUnavailable);
+                            }
+                            Err(DirectQueueError::BeforeInput(reason)) => {
+                                SubmissionOutcome::DefinitiveNonSubmission(reason)
+                            }
+                            Err(DirectQueueError::Window(reason)) => return Err(reason),
+                            Ok(codex::QueueReply::NotLoaded) => {
+                                return Ok(DirectInput::CodexThreadMissing);
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        log_native_deferral(offer, "selection", reason);
+                        SubmissionOutcome::Unavailable
+                    }
+                    _ => SubmissionOutcome::Unavailable,
+                };
+                if reconcile && !matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_)) {
+                    return Ok(DirectInput::CodexRecheckOnReconnect);
+                }
+                Ok(DirectInput::Native(Route::SessionQueue, outcome))
+            }
+            NativeRoute::SessionSocket => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let outcome = submit_direct_claude(
+                    host,
+                    target,
+                    text,
+                    deadline,
+                    watch,
+                    (verify_window(), check_receipt()),
+                )
+                .await?;
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let outcome = SubmissionOutcome::Unavailable;
+                Ok(DirectInput::Native(Route::SessionSocket, outcome))
+            }
+        }
+    }
+
+    enum DirectQueueError {
+        BeforeInput(NonSubmissionReason),
+        Window(DirectWindowError),
+    }
+
+    impl From<NonSubmissionReason> for DirectQueueError {
+        fn from(reason: NonSubmissionReason) -> Self {
+            Self::BeforeInput(reason)
+        }
+    }
+
+    fn valid_window_id(id: &str) -> bool {
+        !id.is_empty() && id.len() <= 256
+    }
+
+    async fn verify_direct_window(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+        expected: &str,
+        deadline: Instant,
+    ) -> Result<(), DirectWindowError> {
+        match until(deadline, host.window_id_at(target)).await {
+            Some(Ok(Some(id))) if valid_window_id(&id) => {
+                if id == expected {
+                    Ok(())
+                } else {
+                    Err(DirectWindowError::Changed)
+                }
+            }
+            _ => Err(DirectWindowError::Unavailable),
+        }
+    }
+
+    fn confirmed_handoff() -> SubmissionOutcome {
+        SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+            receipt_id: None,
+            observed_at: None,
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn submit_direct_claude(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+        text: &str,
+        deadline: Instant,
+        watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+        (verify_window, check_receipt): (
+            impl Future<Output = Result<(), DirectWindowError>>,
+            impl Future<Output = Result<(), DirectWindowError>>,
+        ),
+    ) -> Result<SubmissionOutcome, DirectWindowError> {
+        use tokio::{io::AsyncWriteExt as _, net::UnixStream};
+
+        let Some(Ok((socket, identity))) =
+            until(deadline, host.native_socket_with_identity(target)).await
+        else {
+            return Ok(SubmissionOutcome::Unavailable);
+        };
+        let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
+            return Ok(SubmissionOutcome::Unavailable);
+        };
+        if verified_claude_peer(&stream, socket.process_id).is_err() {
+            return Ok(SubmissionOutcome::Unavailable);
+        }
+        let payload = claude_payload(&identity.id, text);
+        verify_window.await?;
+        let Some(Ok((current, observed))) =
+            until(deadline, host.native_socket_with_identity(target)).await
+        else {
+            return Ok(SubmissionOutcome::Unavailable);
+        };
+        if current != socket || observed != identity {
+            return Ok(SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::SessionMismatch,
+            ));
+        }
+        check_receipt.await?;
+        if !watch(
+            &identity.id,
+            azami_client::DirectDeliveryRoute::SessionSocket,
+        ) {
+            return Ok(SubmissionOutcome::Unavailable);
+        }
+        Ok(
+            match until(deadline, stream.write_all(payload.as_bytes())).await {
+                Some(Ok(())) => confirmed_handoff(),
+                _ => SubmissionOutcome::Uncertain,
+            },
+        )
     }
 
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
@@ -1307,13 +1843,15 @@ pub mod native_input {
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => match find_codex(&identity.id, deadline).await {
-                    Ok(executable) => Some(Endpoint::Codex(executable)),
-                    Err(reason) => {
-                        rejection = reason;
-                        None
+                NativeRoute::SessionQueue => {
+                    match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex).await {
+                        Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
+                        Err(reason) => {
+                            rejection = reason;
+                            None
+                        }
                     }
-                },
+                }
             };
             endpoint.is_some()
         })
@@ -1550,8 +2088,13 @@ pub mod native_input {
                             InputOutcome::RefusedBeforeInput,
                         );
                     }
+                    disposition.persist_deferral(worker).await?;
+                } else if let DeliveryDisposition::Confirmed { delivery_id, .. } = &disposition
+                    && let Some(receipt) =
+                        disposition.receipt_request(&format!("worker-received:{delivery_id}"))?
+                {
+                    gate.worker_receipt.record(worker, receipt).await?;
                 }
-                disposition.persist_deferral(worker).await?;
                 Ok(())
             }
             Err(error) if error.code() == "delivery_observation_unavailable" => {
@@ -1880,7 +2423,7 @@ pub mod native_input {
                 display_address(
                     &message.source_team_name,
                     &message.source_team_id,
-                    &message_sender_label(&message.source_member_id),
+                    &azami_message::formation::member_label(&message.source_member_id),
                 )
             };
             let address = if short.is_some() {
@@ -1896,6 +2439,17 @@ pub mod native_input {
                 } else {
                     format!("{sender} → {recipient}")
                 }
+            };
+            let address = if !message.operator_sender
+                && let Some(reply) = azami_message::formation::message_reply_command(
+                    &message.source_team_id,
+                    &message.source_member_id,
+                    &offer.run_id,
+                    &offer.member_id,
+                ) {
+                format!("{address}\n{reply}")
+            } else {
+                address
             };
             if let Some(body) = private_body {
                 return Ok(append_frame(&format!("{address}\n{body}")));
@@ -1967,20 +2521,6 @@ pub mod native_input {
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
     }
 
-    fn message_sender_label(member: &str) -> Cow<'_, str> {
-        match member.strip_prefix("member-") {
-            Some(suffix)
-                if suffix.len() == 64
-                    && suffix
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
-            {
-                Cow::Owned(format!("member-{}…", &suffix[..8]))
-            }
-            _ => Cow::Borrowed(member),
-        }
-    }
-
     fn display_address(name: &str, team: &str, member: &str) -> String {
         let label = if name.is_empty() { team } else { name };
         format!("{}/{}", display_id(label), display_id(member))
@@ -2050,25 +2590,87 @@ pub mod native_input {
     struct CodexQueue {
         executable: PathBuf,
         socket: Option<PathBuf>,
+        window: Option<azami_plugin::worker::NativeSocket>,
+    }
+
+    async fn legacy_codex_listener(
+        host: &dyn WorkerHost,
+        offer: &Delivery,
+        identity: &NativeSessionIdentity,
+        deadline: Instant,
+    ) -> Result<Option<azami_plugin::worker::NativeSocket>, NativeRouteRejection> {
+        until(deadline, async {
+            let observed;
+            let window = match offer.window_id.as_deref() {
+                Some(window) => window,
+                None => {
+                    observed = host
+                        .window_id_at(&identity.target)
+                        .await
+                        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+                    observed.as_deref().unwrap_or_default()
+                }
+            };
+            let socket = host.native_socket_for_window(identity, window).await?;
+            if socket.is_none() && identity.target.0.starts_with("tty:") {
+                return Err(NativeRouteRejection::SocketMissing);
+            }
+            Ok(socket)
+        })
+        .await
+        .ok_or(NativeRouteRejection::DeadlineExpired)?
+    }
+
+    async fn legacy_codex_queue(
+        host: &dyn WorkerHost,
+        offer: &Delivery,
+        identity: &NativeSessionIdentity,
+        deadline: Instant,
+        find_codex: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
+    ) -> Result<CodexQueue, NativeRouteRejection> {
+        match legacy_codex_listener(host, offer, identity, deadline).await? {
+            Some(window) => Ok(CodexQueue {
+                executable: PathBuf::new(),
+                socket: Some(window.path.clone()),
+                window: Some(window),
+            }),
+            None => find_codex(&identity.id, deadline).await,
+        }
     }
 
     async fn codex_executable(
         session: &str,
         deadline: Instant,
     ) -> Result<CodexQueue, NativeRouteRejection> {
+        let endpoint = codex_queue(session, deadline).await?;
+        if let Some(socket) = &endpoint.socket {
+            codex::check_thread(socket, session, deadline).await?;
+        }
+        Ok(endpoint)
+    }
+
+    async fn codex_queue(
+        session: &str,
+        deadline: Instant,
+    ) -> Result<CodexQueue, NativeRouteRejection> {
         // The queue also accepts names. Use only native thread UUIDs so an
         // alias cannot redirect input to another session.
-        if !uuid_shape(session) {
+        if !codex_thread_id(session) {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
         let executable = resolve_codex_executable(None, None, deadline).await?;
-        let socket = codex_daemon_socket()
-            .await
-            .map_err(|_| NativeRouteRejection::NoEligibleRoute)?;
-        if let Some(socket) = &socket {
-            codex::check_thread(socket, session, deadline).await?;
-        }
-        Ok(CodexQueue { executable, socket })
+        let socket = codex_daemon_socket().await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                NativeRouteRejection::SocketMissing
+            } else {
+                NativeRouteRejection::NoEligibleRoute
+            }
+        })?;
+        Ok(CodexQueue {
+            executable,
+            socket,
+            window: None,
+        })
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -2124,7 +2726,7 @@ pub mod native_input {
             .ok_or(unavailable)
     }
 
-    fn uuid_shape(id: &str) -> bool {
+    pub(crate) fn codex_thread_id(id: &str) -> bool {
         id.len() == 36
             && id.bytes().enumerate().all(|(index, byte)| {
                 if matches!(index, 8 | 13 | 18 | 23) {
@@ -2182,12 +2784,24 @@ pub mod native_input {
                 let mut stage = DeadlineStage::Connect;
                 let outcome = match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
-                        submit_codex(
+                        let deadline = request.deadline;
+                        submit_legacy_codex(
                             executable,
                             &self.identity.id,
                             &self.offer.delivery_id,
                             request,
                             expired,
+                            async || match legacy_codex_listener(
+                                self.host,
+                                self.offer,
+                                &self.identity,
+                                deadline,
+                            )
+                            .await
+                            {
+                                Ok(live) if live == executable.window => Ok(()),
+                                _ => Err(NonSubmissionReason::RejectedBeforeInput),
+                            },
                             &mut stage,
                         )
                         .await
@@ -2226,6 +2840,138 @@ pub mod native_input {
         }
     }
 
+    /// Read the current Codex thread without starting a listener or resuming a thread.
+    pub(crate) async fn check_codex_delivery(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        (pane, window, session): (&str, &str, &str),
+    ) -> Option<bool> {
+        let target = TargetId(pane.into());
+        until(Instant::now() + Duration::from_millis(150), async {
+            if host.window_id_at(&target).await.ok().flatten().as_deref() != Some(window) {
+                return None;
+            }
+            let mut sessions = host
+                .native_sessions_at(&target)
+                .await
+                .ok()?
+                .into_iter()
+                .filter(|identity| identity.target == target);
+            let identity = sessions.next().filter(|_| sessions.next().is_none())?;
+            if identity.id != session && identity.binding.0 != session {
+                return None;
+            }
+            if agents
+                .resolve(&identity.agent_label)?
+                .native_routes
+                .first()?
+                != &NativeRoute::SessionQueue
+            {
+                return None;
+            }
+            let dedicated = host
+                .native_socket_for_window(&identity, window)
+                .await
+                .ok()?;
+            let path = match &dedicated {
+                Some(socket) => socket.path.clone(),
+                None => codex_daemon_socket().await.ok().flatten()?,
+            };
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
+                    .await
+                    .ok()?;
+            connection.initialize().await?;
+            let status = codex::thread_status(&mut connection, &identity.id).await?;
+            if status.is_loaded() || dedicated.is_some() {
+                return Some(status.is_loaded());
+            }
+            let foreground = host.native_session_is_foreground(&identity).await.ok()?;
+            (host.window_id_at(&target).await.ok().flatten().as_deref() == Some(window))
+                .then_some(foreground)
+        })
+        .await
+        .flatten()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn codex_only_loaded(socket: &NativeSocket, thread: &str) -> bool {
+        until(
+            Instant::now() + Duration::from_millis(150),
+            loaded_codex_conversation(socket, Some(thread)),
+        )
+        .await
+        .flatten()
+        .as_deref()
+            == Some(thread)
+    }
+
+    /// Resolve the unique selectable conversation on an authenticated native listener.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn codex_loaded_conversation(socket: &NativeSocket) -> HostFuture<'_, Option<String>> {
+        Box::pin(loaded_codex_conversation(socket, None))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn loaded_codex_conversation(
+        socket: &NativeSocket,
+        expected: Option<&str>,
+    ) -> Option<String> {
+        let mut connection =
+            CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
+                .await
+                .ok()?;
+        connection.initialize().await?;
+        selectable_codex_conversation(&mut connection, expected).await
+    }
+
+    async fn selectable_codex_conversation(
+        connection: &mut CodexConnection,
+        expected: Option<&str>,
+    ) -> Option<String> {
+        connection
+            .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
+            .await?;
+        let response = connection.reply(20).await?;
+        let result = response.get("result")?;
+        if !result
+            .get("nextCursor")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            return None;
+        }
+        let ids = result.get("data")?.as_array()?;
+        let mut conversation = None;
+        for (offset, id) in ids.iter().enumerate() {
+            let id = id.as_str().filter(|id| codex_thread_id(id))?;
+            if expected != Some(id) {
+                let request_id = 21 + offset as u64;
+                connection
+                    .send(
+                        &serde_json::json!({
+                            "id":request_id, "method":"thread/read",
+                            "params":{"threadId":id,"includeTurns":false}
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                let reply = connection.reply(request_id).await?;
+                let thread = &reply["result"]["thread"];
+                if thread["id"].as_str() != Some(id) {
+                    return None;
+                }
+                // A title-generation helper is not a selectable conversation.
+                if thread["threadSource"] == "thread_title" {
+                    continue;
+                }
+            }
+            if conversation.replace(id).is_some() {
+                return None;
+            }
+        }
+        conversation.map(str::to_owned)
+    }
+
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
         let home = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
@@ -2237,42 +2983,14 @@ pub mod native_input {
     }
 
     async fn codex_daemon_socket_at(home: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
-        use std::io::{Error, ErrorKind};
-        use std::os::unix::{
-            ffi::OsStrExt as _,
-            fs::{FileTypeExt as _, MetadataExt as _},
-        };
+        codex::resolve_protected_alias(&home.join("app-server-control/app-server-control.sock"))
+            .await
+    }
 
-        let directory = home.join("app-server-control");
-        let name = "app-server-control.sock";
-        let target = match tokio::fs::read_link(directory.join(name)).await {
-            Ok(target) => target,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-
-        // Codex uses an alias for its protected local endpoint. A socket bound
-        // directly at the alias can be an SSH forward.
-        let alias = tokio::fs::canonicalize(directory).await?.join(name);
-        let digest = Sha256::digest(alias.as_os_str().as_bytes());
-        let uid = nix::unistd::geteuid().as_raw();
-        let protected = tokio::fs::canonicalize("/tmp")
-            .await?
-            .join(format!("codex-daemon-{uid}"));
-        let endpoint = protected.join(hex::encode(digest));
-        let metadata = tokio::fs::symlink_metadata(&protected).await?;
-        if target != endpoint
-            || !metadata.is_dir()
-            || metadata.uid() != uid
-            || metadata.mode() & 0o777 != 0o700
-        {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let metadata = tokio::fs::symlink_metadata(&endpoint).await?;
-        if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        Ok(Some(endpoint))
+    /// Compute the private Codex endpoint corresponding to a rendezvous alias.
+    /// This provides a cleanup path even if Codex died before publishing the alias.
+    pub fn codex_protected_socket_path(alias: &std::path::Path) -> std::io::Result<PathBuf> {
+        codex::protected_socket_path(alias)
     }
 
     struct CodexStdio {
@@ -2291,7 +3009,15 @@ pub mod native_input {
 
         async fn open(endpoint: &CodexQueue) -> Option<Self> {
             if let Some(path) = &endpoint.socket {
-                return Self::open_socket(path).await;
+                match Self::connect_socket_with_window(path, endpoint.window.as_ref()).await {
+                    Ok(socket) => return Some(socket),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        ) && endpoint.window.is_none() => {}
+                    Err(_) => return None,
+                }
             }
 
             let mut child = Command::new(&endpoint.executable)
@@ -2311,10 +3037,27 @@ pub mod native_input {
             })))
         }
 
-        async fn open_socket(path: &std::path::Path) -> Option<Self> {
-            let stream = tokio::net::UnixStream::connect(path).await.ok()?;
-            if stream.peer_cred().ok()?.uid() != nix::unistd::geteuid().as_raw() {
-                return None;
+        #[cfg(test)]
+        async fn connect_socket(path: &std::path::Path) -> std::io::Result<Self> {
+            Self::connect_socket_with_window(path, None).await
+        }
+
+        async fn connect_socket_with_window(
+            path: &std::path::Path,
+            window: Option<&azami_plugin::worker::NativeSocket>,
+        ) -> std::io::Result<Self> {
+            let path = match window {
+                Some(window) => {
+                    std::borrow::Cow::Owned(codex::verify_window_socket_path(window).await?)
+                }
+                None => std::borrow::Cow::Borrowed(path),
+            };
+            let stream = tokio::net::UnixStream::connect(path.as_ref()).await?;
+            if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(window) = window {
+                codex::verify_window_peer(&stream, window)?;
             }
             let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
                 .max_message_size(Some(Self::MAX_REPLY_BYTES))
@@ -2325,8 +3068,8 @@ pub mod native_input {
                 Some(config),
             )
             .await
-            .ok()?;
-            Some(Self::Socket(Box::new(socket)))
+            .map_err(std::io::Error::other)?;
+            Ok(Self::Socket(Box::new(socket)))
         }
 
         async fn send(&mut self, json: &str) -> Option<()> {
@@ -2348,33 +3091,89 @@ pub mod native_input {
         }
 
         async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
+            self.read_reply(id).await.ok()
+        }
+
+        async fn read_reply(&mut self, id: u64) -> std::io::Result<serde_json::Value> {
             use futures_util::StreamExt as _;
+            use std::io::{Error, ErrorKind};
             use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
-            use tokio_tungstenite::tungstenite::Message;
+            use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 
             for _ in 0..32 {
                 let value: serde_json::Value = match self {
                     Self::Stdio(stdio) => {
                         let mut line = Vec::new();
                         let mut bounded = (&mut stdio.output).take(Self::MAX_REPLY_BYTES as u64);
-                        if bounded.read_until(b'\n', &mut line).await.ok()? == 0
-                            || !line.ends_with(b"\n")
-                        {
-                            return None;
+                        if bounded.read_until(b'\n', &mut line).await? == 0 {
+                            return Err(ErrorKind::UnexpectedEof.into());
                         }
-                        serde_json::from_slice(&line).ok()?
+                        if !line.ends_with(b"\n") {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        serde_json::from_slice(&line)?
                     }
-                    Self::Socket(socket) => match socket.next().await?.ok()? {
-                        Message::Text(text) => serde_json::from_str(text.as_str()).ok()?,
-                        Message::Close(_) => return None,
-                        _ => continue,
-                    },
+                    Self::Socket(socket) => {
+                        let frame = socket
+                            .next()
+                            .await
+                            .ok_or(ErrorKind::UnexpectedEof)?
+                            .map_err(|error| match error {
+                                SocketError::Capacity(_) => {
+                                    Error::new(ErrorKind::InvalidData, error)
+                                }
+                                SocketError::Io(error) => error,
+                                _ => Error::other(error),
+                            })?;
+                        match frame {
+                            Message::Text(text) => serde_json::from_str(text.as_str())?,
+                            Message::Close(_) => return Err(ErrorKind::UnexpectedEof.into()),
+                            _ => continue,
+                        }
+                    }
                 };
                 if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return Some(value);
+                    return Ok(value);
                 }
             }
-            None
+            Err(ErrorKind::InvalidData.into())
+        }
+
+        async fn probe_active_turn(&mut self, session: &str) -> std::io::Result<Option<String>> {
+            use std::io::ErrorKind;
+
+            self.send(&codex::latest_turn_request(session))
+                .await
+                .ok_or(ErrorKind::BrokenPipe)?;
+            let reply = self.read_reply(3).await?;
+            if reply["error"]["code"] == -32601 && matches!(self, Self::Socket(_)) {
+                self.send(&codex::compatible_turn_request(session))
+                    .await
+                    .ok_or(ErrorKind::BrokenPipe)?;
+                let reply = self.read_reply(5).await?;
+                return Ok(codex::compatible_active_turn_id(&reply, session));
+            }
+            Ok(codex::active_turn_id(&reply))
+        }
+
+        async fn open_initialized(
+            endpoint: &CodexQueue,
+            socket_only: bool,
+            stage: Option<&mut DeadlineStage>,
+        ) -> Option<Self> {
+            let mut connection = match (&endpoint.socket, socket_only) {
+                (Some(path), true) => {
+                    Self::connect_socket_with_window(path, endpoint.window.as_ref())
+                        .await
+                        .ok()?
+                }
+                _ => Self::open(endpoint).await?,
+            };
+            if let Some(stage) = stage {
+                *stage = DeadlineStage::Initialize;
+            }
+            connection.initialize().await?;
+            Some(connection)
         }
 
         async fn initialize(&mut self) -> Option<()> {
@@ -2387,57 +3186,345 @@ pub mod native_input {
         }
     }
 
-    async fn submit_codex(
+    async fn submit_legacy_codex<F: Future<Output = Result<(), NonSubmissionReason>>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        verify_window: impl Fn() -> F,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
-        let before_input = || {
-            SubmissionOutcome::DefinitiveNonSubmission(
-                if Instant::now() >= request.deadline || permit_expired() {
-                    NonSubmissionReason::DeadlineExpired
-                } else {
-                    NonSubmissionReason::RejectedBeforeInput
-                },
-            )
+        match submit_codex(
+            endpoint,
+            session,
+            delivery_id,
+            (None, false),
+            request,
+            (
+                permit_expired,
+                verify_window,
+                None,
+                (false, std::future::ready(Ok(false))),
+            ),
+            Some(stage),
+        )
+        .await
+        {
+            Ok(codex::QueueReply::NotLoaded) if endpoint.window.is_some() => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput)
+            }
+            Ok(_) => SubmissionOutcome::Uncertain,
+            Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
+        }
+    }
+
+    async fn submit_codex<E: From<NonSubmissionReason>, F: Future<Output = Result<(), E>>>(
+        endpoint: &CodexQueue,
+        session: &str,
+        delivery_id: &str,
+        (client_message_id, steer_message): (Option<&str>, bool),
+        request: Submission<'_>,
+        (permit_expired, verify_window, reconciliation, (held, foreground)): (
+            impl Fn() -> bool,
+            impl Fn() -> F,
+            Option<CodexHistoryCheck<'_>>,
+            (
+                bool,
+                impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
+            ),
+        ),
+        mut stage: Option<&mut DeadlineStage>,
+    ) -> Result<codex::QueueReply, E> {
+        let verify_conversation = async |connection: &mut CodexConnection| {
+            endpoint.window.is_none()
+                || until(
+                    request.deadline,
+                    selectable_codex_conversation(connection, None),
+                )
+                .await
+                .flatten()
+                .as_deref()
+                    == Some(session)
         };
-        let ready = until(request.deadline, async {
-            let mut connection = CodexConnection::open(endpoint).await?;
-            *stage = DeadlineStage::Initialize;
-            connection.initialize().await?;
-            Some(connection)
-        })
+        let before_input = || {
+            if Instant::now() >= request.deadline || permit_expired() {
+                NonSubmissionReason::DeadlineExpired
+            } else {
+                NonSubmissionReason::RejectedBeforeInput
+            }
+        };
+        if held && endpoint.socket.is_none() {
+            return Ok(if reconciliation.is_some() {
+                codex::QueueReply::EndpointUnavailable
+            } else {
+                codex::QueueReply::NotLoaded
+            });
+        }
+        let ready = until(
+            request.deadline,
+            CodexConnection::open_initialized(
+                endpoint,
+                reconciliation.is_some() || held,
+                stage.as_deref_mut(),
+            ),
+        )
         .await;
         let Some(Some(mut connection)) = ready else {
-            return before_input();
+            if reconciliation.is_some() {
+                return Ok(codex::QueueReply::EndpointUnavailable);
+            }
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
         };
-        *stage = DeadlineStage::BeforeWrite;
-        let Ok(message_id) = correlation_token() else {
-            return before_input();
+        if let Some(stage) = stage {
+            *stage = DeadlineStage::BeforeWrite;
+        }
+        let require_loaded = endpoint.window.is_some() || held;
+        let probe_thread = async |connection: &mut CodexConnection| {
+            let deadline = request
+                .deadline
+                .min(Instant::now() + Duration::from_millis(150));
+            until(deadline, codex::thread_status(connection, session))
+                .await
+                .flatten()
         };
+        let mut checked = if require_loaded && (reconciliation.is_some() || steer_message) {
+            Some(probe_thread(&mut connection).await)
+        } else {
+            None
+        };
+        if let Some(history) = reconciliation {
+            if endpoint.window.is_some()
+                && !checked
+                    .flatten()
+                    .is_some_and(codex::ThreadStatus::is_loaded)
+            {
+                return Ok(codex::QueueReply::EndpointUnavailable);
+            }
+            let found = until(
+                request.deadline,
+                codex::find_submission(
+                    &mut connection,
+                    session,
+                    delivery_id,
+                    history.reference,
+                    history.scans,
+                ),
+            )
+            .await
+            .flatten();
+            let message = delivery_id.starts_with("delivery:message:");
+            return Ok(match found {
+                Some(codex::SubmissionEvidence::Busy) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::Busy
+                }
+                Some(codex::SubmissionEvidence::Queued) => {
+                    verify_window().await?;
+                    codex::QueueReply::AwaitingPickup
+                }
+                Some(codex::SubmissionEvidence::Idle) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::NoPickup
+                }
+                Some(codex::SubmissionEvidence::InHistory) => {
+                    verify_window().await?;
+                    codex::QueueReply::FoundInHistory
+                }
+                _ => codex::QueueReply::ReconciliationIncomplete,
+            });
+        }
+        let message_id = match client_message_id {
+            Some(id) => std::borrow::Cow::Borrowed(id),
+            None => correlation_token()
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| before_input())?,
+        };
+        let input =
+            serde_json::json!([{"type": "text", "text": request.text, "text_elements": []}]);
+        let mut queue_reason = "non_message";
+        if steer_message
+            && (!require_loaded
+                || checked
+                    .flatten()
+                    .is_some_and(codex::ThreadStatus::is_loaded))
+        {
+            queue_reason = "no_in_progress_turn";
+            let probe_deadline = request
+                .deadline
+                .min(Instant::now() + Duration::from_millis(150));
+            let active_turn =
+                match until(probe_deadline, connection.probe_active_turn(session)).await {
+                    Some(Ok(turn)) => turn,
+                    Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
+                        return Err(before_input().into());
+                    }
+                    unavailable => {
+                        queue_reason = if unavailable.is_none() {
+                            "turn_probe_timed_out"
+                        } else {
+                            "turn_probe_invalid"
+                        };
+                        // A late or oversized probe response must not be read as
+                        // the reply to a later input on this connection.
+                        drop(connection);
+                        let Some(Some(fresh)) = until(
+                            request.deadline,
+                            CodexConnection::open_initialized(endpoint, held, None),
+                        )
+                        .await
+                        else {
+                            return Err(before_input().into());
+                        };
+                        connection = fresh;
+                        checked = None;
+                        None
+                    }
+                };
+            if let Some(turn) = active_turn {
+                if !verify_conversation(&mut connection).await {
+                    return Err(before_input().into());
+                }
+                verify_window().await?;
+                if Instant::now() >= request.deadline || permit_expired() {
+                    return Err(before_input().into());
+                }
+                let steer = serde_json::json!({
+                    "id": 4,
+                    "method": "turn/steer",
+                    "params": {
+                        "threadId": session,
+                        "expectedTurnId": turn,
+                        "input": input,
+                        "clientUserMessageId": message_id,
+                    },
+                })
+                .to_string();
+                let reply = until(request.deadline, async {
+                    connection.send(&steer).await?;
+                    connection.reply(4).await
+                })
+                .await
+                .flatten();
+                let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
+                    // An acknowledged steer can still be dropped on interruption,
+                    // before a hook or history records the input.
+                    return Ok(codex::QueueReply::Uncertain);
+                };
+                queue_reason = refusal;
+                // Steering can be refused because the thread unloaded.
+                checked = None;
+            }
+        }
+        let status = match checked {
+            Some(check) => check,
+            None if client_message_id.is_some() || require_loaded => {
+                probe_thread(&mut connection).await
+            }
+            None => None,
+        };
+        let mut shared_foreground = false;
+        if matches!(connection, CodexConnection::Socket(_))
+            && status == Some(codex::ThreadStatus::NotLoaded)
+        {
+            if endpoint.window.is_none() && delivery_id.starts_with("delivery:message:") {
+                shared_foreground =
+                    matches!(until(request.deadline, foreground).await, Some(Ok(true)));
+            }
+            verify_window().await?;
+            if Instant::now() >= request.deadline || permit_expired() {
+                return Err(before_input().into());
+            }
+            if !shared_foreground {
+                return Ok(codex::QueueReply::NotLoaded);
+            }
+        }
+        if require_loaded
+            && !shared_foreground
+            && !status.is_some_and(codex::ThreadStatus::is_loaded)
+        {
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
+        }
         let queue = serde_json::json!({
             "id": 2,
             "method": "thread/queue/add",
             "params": {
                 "threadId": session,
-                "input": [{"type": "text", "text": request.text, "text_elements": []}],
+                "input": input,
                 "clientUserMessageId": message_id,
             },
-        });
+        })
+        .to_string();
+        if !verify_conversation(&mut connection).await {
+            return Err(before_input().into());
+        }
+        verify_window().await?;
         if Instant::now() >= request.deadline || permit_expired() {
-            return before_input();
+            return Err(before_input().into());
         }
         let reply = until(request.deadline, async {
-            connection.send(&queue.to_string()).await?;
+            connection.send(&queue).await?;
             connection.reply(2).await
         })
         .await;
-        codex::record_queue_reply(reply.flatten(), delivery_id);
-        // A queue reply confirms enqueue, not consumption by the target turn.
-        SubmissionOutcome::Uncertain
+        let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
+        if client_message_id.is_some() {
+            let reason = match (queue_reason, status) {
+                ("no_in_progress_turn", Some(codex::ThreadStatus::NotLoaded)) => {
+                    "thread_not_loaded"
+                }
+                _ => queue_reason,
+            };
+            let event = serde_json::json!({
+                "event": "codex_queue_selected",
+                "delivery_id": delivery_id,
+                "reason": reason,
+                "daemon_socket_found": endpoint.socket.is_some(),
+                "transport": if matches!(connection, CodexConnection::Socket(_)) { "daemon_socket" } else { "stdio" },
+                "thread_status": status.map(codex::ThreadStatus::as_str),
+                "queue_accepted": reply == codex::QueueReply::Accepted,
+            });
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!("{event}"),
+            );
+        }
+        if reply == codex::QueueReply::Accepted && status != Some(codex::ThreadStatus::Active) {
+            return Ok(codex::QueueReply::AwaitingPickup);
+        }
+        Ok(reply)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verified_claude_peer(
+        stream: &tokio::net::UnixStream,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        use tokio::net::UnixStream;
+
+        let (_, local) =
+            UnixStream::pair().map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        let own = local
+            .peer_cred()
+            .map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        let peer = stream
+            .peer_cred()
+            .map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        if own.uid() != peer.uid() {
+            return Err(NativeRouteRejection::PeerUidMismatch);
+        }
+        if peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(process_id) {
+            return Err(NativeRouteRejection::PeerPidMismatch);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -2450,21 +3537,14 @@ pub mod native_input {
         permit_expired: impl Fn() -> bool,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
-        use tokio::{io::AsyncWriteExt as _, net::UnixStream};
-        let mut stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
+        use tokio::net::UnixStream;
+
+        let stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
             Some(Ok(stream)) => stream,
             Some(Err(_)) => return SubmissionOutcome::Unavailable,
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
-        let peer_matches = UnixStream::pair()
-            .ok()
-            .and_then(|(local, _)| local.peer_cred().ok())
-            .zip(stream.peer_cred().ok())
-            .is_some_and(|(local, peer)| {
-                local.uid() == peer.uid()
-                    && peer.pid().and_then(|pid| u32::try_from(pid).ok()) == Some(socket.process_id)
-            });
-        if !peer_matches {
+        if verified_claude_peer(&stream, socket.process_id).is_err() {
             return SubmissionOutcome::Unavailable;
         }
         *stage = DeadlineStage::Reobservation;
@@ -2492,12 +3572,28 @@ pub mod native_input {
                 NonSubmissionReason::DeadlineExpired,
             );
         }
-        let _ = until(request.deadline, async {
-            stream.write_all(payload.as_bytes()).await?;
-            stream.shutdown().await
-        })
-        .await;
-        SubmissionOutcome::Uncertain
+        finish_claude_write(stream, payload.as_bytes(), request.deadline).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn finish_claude_write(
+        mut stream: tokio::net::UnixStream,
+        remaining: &[u8],
+        deadline: Instant,
+    ) -> SubmissionOutcome {
+        use tokio::io::AsyncWriteExt as _;
+
+        if !remaining.is_empty()
+            && !matches!(
+                until(deadline, stream.write_all(remaining)).await,
+                Some(Ok(()))
+            )
+        {
+            return SubmissionOutcome::Uncertain;
+        }
+        // The complete frame is already written. Close the write side for the peer.
+        let _ = stream.shutdown().await;
+        confirmed_handoff()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2603,50 +3699,65 @@ pub mod native_input {
     }
 
     #[cfg(target_os = "macos")]
+    fn verified_claude_peer(
+        stream: &tokio::net::UnixStream,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        macos_claude_peer(stream, nix::unistd::geteuid().as_raw(), process_id)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_claude_peer(
+        stream: &tokio::net::UnixStream,
+        uid: u32,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        use nix::{
+            sys::socket::{getsockopt, sockopt::LocalPeerPid},
+            unistd::getpeereid,
+        };
+
+        let peer_uid = getpeereid(stream).ok().map(|(uid, _)| uid.as_raw());
+        let peer_pid = getsockopt(stream, LocalPeerPid)
+            .ok()
+            .and_then(|pid| u32::try_from(pid).ok());
+        let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
+            return Err(NativeRouteRejection::PeerIdentityUnavailable);
+        };
+        if peer_uid != uid {
+            return Err(NativeRouteRejection::PeerUidMismatch);
+        }
+        if peer_pid != process_id {
+            return Err(NativeRouteRejection::PeerPidMismatch);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
     async fn write_verified_macos_claude(
         offer: &Delivery,
-        mut stream: tokio::net::UnixStream,
+        stream: tokio::net::UnixStream,
         uid: u32,
         expected: &NativeSocket,
         observed: Option<&NativeSocket>,
         payload: &[u8],
         (deadline, permit_expired): (Instant, impl FnOnce() -> bool),
     ) -> SubmissionOutcome {
-        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
-        use nix::unistd::getpeereid;
-        use tokio::io::AsyncWriteExt as _;
-
         let Some(observed) = observed else {
             return defer_claude_input(offer, NativeRouteRejection::SocketMissing);
         };
         if let Err(reason) = compare_macos_socket(expected, observed) {
             return defer_claude_input(offer, reason);
         }
-        let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
-        let peer_pid = getsockopt(&stream, LocalPeerPid)
-            .ok()
-            .and_then(|pid| u32::try_from(pid).ok());
-        let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
-            return defer_claude_input(offer, NativeRouteRejection::PeerIdentityUnavailable);
-        };
-        if peer_uid != uid {
-            return defer_claude_input(offer, NativeRouteRejection::PeerUidMismatch);
-        }
-        if peer_pid != expected.process_id {
-            return defer_claude_input(offer, NativeRouteRejection::PeerPidMismatch);
+        if let Err(reason) = macos_claude_peer(&stream, uid, expected.process_id) {
+            return defer_claude_input(offer, reason);
         }
         if Instant::now() >= deadline || permit_expired() {
             return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
         }
-        // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
             Ok(written) if written > 0 => {
-                let _ = until(deadline, async {
-                    stream.write_all(&payload[written..]).await?;
-                    stream.shutdown().await
-                })
-                .await;
-                SubmissionOutcome::Uncertain
+                finish_claude_write(stream, &payload[written..], deadline).await
             }
             _ => defer_claude_input(offer, NativeRouteRejection::NoBytesWritten),
         }
@@ -2654,12 +3765,10 @@ pub mod native_input {
     #[cfg(all(test, target_os = "macos"))]
     mod macos_socket_fixture {
         use std::num::NonZeroU64;
-        use tokio::{
-            io::AsyncReadExt as _,
-            net::{UnixListener, UnixStream},
-        };
 
         use super::*;
+        use crate::delivery::socket_fixture::buffered_input;
+        use tokio::net::{UnixListener, UnixStream};
 
         #[tokio::test]
         async fn macos_switch_during_final_input_check_sends_zero_bytes() {
@@ -2708,7 +3817,7 @@ pub mod native_input {
             let host = Switched(expected.clone());
             let offer = Delivery::default();
             let mut stage = DeadlineStage::Connect;
-            let (outcome, received) = tokio::join!(
+            let (outcome, accepted) = tokio::join!(
                 submit_macos_claude(
                     &offer,
                     &host,
@@ -2722,18 +3831,14 @@ pub mod native_input {
                     || false,
                     &mut stage,
                 ),
-                async {
-                    let (mut connection, _) = listener.accept().await.unwrap();
-                    let mut bytes = Vec::new();
-                    connection.read_to_end(&mut bytes).await.unwrap();
-                    bytes
-                },
+                listener.accept(),
             );
             assert_eq!(
                 outcome,
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
             );
-            assert!(received.is_empty());
+            let (peer, _) = accepted.unwrap();
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
         }
 
         #[tokio::test(start_paused = true)]
@@ -2756,7 +3861,7 @@ pub mod native_input {
             let mut cases = vec![("matched", uid, expected.clone(), Some(expected.clone()))];
             cases.push(("uid", uid ^ 1, expected.clone(), Some(expected.clone())));
             let mut wrong_pid = expected.clone();
-            wrong_pid.process_id ^= 1;
+            wrong_pid.process_id = crate::SYNTHETIC_PID;
             cases.push(("pid", uid, wrong_pid.clone(), Some(wrong_pid)));
             cases.push(("missing", uid, expected.clone(), None));
             for (name, change) in [
@@ -2776,7 +3881,13 @@ pub mod native_input {
             cases.push(("partial", uid, expected.clone(), Some(expected.clone())));
 
             for (name, uid, expected, observed) in cases {
-                let stream = UnixStream::connect(&path).await.unwrap();
+                let connected = UnixStream::connect(&path)
+                    .await
+                    .unwrap()
+                    .into_std()
+                    .unwrap();
+                // Reproduce a child retaining the descriptor after the writer returns.
+                let stream = UnixStream::from_std(connected.try_clone().unwrap()).unwrap();
                 let (peer, _) = listener.accept().await.unwrap();
                 let large_payload;
                 let payload = if name == "partial" {
@@ -2801,18 +3912,10 @@ pub mod native_input {
                     ),
                 )
                 .await;
-                // The writer has returned and dropped its stream. Inspect the
-                // bytes already queued by the kernel without waiting for reactor
-                // readiness on the paused clock or for an inherited writer descriptor to close.
-                let mut received = Vec::new();
-                let mut peer = peer.into_std().unwrap();
-                match std::io::Read::read_to_end(&mut peer, &mut received) {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => panic!("read socket bytes for {name}: {error}"),
-                }
+                let received = buffered_input(peer.into_std().unwrap());
+                drop(connected);
                 if name == "matched" {
-                    assert_eq!(outcome, SubmissionOutcome::Uncertain);
+                    assert_eq!(outcome, confirmed_handoff());
                     assert_eq!(received, b"fixture input");
                 } else if name == "partial" {
                     assert!(!received.is_empty());
@@ -2847,10 +3950,15 @@ pub mod native_input {
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
 
         use super::*;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use crate::delivery::socket_fixture::buffered_input;
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_delayed_fixture_worker,
             connect_fixture_worker, connect_fixture_worker_with_capabilities,
         };
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use crate::delivery::tests::connect_delayed_fixture_worker_in_generation;
 
         #[tokio::test(start_paused = true)]
         async fn closing_the_input_gate_interrupts_admission_backoff() {
@@ -3061,7 +4169,7 @@ pub mod native_input {
         #[tokio::test(start_paused = true)]
         async fn macos_final_observation_timeout_reports_admitted_deadline_without_input() {
             use std::num::NonZeroU64;
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = NativeSocket {
@@ -3093,31 +4201,22 @@ pub mod native_input {
             let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
             let offer = Delivery::default();
             let mut stage = DeadlineStage::Connect;
-            let (outcome, received) = tokio::join!(
-                submit_macos_claude(
-                    &offer,
-                    &host,
-                    &socket,
-                    Submission {
-                        target: &socket.identity.target,
-                        expected_session: &socket.identity.binding,
-                        text: "fixture input",
-                        deadline,
-                    },
-                    || false,
-                    &mut stage,
-                ),
-                async {
-                    let (mut peer, _) =
-                        tokio::time::timeout(Duration::from_secs(2), listener.accept())
-                            .await
-                            .unwrap()
-                            .unwrap();
-                    let mut received = Vec::new();
-                    peer.read_to_end(&mut received).await.unwrap();
-                    received
+            let outcome = submit_macos_claude(
+                &offer,
+                &host,
+                &socket,
+                Submission {
+                    target: &socket.identity.target,
+                    expected_session: &socket.identity.binding,
+                    text: "fixture input",
+                    deadline,
                 },
-            );
+                || false,
+                &mut stage,
+            )
+            .await;
+            let (peer, _) = listener.into_std().unwrap().accept().unwrap();
+            let received = buffered_input(peer);
             assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
             assert!(received.is_empty());
             assert_eq!(
@@ -3143,7 +4242,16 @@ pub mod native_input {
             lookup_delay: Duration,
         }
 
+        const WINDOW: &str = "window";
+
         impl WorkerHost for Host {
+            fn window_id_at<'a>(
+                &'a self,
+                _target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(Some(WINDOW.into()))))
+            }
+
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
                 panic!("the native fixture uses the provider's read-only identity lookup")
             }
@@ -3223,7 +4331,7 @@ pub mod native_input {
             }
         }
 
-        fn offer() -> Delivery {
+        pub(super) fn offer() -> Delivery {
             let mut offer = Delivery {
                 action: DeliveryAction::FencedHandOff.into(),
                 delivery_id: "delivery".into(),
@@ -3348,7 +4456,7 @@ pub mod native_input {
                 let catalog = crate::product_catalog(language).unwrap();
                 let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
                 let (header, body) = rendered.split_once("\n\n").unwrap();
-                assert_eq!(header.lines().count(), 3, "{header}");
+                assert_eq!(header.lines().count(), 6, "{header}");
                 for expected in [
                     "azami task list --team='run:reviewer'\\''s'",
                     &format!(
@@ -3398,6 +4506,7 @@ pub mod native_input {
             CodexQueue {
                 executable,
                 socket: None,
+                window: None,
             }
         }
 
@@ -3411,9 +4520,13 @@ case "$#:$1:$2:$3" in
   *) exit 1 ;;
 esac
 IFS= read -r initialize || exit 1
+: > "$(dirname "$0")/initializing"
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r initialized || exit 1
 IFS= read -r request || exit 1
+case "$request" in
+  *thread/read*) printf '%s\n' '{"id":6,"result":{}}'; IFS= read -r request || exit 1 ;;
+esac
 printf '%s\n' "$request" >> "$(dirname "$0")/transcript"
 printf '%s\n' '{"id":2,"result":{}}'
 "#,
@@ -3423,9 +4536,1138 @@ printf '%s\n' '{"id":2,"result":{}}'
             program
         }
 
+        #[tokio::test]
+        async fn direct_codex_uses_the_pinned_thread_and_submits_the_whole_body() {
+            let directory = tempfile::tempdir().unwrap();
+            let executable = queue_fixture(directory.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: true,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: BINDING.into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            let text = "Complete message.\nSecond line.";
+            let agents = AgentCatalog::bundled().unwrap();
+            assert!(matches!(
+                try_direct_input_with(
+                    &host,
+                    &agents,
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    text,
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::None,
+                        false,
+                        &AtomicU8::default(),
+                    ),
+                    (
+                        async |session: &str, _: Instant| {
+                            assert_eq!(session, SESSION);
+                            Ok(CodexQueue {
+                                executable: executable.clone(),
+                                socket: None,
+                                window: None,
+                            })
+                        },
+                        |_: &str, _| true,
+                        || std::future::ready(Ok(())),
+                    ),
+                )
+                .await,
+                Ok(DirectInput::CodexAwaitingPickup)
+            ));
+            assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+            let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&transcript).unwrap();
+            assert_eq!(request["params"]["threadId"], SESSION);
+            assert_eq!(request["params"]["input"][0]["text"], text);
+            assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
+        }
+
+        #[tokio::test]
+        async fn a_receipt_that_arrives_during_route_selection_stops_native_input() {
+            let directory = tempfile::tempdir().unwrap();
+            let executable = queue_fixture(directory.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let receipt = AtomicBool::new(false);
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: BINDING.into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            assert!(!receipt.load(Ordering::Relaxed));
+            let result = try_direct_input_with(
+                &host,
+                &AgentCatalog::bundled().unwrap(),
+                &offer,
+                &TargetId(offer.pane_id.clone()),
+                "The original input",
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::None,
+                    false,
+                    &AtomicU8::default(),
+                ),
+                (
+                    async |_: &str, _: Instant| {
+                        receipt.store(true, Ordering::Relaxed);
+                        Ok(unpinned_queue(executable.clone()))
+                    },
+                    |_: &str, _| true,
+                    || {
+                        assert!(receipt.load(Ordering::Relaxed));
+                        std::future::ready(Err(DirectWindowError::SavedStartReceipt))
+                    },
+                ),
+            )
+            .await;
+            assert!(matches!(result, Err(DirectWindowError::SavedStartReceipt)));
+            assert!(!directory.path().join("transcript").exists());
+        }
+
+        #[tokio::test]
+        async fn direct_codex_steers_only_messages_and_queues_only_after_explicit_refusal() {
+            let accepted = serde_json::json!({"id":4,"result":{"turnId":"active-turn"}});
+            let error = |message: &str| {
+                serde_json::json!({
+                    "id":4,"error":{"code":-32600,"message":message},
+                })
+            };
+            let stopped = error("no active turn to steer");
+            let mismatch = error("expected active turn id `active-turn` but found `next-turn`");
+            let review = serde_json::json!({
+                "id":4,"error":{"code":-32600,"message":"cannot steer a review turn",
+                "data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"review"}}}},
+            });
+            let compact = serde_json::json!({
+                "id":4,"error":{"code":-32600,"message":"cannot steer a compact turn",
+                "data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"compact"}}}},
+            });
+            let unknown = error("Unexpected rejection");
+            let malformed = serde_json::json!({"id":4,"result":{"turnId":"next-turn"}});
+            for (purpose, status, reply, queue, thread_status, queue_reason) in [
+                (
+                    DeliveryPurpose::Work,
+                    "inProgress",
+                    Some(&accepted),
+                    true,
+                    "active",
+                    Some("non_message"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "completed",
+                    Some(&accepted),
+                    true,
+                    "notLoaded",
+                    Some("thread_not_loaded"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "completed",
+                    Some(&accepted),
+                    true,
+                    "idle",
+                    Some("no_in_progress_turn"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&accepted),
+                    false,
+                    "active",
+                    None,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&stopped),
+                    true,
+                    "idle",
+                    Some("no_active_turn"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&mismatch),
+                    true,
+                    "active",
+                    Some("turn_id_mismatch"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&review),
+                    true,
+                    "active",
+                    Some("review"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&compact),
+                    true,
+                    "active",
+                    Some("compact"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&unknown),
+                    false,
+                    "active",
+                    None,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&malformed),
+                    false,
+                    "active",
+                    None,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    None,
+                    false,
+                    "active",
+                    None,
+                ),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let executable = queue_fixture(directory.path());
+                let fixtures = directory.path();
+                let probe = serde_json::json!({
+                    "id":3,"result":{"data":[{"id":"active-turn","status":status}]}
+                });
+                std::fs::write(fixtures.join("probe"), format!("{probe}\n")).unwrap();
+                let thread = serde_json::json!({
+                    "id": 6, "result": {"thread": {"id": SESSION, "status": {"type": thread_status}}},
+                });
+                std::fs::write(fixtures.join("thread"), format!("{thread}\n")).unwrap();
+                let reply = reply.map_or_else(String::new, |reply| format!("{reply}\n"));
+                std::fs::write(fixtures.join("steer"), &reply).unwrap();
+                let mut script = std::fs::read_to_string(&executable).unwrap();
+                script.truncate(script.find("IFS= read -r request").unwrap());
+                script.push_str(
+                    r#"while IFS= read -r request; do
+  dir=$(dirname "$0")
+  printf '%s\n' "$request" >> "$dir/transcript"
+  case "$request" in
+    *thread/turns/list*) /bin/cat "$dir/probe" ;;
+    *turn/steer*) /bin/cat "$dir/steer"; if [ ! -s "$dir/steer" ]; then exit 0; fi ;;
+    *thread/read*) /bin/cat "$dir/thread" ;;
+    *thread/queue/add*) printf '%s\n' '{"id":2,"result":{}}'; exit 0 ;;
+    *) exit 1 ;;
+  esac
+done
+"#,
+                );
+                std::fs::write(&executable, script).unwrap();
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let offer = Delivery {
+                    delivery_id: if purpose == DeliveryPurpose::TeamMessage {
+                        "delivery:message:fixture".into()
+                    } else {
+                        "delivery:work:fixture".into()
+                    },
+                    purpose: purpose.into(),
+                    action: DeliveryAction::DirectHandOff.into(),
+                    window_id: Some(WINDOW.into()),
+                    ..offer()
+                };
+                let text = "Long private message.\n".repeat(900);
+                let (logs, mut emitted) = tokio::sync::mpsc::unbounded_channel();
+                let result = crate::diagnostics::with_sink(
+                    move |_, line| logs.send(line).unwrap(),
+                    try_direct_input_with(
+                        &host,
+                        &AgentCatalog::bundled().unwrap(),
+                        &offer,
+                        &TargetId(offer.pane_id.clone()),
+                        &text,
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false,
+                            &AtomicU8::default(),
+                        ),
+                        (
+                            async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                            |_: &str, _| true,
+                            || std::future::ready(Ok(())),
+                        ),
+                    ),
+                )
+                .await
+                .unwrap();
+                let actual = std::iter::from_fn(|| emitted.try_recv().ok())
+                    .map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap())
+                    .find(|entry| entry["event"] == "codex_queue_selected");
+                assert_eq!(
+                    actual.as_ref().and_then(|entry| entry["reason"].as_str()),
+                    queue_reason
+                );
+                if let Some(entry) = actual {
+                    assert_eq!(entry["delivery_id"], offer.delivery_id);
+                    assert_eq!(entry["daemon_socket_found"], false);
+                    assert_eq!(entry["transport"], "stdio");
+                    assert_eq!(entry["thread_status"], thread_status);
+                    assert_eq!(entry["queue_accepted"], true);
+                    assert!(!entry.to_string().contains("Long private message"));
+                }
+                match (purpose, queue, thread_status, result) {
+                    (
+                        DeliveryPurpose::Work,
+                        true,
+                        "active",
+                        DirectInput::Native(
+                            azami_client::DirectDeliveryRoute::CodexQueued,
+                            SubmissionOutcome::ConfirmedHandoff(_),
+                        ),
+                    )
+                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup)
+                    | (
+                        DeliveryPurpose::TeamMessage,
+                        false,
+                        _,
+                        DirectInput::Native(_, SubmissionOutcome::Uncertain),
+                    ) => {}
+                    _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
+                }
+                let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
+                let requests = transcript
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .collect::<Vec<_>>();
+                let mut expected = Vec::new();
+                if purpose == DeliveryPurpose::TeamMessage {
+                    expected.push("thread/turns/list");
+                    assert_eq!(requests[0]["params"]["limit"], 1);
+                    assert_eq!(requests[0]["params"]["itemsView"], "notLoaded");
+                    assert_eq!(requests[0]["params"]["sortDirection"], "desc");
+                    if status == "inProgress" {
+                        expected.push("turn/steer");
+                        assert_eq!(requests[1]["params"]["expectedTurnId"], "active-turn");
+                    }
+                }
+                if queue {
+                    expected.push("thread/read");
+                    expected.push("thread/queue/add");
+                }
+                assert_eq!(
+                    requests
+                        .iter()
+                        .map(|r| r["method"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                for request in requests.iter().filter(|r| {
+                    matches!(
+                        r["method"].as_str(),
+                        Some("turn/steer" | "thread/queue/add")
+                    )
+                }) {
+                    assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
+                    assert_eq!(request["params"]["input"][0]["text"], text);
+                }
+            }
+        }
+
+        fn codex_initialization_fixture()
+        -> (tempfile::TempDir, CodexQueue, tokio::net::UnixListener) {
+            let directory = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
+            let path = directory.path().join("codex.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let endpoint = CodexQueue {
+                executable: directory.path().join("unused"),
+                socket: Some(path),
+                window: None,
+            };
+            (directory, endpoint, listener)
+        }
+
+        async fn serve_codex_without_input(
+            listener: tokio::net::UnixListener,
+            replied: &std::cell::Cell<bool>,
+        ) {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
+
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let init = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let init: serde_json::Value = serde_json::from_str(&init).unwrap();
+            assert_eq!(init["method"], "initialize");
+            replied.set(true);
+            socket
+                .send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                .await
+                .unwrap();
+            let initialized = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(initialized, r#"{"method":"initialized"}"#);
+            let mut next = socket.next().await;
+            if let Some(Ok(Message::Text(request))) = &next {
+                let request: serde_json::Value = serde_json::from_str(request).unwrap();
+                assert_eq!(request["method"], "thread/read");
+                let reply = serde_json::json!({"id": request["id"], "result": {}});
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+                next = socket.next().await;
+            }
+            assert!(
+                matches!(
+                    next,
+                    None | Some(Ok(Message::Close(_)))
+                        | Some(Err(Error::Protocol(
+                            ProtocolError::ResetWithoutClosingHandshake
+                        )))
+                ),
+                "unexpected frame after initialization: {next:?}"
+            );
+        }
+
+        async fn run_codex_initialization_fixture(
+            deadline: tokio::time::Instant,
+            listener: tokio::net::UnixListener,
+            replied: &std::cell::Cell<bool>,
+            client: impl Future<Output = ()>,
+        ) -> Result<(), tokio::time::error::Elapsed> {
+            tokio::time::timeout_at(deadline, async {
+                tokio::join!(client, serve_codex_without_input(listener, replied));
+            })
+            .await
+        }
+
+        async fn assert_codex_initialization_fixture_times_out(listener: tokio::net::UnixListener) {
+            use tokio::time::{Instant, timeout_at};
+
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let result = timeout_at(
+                deadline + Duration::from_secs(1),
+                run_codex_initialization_fixture(
+                    deadline,
+                    listener,
+                    &replied,
+                    std::future::ready(()),
+                ),
+            )
+            .await
+            .expect("the fixture must stop at its own deadline");
+            assert!(result.is_err(), "a silent fixture must time out");
+            assert!(!replied.get());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_connection() {
+            let (_directory, _endpoint, listener) = codex_initialization_fixture();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_handshake() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let _silent_peer = tokio::net::UnixStream::connect(endpoint.socket.unwrap())
+                .await
+                .unwrap();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
+        #[tokio::test]
+        async fn direct_codex_checks_window_after_initialization_before_sending() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let client = async {
+                let result = submit_codex(
+                    &endpoint,
+                    SESSION,
+                    "direct-codex",
+                    (Some("direct-codex"), false),
+                    Submission {
+                        target: &TargetId("pane".into()),
+                        expected_session: &SessionId(SESSION.into()),
+                        text: "Do not send to the replacement.",
+                        deadline,
+                    },
+                    (
+                        || false,
+                        async || {
+                            assert!(replied.get());
+                            Err(DirectQueueError::Window(DirectWindowError::Changed))
+                        },
+                        None,
+                        (false, std::future::ready(Ok(false))),
+                    ),
+                    None,
+                )
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(DirectQueueError::Window(DirectWindowError::Changed))
+                ));
+            };
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
+        }
+
+        #[tokio::test]
+        async fn direct_codex_reconciles_a_lost_reply_without_submitting_input() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            let delivery = "delivery:message:lost-reply";
+            let reference = "1234abcd";
+            let text = DeliveryFrame::append_reference("Message body.", reference);
+            let empty = json!({"data": [], "nextCursor": null});
+            let idle = json!({"thread": {"id": SESSION, "turns": [], "status": {"type": "idle"}}});
+            let hook_running = json!({"thread": {"id": SESSION, "turns": [], "status": {"type": "active", "activeFlags": []}}});
+            let queued = json!({"data": [{"clientUserMessageId": delivery, "input": []}]});
+            let in_history = json!({"thread": {"id": SESSION, "turns": [{
+                "itemsView": "full",
+                "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
+            }]}});
+            let paged_history = json!({"data": [{
+                "itemsView": "summary",
+                "items": [{"type": "userMessage", "clientId": delivery}],
+            }]});
+            use codex::QueueReply;
+            for (reads, expected, prior_scans) in [
+                (vec![queued.clone()], QueueReply::AwaitingPickup, 0),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data": [{"itemsView": "summary", "items": []}], "nextCursor": "older"}),
+                        paged_history,
+                    ],
+                    QueueReply::FoundInHistory,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), in_history],
+                    QueueReply::FoundInHistory,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), idle.clone(), queued.clone()],
+                    QueueReply::AwaitingPickup,
+                    0,
+                ),
+                (
+                    vec![json!({"data": [], "nextCursor": "second-page"}), queued],
+                    QueueReply::AwaitingPickup,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), Value::Null, empty.clone()],
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), hook_running.clone(), empty.clone()],
+                    QueueReply::Busy,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), idle.clone(), empty.clone()],
+                    QueueReply::NoPickup,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), empty.clone(), idle.clone(), empty.clone()],
+                    QueueReply::NoPickup,
+                    0,
+                ),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data":[{"itemsView":"summary","items":[]}]}),
+                        empty.clone(),
+                    ],
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    std::iter::once(empty.clone())
+                        .chain(
+                            (1..=8).map(
+                                |page| json!({"data": [], "nextCursor": format!("page-{page}")}),
+                            ),
+                        )
+                        .chain(std::iter::once(empty.clone()))
+                        .collect(),
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), empty.clone()],
+                    QueueReply::ReconciliationIncomplete,
+                    2,
+                ),
+            ] {
+                let directory = tempfile::tempdir_in("/tmp").unwrap();
+                let path = directory.path().join("codex.sock");
+                let endpoint = CodexQueue {
+                    executable: PathBuf::new(),
+                    socket: Some(path.clone()),
+                    window: None,
+                };
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let reconcile = || async {
+                    let history_scans = AtomicU8::new(prior_scans);
+                    submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        delivery,
+                        (Some(delivery), false),
+                        Submission {
+                            target: &target,
+                            expected_session: &session,
+                            text: &text,
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        },
+                        (
+                            || false,
+                            async || Ok(()),
+                            Some(CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
+                            (false, std::future::ready(Ok(false))),
+                        ),
+                        None,
+                    )
+                    .await
+                };
+                assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                let server = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    assert!(socket.next().await.unwrap().is_ok());
+                    socket
+                        .send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                        .await
+                        .unwrap();
+                    assert!(socket.next().await.unwrap().is_ok());
+                    let mut history = false;
+                    let mut pages = 0;
+                    let mut cursor = Value::Null;
+                    for result in reads {
+                        let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                        let mut request: Value = serde_json::from_str(&request).unwrap();
+                        assert_eq!(request["params"]["threadId"], SESSION);
+                        if !history || prior_scans == 2 {
+                            assert_eq!(request["method"], "thread/queue/list");
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            cursor = result["nextCursor"].clone();
+                            history = cursor.is_null();
+                        } else if pages == 0 && result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            socket
+                                .send(Message::Text(
+                                    json!({"id": request["id"], "error": {"code": -32601}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await
+                                .unwrap();
+                            request = serde_json::from_str(
+                                &socket.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], true);
+                            history = false;
+                        } else if result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], false);
+                            history = false;
+                        } else {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            assert_eq!(request["params"]["itemsView"], "summary");
+                            assert_eq!(request["params"]["limit"], 16);
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            pages += 1;
+                            cursor = result["nextCursor"].clone();
+                            if pages == 8
+                                || result.is_null()
+                                || (cursor.is_null()
+                                    && result["data"]
+                                        .as_array()
+                                        .is_some_and(|data| !data.is_empty()))
+                            {
+                                history = false;
+                                cursor = Value::Null;
+                            }
+                        }
+                        let reply = if result.is_null() {
+                            json!({"id": request["id"], "error": {"code": -32603}})
+                        } else {
+                            json!({"id": request["id"], "result": result})
+                        };
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                };
+                let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(reconcile(), server)
+                })
+                .await
+                .unwrap();
+                assert_eq!(outcome.unwrap(), expected);
+            }
+        }
+
+        #[tokio::test]
+        async fn direct_codex_reconciles_an_accepted_steer_after_an_interruption_without_resubmitting()
+         {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+            async fn request(socket: &mut WebSocketStream<tokio::net::UnixStream>) -> Value {
+                let message = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                serde_json::from_str(&message).unwrap()
+            }
+
+            async fn reply(
+                socket: &mut WebSocketStream<tokio::net::UnixStream>,
+                request: &Value,
+                result: Value,
+            ) {
+                let response = json!({"id": request["id"], "result": result});
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+
+            let delivery = "delivery:message:interrupted-steer";
+            let reference = "1234abcd";
+            let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("codex.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let endpoint = CodexQueue {
+                executable: PathBuf::new(),
+                socket: Some(path),
+                window: None,
+            };
+            let server = async {
+                for status in [
+                    "probe-disconnect",
+                    "probe-oversized",
+                    "fresh-queue",
+                    "steer",
+                    "active",
+                    "idle",
+                    "idle",
+                    "queued",
+                ] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let initialize = request(&mut socket).await;
+                    assert_eq!(initialize["method"], "initialize");
+                    reply(&mut socket, &initialize, json!({})).await;
+                    assert_eq!(request(&mut socket).await["method"], "initialized");
+                    if status == "fresh-queue" {
+                        let read = request(&mut socket).await;
+                        assert_eq!(read["method"], "thread/read");
+                        assert_eq!(read["params"]["includeTurns"], false);
+                        reply(
+                            &mut socket,
+                            &read,
+                            json!({"thread": {"id": SESSION, "status": {"type": "idle"}}}),
+                        )
+                        .await;
+                        let enqueue = request(&mut socket).await;
+                        assert_eq!(enqueue["method"], "thread/queue/add");
+                        assert_eq!(enqueue["params"]["input"][0]["text"], text);
+                        reply(&mut socket, &enqueue, json!({})).await;
+                    } else if matches!(status, "steer" | "probe-disconnect" | "probe-oversized") {
+                        let probe = request(&mut socket).await;
+                        assert_eq!(probe["method"], "thread/turns/list");
+                        let unsupported = json!({
+                            "id": probe["id"],
+                            "error": {"code": -32601, "message": "paginated_threads is not supported yet"}
+                        });
+                        socket
+                            .send(Message::Text(unsupported.to_string().into()))
+                            .await
+                            .unwrap();
+                        let compatible = request(&mut socket).await;
+                        assert_eq!(compatible["method"], "thread/read");
+                        assert_eq!(
+                            compatible["params"],
+                            json!({"threadId": SESSION, "includeTurns": true})
+                        );
+                        if status == "probe-disconnect" {
+                            socket.close(None).await.unwrap();
+                            assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                            continue;
+                        }
+                        if status == "probe-oversized" {
+                            use tokio::io::AsyncWriteExt as _;
+
+                            // An oversized frame is rejected as soon as its
+                            // header is read, before the body can be written.
+                            let mut header = [0; 10];
+                            header[..2].copy_from_slice(&[0x81, 127]);
+                            let length = (CodexConnection::MAX_REPLY_BYTES as u64) + 1;
+                            header[2..].copy_from_slice(&length.to_be_bytes());
+                            socket.get_mut().write_all(&header).await.unwrap();
+                            assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                            continue;
+                        }
+                        reply(
+                            &mut socket,
+                            &compatible,
+                            json!({"thread": {
+                                "id": SESSION,
+                                "status": {"type": "active"},
+                                "turns": [{"id": "turn", "status": "inProgress"}]
+                            }}),
+                        )
+                        .await;
+                        let steer = request(&mut socket).await;
+                        assert_eq!(steer["method"], "turn/steer");
+                        assert_eq!(steer["params"]["expectedTurnId"], "turn");
+                        assert_eq!(steer["params"]["clientUserMessageId"], delivery);
+                        assert_eq!(steer["params"]["input"][0]["text"], text);
+                        reply(&mut socket, &steer, json!({"turnId": "turn"})).await;
+                    } else {
+                        // Simulate the turn being interrupted before it records the
+                        // accepted steer in history or invokes the start hook.
+                        let methods = if status == "queued" {
+                            &["thread/queue/list"][..]
+                        } else {
+                            &["thread/queue/list", "thread/read", "thread/queue/list"][..]
+                        };
+                        for method in methods {
+                            if *method == "thread/read" {
+                                let page = request(&mut socket).await;
+                                assert_eq!(page["method"], "thread/turns/list");
+                                socket
+                                    .send(Message::Text(
+                                        json!({"id": page["id"], "error": {"code": -32601}})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                            }
+                            let read = request(&mut socket).await;
+                            assert_eq!(read["method"], *method);
+                            assert_eq!(read["params"]["threadId"], SESSION);
+                            let result = if *method == "thread/read" {
+                                assert_eq!(read["params"]["includeTurns"], true);
+                                let thread_status =
+                                    if status == "active" { "active" } else { "idle" };
+                                json!({"thread": {"id": SESSION, "turns": [], "status": {"type": thread_status}}})
+                            } else {
+                                if status == "queued" {
+                                    json!({"data": [{"clientUserMessageId": delivery, "input": []}]})
+                                } else {
+                                    json!({"data": []})
+                                }
+                            };
+                            reply(&mut socket, &read, result).await;
+                        }
+                    }
+                    assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                }
+            };
+            let client = async {
+                use codex::QueueReply;
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                for (reconciliation, expected) in [
+                    (None, Err(NonSubmissionReason::RejectedBeforeInput)),
+                    (None, Ok(QueueReply::AwaitingPickup)),
+                    (None, Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Busy)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::AwaitingPickup)),
+                ] {
+                    let history_scans = AtomicU8::default();
+                    let outcome = submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        delivery,
+                        (Some(delivery), true),
+                        Submission {
+                            target: &target,
+                            expected_session: &session,
+                            text: &text,
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        },
+                        (
+                            || false,
+                            async || Ok(()),
+                            reconciliation.map(|reference| CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
+                            (false, std::future::ready(Ok(false))),
+                        ),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(outcome, expected);
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(client, server)
+            })
+            .await
+            .unwrap();
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn direct_claude_checks_the_session_after_connecting_before_writing() {
+            use tokio::net::UnixListener;
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: true,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let (accepted, connected) = tokio::sync::oneshot::channel();
+            let (outcome, peer) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    submit_direct_claude(
+                        &host,
+                        &target,
+                        "body",
+                        Instant::now() + Duration::from_secs(5),
+                        |_, _| panic!("the changed session must be refused before marking input"),
+                        (
+                            async {
+                                connected.await.unwrap();
+                                Ok(())
+                            },
+                            std::future::ready(Ok(()))
+                        ),
+                    ),
+                    async {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        accepted.send(()).unwrap();
+                        stream
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome.unwrap(),
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            );
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
+            use tokio::net::UnixListener;
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude-code",
+                socket: Some(NativeSocket {
+                    path: socket,
+                    process_id: std::process::id(),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    process_generation: std::num::NonZeroU64::new(1).unwrap(),
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude-code".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            let mut offer = Delivery {
+                delivery_id: "direct-claude".into(),
+                window_id: Some(WINDOW.into()),
+                ..Default::default()
+            };
+            let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
+            let history_scans = AtomicU8::default();
+            let (outcome, accepted) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    try_direct_input(
+                        &host,
+                        &agents,
+                        &offer,
+                        &target,
+                        text,
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false,
+                            &history_scans,
+                        ),
+                        (
+                            |session: &str, route| {
+                                assert_eq!(session, SESSION);
+                                assert_eq!(route, azami_client::DirectDeliveryRoute::SessionSocket);
+                                true
+                            },
+                            || std::future::ready(Ok(())),
+                        ),
+                    ),
+                    listener.accept(),
+                )
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                DirectInput::Native(
+                    azami_client::DirectDeliveryRoute::SessionSocket,
+                    SubmissionOutcome::ConfirmedHandoff(_)
+                )
+            ));
+            let (peer, _) = accepted.unwrap();
+            let bytes = buffered_input(peer.into_std().unwrap());
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["session_id"], SESSION);
+            assert_eq!(
+                payload["message"]["content"],
+                format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
+            );
+
+            offer.delivery_id = "non-delivery:task-notice:task:fixture".into();
+            offer.action = azami_client::DeliveryAction::Reconcile.into();
+            let outcome = try_direct_input(
+                &host,
+                &agents,
+                &offer,
+                &target,
+                text,
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::None,
+                    false,
+                    &history_scans,
+                ),
+                (
+                    |_: &str, _| panic!("an uncertain Task notice must not start another input"),
+                    || std::future::ready(Ok(())),
+                ),
+            )
+            .await;
+            assert!(matches!(outcome, DirectInput::CodexRecheckOnReconnect));
+            tokio::select! {
+                biased;
+                _ = listener.accept() => panic!("a retry connected to Claude's input socket"),
+                () = async {} => {}
+            }
+
+            offer.action = azami_client::DeliveryAction::DirectHandOff.into();
+
+            offer.window_id = Some("closed-window".into());
+            let (outcome, peer) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    try_direct_input(
+                        &host,
+                        &agents,
+                        &offer,
+                        &target,
+                        text,
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false,
+                            &history_scans,
+                        ),
+                        (|_: &str, _| true, || std::future::ready(Ok(()))),
+                    ),
+                    async {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        stream
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                DirectInput::Window(DirectWindowError::Changed)
+            ));
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
+        }
+
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
 
-        fn bind_ack() -> Response {
+        pub(super) fn bind_ack() -> Response {
             (
                 "/azami.v1.WorkerService/BindDeliverySession",
                 "200 OK",
@@ -3434,7 +5676,17 @@ printf '%s\n' '{"id":2,"result":{}}'
             )
         }
 
-        fn admit() -> Response {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        fn receipt_ack() -> Response {
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08received".to_vec(),
+            )
+        }
+
+        pub(super) fn admit() -> Response {
             admit_with_validity(5_000)
         }
 
@@ -4035,7 +6287,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             }
         }
 
-        fn delivery_deferral_request(detail: &[u8]) -> Vec<u8> {
+        pub(super) fn delivery_deferral_request(detail: &[u8]) -> Vec<u8> {
             let mut request = Vec::new();
             append_fixture_field(&mut request, 0x0a, b"worker-deferred:delivery");
             append_fixture_field(&mut request, 0x12, b"delivery");
@@ -4044,7 +6296,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             request
         }
 
-        fn deferral_ack() -> Response {
+        pub(super) fn deferral_ack() -> Response {
             (
                 "/azami.v1.WorkerService/ReportDeliveryDeferral",
                 "200 OK",
@@ -4332,7 +6584,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -4512,7 +6764,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             assert!(text.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -4590,6 +6842,20 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     inline,
                     "source-team/lead\n確認してください。\n\n[azami-delivery:v3 5a17c0de]"
                 );
+                let member = format!("member-{}", "a".repeat(64));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id.clone_from(&offer.run_id);
+                message.source_member_id.clone_from(&member);
+                let same_team =
+                    render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
+                        .unwrap();
+                assert!(same_team.contains(&format!(
+                    "azami message write member --member-id='{member}' --team='run:destination-team'"
+                )));
+                assert!(same_team.contains("source-team/member-aaaaaaaa…"));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id = "run:source-team".into();
+                message.source_member_id = "lead".into();
                 offer.short_reference.clear();
             }
         }
@@ -4714,6 +6980,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         Ok(CodexQueue {
                             executable: program.clone(),
                             socket: None,
+                            window: None,
                         })
                     },
                 )
@@ -4735,7 +7002,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let token = "A".repeat(22);
             let short = render_delivery_text(&offer, &token, &catalog).unwrap();
             let expected = format!(
-                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
+                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
                 "A".repeat(16)
             );
             assert_eq!(short, expected);
@@ -4776,7 +7043,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     .unwrap();
             };
             let client = async {
-                let mut socket = CodexConnection::open_socket(&path).await.unwrap();
+                let mut socket = CodexConnection::connect_socket(&path).await.unwrap();
                 socket.initialize().await.unwrap();
                 socket
                     .send(r#"{"id":2,"method":"thread/queue/add"}"#)
@@ -4807,42 +7074,56 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         }
 
         #[tokio::test]
-        async fn codex_rechecks_private_input_expiry_after_initialization() {
-            let directory = tempfile::tempdir().unwrap();
-            let program = queue_fixture(directory.path());
-            let content = std::fs::read_to_string(&program).unwrap();
-            std::fs::write(
-                &program,
-                content.replace(
-                    r#"printf '%s\n' '{"id":1,"result":{}}'"#,
-                    r#": > "$(dirname "$0")/initialization-finished"
-printf '%s\n' '{"id":1,"result":{}}'"#,
-                ),
-            )
-            .unwrap();
-            let target = TargetId("pane".into());
-            let session = SessionId(SESSION.into());
-            let request = Submission {
-                target: &target,
-                expected_session: &session,
-                text: "private fixture body",
-                deadline: Instant::now() + Duration::from_secs(3),
+        async fn codex_uses_stdio_when_a_bound_socket_refuses_connections() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("codex.sock");
+            let _bound = crate::delivery::socket_fixture::bind_without_listening(&path);
+            let endpoint = CodexQueue {
+                executable: queue_fixture(directory.path()),
+                socket: Some(path),
+                window: None,
             };
-            let finished = directory.path().join("initialization-finished");
-            assert_eq!(
-                submit_codex(
-                    &unpinned_queue(program),
-                    SESSION,
-                    "delivery",
-                    request,
-                    || finished.is_file(),
-                    &mut DeadlineStage::Connect,
-                )
-                .await,
-                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
-            );
-            assert!(finished.is_file());
-            assert!(!directory.path().join("transcript").exists());
+            let mut connection = CodexConnection::open(&endpoint).await.unwrap();
+            assert!(matches!(connection, CodexConnection::Stdio(_)));
+            connection.initialize().await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn codex_rechecks_private_input_expiry_after_initialization() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let client = async {
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let request = Submission {
+                    target: &target,
+                    expected_session: &session,
+                    text: "private fixture body",
+                    deadline,
+                };
+                let mut stage = DeadlineStage::Connect;
+                assert_eq!(
+                    submit_legacy_codex(
+                        &endpoint,
+                        SESSION,
+                        "delivery",
+                        request,
+                        || replied.get(),
+                        async || Ok(()),
+                        &mut stage,
+                    )
+                    .await,
+                    SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::DeadlineExpired
+                    )
+                );
+                assert!(replied.get());
+                assert!(matches!(stage, DeadlineStage::BeforeWrite));
+            };
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
         }
 
         #[tokio::test]
@@ -5008,22 +7289,13 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert!(!dir.path().join("transcript").exists());
         }
 
-        #[test]
-        fn message_sender_label_preserves_ordinary_member_ids() {
-            for member in [
-                "lead".to_owned(),
-                "member-8".into(),
-                format!("member-{}", "f".repeat(63)),
-                format!("member-{}", "G".repeat(64)),
-            ] {
-                assert_eq!(message_sender_label(&member), member);
-            }
-        }
-
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_receives_the_whole_private_body() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::{
+                io::{AsyncBufReadExt as _, BufReader},
+                net::UnixListener,
+            };
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("peer.sock");
@@ -5034,7 +7306,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             // A full-size body also exceeds the default macOS socket buffer.
             let body = "x".repeat(16 * 1024 - 1);
             append_fixture_field(&mut admission.3, 0x1a, body.as_bytes());
-            let (worker, server) = connect_fixture_worker(vec![bind, admission]).await;
+            let (worker, server) =
+                connect_fixture_worker(vec![bind, admission, receipt_ack()]).await;
 
             let mut offer = offer();
             offer.assignment_id.clear();
@@ -5043,9 +7316,11 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let message = offer.message.get_or_insert_default();
             message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
             message.body.clear();
-            message.source_team_id = "run:source-team".into();
+            let team = offer.run_id.clone();
+            message.source_team_id.clone_from(&team);
             message.source_team_name = "source-team".into();
-            message.source_member_id = format!("member-01234567{}", "a".repeat(56));
+            let sender = format!("member-01234567{}", "a".repeat(56));
+            message.source_member_id.clone_from(&sender);
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
                 agent: "claude",
@@ -5056,7 +7331,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -5068,10 +7343,12 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 }),
             };
             let received = tokio::spawn(async move {
-                let (mut peer, _) = listener.accept().await.unwrap();
+                let (peer, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(peer);
                 let mut bytes = Vec::new();
-                peer.read_to_end(&mut bytes).await.unwrap();
-                bytes
+                // Drain the frame concurrently so a full-size body can finish writing.
+                reader.read_until(b'\n', &mut bytes).await.unwrap();
+                (reader, bytes)
             });
             handle_offer_with(
                 &host,
@@ -5086,7 +7363,9 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             .unwrap();
             let requests = server.await.unwrap();
             assert_eq!(requests[1], begin_input_request(true));
-            let bytes = received.await.unwrap();
+            let (reader, mut bytes) = received.await.unwrap();
+            bytes.extend_from_slice(reader.buffer());
+            bytes.extend(buffered_input(reader.into_inner().into_std().unwrap()));
             let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(wire["session_id"], SESSION);
             let text = wire["message"]["content"]
@@ -5103,6 +7382,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 text,
                 format!(
                     "source-team/member-01234567…
+azami message write member --member-id='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"
@@ -5113,7 +7393,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_notice_records_observation_timeout_after_admission() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let mut offer = offer();
             offer.assignment_id.clear();
@@ -5134,7 +7414,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     let socket = NativeSocket {
                         path,
                         process_id: std::process::id(),
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         process_generation: std::num::NonZeroU64::MIN,
                         #[cfg(target_os = "macos")]
                         identity: identity.clone(),
@@ -5159,11 +7439,11 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                             .then_some(NativeRouteRejection::ObservationUnavailable),
                     };
                     let selected = SelectedInput {
+                        deadline_stage: OnceLock::new(),
                         offer: &offer,
                         host: &observer,
                         identity: identity.clone(),
                         endpoint: Endpoint::Claude(socket),
-                        deadline_stage: OnceLock::new(),
                     };
                     let (worker, server) =
                         connect_fixture_worker(vec![admit(), deferral_ack()]).await;
@@ -5206,14 +7486,12 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                             std::io::ErrorKind::WouldBlock
                         );
                     } else {
-                        let (mut peer, _) =
+                        let (peer, _) =
                             tokio::time::timeout(Duration::from_secs(1), listener.accept())
                                 .await
                                 .unwrap()
                                 .unwrap();
-                        let mut bytes = Vec::new();
-                        peer.read_to_end(&mut bytes).await.unwrap();
-                        assert!(bytes.is_empty());
+                        assert!(buffered_input(peer.into_std().unwrap()).is_empty());
                     }
                     assert_eq!(
                         disposition.persist_deferral(&worker).await,
@@ -5242,6 +7520,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path: directory.path().join("missing.sock"),
                 process_id: std::process::id(),
+                process_generation: std::num::NonZeroU64::MIN,
             };
             let host = Host {
                 agent: "claude",
@@ -5272,7 +7551,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                         deadline: Instant::now() + budget,
                     },
                     || false,
-                    &mut DeadlineStage::Connect,
+                    &mut DeadlineStage::Initialize,
                 )
                 .await;
                 assert_eq!(outcome, expected);
@@ -5308,7 +7587,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let socket = NativeSocket {
                 path,
                 process_id: std::process::id(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 process_generation: std::num::NonZeroU64::MIN,
                 #[cfg(target_os = "macos")]
                 identity: identity.clone(),
@@ -5322,11 +7601,11 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 lookup_delay: Duration::ZERO,
             };
             let native = SelectedInput {
+                deadline_stage: OnceLock::new(),
                 offer: &offer,
                 host: &host,
                 identity,
                 endpoint: Endpoint::Claude(socket),
-                deadline_stage: OnceLock::new(),
             };
             let attempt_deadline = Instant::now() + Duration::from_secs(3);
             let disposition = route_delivery(
@@ -5384,13 +7663,33 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
-        async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+        async fn claude_records_one_worker_receipt_after_a_complete_socket_write() {
+            claude_socket_receipt(false).await;
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn claude_replays_only_the_receipt_after_a_lost_connection() {
+            claude_socket_receipt(true).await;
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        async fn claude_socket_receipt(disconnect: bool) {
+            use buffa::Message as _;
+            use tokio::net::UnixListener;
 
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("peer.sock");
             let listener = UnixListener::bind(&path).unwrap();
-            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let mut replies = vec![bind_ack(), admit()];
+            if disconnect {
+                let (path, _, content_type, _) = receipt_ack();
+                let close = || (path, "disconnect", content_type, Vec::new());
+                replies.extend([close(), close()]);
+            } else {
+                replies.push(receipt_ack());
+            }
+            let (worker, server) = connect_fixture_worker(replies).await;
             let offer = offer();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
@@ -5402,7 +7701,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     process_generation: std::num::NonZeroU64::MIN,
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
@@ -5421,7 +7720,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 failure: Some(NativeRouteRejection::ForegroundCountMismatch),
             };
             let catalog = runtime_catalog(Language::Japanese).unwrap();
-            for _ in 0..2 {
+            let deliver = async || {
                 handle_offer_with(
                     &host,
                     &catalog,
@@ -5432,14 +7731,19 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     async |_, _| panic!("Claude cannot select the queue"),
                 )
                 .await
-                .unwrap();
+            };
+            let result = deliver().await;
+            if disconnect {
+                assert_eq!(result, Err(ClientError::Unavailable));
+            } else {
+                assert_eq!(result, Ok(()));
             }
-            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+            assert_eq!(deliver().await, Ok(()));
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
                 .unwrap()
                 .unwrap();
-            let mut bytes = Vec::new();
-            socket.read_to_end(&mut bytes).await.unwrap();
+            let bytes = buffered_input(socket.into_std().unwrap());
             let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(wire["session_id"], SESSION);
             let body = wire["message"]["content"]
@@ -5454,7 +7758,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert!(body.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")
@@ -5462,13 +7766,41 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     .1
                     .starts_with("assignment body\n\n")
             );
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), if disconnect { 4 } else { 3 });
+            let decode =
+                |bytes: &[u8]| RecordDeliveryReceiptRequest::decode_from_slice(bytes).unwrap();
+            let request = decode(&requests[2]);
+            if disconnect {
+                assert_eq!(decode(&requests[3]), request);
+                let (replacement, server) = connect_delayed_fixture_worker_in_generation(
+                    vec![receipt_ack()],
+                    FIXTURE_DELIVERY_CAPABILITIES,
+                    |_| Duration::ZERO,
+                    "replacement",
+                )
+                .await;
+                gate.worker_receipt.submit(&replacement).await.unwrap();
+                let [replayed]: [Vec<u8>; 1] = server.await.unwrap().try_into().unwrap();
+                let mut replayed = decode(&replayed);
+                assert_eq!(replayed.connection_generation, Some("replacement".into()));
+                replayed
+                    .connection_generation
+                    .clone_from(&request.connection_generation);
+                assert_eq!(replayed, request);
+            }
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock,
                 "the completed offers must have opened only one connection"
             );
-            server.await.unwrap();
+            assert_eq!(request.command_id, "worker-received:delivery");
+            assert!(request.hook_evidence.as_option().is_none());
+            let receipt = request.receipt.as_option().unwrap();
+            assert_eq!(receipt.delivery_id, "delivery");
+            assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::Received));
+            assert_eq!(receipt.source.as_known(), Some(ReceiptSource::Worker));
         }
 
         #[tokio::test]
@@ -5587,6 +7919,47 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     .is_ok()
             );
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn hook_receipt_waits_for_classification_into_the_observation_retry_window() {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .max_blocking_threads(1)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (release, blocked) = tokio::sync::oneshot::channel::<()>();
+                    let blocker = tokio::task::spawn_blocking(move || blocked.blocking_recv());
+                    let host = Host {
+                        agent: "codex",
+                        socket: None,
+                        changes: AtomicUsize::new(0),
+                        replace_after_selection: false,
+                        failed_lookups: 0,
+                        lookup_delay: Duration::ZERO,
+                    };
+                    let receipt = validate_hook_receipt_from_peer(
+                        Some(&host),
+                        observed_receipt(),
+                        Duration::from_millis(500),
+                        Some(crate::SYNTHETIC_PID),
+                    );
+                    tokio::pin!(receipt);
+                    assert!(futures_util::poll!(&mut receipt).is_pending());
+                    tokio::time::advance(Duration::from_millis(300)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        futures_util::poll!(&mut receipt).is_pending(),
+                        "the first observation deadline must not discard caller classification"
+                    );
+                    release.send(()).unwrap();
+                    assert!(receipt.await.is_ok());
+                    assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+                    blocker.await.unwrap().unwrap();
+                });
         }
 
         #[tokio::test]
@@ -5879,6 +8252,21 @@ pub(super) mod tests {
         capabilities: &[&str],
         reply_delay: impl Fn(&str) -> Duration + Send + 'static,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_delayed_fixture_worker_in_generation(
+            responses,
+            capabilities,
+            reply_delay,
+            "generation",
+        )
+        .await
+    }
+
+    pub(super) async fn connect_delayed_fixture_worker_in_generation(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
+        reply_delay: impl Fn(&str) -> Duration + Send + 'static,
+        generation: &str,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -5891,7 +8279,7 @@ pub(super) mod tests {
         append_fixture_field(&mut handshake, 0x0a, &peer);
         let mut connection = Vec::new();
         append_fixture_field(&mut connection, 0x0a, b"node");
-        append_fixture_field(&mut connection, 0x12, b"generation");
+        append_fixture_field(&mut connection, 0x12, generation.as_bytes());
         append_fixture_field(&mut handshake, 0x22, &connection);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -5933,6 +8321,9 @@ pub(super) mod tests {
                     }
                     let mut request_body = vec![0; content_length];
                     request.read_exact(&mut request_body).unwrap();
+                    if status == "disconnect" {
+                        return request_body;
+                    }
                     if status.is_empty() {
                         let _ = request.read(&mut [0]);
                         return request_body;
@@ -5967,8 +8358,14 @@ pub(super) mod tests {
         .unwrap()
         .with_delivery_offers()
         .with_coordinator_guides();
+        let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
+        let client = if direct {
+            client.with_direct_delivery()
+        } else {
+            client
+        };
         let worker = client
-            .connect_input_worker(Default::default(), false)
+            .connect_input_worker(Default::default(), direct)
             .await
             .unwrap();
         (worker, server)
@@ -6239,52 +8636,26 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn reconcile_builds_a_receipt_only_from_existing_proof_without_submitting() {
-        use azami_message::{HandoffEvidence as Evidence, HandoffRequest, MessageFuture};
-
-        struct EvidenceLookup(Option<Evidence>);
-
-        impl HandoffAdapter for EvidenceLookup {
-            fn submit<'a>(&'a self, _: HandoffRequest<'a>) -> MessageFuture<'a, HandoffOutcome> {
-                panic!("receipt reconciliation must not submit input");
-            }
-
-            fn lookup_evidence<'a>(
-                &'a self,
-                key: HandoffKey<'a>,
-                _: Instant,
-            ) -> MessageFuture<'a, HandoffOutcome> {
-                assert_eq!(key.correlation_key, "delivery");
-                assert_eq!(key.destination, "destination");
-                let result = self
-                    .0
-                    .clone()
-                    .map_or(HandoffOutcome::Uncertain, HandoffOutcome::Confirmed);
-                Box::pin(std::future::ready(result))
-            }
-        }
-
-        let key = HandoffKey {
-            correlation_key: "delivery",
-            destination: "destination",
-        };
-        let deadline = Instant::now() + Duration::from_secs(1);
+    #[test]
+    fn only_confirmed_handoff_builds_a_receipt() {
+        let route = NativeRoute::SessionQueue;
+        let command = "original-command";
         assert!(
-            lookup_receipt(&EvidenceLookup(None), "original-command", key, deadline)
-                .await
+            DeliveryDisposition::Reconcile(route)
+                .receipt_request(command)
                 .unwrap()
                 .is_none()
         );
-        let adapter = EvidenceLookup(Some(Evidence {
-            source: "pane handoff".into(),
-            reference: None,
-            observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
-        }));
-        let request = lookup_receipt(&adapter, "original-command", key, deadline)
-            .await
-            .unwrap()
-            .unwrap();
+        let confirmed = classify(
+            route,
+            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                receipt_id: None,
+                observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
+            }),
+            "delivery",
+            "admission",
+        );
+        let request = confirmed.receipt_request(command).unwrap().unwrap();
         let receipt = request.receipt.as_option().unwrap();
         assert_eq!(request.command_id, "original-command");
         assert_eq!(receipt.delivery_id, "delivery");
@@ -6413,7 +8784,6 @@ pub mod hook_receipts {
         left.command_id == right.command_id
             && left.receipt == right.receipt
             && left.hook_evidence == right.hook_evidence
-            && left.owned_evidence == right.owned_evidence
     }
 
     pub(crate) fn receipt_delivery_id(request: &RecordDeliveryReceiptRequest) -> Option<&str> {
@@ -6564,6 +8934,7 @@ pub mod hook_receipts {
     pub(crate) enum HookClear {
         End,
         Start,
+        Observed,
     }
 
     impl HookUseReport {
@@ -6578,6 +8949,24 @@ pub mod hook_receipts {
                 clear: None,
             };
             report.valid().then_some(report)
+        }
+
+        /// Build a report for a provider lifecycle observation.
+        pub fn from_session_start(session: String) -> Option<Self> {
+            Self::from_clear(session, HookClear::Observed)
+        }
+
+        /// The initial or replacement session named by this report.
+        #[must_use]
+        pub fn observed_session(&self) -> Option<&str> {
+            matches!(self.clear, Some(HookClear::Start | HookClear::Observed))
+                .then_some(&self.session_id)
+        }
+
+        /// Whether only the discovery source needs this report.
+        #[must_use]
+        pub fn observation_only(&self) -> bool {
+            matches!(self.clear, Some(HookClear::Observed))
         }
 
         pub fn from_clear_start(session_id: String) -> Option<Self> {
@@ -6647,8 +9036,8 @@ pub mod hook_receipts {
     pub enum LocalHookReport {
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
-        OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
         Reconnect(crate::reconnect::Request),
+        OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
     /// Why a framed receipt did not receive a durable acknowledgement.
@@ -6918,11 +9307,7 @@ pub mod hook_receipts {
             check_private_path(directory, uid, true)?;
             let path = directory.join("receipt.lock");
             check_private_path(&path, uid, false)?;
-            match File::open(path)?.try_lock_shared() {
-                Ok(()) => Ok(false),
-                Err(fs::TryLockError::WouldBlock) => Ok(true),
-                Err(fs::TryLockError::Error(error)) => Err(error),
-            }
+            receipt_lock_is_held(File::open(path)?)
         };
         match check() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -6934,10 +9319,8 @@ pub mod hook_receipts {
         check_private_path(directory, uid, true)?;
         let lock = directory.join("receipt.lock");
         check_private_path(&lock, uid, false)?;
-        match File::open(lock)?.try_lock_shared() {
-            Ok(()) => return Ok(None),
-            Err(fs::TryLockError::WouldBlock) => {}
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+        if !receipt_lock_is_held(File::open(lock)?)? {
+            return Ok(None);
         }
         let path = directory.join(PROVIDER_SOCKET);
         check_private_path(&path, uid, false)?;
@@ -6953,6 +9336,18 @@ pub mod hook_receipts {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Some(socket))
+    }
+
+    fn receipt_lock_is_held(file: File) -> io::Result<bool> {
+        match file.try_lock_shared() {
+            Ok(()) => {
+                // A picker subprocess can retain a copy until exec.
+                file.unlock()?;
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 
     fn acquire_receipt_lock(
@@ -6974,14 +9369,14 @@ pub mod hook_receipts {
     // A v1 host ignores this extension when rolling back. It cannot quarantine
     // the evidence or submit it without the admission check.
     const LATE_RECEIPT_EXTENSION: &str = "late-receipt";
-    const OWNED_RECEIPT_EXTENSION: &str = "owned-receipt";
     const MAX_SAVED_RECEIPT_BYTES: usize = 16 * 1024;
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
     pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
     const USE_ACK: &[u8; 6] = b"heard\n";
 
-    pub(crate) async fn acknowledge_use(peer: &mut UnixStream) {
+    /// Acknowledge a lifecycle report accepted for local discovery.
+    pub async fn acknowledge_use(peer: &mut UnixStream) {
         let _ = timeout(Duration::from_millis(25), peer.write_all(USE_ACK)).await;
     }
     pub use crate::connection::{
@@ -7001,7 +9396,7 @@ pub mod hook_receipts {
 
     impl Drop for ReceiptStore {
         fn drop(&mut self) {
-            // A forked child may retain the descriptor until exec.
+            // A child between fork and exec can still hold a copy of this descriptor.
             let _ = self.lock.unlock();
         }
     }
@@ -7151,7 +9546,7 @@ pub mod hook_receipts {
         }
     }
 
-    fn ensure_private_directory(path: &Path, uid: u32) -> io::Result<()> {
+    pub(crate) fn ensure_private_directory(path: &Path, uid: u32) -> io::Result<()> {
         match fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -7160,7 +9555,7 @@ pub mod hook_receipts {
         check_private_path(path, uid, true)
     }
 
-    fn read_private_file(path: &Path, uid: u32, maximum: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_private_file(path: &Path, uid: u32, maximum: usize) -> io::Result<Vec<u8>> {
         check_private_path(path, uid, false)?;
         let before = fs::symlink_metadata(path)?;
         let file = File::open(path)?;
@@ -7281,7 +9676,7 @@ pub mod hook_receipts {
             Ok(true)
         }
 
-        fn node_directory(&self) -> io::Result<PathBuf> {
+        pub(crate) fn node_directory(&self) -> io::Result<PathBuf> {
             let node = self.node.as_deref().ok_or(io::ErrorKind::NotConnected)?;
             let path = self.root.join(hashed_path(node));
             check_private_path(&path, self.uid, true)?;
@@ -7309,13 +9704,11 @@ pub mod hook_receipts {
                     continue;
                 }
                 if path.extension().is_none_or(|suffix| {
-                    suffix != RECEIPT_EXTENSION
-                        && suffix != LATE_RECEIPT_EXTENSION
-                        && suffix != OWNED_RECEIPT_EXTENSION
+                    suffix != RECEIPT_EXTENSION && suffix != LATE_RECEIPT_EXTENSION
                 }) {
                     continue;
                 }
-                match self.read_record(&path) {
+                match Self::read_record(&path, self.uid) {
                     Ok(request) => {
                         if request.require_input_admission
                             && path.extension().is_some_and(|ext| ext == RECEIPT_EXTENSION)
@@ -7364,7 +9757,7 @@ pub mod hook_receipts {
             request: &RecordDeliveryReceiptRequest,
         ) -> io::Result<()> {
             let late = path.with_extension(LATE_RECEIPT_EXTENSION);
-            match self.read_record(&late) {
+            match Self::read_record(&late, self.uid) {
                 Ok(prior) if prior == *request => {}
                 Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -7378,24 +9771,55 @@ pub mod hook_receipts {
             File::open(self.node_directory()?)?.sync_all()
         }
 
-        fn read_record(&self, path: &Path) -> io::Result<RecordDeliveryReceiptRequest> {
-            let bytes = read_private_file(path, self.uid, MAX_SAVED_RECEIPT_BYTES)?;
+        /// Locate the host's existing spool without taking write ownership.
+        pub(crate) fn replay_directory(
+            data_directory: &Path,
+            origin: &str,
+            node: &str,
+        ) -> Option<PathBuf> {
+            let origin = azami_config::canonical_worker_origin(origin)?;
+            let uid = local_uid();
+            let base = data_directory.join("hook-receipts");
+            let root = base.join(hashed_path(&origin));
+            let directory = root.join(hashed_path(node));
+            for path in [&base, &root, &directory] {
+                check_private_path(path, uid, true).ok()?;
+            }
+            Some(directory)
+        }
+
+        /// Read only the saved start Receipt for this direct offer reference.
+        pub(crate) fn read_direct_replay(
+            directory: &Path,
+            reference: &str,
+        ) -> io::Result<Option<RecordDeliveryReceiptRequest>> {
+            let reference = azami_formation::ShortReference::parse(reference)
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let key = directory.join(hashed_path(&format!("hook-turn-started:{reference}")));
+            let uid = local_uid();
+            let mut unreadable = None;
+            for extension in [LATE_RECEIPT_EXTENSION, RECEIPT_EXTENSION] {
+                match Self::read_record(&key.with_extension(extension), uid) {
+                    Ok(request) if request.require_input_admission => return Ok(Some(request)),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => unreadable = Some(error),
+                }
+            }
+            unreadable.map_or(Ok(None), Err)
+        }
+
+        fn read_record(path: &Path, uid: u32) -> io::Result<RecordDeliveryReceiptRequest> {
+            let bytes = read_private_file(path, uid, MAX_SAVED_RECEIPT_BYTES)?;
             let record: ReceiptRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             let payload = serde_json::to_vec(&record.receipt).map_err(io::Error::other)?;
             let late_file = path
                 .extension()
                 .is_some_and(|suffix| suffix == LATE_RECEIPT_EXTENSION);
-            let owned_file = path
-                .extension()
-                .is_some_and(|suffix| suffix == OWNED_RECEIPT_EXTENSION);
-            let format_valid = if owned_file {
-                record.version == 3 && record.receipt.owned.is_some()
-            } else if late_file {
-                record.version == 2
-                    && record.receipt.require_input_admission
-                    && record.receipt.owned.is_none()
+            let format_valid = if late_file {
+                record.version == 2 && record.receipt.require_input_admission
             } else {
-                record.version == 1 && record.receipt.owned.is_none()
+                record.version == 1
             };
             if !format_valid
                 || record.sha256.as_slice() != Sha256::digest(&payload).as_slice()
@@ -7415,14 +9839,12 @@ pub mod hook_receipts {
             let directory = self.node_directory()?;
             let key = directory.join(hashed_path(&receipt.command_id));
             let late = receipt.require_input_admission;
-            let path = key.with_extension(if receipt.owned.is_some() {
-                OWNED_RECEIPT_EXTENSION
-            } else if late {
+            let path = key.with_extension(if late {
                 LATE_RECEIPT_EXTENSION
             } else {
                 RECEIPT_EXTENSION
             });
-            match self.read_record(&path) {
+            match Self::read_record(&path, self.uid) {
                 Ok(prior) if prior == *request => Ok(()),
                 Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -7436,13 +9858,7 @@ pub mod hook_receipts {
             let late = receipt.require_input_admission;
             let payload = serde_json::to_vec(&receipt).map_err(io::Error::other)?;
             let record = ReceiptRecord {
-                version: if receipt.owned.is_some() {
-                    3
-                } else if late {
-                    2
-                } else {
-                    1
-                },
+                version: if late { 2 } else { 1 },
                 sha256: Sha256::digest(&payload).into(),
                 receipt,
             };
@@ -7460,13 +9876,9 @@ pub mod hook_receipts {
         ) -> io::Result<()> {
             let directory = self.node_directory()?;
             let key = directory.join(hashed_path(&request.command_id));
-            for extension in [
-                RECEIPT_EXTENSION,
-                LATE_RECEIPT_EXTENSION,
-                OWNED_RECEIPT_EXTENSION,
-            ] {
+            for extension in [RECEIPT_EXTENSION, LATE_RECEIPT_EXTENSION] {
                 let path = key.with_extension(extension);
-                match self.read_record(&path) {
+                match Self::read_record(&path, self.uid) {
                     Ok(saved) if same_receipt_evidence(&saved, request) => {}
                     Ok(_) => continue,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -7717,7 +10129,6 @@ pub mod hook_receipts {
                 ReceiptPayload::from_request(&request).map_err(|_| ReportReadError::Malformed)?;
                 Ok(LocalHookReport::OwnedReceipt(Box::new(request)))
             }
-            HookWireReport::Owned { .. } => Err(ReportReadError::Malformed),
             HookWireReport::Reconnect { reconnect } if reconnect.valid() => {
                 Ok(LocalHookReport::Reconnect(reconnect))
             }
@@ -7870,6 +10281,21 @@ pub mod hook_receipts {
                 );
                 assert!(std::os::unix::net::SocketAddr::from_pathname(fallback).is_ok());
             }
+        }
+
+        #[tokio::test]
+        async fn worker_endpoint_binds_while_a_copy_of_the_probe_descriptor_is_still_open() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let endpoint = directory.path().join("worker/receipt.sock");
+            drop(Listener::bind(&endpoint).unwrap());
+            let file = File::open(endpoint.with_file_name("receipt.lock")).unwrap();
+            let inherited = file.try_clone().unwrap();
+
+            assert!(!receipt_lock_is_held(file).unwrap());
+            let listener = Listener::bind(&endpoint).expect("the probe must release the lock");
+            assert!(worker_running(&endpoint).unwrap());
+            drop(inherited);
+            drop(listener);
         }
 
         #[test]
@@ -8163,14 +10589,13 @@ pub mod hook_receipts {
             assert_eq!(classify_hook_prompt("ordinary input"), HookPrompt::Unmarked);
         }
 
-        // The refusal orders the socket replacement. Pause the clock so delays
-        // in the test runner cannot consume the hook's budget.
+        // Refusal orders the replacement. Runner delays must not consume the
+        // hook's input budget while it connects to the new listener.
         #[tokio::test(start_paused = true)]
         async fn hook_receipt_reconnects_when_a_stale_socket_is_replaced() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("receipt.sock");
-            let stale = UnixListener::bind(&path).unwrap();
-            drop(stale);
+            let _bound = crate::delivery::socket_fixture::bind_without_listening(&path);
             let replacement_path = directory.path().join("next.sock");
             let replacement = UnixListener::bind(&replacement_path).unwrap();
             let prompt = DeliveryFrame::new("delivery:42", TOKEN)
@@ -8282,6 +10707,29 @@ pub mod hook_receipts {
             }
         }
 
+        #[test]
+        fn receipt_store_releases_lock_even_if_a_child_still_has_the_descriptor() {
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let owner = ReceiptStore::open(root.path(), origin).unwrap();
+            // Model the descriptor inherited by a child between fork and exec.
+            let inherited_lock = owner.lock.try_clone().unwrap();
+            assert!(matches!(
+                ReceiptStore::open(root.path(), origin),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+            ));
+
+            drop(owner);
+            let replacement = ReceiptStore::open(root.path(), origin).unwrap();
+            drop(inherited_lock);
+            assert!(matches!(
+                ReceiptStore::open(root.path(), origin),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+            ));
+            drop(replacement);
+            assert!(ReceiptStore::open(root.path(), origin).is_ok());
+        }
+
         #[tokio::test]
         async fn saved_hook_receipts_keep_identity_and_isolate_invalid_records() {
             let root = tempfile::tempdir().unwrap();
@@ -8343,58 +10791,40 @@ pub mod hook_receipts {
         }
 
         #[test]
-        fn owned_receipts_survive_store_reopen_and_keep_the_original_admission() {
-            use azami_client::OwnedDeliveryEvidence;
-
+        fn direct_replay_reads_only_the_matching_receipt_without_taking_spool_ownership() {
             let root = tempfile::tempdir().unwrap();
             let origin = "http://127.0.0.1:7420";
-            let mut store = ReceiptStore::open(root.path(), origin).unwrap();
-            store.select_node("fixture-node").unwrap();
-            let request = RecordDeliveryReceiptRequest {
-                command_id: "owned-turn-started:delivery:owned-task".into(),
-                require_input_admission: true,
-                receipt: DeliveryReceipt {
-                    delivery_id: "delivery:owned-task".into(),
-                    source: ReceiptSource::OwnedProvider.into(),
-                    stage: ReceiptStage::TurnStarted.into(),
-                    ..Default::default()
-                }
-                .into(),
-                owned_evidence: OwnedDeliveryEvidence {
-                    session_id: "owned:codex:0123456789abcdef0123456789abcdef".into(),
-                    bind_event_id: "original-bind".into(),
-                    admission_event_id: "original-admission".into(),
-                    admission_generation: "original-generation".into(),
-                    turn_id: "turn".into(),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            };
-            store.save(&request).unwrap();
-            store.save(&request).unwrap();
-            let path = store
-                .node_directory()
-                .unwrap()
-                .join(hashed_path(&request.command_id));
-            assert!(path.with_extension(OWNED_RECEIPT_EXTENSION).exists());
-            assert!(!path.with_extension(RECEIPT_EXTENSION).exists());
-            drop(store);
-            let store = ReceiptStore::open(root.path(), origin).unwrap();
-            assert_eq!(store.load().unwrap(), vec![request.clone()]);
-            let mut changed = request.clone();
-            changed
-                .owned_evidence
-                .get_or_insert_default()
-                .admission_event_id = "second-admission".into();
+            let node = "fixture-node";
+            let reference = "1234abcd";
+            let mut owner = ReceiptStore::open(root.path(), origin).unwrap();
+            owner.select_node(node).unwrap();
+            let receipt = request_from_report(HookReport {
+                delivery_id: Cow::Borrowed(reference),
+                session_id: Cow::Borrowed("session"),
+                correlation_token: Cow::Borrowed(reference),
+            })
+            .unwrap();
+            owner.save(&receipt).unwrap();
+
+            let directory = ReceiptStore::replay_directory(root.path(), origin, node).unwrap();
             assert_eq!(
-                store.save(&changed).unwrap_err().kind(),
-                io::ErrorKind::AlreadyExists
+                ReceiptStore::read_direct_replay(&directory, reference).unwrap(),
+                Some(receipt.clone())
             );
-            let mut replay = request;
-            replay.connection_generation = Some("replacement-upload".into());
-            store.settle(&replay, false).unwrap();
-            assert!(store.load().unwrap().is_empty());
+            assert!(
+                ReceiptStore::read_direct_replay(&directory, "1234abce")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(ReceiptStore::replay_directory(root.path(), origin, "other-node").is_none());
+            assert_eq!(owner.load().unwrap(), std::slice::from_ref(&receipt));
+
+            let path = directory
+                .join(hashed_path(&receipt.command_id))
+                .with_extension(LATE_RECEIPT_EXTENSION);
+            fs::write(&path, b"corrupt").unwrap();
+            assert!(ReceiptStore::read_direct_replay(&directory, reference).is_err());
+            assert_eq!(fs::read(path).unwrap(), b"corrupt");
         }
 
         #[test]

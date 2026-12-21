@@ -46,6 +46,7 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
     };
     let binding = SeatBinding {
         node_id: "fixture-node".into(),
+        window_id: None,
         pane_id: "fixture-pane".into(),
         session_id: "fixture-session".into(),
     };
@@ -123,6 +124,7 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
 async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
     let observed = |pane: &str, session: &str| SessionObservation {
         binding: SeatBinding {
+            window_id: None,
             node_id: "test-node".into(),
             pane_id: pane.into(),
             session_id: session.into(),
@@ -374,6 +376,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         operator_id: "operator".into(),
     };
     let binding = |pane: &str, session: &str| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: pane.into(),
         session_id: session.into(),
@@ -622,6 +625,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     let leader = MemberId("leader".into());
     let member = MemberId("reviewer".into());
     let binding = |name: &str| SeatBinding {
+        window_id: None,
         node_id: "local".into(),
         pane_id: format!("pane-{name}"),
         session_id: format!("session-{name}"),

@@ -59,17 +59,37 @@ impl Run {
 
     pub fn delivery_recovery_proof(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryProof> {
         let state = self.deliveries.get(delivery)?;
-        if state.input_abandoned || !state.receipts.is_empty() || state.deferred.is_none() {
+        if state.input_abandoned || !state.receipts.is_empty() {
             return None;
         }
         if state.input.is_none() {
-            return Some(DeliveryRecoveryProof::BeforeAdmission);
+            return (state.deferred.is_some()
+                || self.rebound_delivery_awaits_first_offer(delivery)
+                || (state.task.is_some()
+                    && state
+                        .offered_generation
+                        .as_ref()
+                        .is_some_and(|generation| state.fenced_generations.contains(generation))))
+            .then_some(DeliveryRecoveryProof::BeforeAdmission);
         }
+        state.deferred?;
         let (admission, details) = state.non_submission.as_ref()?;
         if admission.is_empty() || details.reason == DeliveryNonSubmissionReason::SessionMismatch {
             return None;
         }
         Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+    }
+
+    /// Return the generation to defer before recording a rebound predecessor.
+    pub fn rebind_predecessor_without_deferral(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<Option<String>> {
+        let state = self.deliveries.get(delivery)?;
+        (state.deferred.is_none()
+            && self.delivery_recovery_proof(delivery)
+                == Some(DeliveryRecoveryProof::BeforeAdmission))
+        .then(|| state.offered_generation.clone())
     }
 
     fn recovery_intent_eligible(&self, delivery: &DeliveryId) -> bool {
@@ -98,12 +118,11 @@ impl Run {
         .then_some((state, task))
     }
 
-    fn exact_rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
+    fn rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
         let state = self.deliveries.get(delivery)?;
         if state.successor.is_some()
             || self.is_cancellation_delivery(delivery)
-            || self.delivery_recovery_proof(delivery)
-                != Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+            || self.delivery_recovery_proof(delivery).is_none()
         {
             return None;
         }
@@ -129,7 +148,7 @@ impl Run {
                         .as_ref()
                         .and_then(|task| self.task(task))
                         .is_some_and(|task| &task.task.member == member)
-                    && self.exact_rebind_head(id).is_some()
+                    && self.rebind_head(id).is_some()
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -142,9 +161,18 @@ impl Run {
         delivery: &DeliveryId,
         predecessor: &DeliveryId,
         destination: &SeatBinding,
+        before_admission: bool,
     ) -> Result<(), TransitionError> {
+        let required = if before_admission {
+            DeliveryRecoveryProof::BeforeAdmission
+        } else {
+            DeliveryRecoveryProof::ConfirmedNonSubmission
+        };
+        if self.delivery_recovery_proof(predecessor) != Some(required) {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
         let (prior, task) = self
-            .exact_rebind_head(predecessor)
+            .rebind_head(predecessor)
             .ok_or(TransitionError::InvalidReceiptEvidence)?;
         if !prior.retired || &prior.destination == destination {
             return Err(TransitionError::InvalidDeliveryDestination);
@@ -295,6 +323,72 @@ pub struct DeliveryRecoverySummary {
 }
 
 impl Run {
+    /// The current deferral for a Task's initial or successor offer.
+    pub fn current_task_delivery_deferral<'a>(
+        &'a self,
+        mut delivery: &'a DeliveryId,
+    ) -> Option<DeliveryDeferralReason> {
+        while let Some(successor) = self.delivery_successor(delivery) {
+            delivery = successor;
+        }
+        if !self.delivery_receipts(delivery).is_empty()
+            || self.has_unresolved_delivery_input(delivery)
+        {
+            return None;
+        }
+        self.delivery_deferral_reason(delivery)
+    }
+
+    /// A current, definitive reason a Task could not reach its assignee.
+    pub fn task_delivery_failure(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryOutcome> {
+        let (state, _) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || state.retired
+            || !state.receipts.is_empty()
+            || state.input_unresolved()
+            || state.input_abandoned
+            || self.is_cancellation_delivery(delivery)
+        {
+            return None;
+        }
+        if let Some(outcome) = state.recovery_outcome {
+            return outcome.is_blocked().then_some(outcome);
+        }
+        match state.deferred? {
+            DeliveryDeferralReason::BindingChanged => Some(DeliveryRecoveryOutcome::BindingChanged),
+            DeliveryDeferralReason::PayloadTooLarge => {
+                Some(DeliveryRecoveryOutcome::PayloadTooLarge)
+            }
+            DeliveryDeferralReason::WorkerIncompatible
+            | DeliveryDeferralReason::NativeAgentUnsupported => {
+                Some(DeliveryRecoveryOutcome::UnsupportedRuntime)
+            }
+            _ => None,
+        }
+    }
+
+    /// Classify a failed window move without guessing that an unresolved input was absent.
+    pub fn window_rebind_input_unconfirmed(&self, delivery: &DeliveryId) -> Option<bool> {
+        let (state, _) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || state.retired
+            || !state.receipts.is_empty()
+            || state.recovery_outcome == Some(DeliveryRecoveryOutcome::Ready)
+            || self.is_cancellation_delivery(delivery)
+        {
+            return None;
+        }
+        Some(self.delivery_recovery_proof(delivery).is_none())
+    }
+
+    pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<DeliveryRecoveryOutcome> {
+        self.deliveries.iter().find_map(|(delivery, state)| {
+            (state.task.as_ref() == Some(task))
+                .then(|| self.task_delivery_failure(delivery))
+                .flatten()
+        })
+    }
+
     pub fn delivery_recovery_summaries(&self) -> Vec<DeliveryRecoverySummary> {
         let mut summaries = Vec::new();
         for (root, original) in &self.deliveries {
@@ -302,7 +396,8 @@ impl Run {
                 || original.predecessor.is_some()
                 || (original.deferred.is_none()
                     && original.successor.is_none()
-                    && !(original.retired && original.input_unresolved()))
+                    && !original.input_unresolved()
+                    && !(original.offered_generation.is_some() && original.receipts.is_empty()))
             {
                 continue;
             }
@@ -349,18 +444,30 @@ impl Run {
                     },
                 )
             } else if current.deferred.is_none() {
-                ("retrying", "awaiting_handoff")
+                (
+                    if attempt_count == 1 {
+                        "pending"
+                    } else {
+                        "retrying"
+                    },
+                    "awaiting_handoff",
+                )
             } else {
                 waiting_detail = current.deferred.filter(|reason| {
                     reason.has_detail() && *reason != DeliveryDeferralReason::WorkerQueueFull
                 });
-                let base = current.deferred.map(|reason| match reason {
-                    DeliveryDeferralReason::WorkerQueueFull => {
-                        DeliveryDeferralReason::WorkerAtCapacity
-                    }
-                    other => other.without_detail(),
-                });
+                let base = self
+                    .delivery_deferral_reason(head)
+                    .map(|reason| match reason {
+                        DeliveryDeferralReason::WorkerQueueFull => {
+                            DeliveryDeferralReason::WorkerAtCapacity
+                        }
+                        other => other.without_detail(),
+                    });
                 match base {
+                    Some(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                        ("waiting", "awaiting_first_turn")
+                    }
                     Some(DeliveryDeferralReason::WorkerUnavailable) => {
                         ("waiting", "worker_unavailable")
                     }
@@ -427,7 +534,7 @@ mod tests {
         let id = RunId("recovery".into());
         let start = RunEvent {
             run: id,
-            transition: RunTransition::Start(RunStart {
+            transition: RunTransition::Start(Box::new(RunStart {
                 definition: FormationDefinition::from_toml(
                     "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
                 )
@@ -436,10 +543,11 @@ mod tests {
                 azami_version: "test".into(),
                 policy_version: "1".into(),
                 enrolled_create: None,
-            }),
+            })),
         };
         let mut run = Run::replay(&[start]).unwrap();
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -519,11 +627,130 @@ mod tests {
     }
 
     #[test]
+    fn report_display_evidence_follows_the_assignment_generation() {
+        let id = RunId("recovery".into());
+        let event = |transition| RunEvent {
+            run: id.clone(),
+            transition,
+        };
+        let lead = MemberId("lead".into());
+        let first = MemberId("first".into());
+        let role = RoleId("worker".into());
+        let task = TaskId("task".into());
+        let original = DeliveryId("delivery:original".into());
+        let binding = |pane: &str| SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: pane.into(),
+            session_id: pane.into(),
+        };
+        let register = |delivery: &DeliveryId, destination| {
+            event(RunTransition::RegisterDelivery {
+                delivery: delivery.clone(),
+                task: task.clone(),
+                destination,
+            })
+        };
+        let report = |id: &str, by| {
+            event(RunTransition::RecordReport {
+                task: task.clone(),
+                report: Report {
+                    id: ReportId(id.into()),
+                    kind: ReportKind::Progress,
+                    by,
+                },
+            })
+        };
+        let mut events = vec![
+            event(RunTransition::StartWithSeating {
+                start: Box::new(RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "test".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                }),
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 2,
+                name: None,
+            }),
+            event(RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: lead.clone(),
+                binding: binding("lead"),
+            })),
+            event(RunTransition::ChangeSeat(SeatingChange::Add {
+                role: role.clone(),
+                member: first.clone(),
+                binding: binding("original-pane"),
+            })),
+            event(RunTransition::IssueTask {
+                by: lead.clone(),
+                task: Task {
+                    id: task.clone(),
+                    member: first.clone(),
+                    summary: "work".into(),
+                    touching: vec![],
+                    acceptance: vec!["done".into()],
+                },
+            }),
+            register(&original, binding("original-pane")),
+            report("original-progress", first.clone()),
+        ];
+        assert!(
+            Run::replay(&events)
+                .unwrap()
+                .delivery_has_current_assignment_report(&original)
+        );
+
+        let mut outgoing = first;
+        for (member, pane) in [("successor", "other-pane"), ("returning", "original-pane")] {
+            let successor = MemberId(member.into());
+            let destination = binding(pane);
+            let delivery = DeliveryId(format!("delivery:{member}"));
+            events.extend([
+                event(RunTransition::SeatingPlanApplied { entries: 2 }),
+                event(RunTransition::ChangeSeat(SeatingChange::Transfer {
+                    role: role.clone(),
+                    outgoing,
+                    successor: successor.clone(),
+                    binding: destination.clone(),
+                    tasks: vec![],
+                })),
+                event(RunTransition::SeatingHandover {
+                    task: task.clone(),
+                    successor: successor.clone(),
+                    by: Some(lead.clone()),
+                }),
+                register(&delivery, destination),
+            ]);
+            let run = Run::replay(&events).unwrap();
+            let assignment = run.task(&task).unwrap();
+            assert_eq!(assignment.task().member, successor);
+            assert_eq!(assignment.reports().len(), 1);
+            assert!(!run.delivery_has_current_assignment_report(&delivery));
+            outgoing = successor;
+        }
+
+        let returned = DeliveryId("delivery:returning".into());
+        events.push(report("new-progress", outgoing));
+        let run = Run::replay(&events).unwrap();
+        assert!(run.delivery_has_current_assignment_report(&returned));
+        assert!(!run.delivery_has_current_assignment_report(&original));
+    }
+
+    #[test]
     fn rebind_keeps_work_and_does_not_revive_a_retired_head() {
         let (mut run, delivery) = fixture();
         let member = MemberId("lead".into());
         let original = run.seat_binding(&member).unwrap().clone();
         let replacement = SeatBinding {
+            window_id: None,
             session_id: "replacement".into(),
             ..original.clone()
         };
@@ -566,11 +793,89 @@ mod tests {
     }
 
     #[test]
+    fn pre_admission_rebound_waits_for_the_normal_recovery_check() {
+        let (mut run, original) = fixture();
+        let member = MemberId("lead".into());
+        let destination = SeatBinding {
+            session_id: "next-conversation".into(),
+            ..run.seat_binding(&member).unwrap().clone()
+        };
+        apply(
+            &mut run,
+            RunTransition::DeferDelivery {
+                delivery: original.clone(),
+                generation: Some("generation".into()),
+                reason: DeliveryDeferralReason::BindingChanged,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&original)
+        );
+        apply(
+            &mut run,
+            RunTransition::MemberRebound {
+                member,
+                previous_placement: "original".into(),
+                coordinator_placement: "coordinator".into(),
+                destination: destination.clone(),
+                binding_revision: "verified".into(),
+            },
+        )
+        .unwrap();
+        let rebound = DeliveryId("delivery:unadmitted-rebound".into());
+        let registration = |before_admission| RunTransition::RegisterReboundDelivery {
+            delivery: rebound.clone(),
+            predecessor: original.clone(),
+            destination: destination.clone(),
+            before_admission,
+        };
+        assert_eq!(
+            apply(&mut run, registration(false)),
+            Err(TransitionError::InvalidReceiptEvidence),
+        );
+        apply(&mut run, registration(true)).unwrap();
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+        let reserve = || RunTransition::ReserveFencedDeliveryOffer {
+            delivery: rebound.clone(),
+            generation: "replacement".into(),
+            previous_generation: None,
+        };
+        assert_eq!(
+            apply(&mut run, reserve()),
+            Err(TransitionError::InvalidReceiptEvidence)
+        );
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryRecovery {
+                delivery: rebound.clone(),
+                outcome: DeliveryRecoveryOutcome::Ready,
+            },
+        )
+        .unwrap();
+        apply(&mut run, reserve()).unwrap();
+    }
+
+    #[test]
+    fn a_pending_fenced_offer_is_eligible_for_rebind_only_before_admission() {
+        let (mut run, delivery) = fixture();
+        let member = MemberId("lead".into());
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&delivery)
+        );
+        admit(&mut run, &delivery);
+        assert!(run.rebind_delivery_heads(&member).is_empty());
+    }
+
+    #[test]
     fn rebound_delivery_uses_only_definitive_head_evidence_and_keeps_late_receipts_separate() {
         for confirmed in [false, true] {
             let (mut run, original) = fixture();
             let member = MemberId("lead".into());
             let destination = SeatBinding {
+                window_id: None,
                 session_id: "replacement".into(),
                 ..run.seat_binding(&member).unwrap().clone()
             };
@@ -620,6 +925,7 @@ mod tests {
                         delivery: rebound.clone(),
                         predecessor: original.clone(),
                         destination: destination.clone(),
+                        before_admission: false,
                     }
                 )
                 .is_ok(),
@@ -649,6 +955,8 @@ mod tests {
             );
             assert!(run.delivery_receipts(&rebound).is_empty());
             if confirmed {
+                assert!(run.delivery_deferral_reason(&original).is_some());
+                assert_eq!(run.current_task_delivery_deferral(&original), None);
                 assert_eq!(run.delivery_root(&rebound), Some(&original));
                 assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
                 let reserve = || RunTransition::ReserveFencedDeliveryOffer {
@@ -783,7 +1091,7 @@ mod tests {
             (DeliveryDeferralReason::PayloadTooLarge, false),
         ] {
             let (mut run, delivery) = fixture();
-            assert_eq!(run.delivery_recovery_proof(&delivery), None);
+            assert!(run.delivery_recovery_target(&delivery).is_none());
             apply(
                 &mut run,
                 RunTransition::DeferDelivery {

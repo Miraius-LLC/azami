@@ -59,7 +59,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         executable: home.join("bin/azami & development"),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("herdr.sock"),
+        provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -89,7 +89,7 @@ fn register(paths: &Paths, plan: &Plan, manager: &FakeManager) {
 fn operation_lock_releases_while_a_duplicate_descriptor_is_open() {
     let (_temp, paths, _) = fixture();
     let lock_guard = lock(&paths).unwrap();
-    let duplicate = lock_guard.0.try_clone().unwrap();
+    let duplicate = lock_guard.duplicate_descriptor().unwrap();
     assert!(matches!(lock(&paths), Err(Error::OperationFailed)));
 
     drop(lock_guard);
@@ -318,7 +318,8 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
         .mode(0o600)
         .open(runtime.join("receipt.lock"))
         .unwrap();
-    receipt.lock().unwrap();
+    let receipt = ExclusiveFileLock::try_acquire(receipt).unwrap();
+    let _inherited_descriptor = receipt.duplicate_descriptor().unwrap();
     let manager = FakeManager::default();
     let socket = saved_receipt_socket(&plan).unwrap();
     assert!(receipt_running(&socket).unwrap());
@@ -528,6 +529,7 @@ while :; do /bin/sleep 1; done
     eprintln!("Disposable LaunchAgent removed; exact test label absent from launchctl list.");
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn serve_provider_snapshot(
     listener: &tokio::net::UnixListener,
     panes: serde_json::Value,
@@ -562,7 +564,9 @@ async fn serve_provider_snapshot(
     subscription
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn implicit_install_verifies_current_pane_before_registration() {
     use serde_json::json;
     use tokio::net::UnixListener;
@@ -591,7 +595,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
         ("HERDR_SOCKET_PATH", false, Some("current"), "other", true),
     ] {
         plan.provider_source = source.into();
-        let listener = UnixListener::bind(&plan.provider_socket).unwrap();
+        let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
         let (result, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 verify_install_provider(&plan, saved, pane),
@@ -603,12 +607,12 @@ async fn implicit_install_verifies_current_pane_before_registration() {
         if allowed {
             result.unwrap();
         } else {
-            assert!(matches!(result, Err(Error::ProviderPaneUnverified)));
+            assert!(matches!(result, Err(Error::ProviderTargetUnverified)));
         }
         assert!(!paths.manifest().exists());
         assert!(!paths.plist.exists());
         drop(listener);
-        fs::remove_file(&plan.provider_socket).unwrap();
+        fs::remove_file(plan.provider_socket.as_ref().unwrap()).unwrap();
     }
 
     assert!(matches!(
@@ -622,13 +626,15 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     ));
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     use tokio::net::UnixListener;
 
     let (_temp, _paths, plan) = fixture();
-    let listener = UnixListener::bind(&plan.provider_socket).unwrap();
+    let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
     let stall = async {
         let (stream, _) = listener.accept().await.unwrap();
         let mut connection = BufReader::new(stream);
@@ -649,7 +655,9 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     assert!(matches!(result, Err(Error::ProviderUnavailable)));
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;
@@ -781,7 +789,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         executable: executable.clone(),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("late-herdr.sock"),
+        provider_socket: Some(home.join("late-herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -920,23 +928,25 @@ async fn exercise_worker_identity(require_replacement: bool) {
             .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
     );
     assert!(manager.inspect(&paths).unwrap().is_none());
-    assert!(store.resolve(&target).unwrap().is_some());
+    assert!(store.resolve(&target, None, None, false).unwrap().is_some());
     assert!(paths.log("stderr").exists());
     eprintln!(
         "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
     );
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn file_created_while_waiting_for_herdr_is_not_replaced() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_temp, paths, plan) = fixture();
     let _lock = lock(&paths).unwrap();
     let manager = FakeManager::default();
     assert!(owned(&paths, &manager).unwrap().0.is_none());
-    let listener = tokio::net::UnixListener::bind(&plan.provider_socket).unwrap();
+    let listener = tokio::net::UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
     let probe = async {
-        assert!(provider_available(&plan.provider_socket).await);
+        assert!(provider_available(plan.provider_socket.as_ref().unwrap()).await);
         assert!(matches!(
             prepare_files(&paths, &plan),
             Err(Error::DefinitionConflict)

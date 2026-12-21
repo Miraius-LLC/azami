@@ -1,8 +1,8 @@
 Platform: macOS 27.3 arm64, Apple M5 Pro, 18 logical CPUs
 Rust: 1.100.1 (20ddd0171 2026-11-25)
-Build: dev test profile, commit f187032f3694
-Test binary SHA-256: 5f2f149ae6b000174c63de6d27a51d1b72cde2165f9b350a722e2d66972bf0c3
-Start load averages: 20.67 17.77 17.63
-windows=30 passes=100 cpu_us_wall_us scans=[(99765, 99671), (96875, 96818)] targeted=(5285, 5131)
-End load averages: 20.67 17.77 17.63
+Build: dev test profile, commit 339a0e984177
+Test binary SHA-256: 0dc5d0975a140117b68c9709468bb5f795688f61732a5323ac4a7fb9224c67a6
+Start load averages: 14.71 14.90 17.27
+windows=30 passes=100 cpu_us_wall_us scans=[(100136, 102224), (97046, 97222)] targeted=(5498, 5343)
+End load averages: 14.71 14.90 17.27
 The ignored unit test passed and exited 0.

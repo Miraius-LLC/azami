@@ -1,0 +1,762 @@
+//! Direct delivery uses the existing subscription without the legacy reservation queue.
+use super::*;
+use crate::workers::direct_delivery::{DirectOfferOutcome, DirectRetry};
+use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+
+pub(super) struct DirectSubscription {
+    sender: mpsc::UnboundedSender<Delivery>,
+    // Each entry identifies an offer the current connection actually received.
+    offered: HashMap<String, DirectOffer>,
+    seating_notices: HashMap<String, (i64, Delivery)>,
+    dispatch: Arc<tokio::sync::Mutex<()>>,
+    retry: Arc<Mutex<DirectRetry>>,
+}
+
+#[derive(Default)]
+struct DirectOffer {
+    team: String,
+    member: String,
+    pane: String,
+    session: String,
+    window_id: Option<String>,
+    reference: Option<String>,
+    placement: String,
+    window_reused: bool,
+    outcome: Option<DirectOfferOutcome>,
+    retry_ready: bool,
+    codex_waiting: bool,
+    expiry: Option<DirectOfferExpiry>,
+    withdrawn: bool,
+    superseded_windows: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workers) struct DirectOfferExpiry {
+    deadline_ms: i64,
+    remaining: Duration,
+    sampled_at: Instant,
+}
+
+impl DirectOfferExpiry {
+    pub(in crate::workers) fn new(deadline_ms: i64, as_of_ms: i64, sampled_at: Instant) -> Self {
+        let remaining =
+            Duration::from_millis(deadline_ms.saturating_sub(as_of_ms).max(0).unsigned_abs());
+        Self {
+            deadline_ms,
+            remaining,
+            sampled_at,
+        }
+    }
+}
+
+impl DirectOffer {
+    fn withdraw(&mut self, delivery: &str, sender: &mpsc::UnboundedSender<Delivery>) {
+        if !self.withdrawn && self.outcome != Some(DirectOfferOutcome::HandedOff) {
+            let _ = sender.send(Delivery {
+                delivery_id: delivery.to_owned(),
+                pane_id: self.pane.clone(),
+                window_id: self.window_id.clone(),
+                action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
+                ..Default::default()
+            });
+            self.withdrawn = true;
+        }
+    }
+
+    fn waits_for_codex(&self, window: &str, session: &str) -> bool {
+        self.codex_waiting
+            && self.outcome == Some(DirectOfferOutcome::Failed)
+            && !self.withdrawn
+            && self.window_id.as_deref() == Some(window)
+            && self.session == session
+    }
+}
+
+#[derive(Eq, PartialEq)]
+pub(in crate::workers) struct DirectWindow {
+    pub(in crate::workers) window_id: Option<String>,
+    pub(in crate::workers) session: Option<String>,
+    foreground_launch: Option<String>,
+}
+
+impl Connection {
+    fn supports_direct_reconciliation(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY)
+    }
+
+    fn supports_direct(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == WORKER_DIRECT_DELIVERY_CAPABILITY)
+    }
+
+    pub(super) fn subscribe_direct(&mut self) -> Option<mpsc::UnboundedReceiver<Delivery>> {
+        if !self.supports_direct() {
+            return None;
+        }
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.direct = Some(DirectSubscription {
+            sender,
+            offered: HashMap::new(),
+            seating_notices: HashMap::new(),
+            dispatch: Arc::new(tokio::sync::Mutex::new(())),
+            retry: Arc::default(),
+        });
+        Some(receiver)
+    }
+}
+
+impl WorkerConnections {
+    pub(in crate::workers) fn has_unresolved_direct_offer(
+        &self,
+        node: &str,
+        delivery: &str,
+    ) -> bool {
+        self.nodes()
+            .get(node)
+            .and_then(|entry| entry.connection.as_ref())
+            .filter(|connection| connection.is_live(Instant::now()))
+            .and_then(|connection| connection.direct.as_ref())
+            .filter(|direct| !direct.sender.is_closed())
+            .and_then(|direct| direct.offered.get(delivery))
+            .is_some_and(|offer| !offer.withdrawn && offer.outcome.is_none())
+    }
+
+    pub(crate) fn send_seating_notice(&self, node_id: &str, sequence: i64, offer: Delivery) {
+        let mut nodes = self.nodes();
+        let Some(node) = nodes.get_mut(node_id) else {
+            return;
+        };
+        let Some(connection) = node.connection.as_mut().filter(|connection| {
+            connection.is_live(Instant::now())
+                && connection
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY)
+        }) else {
+            return;
+        };
+        let (Some(direct), Some(window)) = (&mut connection.direct, offer.window_id.as_ref())
+        else {
+            return;
+        };
+        if !matches!(node.projection.pane(&offer.pane_id), PaneView::Current(pane)
+            if pane.observation.window_id == offer.window_id && pane.observation.session.is_none())
+        {
+            return;
+        }
+        if let Some((previous_sequence, previous)) = direct.seating_notices.get(window) {
+            if *previous_sequence >= sequence {
+                return;
+            }
+            let _ = direct.sender.send(seating_withdrawal(previous));
+        }
+        // Keep the placement only for withdrawal. Seating notices are never reoffered.
+        if direct.sender.send(offer.clone()).is_ok() {
+            direct
+                .seating_notices
+                .insert(window.clone(), (sequence, offer));
+        }
+    }
+
+    pub(in crate::workers) fn withdraw_seating_notices(
+        &self,
+        team: &RunId,
+        mut is_current: impl FnMut(&str, &Delivery) -> bool,
+    ) {
+        for (node, entry) in self.nodes().iter_mut() {
+            let Some(direct) = entry
+                .connection
+                .as_mut()
+                .and_then(|conn| conn.direct.as_mut())
+            else {
+                continue;
+            };
+            let sender = &direct.sender;
+            direct.seating_notices.retain(|_, (_, notice)| {
+                if notice.run_id != team.0 || is_current(node, notice) {
+                    return true;
+                }
+                let _ = sender.send(seating_withdrawal(notice));
+                false
+            });
+        }
+    }
+
+    pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
+        self.nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            .is_some_and(|connection| {
+                connection.is_live(Instant::now()) && !connection.supports_direct()
+            })
+    }
+
+    pub(in crate::workers) fn direct_windows(
+        &self,
+        node_id: &str,
+    ) -> Option<HashMap<String, DirectWindow>> {
+        let nodes = self.nodes();
+        let node = nodes.get(node_id)?;
+        if !node
+            .connection
+            .as_ref()
+            .is_some_and(Connection::supports_direct)
+            || !node.projection.is_current()
+        {
+            return None;
+        }
+        Some(
+            node.projection
+                .panes()
+                .map(|pane| {
+                    let observation = &pane.observation;
+                    let session = observation
+                        .session
+                        .as_ref()
+                        .filter(|session| !session.continuity_only);
+                    (
+                        observation.pane_id.clone(),
+                        DirectWindow {
+                            window_id: observation.window_id.clone(),
+                            session: session.map(|session| session.session_id.clone()),
+                            foreground_launch: session
+                                .and_then(|session| session.foreground_launch.clone()),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub(in crate::workers) fn direct_gate(
+        &self,
+        node: &str,
+    ) -> Option<(String, Arc<tokio::sync::Mutex<()>>)> {
+        let nodes = self.nodes();
+        let connection = nodes.get(node)?.connection.as_ref()?;
+        let direct = connection.direct.as_ref()?;
+        Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
+    }
+
+    pub(in crate::workers) fn direct_retry(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<Arc<Mutex<DirectRetry>>> {
+        let mut nodes = self.nodes();
+        let direct = current(&mut nodes, node, generation)
+            .ok()?
+            .direct
+            .as_ref()?;
+        (!direct.sender.is_closed()).then(|| Arc::clone(&direct.retry))
+    }
+
+    pub(in crate::workers) fn live_direct_subscriptions(&self) -> Vec<(String, String)> {
+        let now = Instant::now();
+        self.nodes()
+            .iter()
+            .filter_map(|(node, entry)| {
+                let connection = entry.connection.as_ref()?;
+                let direct = connection.direct.as_ref()?;
+                (connection.is_live(now) && !direct.sender.is_closed())
+                    .then(|| (node.clone(), connection.generation.clone()))
+            })
+            .collect()
+    }
+
+    pub(in crate::workers) fn direct_dispatch_gates(&self) -> Vec<Arc<tokio::sync::Mutex<()>>> {
+        let nodes = self.nodes();
+        let mut gates: Vec<_> = nodes
+            .iter()
+            .filter_map(|(node, entry)| {
+                let direct = entry.connection.as_ref()?.direct.as_ref()?;
+                Some((node, Arc::clone(&direct.dispatch)))
+            })
+            .collect();
+        gates.sort_unstable_by_key(|(node, _)| *node);
+        gates.into_iter().map(|(_, gate)| gate).collect()
+    }
+
+    pub(in crate::workers) fn direct_window_session(
+        &self,
+        node: &str,
+        window: &str,
+    ) -> Option<String> {
+        let mut matching = self
+            .direct_windows(node)?
+            .into_values()
+            .filter(|pane| pane.window_id.as_deref() == Some(window));
+        let pane = matching.next()?;
+        matching.next().is_none().then_some(pane.session).flatten()
+    }
+
+    pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            for offer in direct.offered.values_mut() {
+                if matches!(
+                    offer.outcome,
+                    Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
+                ) && !offer.codex_waiting
+                    && offer.pane == pane
+                {
+                    offer.retry_ready = true;
+                }
+            }
+        }
+    }
+
+    pub(in crate::workers) fn supports_direct_reconciliation(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .is_ok_and(|connection| connection.supports_direct_reconciliation())
+    }
+
+    pub(in crate::workers) fn supports_codex_delivery_checks(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection.capabilities.iter().any(|capability| {
+                capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
+            })
+        })
+    }
+
+    pub(in crate::workers) fn supports_direct_final_refusal(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .capabilities
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY)
+        })
+    }
+
+    pub(in crate::workers) fn send_direct(
+        &self,
+        node_id: &str,
+        generation: &str,
+        placement: String,
+        mut offer: Delivery,
+        expiry: Option<DirectOfferExpiry>,
+    ) {
+        let mut nodes = self.nodes();
+        if let Ok(connection) = current(&mut nodes, node_id, generation)
+            && (!offer.retransmission || connection.supports_direct_reconciliation())
+            && let Some(direct) = &mut connection.direct
+            && direct.can_send(
+                &offer.delivery_id,
+                &offer.pane_id,
+                offer.window_id.as_deref(),
+                &placement,
+            )
+        {
+            let delivery_id = offer.delivery_id.clone();
+            let team = offer.run_id.clone();
+            let member = offer.member_id.clone();
+            let pane = offer.pane_id.clone();
+            let session = offer.expected_session_id.clone();
+            let window_id = offer.window_id.clone();
+            let codex_retry = !offer.recovery_check_id.is_empty();
+            let reference = uuid::Uuid::new_v4().to_string();
+            offer.direct_offer_reference = Some(reference.clone());
+            if direct.sender.send(offer).is_ok() {
+                let current = direct.offered.entry(delivery_id).or_default();
+                current.window_reused = window_id.as_ref().is_some_and(|window| {
+                    current.window_id.as_ref() == Some(window)
+                        || current.superseded_windows.contains(window)
+                });
+                current.reference = Some(reference);
+                current.placement = placement;
+                if current.window_id != window_id
+                    && let Some(previous) = current.window_id.take()
+                {
+                    current.superseded_windows.insert(previous);
+                }
+                current.pane = pane;
+                current.session = session;
+                current.team = team;
+                current.member = member;
+                current.window_id = window_id;
+                current.outcome = None;
+                current.retry_ready = false;
+                current.codex_waiting = codex_retry;
+                current.expiry = expiry;
+                current.withdrawn = false;
+            }
+        }
+    }
+
+    pub(in crate::workers) fn withdraw_direct_where(
+        &self,
+        terminal: bool,
+        mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str, Option<&str>) -> bool,
+    ) {
+        for (node, entry) in self.nodes().iter_mut() {
+            let Some(direct) = entry
+                .connection
+                .as_mut()
+                .and_then(|connection| connection.direct.as_mut())
+            else {
+                continue;
+            };
+            for (delivery, offer) in &mut direct.offered {
+                if offer.outcome != Some(DirectOfferOutcome::HandedOff)
+                    && (!offer.withdrawn || terminal)
+                    && should_withdraw(
+                        delivery,
+                        node,
+                        &offer.team,
+                        &offer.member,
+                        &offer.pane,
+                        offer.window_id.as_deref(),
+                    )
+                {
+                    offer.withdraw(delivery, &direct.sender);
+                    if terminal {
+                        offer.outcome = Some(DirectOfferOutcome::HandedOff);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::workers) fn needs_direct_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        pane: &str,
+        window: &str,
+        placement: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .direct
+                .as_ref()
+                .is_some_and(|direct| direct.can_send(delivery, pane, Some(window), placement))
+        })
+    }
+
+    /// Return the seat placement for an outcome of the current offer.
+    pub(in crate::workers) fn direct_offer_placement(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        reference: Option<&str>,
+    ) -> Result<Option<String>, ConnectError> {
+        let mut nodes = self.nodes();
+        let offer = current(&mut nodes, node, generation)?
+            .direct
+            .as_ref()
+            .and_then(|direct| direct.offered.get(delivery))
+            .ok_or_else(|| {
+                ConnectError::failed_precondition("direct_delivery_offer_unavailable")
+            })?;
+        if offer.window_id.as_deref() == Some(window) {
+            // A window used for only one offer also identifies it for older Workers.
+            let matches = reference.map_or(!offer.window_reused, |reference| {
+                offer.reference.as_deref() == Some(reference)
+            });
+            return Ok((!offer.withdrawn && matches).then(|| offer.placement.clone()));
+        }
+        if offer.superseded_windows.contains(window) {
+            return Ok(None);
+        }
+        Err(ConnectError::failed_precondition(
+            "direct_delivery_offer_unavailable",
+        ))
+    }
+
+    pub(in crate::workers) fn finish_direct_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        (outcome, observed_session, codex_waiting): (DirectOfferOutcome, Option<&str>, bool),
+    ) -> bool {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+            && let Some(offer) = direct.offered.get_mut(delivery)
+            && offer.window_id.as_deref() == Some(window)
+            && offer.outcome != Some(DirectOfferOutcome::HandedOff)
+        {
+            let resume_following = offer.codex_waiting && !codex_waiting;
+            offer.outcome = Some(outcome);
+            offer.codex_waiting = codex_waiting;
+            if observed_session.is_some_and(|observed| observed != offer.session) {
+                offer.retry_ready = !codex_waiting;
+                return true;
+            }
+            return resume_following;
+        }
+        false
+    }
+
+    /// A new subscription starts a read-only check before claiming a held body.
+    pub(in crate::workers) fn codex_ready_to_claim(
+        &self,
+        (node, generation): (&str, &str),
+        item: &azami_storage::messages::DirectMessage,
+        (pane, window, session): (&str, &str, &str),
+        expiry: Option<DirectOfferExpiry>,
+    ) -> bool {
+        let mut nodes = self.nodes();
+        let Some(direct) = current(&mut nodes, node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+        else {
+            return false;
+        };
+        let offer = direct.offered.entry(item.delivery_id.clone()).or_default();
+        if offer.waits_for_codex(window, session) && offer.pane == pane {
+            return offer.retry_ready;
+        }
+        if !offer.withdrawn && offer.outcome.is_none() && offer.window_id.is_some() {
+            return false;
+        }
+        if let Some(previous) = offer.window_id.replace(window.to_owned())
+            && previous != window
+        {
+            offer.superseded_windows.insert(previous);
+        }
+        offer.team.clone_from(&item.recipient.team.0);
+        offer.member.clone_from(&item.recipient.member.0);
+        offer.pane = pane.to_owned();
+        offer.session = session.to_owned();
+        offer.outcome = Some(DirectOfferOutcome::Failed);
+        offer.retry_ready = false;
+        offer.codex_waiting = true;
+        offer.expiry = expiry;
+        offer.withdrawn = false;
+        false
+    }
+
+    pub(in crate::workers) fn codex_waits(
+        &self,
+        node: &str,
+        generation: &str,
+        now: Instant,
+    ) -> HashMap<String, (String, String, String)> {
+        // A heartbeat can start a reconciliation near the end of a lease.
+        let grace = self.lease_timeout.saturating_add(Duration::from_millis(
+            azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
+        ));
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+            .map(|direct| {
+                let before = direct.offered.len();
+                direct.offered.retain(|_, offer| {
+                    offer.expiry.is_none_or(|expiry| {
+                        now.saturating_duration_since(expiry.sampled_at)
+                            <= expiry.remaining.saturating_add(grace)
+                    })
+                });
+                let removed = before - direct.offered.len();
+                if removed != 0 {
+                    tracing::info!(node_id = %node, count = removed, "Discarded stale direct offers");
+                }
+                direct
+                    .offered
+                    .iter()
+                    .filter_map(|(id, offer)| {
+                        if !offer.codex_waiting
+                            || offer.outcome != Some(DirectOfferOutcome::Failed)
+                            || offer.withdrawn
+                            || offer.expiry.is_some_and(|expiry| {
+                                now.saturating_duration_since(expiry.sampled_at) >= expiry.remaining
+                            })
+                        {
+                            return None;
+                        }
+                        Some((
+                            id.clone(),
+                            (
+                                offer.pane.clone(),
+                                offer.window_id.clone()?,
+                                offer.session.clone(),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn send_codex_check(
+        &self,
+        node: &str,
+        generation: &str,
+        offer: Delivery,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &connection.direct
+        {
+            let _ = direct.sender.send(offer);
+        }
+    }
+
+    pub(in crate::workers) fn codex_retries_in_flight(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> HashSet<String> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .map(|direct| {
+                direct
+                    .offered
+                    .iter()
+                    .filter(|(_, offer)| {
+                        offer.codex_waiting && !offer.withdrawn && offer.outcome.is_none()
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn is_waiting_codex(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        session: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .and_then(|direct| direct.offered.get(delivery))
+            .is_some_and(|offer| offer.waits_for_codex(window, session))
+    }
+
+    pub(in crate::workers) fn retry_loaded_codex(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        session: &str,
+    ) -> bool {
+        let mut nodes = self.nodes();
+        let Some(direct) = current(&mut nodes, node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+        else {
+            return false;
+        };
+        let Some(offer) = direct
+            .offered
+            .get(delivery)
+            .filter(|offer| offer.waits_for_codex(window, session))
+        else {
+            return false;
+        };
+        let pane = offer.pane.clone();
+        for item in direct
+            .offered
+            .values_mut()
+            .filter(|item| item.waits_for_codex(window, session) && item.pane == pane)
+        {
+            item.retry_ready = true;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::workers) fn direct_offer_count(&self, node: &str, generation: &str) -> usize {
+        current(&mut self.nodes(), node, generation)
+            .unwrap()
+            .direct
+            .as_ref()
+            .unwrap()
+            .offered
+            .len()
+    }
+
+    pub(in crate::workers) fn forget_completed_direct(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: Option<&str>,
+        waiting: &HashSet<&str>,
+        as_of_ms: i64,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct.offered.retain(|id, offer| {
+                if pane.is_some_and(|pane| pane != offer.pane) || waiting.contains(id.as_str()) {
+                    return true;
+                }
+                // Expiry rules out a new offer, but an active attempt may still
+                // report a handoff for input submitted before the deadline.
+                if id.starts_with("delivery:message:")
+                    && offer
+                        .expiry
+                        .is_some_and(|expiry| expiry.deadline_ms <= as_of_ms)
+                    && (offer.withdrawn
+                        || matches!(
+                            offer.outcome,
+                            Some(DirectOfferOutcome::Failed | DirectOfferOutcome::HandedOff)
+                        ))
+                {
+                    offer.withdraw(id, &direct.sender);
+                    return false;
+                }
+                offer.outcome != Some(DirectOfferOutcome::HandedOff)
+                    || !offer.superseded_windows.is_empty()
+            });
+        }
+    }
+}
+
+fn seating_withdrawal(notice: &Delivery) -> Delivery {
+    Delivery {
+        delivery_id: notice.delivery_id.clone(),
+        pane_id: notice.pane_id.clone(),
+        window_id: notice.window_id.clone(),
+        action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
+        ..Default::default()
+    }
+}
+
+impl DirectSubscription {
+    fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>, placement: &str) -> bool {
+        self.offered.get(delivery).is_none_or(|prior| {
+            (prior.withdrawn
+                || prior.retry_ready
+                || prior.pane != pane
+                || prior.placement != placement
+                || prior.window_id.as_deref() != window)
+                && prior.outcome != Some(DirectOfferOutcome::HandedOff)
+        })
+    }
+}
+
+pub(super) async fn receive(
+    receiver: &mut Option<mpsc::UnboundedReceiver<Delivery>>,
+) -> Option<Delivery> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}

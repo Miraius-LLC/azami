@@ -14,7 +14,7 @@ unknown.
 
 ## Evidence
 
-- **Reported incident.** The task reports dev database I/O waits around an
+- **Reported incident.** The incident report describes database I/O waits in a development deployment around an
   NVMe temperature warning and delayed COMMIT. The repository's incident
   record documents one reader-expiry shutdown near a 19.984-second COMMIT
   warning and about 10.5 seconds from drain start to listening again. The

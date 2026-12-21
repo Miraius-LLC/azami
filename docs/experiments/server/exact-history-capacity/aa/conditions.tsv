@@ -1,0 +1,5 @@
+field	value
+A_binary_sha256	db4783db56b458f253a4752cf5bf62453712c88ea855b64dacb76962476eda0d
+PostgreSQL	19.0
+logical_cpus	32
+allocator	ldd (GNU libc) 2.44

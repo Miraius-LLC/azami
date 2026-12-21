@@ -1,14 +1,10 @@
 mod support;
 
-#[cfg(unix)]
-#[path = "support/fixture_operator.rs"]
-mod fixture_operator;
-
 use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
@@ -21,93 +17,8 @@ use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
-use azami_message::{
-    HandoffAdapter, HandoffEvidence, HandoffKey, HandoffOutcome, HandoffRequest, MessageFuture,
-};
 use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
-use azami_worker::DeliveryDisposition;
 use tokio::{sync::oneshot, task::JoinHandle};
-
-#[cfg(unix)]
-#[tokio::test]
-async fn member_reconnect_guides_open_tasks_and_a_silent_worker() {
-    use azami_worker::{
-        hook_receipts::{Listener, LocalHookReport},
-        reconnect::{REQUEST_BUDGET, Reply, reply},
-    };
-
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let socket = runtime.path().join("azami-hooks/receipt.sock");
-    let listener = Listener::bind(&socket).unwrap();
-    for (language, moved, expected) in [
-        (
-            "en",
-            false,
-            "Update the Worker and restart its managed service",
-        ),
-        ("ja", false, "Worker を更新して管理サービスを再起動"),
-        ("en", true, "azami task list --team 'run:sample'"),
-    ] {
-        let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
-        cli.env_clear()
-            .env("HOME", runtime.path())
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["--lang", language])
-            .kill_on_drop(true);
-        if language == "en" {
-            cli.arg("--json");
-        }
-        cli.args(["member", "reconnect"]);
-        let (output, command) = tokio::join!(cli.output(), async {
-            let (report, peer) = listener.receive_hook(REQUEST_BUDGET).await.unwrap();
-            let LocalHookReport::Reconnect(request) = report else {
-                panic!("expected reconnect request");
-            };
-            assert!(!request.lookup);
-            if moved {
-                reply(
-                    peer,
-                    Reply::Moved {
-                        team: "run:sample".into(),
-                        member: "member".into(),
-                    },
-                )
-                .await;
-            }
-            request.command
-        });
-        let output = output.unwrap();
-        if moved {
-            assert!(output.status.success(), "{output:?}");
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(
-                report["result"]["next_commands"],
-                serde_json::json!([expected])
-            );
-        } else if language == "en" {
-            assert!(!output.status.success(), "{output:?}");
-            let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(report["code"], "reconnect_cannot_confirm");
-            assert_eq!(report["command_id"], command);
-            assert_eq!(report["retry_safe"], false);
-            assert!(
-                report["message"].as_str().unwrap().contains(expected),
-                "{report}"
-            );
-            assert!(
-                report["next_commands"][0]
-                    .as_str()
-                    .unwrap()
-                    .contains(&command)
-            );
-        } else {
-            assert!(!output.status.success(), "{output:?}");
-            let diagnostic = String::from_utf8(output.stderr).unwrap();
-            assert!(diagnostic.contains(expected), "{diagnostic}");
-            assert!(diagnostic.contains(&command), "{diagnostic}");
-        }
-    }
-}
 
 use support::ServerListeners;
 
@@ -134,10 +45,694 @@ fn receipt_hook_accepts_unframed_input_without_a_runtime_directory() {
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn mixed_claude_host_confirms_only_the_closed_windows() {
+    use azami_client::{
+        ObservationSnapshot as WireSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+        OwnedLaunchProvider, OwnedSessionProvider, WorkerObservationOutcome,
+        WorkerObservationReport,
+    };
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
+        ObservationSubscription, ObservationUpdates, PaneObservation, SessionId,
+        SessionObservation, Submission, SubmissionOutcome, TargetId, WorkerHost,
+    };
+    use azami_worker::{ActiveHost, ObservationPayload, WorkerObservations, claude::ClaudeHost};
+    use tokio::sync::mpsc;
+
+    const CASE: &str = "mixed_claude_host_confirms_only_the_closed_windows";
+    const ISOLATED: &str = "AZAMI_TEST_MIXED_CLAUDE_HOME";
+    let root = tempfile::tempdir().unwrap();
+    if std::env::var_os(ISOLATED).is_none() {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE])
+            .env(ISOLATED, "1")
+            .env("HOME", root.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    struct Terminal(std::sync::Mutex<Option<ObservationSubscription>>);
+    impl WorkerHost for Terminal {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(
+                self.0.lock().unwrap().take().ok_or(HostUnavailable),
+            ))
+        }
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("the observation fixture must never send input");
+        }
+    }
+    struct Layout {
+        changes: mpsc::Receiver<(ObservationChange, bool)>,
+        pending: bool,
+    }
+    impl ObservationUpdates for Layout {
+        fn window_layout_changed(&self) -> bool {
+            !self.pending
+        }
+        fn refresh_has_pending_changes(&self) -> bool {
+            self.pending
+        }
+        fn next(
+            &mut self,
+        ) -> HostFuture<'_, Result<ObservationChange, azami_plugin::ContinuityLost>> {
+            Box::pin(async {
+                let (change, pending) = self
+                    .changes
+                    .recv()
+                    .await
+                    .ok_or(azami_plugin::ContinuityLost::Disconnected)?;
+                self.pending = pending;
+                Ok(change)
+            })
+        }
+    }
+
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database = receipt_database_url(root.path(), None).await;
+    let config = server_config(root.path().join("server.toml"), &database, &listeners);
+    let server = listeners
+        .start_configured(
+            azami_server::Config::load(
+                Some(&config),
+                Some(listeners.api_address().to_string()),
+                None,
+            )
+            .unwrap()
+            .with_window_task_notice_renderer(|_, _, member, _, _| {
+                Some(format!("Closed {}", member.0))
+            }),
+        )
+        .await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let node = enrollment.node_id;
+    let worker = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_direct_delivery()
+    .with_owned_observations(true)
+    .connect_observing_worker(handshake())
+    .await
+    .unwrap();
+
+    let run = RunId("run:mixed-window-loss".into());
+    let storage = Arc::new(Storage::connect(&database).await.unwrap());
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let seats: Vec<_> = [
+        ("lead", "lead", "lead-window"),
+        ("moving", "old-pane", "moving-window"),
+        ("closing", "closing", "closing-window"),
+        ("native", "tty:mixed-fixture", "tty:mixed-fixture"),
+    ]
+    .into_iter()
+    .map(|(role, pane, window)| SeatingChange::Add {
+        role: RoleId(role.into()),
+        member: MemberId(role.into()),
+        binding: SeatBinding {
+            node_id: node.clone(),
+            pane_id: pane.into(),
+            window_id: Some(window.into()),
+            session_id: format!("{role}-session"),
+        },
+    })
+    .collect();
+    let (_, member, binding) = seats[0].placement().unwrap();
+    let owner = "operator";
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        role: RoleId("lead".into()),
+        member: member.clone(),
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    let summary = "Remember the work";
+    lifecycle.start_with_seating(
+        &SeatingCommand { run: &run, command_id: "mixed-start", occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: owner.into() } },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'moving'\n[[roles]]\nid = 'closing'\n[[roles]]\nid = 'native'\n"
+                ).unwrap(),
+                definition_digest: "fixture".into(), azami_version: "test".into(),
+                policy_version: "1".into(), enrolled_create: None,
+            },
+            operator_id: owner.into(), communication_tag: None, source_run: None, seats,
+        },
+        |_| true,
+    ).await.unwrap();
+    for role in ["moving", "closing", "native"] {
+        lifecycle
+            .create_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: role,
+                    occurred_at: 2,
+                },
+                &principal,
+                Task {
+                    id: TaskId(format!("task:{role}")),
+                    member: MemberId(role.into()),
+                    summary: summary.into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Report the result".into()],
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let pane = |target: &str, role: &str| PaneObservation {
+        workspace_id: None,
+        target: TargetId(target.into()),
+        window_id: Some(format!("{role}-window")),
+        label: None,
+        session: Some(SessionObservation {
+            window_rebind_verified: false,
+            id: SessionId(format!("{role}-session")),
+            agent_label: Some("codex".into()),
+            activity: None,
+        }),
+    };
+    let (plugin, changes) = mpsc::channel(4);
+    let terminal = Arc::new(Terminal(std::sync::Mutex::new(None)));
+    let initial = ObservationSubscription {
+        initial: ObservationSnapshot {
+            panes: vec![
+                pane("lead", "lead"),
+                pane("old-pane", "moving"),
+                pane("closing", "closing"),
+            ],
+        },
+        updates: Box::new(Layout {
+            changes,
+            pending: false,
+        }),
+    };
+    let host = Box::new(ClaudeHost::new(Some(terminal.clone())));
+    let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+    let (_, mut reports) = ActiveHost { host, observations }.into_observation_reports(
+        worker.generation().into(),
+        Arc::new(azami_agent_runtime::AgentCatalog::bundled().unwrap()),
+    );
+    let mut subscription = worker.subscribe_deliveries().await.unwrap();
+    let independent_id = "a3".repeat(16);
+    let independent = ObservedPane {
+        pane_id: format!(
+            "{}{independent_id}",
+            azami_client::NATIVE_LAUNCH_TARGET_PREFIX
+        ),
+        session: ObservedSession {
+            session_id: OwnedSessionProvider::Codex.session_id(&independent_id),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: independent_id,
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let send = async |sequence, mut report, native| {
+        if let WorkerObservationReport::Snapshot(snapshot) = &mut report {
+            snapshot.panes.push(independent.clone());
+        }
+        assert_eq!(
+            worker
+                .report_terminal_observation(sequence, report, native)
+                .await
+                .unwrap(),
+            WorkerObservationOutcome::Accepted
+        );
+    };
+    let receive_notice = async |subscription: &mut azami_client::DeliverySubscription| {
+        let offer = tokio::time::timeout(Duration::from_secs(3), subscription.receive())
+            .await
+            .expect("the closed window must notify the coordinator")
+            .unwrap()
+            .unwrap();
+        offer.message.body.clone()
+    };
+    let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
+        panic!("first report must be a Snapshot");
+    };
+    assert!(panes.is_empty(), "Herdr has not connected yet");
+    let native_pane = ObservedPane {
+        pane_id: "tty:mixed-fixture".into(),
+        window_id: Some("tty:mixed-fixture".into()),
+        session: ObservedSession {
+            session_id: "native-session".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    panes.push(native_pane.clone());
+    send(
+        1,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    *terminal.0.lock().unwrap() = Some(initial);
+    let mut reported = Vec::new();
+    for sequence in 2..=4 {
+        let ObservationPayload::PaneUpdated(pane) = next_mixed_report(&mut reports).await else {
+            panic!("the late Herdr snapshot must first publish its panes");
+        };
+        reported.push(pane.pane_id.clone());
+        send(sequence, WorkerObservationReport::PaneUpdated(pane), false).await;
+    }
+    reported.sort_unstable();
+    assert_eq!(reported, ["closing", "lead", "old-pane"]);
+    let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
+        panic!("late Herdr must publish a complete layout");
+    };
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.window_id.as_deref() == Some("closing-window"))
+    );
+    panes.push(native_pane);
+    send(
+        5,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    plugin
+        .send((
+            ObservationChange::PaneRemoved(TargetId("old-pane".into())),
+            true,
+        ))
+        .await
+        .unwrap();
+    plugin
+        .send((
+            ObservationChange::PaneUpdated(pane("new-pane", "moving")),
+            false,
+        ))
+        .await
+        .unwrap();
+    let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
+        panic!("the old pane must be removed first");
+    };
+    send(6, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    send(
+        7,
+        WorkerObservationReport::PaneRemovedId("tty:mixed-fixture".into()),
+        true,
+    )
+    .await;
+    assert_eq!(receive_notice(&mut subscription).await, "Closed native");
+    let ObservationPayload::PaneUpdated(moved) = next_mixed_report(&mut reports).await else {
+        panic!("the move must be applied before the full Snapshot");
+    };
+    assert_eq!(moved.pane_id, "new-pane");
+    send(8, WorkerObservationReport::PaneUpdated(moved), false).await;
+    let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
+        panic!("the completed move must have a full Snapshot");
+    };
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.window_id.as_deref() == Some("moving-window"))
+    );
+    send(
+        9,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    plugin
+        .send((
+            ObservationChange::PaneRemoved(TargetId("closing".into())),
+            false,
+        ))
+        .await
+        .unwrap();
+    let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
+        panic!("the closed Herdr pane must be removed");
+    };
+    send(10, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
+        panic!("the closed Herdr window must be reported in a full Snapshot");
+    };
+    let snapshot = Box::new(WireSnapshot {
+        panes,
+        ..Default::default()
+    });
+    send(
+        11,
+        WorkerObservationReport::Snapshot(snapshot.clone()),
+        false,
+    )
+    .await;
+    assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
+    send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
+    let status = lifecycle
+        .read_status(
+            &RunPrincipal::Operator {
+                operator_id: owner.into(),
+            },
+            &run,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.window_notices.len(), 2);
+    drop(plugin);
+    assert!(matches!(
+        next_mixed_report(&mut reports).await,
+        ObservationPayload::ContinuityLost(azami_plugin::ContinuityLost::Disconnected)
+    ));
+    stop_server(server).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn next_mixed_report(
+    reports: &mut azami_worker::ObservationReports,
+) -> azami_worker::ObservationPayload {
+    tokio::time::timeout(Duration::from_secs(3), reports.next_report())
+        .await
+        .expect("the mixed host must publish the next observation")
+        .unwrap()
+        .payload
+}
+
 const DELIVERY: &str = "receipt-recovery-delivery";
 const RECEIPT_COMMAND: &str = "receipt-recovery-command";
 const SESSION: &str = "receipt-recovery-session";
 const RPC_DEADLINE_MS: u64 = 10_000;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn foreground_owned_caller_cannot_write_after_relay_loss() {
+    use secrecy::ExposeSecret as _;
+    use std::{fs, io::Write as _, os::unix::fs::symlink, process::Stdio};
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::UnixStream,
+        process::Command,
+        time::{sleep, timeout},
+    };
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path();
+    let ledger = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = receipt_database_url(ledger.path(), None).await;
+    let config = server_config(root.join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = client.grant_worker_pairing().await.unwrap();
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .env_clear()
+            .env("HOME", root)
+            .env("XDG_RUNTIME_DIR", root)
+            .env("AZAMI_SERVER_URL", &origin)
+            .kill_on_drop(true);
+        command
+    };
+    let mut join = cli()
+        .args(["worker", "join", &origin])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    join.stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{}\n", pairing.pairing_input.expose_secret()).as_bytes())
+        .await
+        .unwrap();
+    let joined = timeout(Duration::from_secs(10), join.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(joined.status.success(), "{joined:?}");
+    let log = std::fs::File::create(root.join("worker.log")).unwrap();
+    let mut worker = cli()
+        .args(["worker", "start"])
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let relay = root.join("azami-hooks/owned.sock");
+    let probe = || async {
+        timeout(Duration::from_millis(500), async {
+            let mut socket = UnixStream::connect(&relay).await.ok()?;
+            let request = br#"{"kind":"probe"}"#;
+            socket
+                .write_u16(request.len().try_into().unwrap())
+                .await
+                .ok()?;
+            socket.write_all(request).await.ok()?;
+            (socket.read_u8().await.ok()? == 1).then_some(())?;
+            let length = socket.read_u16().await.ok()?;
+            let mut generation = vec![0; usize::from(length)];
+            socket.read_exact(&mut generation).await.ok()?;
+            (!generation.is_empty() && socket.read_u8().await.ok()? == 1).then_some(())
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let ready = timeout(Duration::from_secs(10), async {
+        while probe().await.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "{}",
+        std::fs::read_to_string(root.join("worker.log")).unwrap()
+    );
+
+    // The native image is the shell itself. Its app-server script starts the
+    // real MCP peer and invokes the CLI as descendants of the same provider.
+    symlink("/bin/sh", root.join("codex")).unwrap();
+    fs::write(root.join("app-server"), r#"
+cd "$FIXTURE_ROOT" || exit 1
+exec 3<>operations 4<>mcp-input
+"$FIXTURE_AZAMI" --azami-owned-mcp <&4 >mcp-output 2>mcp-error &
+tool=$!
+(
+    while IFS= read -r operation <&3; do
+        case "$operation" in
+            targets) set -- target list ;;
+            create)
+                IFS= read -r target < target
+                set -- team create relay-fixture --formation formation.toml --seat "lead=leader@$target"
+                ;;
+            before-loss|after-loss)
+                IFS= read -r team < team
+                set -- team rename --team "$team" --name "$operation" --command-id "$operation"
+                ;;
+            *) exit 1 ;;
+        esac
+        "$FIXTURE_AZAMI" --lang en --json "$@" >"$operation.out" 2>"$operation.err"
+        printf '%s\n' "$?" >"$operation.done"
+    done
+) &
+commands=$!
+trap 'kill "$tool" "$commands" 2>/dev/null || :' EXIT
+while IFS= read -r request; do
+    case "$request" in
+        *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+        *'"method":"initialized"'*) ;;
+        *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"relay-fixture-thread"}}}' ;;
+        *'"method":"mcpServerStatus/list"'*)
+            printf '%s\n' '{"id":3,"result":{"data":[{"name":"azami_member","tools":{"task_list":{},"task_result":{}}}]}}'
+            ;;
+        *) exit 1 ;;
+    esac
+done
+"#).unwrap();
+    fs::write(
+        root.join("formation.toml"),
+        "version=1\nid='relay-fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .current_dir(root)
+            .args(["operations", "mcp-input"])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let mut operations = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("operations"))
+        .unwrap();
+    let log = fs::File::create(root.join("owner.log")).unwrap();
+    let mut owner = Command::new("/usr/bin/script")
+        .args([
+            "-q",
+            "-e",
+            "-c",
+            r#"exec "$FIXTURE_AZAMI" --lang en agent run codex"#,
+            "/dev/null",
+        ])
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("XDG_RUNTIME_DIR", root)
+        .env(
+            "PATH",
+            std::env::join_paths([root, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm")
+        .env("FIXTURE_ROOT", root)
+        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let log = || fs::read_to_string(root.join("owner.log")).unwrap_or_default();
+    timeout(Duration::from_secs(15), async {
+        while !log().contains("Codex conversation ready.") {
+            assert!(owner.try_wait().unwrap().is_none(), "{}", log());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{}", log()));
+    let mut invoke = async |operation: &str| {
+        writeln!(operations, "{operation}").unwrap();
+        let exit = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(done) = fs::read_to_string(root.join(format!("{operation}.done")))
+                    && let Ok(exit) = done.trim().parse::<u8>()
+                {
+                    break exit;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{operation}: {}", log()));
+        let suffix = if exit == 0 { "out" } else { "err" };
+        let bytes = fs::read(root.join(format!("{operation}.{suffix}"))).unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!("{operation}: {error}: {}", String::from_utf8_lossy(&bytes))
+        });
+        (exit, response)
+    };
+    let (exit, targets) = invoke("targets").await;
+    assert_eq!(exit, 0, "{targets}");
+    let [target] = targets["result"]["targets"].as_array().unwrap().as_slice() else {
+        panic!("Expected one owned target: {targets}");
+    };
+    assert_eq!(target["is_self"], true);
+    fs::write(
+        root.join("target"),
+        format!("{}\n", target["target_id"].as_str().unwrap()),
+    )
+    .unwrap();
+    let (exit, team) = invoke("create").await;
+    assert_eq!(exit, 0, "{team}");
+    fs::write(
+        root.join("team"),
+        format!("{}\n", team["result"]["team_id"].as_str().unwrap()),
+    )
+    .unwrap();
+    let (exit, renamed) = invoke("before-loss").await;
+    assert_eq!(exit, 0, "{renamed}");
+    let storage = Storage::connect(&database_url).await.unwrap();
+    let before = azami_storage::test_fixtures::fixture_ledger_write_counts(&storage)
+        .await
+        .unwrap();
+
+    fs::remove_file(&relay).unwrap();
+    let (exit, refusal) = invoke("after-loss").await;
+    assert_ne!(exit, 0, "{refusal}");
+    assert!(refusal.get("code").is_some(), "{refusal}");
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_ledger_write_counts(&storage)
+            .await
+            .unwrap(),
+        before
+    );
+    assert!(worker.try_wait().unwrap().is_none());
+    assert!(owner.try_wait().unwrap().is_none());
+    owner
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/exit\r")
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(10), owner.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success(),
+        "{}",
+        log()
+    );
+    worker.kill().await.unwrap();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
 
 #[derive(Clone, Copy)]
 enum Recovery {
@@ -177,7 +772,16 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let node = enrollment.node_id;
     let run = RunId("closed-reservation-cutover".into());
     seed_delivery(&database_url, &run, &node).await;
@@ -258,6 +862,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
         member: MemberId("member".into()),
         role: RoleId("coordinator".into()),
         binding: SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: "pane".into(),
             session_id: SESSION.into(),
@@ -275,7 +880,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &task,
             ReportId("cutover-result".into()),
             ReportKind::Result,
-            "Closed before cutover",
+            "Completed before the cutover.",
         )
         .await
         .unwrap();
@@ -357,7 +962,6 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         .expect("the isolated Codex configuration must contain its installed hook");
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    // Exercise replacement and Receipt recovery independently of fresh Ledger startup timing.
     let database_url = receipt_database_url(root.path(), database_url).await;
     let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
     let replacement = server_config(
@@ -367,7 +971,16 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     );
     drop(listeners);
     let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let runs = [
         (RunId("accepted-hook-replacement-run".into()), DELIVERY),
         (
@@ -463,7 +1076,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
             async |_, _, offer| {
                 assert_ne!(
                     offer.action.as_known(),
-                    Some(azami_client::DeliveryAction::FencedHandOff)
+                    Some(azami_client::DeliveryAction::HandOff)
                 );
                 Ok(())
             },
@@ -514,7 +1127,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         async |_, _, offer| {
             assert_ne!(
                 offer.action.as_known(),
-                Some(azami_client::DeliveryAction::FencedHandOff)
+                Some(azami_client::DeliveryAction::HandOff)
             );
             Ok(())
         },
@@ -641,7 +1254,16 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -747,8 +1369,6 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             })
         }));
 
-        fixture_operator::FixtureOperator::register(&database_url, &origin, "test-operator").await;
-        let _saved = fixture_operator::FixtureOperator::save(root.path(), &origin, "test-operator");
         for (options, expected) in [
             (&["--lang", "en"][..], "Shorten the body"),
             (&["--lang", "ja"][..], "本文を短くしてください"),
@@ -758,8 +1378,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                 .args(options)
                 .args(["team", "show", "--operator", "--team", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
-                .env("XDG_DATA_HOME", root.path().join("data"))
+                .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
                 .output()
                 .await
                 .unwrap();
@@ -799,13 +1418,13 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 #[cfg(unix)]
 #[tokio::test]
 async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
-    verify_begin_input_recovery(None, false).await;
+    verify_begin_input_recovery(None, BeginInputCase::ObservationLoss).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn retirement_pause_at_begin_input_recovers_on_the_same_worker() {
-    verify_begin_input_recovery(None, true).await;
+    verify_begin_input_recovery(None, BeginInputCase::Retirement).await;
 }
 
 #[cfg(unix)]
@@ -823,7 +1442,20 @@ async fn postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker() 
 }
 
 #[cfg(unix)]
-async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: bool) {
+#[tokio::test]
+async fn codex_queue_ack_remains_unconfirmed_when_its_hook_receipt_is_rejected() {
+    verify_begin_input_recovery(None, BeginInputCase::RejectedHook).await;
+}
+
+#[cfg(unix)]
+enum BeginInputCase {
+    ObservationLoss,
+    Retirement,
+    RejectedHook,
+}
+
+#[cfg(unix)]
+async fn verify_begin_input_recovery(database_url: Option<&str>, case: BeginInputCase) {
     use azami_client::{
         CreateAssignmentRequest, DeliveryAction, DeliveryHookEvidence, DeliveryReceipt,
         MemberCredentialBinding, ObservedPane, ObservedSession, ReceiptSource, ReceiptStage,
@@ -836,6 +1468,8 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
 
     const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
     const SUMMARY: &str = "Check recovery after input refusal";
+    let retirement = matches!(case, BeginInputCase::Retirement);
+    let reject_hook = matches!(case, BeginInputCase::RejectedHook);
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(MARKER) else {
         let codex = root.path().join("codex");
@@ -857,10 +1491,17 @@ printf '%s\n' '{"id":2,"result":{}}'
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let case = match (database_url.is_some(), retirement) {
+        let test = match (database_url.is_some(), case) {
             (true, _) => "postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker",
-            (false, true) => "retirement_pause_at_begin_input_recovers_on_the_same_worker",
-            (false, false) => "observation_loss_at_begin_input_recovers_on_the_same_worker",
+            (false, BeginInputCase::Retirement) => {
+                "retirement_pause_at_begin_input_recovers_on_the_same_worker"
+            }
+            (false, BeginInputCase::ObservationLoss) => {
+                "observation_loss_at_begin_input_recovers_on_the_same_worker"
+            }
+            (false, BeginInputCase::RejectedHook) => {
+                "codex_queue_ack_remains_unconfirmed_when_its_hook_receipt_is_rejected"
+            }
         };
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         command
@@ -886,7 +1527,16 @@ printf '%s\n' '{"id":2,"result":{}}'
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let run = RunId(format!("run:begin-input-recovery:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -941,20 +1591,6 @@ printf '%s\n' '{"id":2,"result":{}}'
                 );
             };
             if first {
-                let before = storage.read_run_events(&run).await.unwrap();
-                let mut unfenced = offer.clone();
-                unfenced.action = DeliveryAction::HandOff.into();
-                azami_worker::native_input::handle_offer(
-                    &CodexPayloadFixtureHost,
-                    &catalog,
-                    worker,
-                    gate,
-                    unfenced,
-                    Duration::from_secs(5),
-                )
-                .await?;
-                assert!(!Path::new(&marker).exists());
-                assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
                 if retirement {
                     worker
                         .retire_delivery_generation(
@@ -1024,7 +1660,13 @@ printf '%s\n' '{"id":2,"result":{}}'
                 let frame = azami_message::DeliveryFrame::parse(text).unwrap();
                 assert_eq!(frame.delivery_id().len(), 8);
                 assert_eq!(frame.delivery_id(), frame.correlation_token());
-                let event = worker
+                assert_eq!(request["method"], "thread/queue/add");
+                let hook_session = if reject_hook {
+                    "00000000-0000-4000-8000-000000000002"
+                } else {
+                    "00000000-0000-4000-8000-000000000001"
+                };
+                let receipt = worker
                     .record_delivery_receipt(RecordDeliveryReceiptRequest {
                         command_id: "recovered-observation-receipt".into(),
                         receipt: DeliveryReceipt {
@@ -1035,7 +1677,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         }
                         .into(),
                         hook_evidence: DeliveryHookEvidence {
-                            session_id: "00000000-0000-4000-8000-000000000001".into(),
+                            session_id: hook_session.into(),
                             token_digest: Sha256::digest(frame.correlation_token().as_bytes())
                                 .to_vec(),
                             ..Default::default()
@@ -1043,14 +1685,22 @@ printf '%s\n' '{"id":2,"result":{}}'
                         .into(),
                         ..Default::default()
                     })
-                    .await
-                    .unwrap();
+                    .await;
+                let receipt_event = if reject_hook {
+                    assert_eq!(
+                        receipt.unwrap_err().code(),
+                        "delivery_receipt_evidence_invalid"
+                    );
+                    None
+                } else {
+                    Some(receipt.unwrap())
+                };
                 completed
                     .lock()
                     .unwrap()
                     .take()
                     .unwrap()
-                    .send(event)
+                    .send((id, receipt_event))
                     .unwrap();
             }
             Ok(())
@@ -1077,7 +1727,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             })
             .await
             .unwrap();
-        let event = received.await.unwrap();
+        let (delivery, receipt_event) = received.await.unwrap();
         let events = storage.read_run_events(&run).await.unwrap();
         let receipts: Vec<_> = events
             .iter()
@@ -1089,7 +1739,9 @@ printf '%s\n' '{"id":2,"result":{}}'
             })
             .map(|row| row.entry.event_id.as_str())
             .collect();
-        assert_eq!(receipts, [event.as_str()]);
+        if let Some(event) = receipt_event.as_deref() {
+            assert_eq!(receipts, [event]);
+        }
         assert_eq!(
             events
                 .iter()
@@ -1100,6 +1752,20 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .count(),
             1
         );
+        if reject_hook {
+            assert!(receipts.is_empty(), "queue insertion is not a Receipt");
+            let status = lifecycle
+                .read_status(&RunPrincipal::deployment_operator(), &run)
+                .await
+                .unwrap();
+            let current = status
+                .delivery_recovery
+                .iter()
+                .find(|summary| summary.current_delivery_id == delivery)
+                .expect("the sender can inspect the submitted delivery");
+            assert_eq!(current.state, "uncertain");
+            assert_eq!(current.reason_code, "input_outcome_unknown");
+        }
     };
     tokio::select! {
         result = &mut worker => panic!("Worker stopped before recovery: {result:?}"),
@@ -1151,14 +1817,16 @@ impl azami_plugin::WorkerHost for CodexPayloadFixtureHost {
 #[cfg(unix)]
 async fn verify_running_worker_replacement(database_url: Option<&str>, interrupted: bool) {
     use azami_client::{
-        CloseAssignmentRequest, CreateAssignmentRequest, EndRunRequest, MemberCredentialBinding,
-        ReportKind, SubmitReportRequest,
+        CloseAssignmentRequest, CreateAssignmentRequest, DeliveryAction, DeliveryPurpose,
+        EndRunRequest, MemberCredentialBinding, ReportKind, SubmitReportRequest,
         formation_entry::{
             Intent, PrepareFormationEntryRequest,
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
     };
+    use sha2::{Digest, Sha256};
 
     // Run the same fixture in a test child to capture its real stderr
     // without changing the process-wide stderr of other tests.
@@ -1183,6 +1851,23 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             String::from_utf8_lossy(&output.stdout)
         );
         assert_worker_reconnect_log(&stderr);
+        if std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT").is_some() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if line.starts_with("reconnect_sample,") {
+                    println!("{line}");
+                }
+            }
+            for line in stderr.lines() {
+                if !line.starts_with('{') || !line.contains("worker_reconnect_attempt") {
+                    continue;
+                }
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                println!(
+                    "reconnect_probe,{},{}",
+                    record["attempt"], record["backoff_ms"]
+                );
+            }
+        }
         return;
     }
 
@@ -1197,8 +1882,23 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         &listeners,
     );
     drop(listeners);
-    let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let pre_direct_binary = std::env::var_os("AZAMI_TEST_PRE_DIRECT_SERVER_BIN").map(PathBuf::from);
+    let sample_server = std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT_SERVER").map(PathBuf::from);
+    let server_binary = pre_direct_binary
+        .as_deref()
+        .or(sample_server.as_deref())
+        .unwrap_or(receipt_server_binary());
+    let server = ReceiptServerProcess::start(server_binary, &initial).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
     let run = RunId(format!("run:running-worker-replacement:{node}"));
@@ -1227,11 +1927,15 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         },
         move |worker| {
             connected
-                .send((worker.node_id().to_owned(), worker.generation().to_owned()))
+                .send((
+                    worker.node_id().to_owned(),
+                    worker.generation().to_owned(),
+                    worker.supports_direct_delivery(),
+                ))
                 .unwrap();
         },
         async |_, offer| {
-            offered.send(offer.delivery_id).unwrap();
+            offered.send(offer).unwrap();
             Ok(())
         },
     );
@@ -1242,6 +1946,12 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .expect("Worker must subscribe")
             .expect("initial subscription");
         assert_eq!(first.0, node);
+        if pre_direct_binary.is_some() {
+            assert!(
+                !first.2,
+                "the previous Server cannot negotiate direct delivery"
+            );
+        }
         let binding = MemberCredentialBinding {
             run_id: run.0.clone(),
             member_id: "member".into(),
@@ -1265,6 +1975,11 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .await
             .unwrap()
             .expect("initial committed offer");
+        let measuring = std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT").is_some();
+        if measuring {
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+        }
+        let stopped = std::time::Instant::now();
         if interrupted {
             server.interrupt().await;
         } else {
@@ -1273,22 +1988,40 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .connect()
+                .grant_worker_pairing()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
-        let server = ReceiptServerProcess::start(receipt_server_binary(), &replacement).await;
+        if std::env::var_os("AZAMI_TEST_HOLD_RECONNECT").is_some() {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        let server = ReceiptServerProcess::start(server_binary, &replacement).await;
+        let health = stopped.elapsed();
         let second = tokio::time::timeout(Duration::from_secs(10), connections.recv())
             .await
             .expect("Worker must resubscribe")
             .expect("replacement subscription");
+        let subscribed = stopped.elapsed();
         assert_eq!(second.0, node);
         assert_ne!(second.1, first.1);
         let recovered_offer = tokio::time::timeout(Duration::from_secs(10), offers.recv())
             .await
             .unwrap()
             .expect("replacement must rescan the committed offer");
-        assert_eq!(recovered_offer, original_offer);
+        if measuring {
+            println!(
+                "reconnect_sample,{},{},{}",
+                health.as_micros(),
+                subscribed.as_micros(),
+                stopped.elapsed().as_micros()
+            );
+        }
+        assert_eq!(recovered_offer.delivery_id, original_offer.delivery_id);
+        assert_eq!(
+            recovered_offer.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let report = member
             .submit_report(SubmitReportRequest {
@@ -1344,6 +2077,60 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             panic!("expected Task closure");
         };
         assert_eq!(closed.assignment_id, assignment.assignment_id);
+        // The previous Server waits for pending Task offers before sending Message notices.
+        if pre_direct_binary.is_some() {
+            assert!(
+                !second.2,
+                "reconnect must still use the existing delivery path"
+            );
+            let body = b"Keep delivering Messages to the previous Server";
+            let digest: [u8; 32] = Sha256::digest(body).into();
+            let intent = Intent::MessageWrite(digest);
+            let proof = operator
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    operator_message: true,
+                    message_write: PrepareTeamMessage {
+                        destination: Some(Destination::AllCoordinators(true)),
+                        body_sha256: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            let id = proof.scope.message_command_id.clone();
+            let result = proof
+                .execute(EntryCommand::SubmitMessage(Box::new(SubmitTeamMessage {
+                    command_id: id,
+                    body: body.to_vec(),
+                    ..Default::default()
+                })))
+                .await
+                .unwrap();
+            assert!(matches!(result, EntryResult::Message(_)));
+            let message = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let offer = offers.recv().await.expect("Worker delivery stream");
+                    if offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage) {
+                        break offer;
+                    }
+                }
+            })
+            .await
+            .expect("the previous Server must deliver a legacy Message");
+            assert_eq!(message.action.as_known(), Some(DeliveryAction::HandOff));
+            assert!(
+                message
+                    .message
+                    .as_option()
+                    .is_some_and(|body| !body.message_id.is_empty())
+            );
+        }
         let end_id = command_id("end");
         let ended = execute(
             Intent::TeamClose,
@@ -1422,7 +2209,10 @@ fn assert_worker_reconnect_log(stderr: &str) {
             "{attempt}"
         );
         assert!(number(attempt, "attempt").is_power_of_two(), "{attempt}");
-        assert!(number(attempt, "backoff_ms") > 0, "{attempt}");
+        if number(attempt, "backoff_ms") == 0 {
+            // The early transport timeout can consume the remaining regular wait.
+            assert_eq!(number(attempt, "attempt"), 2, "{attempt}");
+        }
     }
 }
 
@@ -1438,7 +2228,10 @@ async fn replacement_fixture_member(
             match exchange.prepare_member_credential(binding.clone()).await {
                 Err(
                     ClientError::Unavailable
-                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
+                    | ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationMissing
+                        | MemberBindingFailure::ObservationUnavailable(_),
+                    ),
                 ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1474,7 +2267,10 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                     panes: vec![azami_plugin::PaneObservation {
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
+                        window_id: None,
+                        workspace_id: None,
                         session: Some(azami_plugin::SessionObservation {
+                            window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION.into()),
                             agent_label: Some("claude".into()),
                             activity: None,
@@ -1501,9 +2297,9 @@ struct ReplacementFixtureUpdates;
 impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
     fn qualified_foreground_process(
         &self,
-        target: &azami_plugin::TargetId,
+        _: &azami_plugin::TargetId,
     ) -> Option<(u32, std::num::NonZeroU64)> {
-        (target.0 == "pane").then_some((std::process::id(), std::num::NonZeroU64::MIN))
+        Some((std::process::id(), std::num::NonZeroU64::MIN))
     }
 
     fn next(
@@ -1648,7 +2444,17 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
             for (slot, binary) in binaries.into_iter().enumerate() {
                 let server = ReceiptServerProcess::start(binary, &config).await;
                 let stream = if hold {
-                    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+                    let operator = Client::new(
+                        &origin,
+                        RPC_DEADLINE_MS,
+                        Credential::Client("test-operator".into()),
+                    )
+                    .unwrap();
+                    let pairing = operator.grant_worker_pairing().await.unwrap();
+                    let enrollment =
+                        Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+                            .await
+                            .unwrap();
                     let client = Client::new(
                         &origin,
                         RPC_DEADLINE_MS,
@@ -1734,7 +2540,16 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let run = RunId("native-hook-run".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -1803,10 +2618,31 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     stop_server(server).await;
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 #[tokio::test]
 async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    verify_receipt_host_replacement(true).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn receipt_host_confirms_an_admitted_codex_receipt_without_a_herdr_socket() {
+    verify_receipt_host_replacement(false).await;
+}
+
+#[cfg(any(
+    all(unix, feature = "bundled-herdr"),
+    target_os = "macos",
+    target_os = "linux"
+))]
+async fn verify_receipt_host_replacement(herdr_present: bool) {
+    use std::{
+        process::Stdio,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    #[cfg(feature = "bundled-herdr")]
+    use tokio::io::AsyncBufReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
 
     use azami_client::{
         BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
@@ -1819,7 +2655,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
     };
     use azami_worker::{
-        hook_receipts::{Listener, ReceiptStore, try_forward_until},
+        hook_receipts::{Listener, ReceiptStore},
         native_input::HookReceiptValidationError,
         receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
     };
@@ -1875,7 +2711,16 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let run = RunId("managed-hook-replacement".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -1921,7 +2766,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let token = "b".repeat(64);
     let storage = Storage::connect(&database_url).await.unwrap();
     storage
-        .append_run_command(&[NewLedgerEvent {
+        .append_run_event(&NewLedgerEvent {
             event_id: "managed-test-offer".into(),
             occurred_at: 4,
             source_at: None,
@@ -1937,7 +2782,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
                     previous_generation: None,
                 },
             },
-        }])
+        })
         .await
         .unwrap();
     let bind = worker
@@ -2036,46 +2881,129 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let current_child = identity(&current, "current-child");
     assert_ne!(original.generation, current_child.generation);
 
+    let codex_home = root.path().join("codex");
+    std::fs::create_dir(&codex_home).unwrap();
+    let send_receipt = async |session: &str| {
+        let hook = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": session,
+            "turn_id": "fixture-turn",
+            "prompt": frame,
+        });
+        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["hook-receipt", "--worker-socket"])
+            .arg(&socket)
+            .arg("--codex-home")
+            .arg(&codex_home)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(hook.to_string().as_bytes())
+            .await
+            .unwrap();
+        process.wait_with_output().await.unwrap()
+    };
+
     // The first intake happens after the old session and connection are gone.
     for (session, observer, expected) in [
         (
             "ambiguous",
             Some(&provider as &dyn WorkerHost),
-            Some(HookReceiptValidationError::SessionMismatch),
+            HookReceiptValidationError::SessionMismatch,
         ),
         (
             NATIVE_SESSION,
             None,
-            Some(HookReceiptValidationError::ObservationUnavailable),
+            HookReceiptValidationError::ObservationUnavailable,
         ),
-        (NATIVE_SESSION, Some(&provider as &dyn WorkerHost), None),
     ] {
-        let (received, acknowledged) = tokio::time::timeout(Duration::from_secs(2), async {
+        let (received, output) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(
                 host.receive(&listener, observer, budget),
-                try_forward_until(
-                    &socket,
-                    session,
-                    &frame,
-                    tokio::time::Instant::now() + budget
-                )
+                send_receipt(session)
             )
         })
         .await
         .unwrap();
-        match expected {
-            Some(expected) => {
-                assert!(
-                    matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
-                );
-                assert!(acknowledged.is_err());
-            }
-            None => {
-                received.unwrap();
-                acknowledged.unwrap();
-            }
-        }
+        assert!(
+            matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Hook receipt not acknowledged"),
+            "{output:?}"
+        );
     }
+
+    #[cfg(feature = "bundled-herdr")]
+    let herdr_socket = root.path().join("herdr.sock");
+    #[cfg(feature = "bundled-herdr")]
+    let herdr_listener =
+        herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
+    #[cfg(feature = "bundled-herdr")]
+    let terminal = std::sync::Arc::new(
+        azami_plugin_herdr::HerdrWorkerProvider::default()
+            .host(Some(&herdr_socket))
+            .unwrap(),
+    );
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
+    #[cfg(all(
+        feature = "bundled-herdr",
+        not(any(target_os = "macos", target_os = "linux"))
+    ))]
+    let observer = terminal;
+    #[cfg(not(feature = "bundled-herdr"))]
+    let observer = {
+        assert!(!herdr_present);
+        azami_worker::claude::ClaudeHost::new(None)
+    };
+    #[cfg(feature = "bundled-herdr")]
+    let snapshot = async {
+        if let Some(listener) = herdr_listener {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut wire = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            wire.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "session.snapshot");
+            let response = serde_json::json!({
+                "id": request["id"],
+                "result": {"type": "session_snapshot", "snapshot": {"panes": []}},
+            });
+            wire.get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    #[cfg(not(feature = "bundled-herdr"))]
+    let snapshot = std::future::ready(());
+    let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            host.receive(&listener, Some(&observer), budget),
+            send_receipt(NATIVE_SESSION),
+            snapshot
+        )
+    })
+    .await
+    .unwrap();
+    received.unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+
     host.attach(current_child.clone()).unwrap();
     let claim = host.claim(&current_child).unwrap().unwrap();
     assert!(claim.request().require_input_admission);
@@ -2170,8 +3098,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     };
     use tokio::{
-        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-        net::{UnixListener, UnixStream},
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::UnixStream,
     };
 
     let started = Instant::now();
@@ -2188,65 +3116,63 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    let release_replacement = Arc::new(tokio::sync::Notify::new());
-    let reached_replacement = Arc::new(tokio::sync::Notify::new());
-    let provider = runtime.join("herdr.sock");
-    let provider_socket = UnixListener::bind(&provider).unwrap();
-    let provider_task = {
-        let release = Arc::clone(&release_replacement);
-        let reached = Arc::clone(&reached_replacement);
-        tokio::spawn(async move {
-            let mut subscriptions = Vec::new();
-            let mut original_pid = None;
-            let mut paused_replacement = false;
-            let mut snapshots = 0;
-
-            loop {
-                let (peer, _) = provider_socket.accept().await.unwrap();
-                let mut peer = BufReader::new(peer);
-                let mut line = String::new();
-                if peer.read_line(&mut line).await.unwrap() == 0 {
-                    continue;
-                }
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let method = request["method"].as_str().unwrap();
-                let result = match method {
-                    "events.subscribe" => json!({"type":"subscription_started"}),
-                    "session.snapshot" => {
-                        snapshots += 1;
-                        let pid = peer.get_ref().peer_cred().unwrap().pid().unwrap();
-                        eprintln!(
-                            "Managed Worker fixture: snapshot {snapshots} from PID {pid} at {:?}",
-                            started.elapsed()
-                        );
-                        // The original child can reopen its subscription before
-                        // admission. Pause only the replacement process.
-                        let original = *original_pid.get_or_insert(pid);
-                        if pid != original && !paused_replacement {
-                            paused_replacement = true;
-                            reached.notify_one();
-                            release.notified().await;
-                        }
-                        json!({"type":"session_snapshot","snapshot":{"panes":[]}})
-                    }
-                    other => panic!("unexpected provider method: {other}"),
-                };
-                let reply = format!("{}\n", json!({"id":request["id"], "result":result}));
-                peer.get_mut().write_all(reply.as_bytes()).await.unwrap();
-                if method == "events.subscribe" {
-                    subscriptions.push(peer);
-                }
-            }
-        })
-    };
-
+    use tokio::{io::AsyncBufReadExt as _, net::TcpStream};
     let listeners = ServerListeners::reserve();
-    let origin = format!("http://{}", listeners.api_address());
+    let destination = listeners.api_address();
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", proxy.local_addr().unwrap());
+    let (arrived, reached_replacement) = oneshot::channel();
+    let (release_replacement, released) = oneshot::channel();
+    let gate = Arc::new(std::sync::Mutex::new(Some((arrived, released))));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy_task = tokio::spawn({
+        let armed = Arc::clone(&armed);
+        async move {
+            while let Ok((mut stream, _)) = proxy.accept().await {
+                let gate = Arc::clone(&gate);
+                let armed = Arc::clone(&armed);
+                tokio::spawn(async move {
+                    // A replacement process always starts with a new HTTP connection.
+                    let mut request = tokio::io::BufReader::new(&mut stream);
+                    let mut first_line = Vec::new();
+                    if request.read_until(b'\n', &mut first_line).await? == 0 {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                    let pause = if first_line
+                        == b"POST /azami.v1.HandshakeService/Handshake HTTP/1.1\r\n"
+                        && armed.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        gate.lock().unwrap().take()
+                    } else {
+                        None
+                    };
+                    if let Some((arrived, released)) = pause {
+                        let _ = arrived.send(());
+                        let _ = released.await;
+                    }
+                    let mut server = TcpStream::connect(destination).await?;
+                    server.write_all(&first_line).await?;
+                    server.write_all(request.buffer()).await?;
+                    tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
+                    Ok(())
+                });
+            }
+        }
+    });
     let url = receipt_database_url(&root, None).await;
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
     stage("server ready");
-    let enrollment = seed_receipt_worker(&url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(data.join("azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(enrollment.credential))
@@ -2298,10 +3224,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("images fingerprinted");
 
     let environment = BTreeMap::from([
-        (
-            "AZAMI_WORKER_PROVIDER_SOCKET".into(),
-            provider.display().to_string(),
-        ),
         ("HOME".into(), home.display().to_string()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("XDG_CONFIG_HOME".into(), config_home.display().to_string()),
@@ -2377,14 +3299,13 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     .await
     .expect("installer did not confirm that the original delivery child opened admission");
     stage("original child ready");
-    let owned = receipt.with_file_name("owned.sock");
-    assert!(UnixStream::connect(&owned).await.is_ok());
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
+    armed.store(true, std::sync::atomic::Ordering::Release);
     let mut installer = send_install(&install, &request(&selected)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(45), async {
         tokio::select! {
-            () = reached_replacement.notified() => {},
+            arrived = reached_replacement => arrived.unwrap(),
             result = installer.read_u32() => {
                 let mut body = vec![0; result.unwrap() as usize];
                 installer.read_exact(&mut body).await.unwrap();
@@ -2395,14 +3316,18 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     .await
     .unwrap();
     stage("replacement paused");
+    let record: Value =
+        serde_json::from_slice(&fs::read(state.join("activation.json")).unwrap()).unwrap();
+    assert_eq!(record["phase"], "dispatching");
+    assert_eq!(record["target"], selected);
     let waiting = managed_worker::status(&receipt, pid)
         .await
         .expect("managed status must answer during a committed activation");
     assert!(waiting.recovery_pending);
     assert!(!waiting.delivery_ready);
     assert!(waiting.running_fingerprint.is_none());
-    // Lose the installer after the host commits, while the new child is
-    // waiting on its first snapshot and cannot yet open admission.
+
+    // The child cannot open admission until the handshake is released.
     drop(installer);
     assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
     assert_eq!(
@@ -2413,7 +3338,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             .count(),
         1
     );
-    release_replacement.notify_one();
+    assert!(UnixStream::connect(&receipt).await.is_ok());
+    release_replacement.send(()).unwrap();
 
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -2440,7 +3366,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     use rustix::process::{Pid, Signal, kill_process};
     let running = managed_worker::status(&receipt, pid).await.unwrap();
     assert!(running.delivery_ready);
-    assert!(UnixStream::connect(&owned).await.is_ok());
     let running_pid = running.delivery_pid.unwrap();
     let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
@@ -2474,8 +3399,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         .unwrap()
         .unwrap();
     assert!(!receipt.exists());
-    assert!(!owned.exists());
-    provider_task.abort();
+    proxy_task.abort();
     stop_server(server).await;
 }
 
@@ -2487,7 +3411,16 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     let database_url = receipt_database_url(root.path(), None).await;
     let original = server_config(root.path().join("original.toml"), &database_url, &listeners);
     let mut server = listeners.start(&original).await;
-    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
     let node = enrollment.node_id;
     #[cfg(unix)]
     let new_client = {
@@ -2520,7 +3453,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     // The harness observes the committed reply, then loses it at the
     // caller boundary. Recovery receives neither the reply nor its Event ID.
     let (forward_reply, worker_reply) = oneshot::channel();
-    let reply = reconcile(&worker).await;
+    let reply = replay_confirmed_receipt(&worker).await;
     assert_eq!(
         receipt_events(&database_url, &run).await,
         std::slice::from_ref(&reply)
@@ -2558,7 +3491,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     assert_eq!(worker.node_id(), node);
     assert_ne!(worker.generation(), generation);
     let subscription = worker.subscribe_deliveries().await.unwrap();
-    let replayed = reconcile(&worker).await;
+    let replayed = replay_confirmed_receipt(&worker).await;
     assert_eq!(replayed, committed);
     assert_eq!(receipt_events(&database_url, &run).await, [committed]);
     drop(subscription);
@@ -2581,38 +3514,11 @@ fn receipt_fixture_holds_both_ports_before_server_start() {
     }
 }
 
-struct ReceiptWorker {
-    node_id: String,
-    credential: azami_config::SecretString,
-}
-
-async fn seed_receipt_worker(database_url: &str, origin: &str) -> ReceiptWorker {
-    use sha2::{Digest as _, Sha256};
-
-    let storage = Storage::open_ledger(database_url, azami_storage::MigrationMode::Explicit)
-        .await
-        .unwrap();
-    let mut random = [0_u8; 32];
-    getrandom::fill(&mut random).unwrap();
-    let bearer = hex::encode(random);
-    let digest = Sha256::digest(bearer.as_bytes()).into();
-    let node_id = format!("node:{}", hex::encode(digest));
-    // Several independent Server fixtures share this disposable PostgreSQL Ledger.
-    // These tests begin after enrollment and must leave its registry authority alone.
-    azami_storage::test_fixtures::seed_enrolled_worker(&storage, &node_id, origin, &digest)
-        .await
-        .unwrap();
-    ReceiptWorker {
-        node_id,
-        credential: bearer.into(),
-    }
-}
-
 async fn receipt_database_url(root: &Path, postgres_url: Option<&str>) -> String {
-    let url = match postgres_url {
-        Some(url) => url.to_owned(),
-        None => format!("sqlite://{}?mode=rwc", root.join("ledger.db").display()),
-    };
+    if let Some(url) = postgres_url {
+        return url.to_owned();
+    }
+    let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
     support::migrate_fixture_ledger(&url).await;
     url
 }
@@ -2620,9 +3526,14 @@ async fn receipt_database_url(root: &Path, postgres_url: Option<&str>) -> String
 fn server_config(path: PathBuf, database_url: &str, listeners: &ServerListeners) -> PathBuf {
     let listen = listeners.api_address();
     let port = listeners.health_address().port();
+    // SHA-256 of the synthetic operator credential used by this fixture.
+    const FIXTURE_OPERATOR_DIGEST: &str =
+        "1a3bde4175d7cfb457a7710efe93909a67389f0b4b64e25ce75d182308f2f738"; // gitleaks:allow
     std::fs::write(
         &path,
-        format!("listen = '{listen}'\nhealth_port = {port}\ndatabase_url = '{database_url}'\n"),
+        format!(
+            "listen = '{listen}'\nhealth_port = {port}\ndatabase_url = '{database_url}'\nclient_token_sha256 = '{FIXTURE_OPERATOR_DIGEST}'\n"
+        ),
     )
     .unwrap();
     path
@@ -2636,7 +3547,7 @@ async fn stop_server(server: JoinHandle<std::io::Result<()>>) {
 #[cfg(unix)]
 fn load_worker(target: &CredentialTarget, directory: &Path) -> Client {
     let credential = CredentialStore::new(Some(directory.to_owned()), OsKeyring)
-        .resolve(target)
+        .resolve(target, None, None, false)
         .unwrap()
         .unwrap();
     Client::new(
@@ -2668,44 +3579,22 @@ async fn wait_for_disconnect(worker: &ConnectedWorker) {
     .expect("closing the subscription should retire its generation");
 }
 
-struct CompletedHandoff;
-
-impl HandoffAdapter for CompletedHandoff {
-    fn submit<'a>(&'a self, _request: HandoffRequest<'a>) -> MessageFuture<'a, HandoffOutcome> {
-        panic!("reconciling a completed handoff must send no agent input")
-    }
-
-    fn lookup_evidence<'a>(
-        &'a self,
-        key: HandoffKey<'a>,
-        _deadline: Instant,
-    ) -> MessageFuture<'a, HandoffOutcome> {
-        assert_eq!(key.correlation_key, DELIVERY);
-        assert_eq!(key.destination, SESSION);
-        Box::pin(async {
-            HandoffOutcome::Confirmed(HandoffEvidence {
-                source: "fixture".into(),
-                reference: Some(DELIVERY.into()),
-                observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
-            })
+async fn replay_confirmed_receipt(worker: &ConnectedWorker) -> String {
+    let mut receipt = azami_client::DeliveryReceipt {
+        delivery_id: DELIVERY.into(),
+        stage: azami_client::ReceiptStage::Received.into(),
+        source: azami_client::ReceiptSource::Worker.into(),
+        ..Default::default()
+    };
+    receipt.source_at.get_or_insert_default().seconds = 1;
+    worker
+        .record_delivery_receipt(azami_client::RecordDeliveryReceiptRequest {
+            command_id: RECEIPT_COMMAND.into(),
+            receipt: receipt.into(),
+            ..Default::default()
         })
-    }
-}
-
-async fn reconcile(worker: &ConnectedWorker) -> String {
-    DeliveryDisposition::reconcile_receipt(
-        &CompletedHandoff,
-        worker,
-        RECEIPT_COMMAND,
-        HandoffKey {
-            correlation_key: DELIVERY,
-            destination: SESSION,
-        },
-        Instant::now() + Duration::from_millis(RPC_DEADLINE_MS),
-    )
-    .await
-    .expect("reconciliation should persist the receipt")
-    .expect("the adapter supplied evidence for the delivery")
+        .await
+        .expect("the original Receipt command should be replayable")
 }
 
 async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {
@@ -2803,6 +3692,7 @@ async fn seed_receipt_run(
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: if id == DELIVERY {
             "pane".into()

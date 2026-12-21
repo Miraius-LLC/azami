@@ -72,39 +72,24 @@ system or user file. Migrate these files with an account authorized to
 read and update them. When changing a shared system file, include every
 affected invocation.
 
-1. Before editing, privately resolve the effective settings for the CLI,
-   Worker start, Server start, and explicit Server migration as
-   applicable. Use each invocation's actual account, arguments,
-   environment, working directory and mounted files. Server TOML layers
-   apply in system, user, explicit deployment order. The `--config`
-   argument takes precedence over `AZAMI_CONFIG` when selecting the
-   deployment file. Account for environment and argument overrides,
-   including `AZAMI_DATABASE_URL`, and identify the effective database,
-   listener and TLS settings. Confirm the Worker origin separately.
-   When no URL is configured, Worker start can use its saved
-   `worker-origin` even if `azami config explain` shows no URL.
-2. Preserve the effective database setting. If a global layer supplied
-   it, move that winning value to the protected explicit deployment file
-   or deployment environment used by the invocation. If the deployment
-   file or environment already won, keep its setting in place. Remove
-   every `database_url` from both global files, including overridden
-   entries, before setting the version. The versioned global schema
-   rejects this key at the root and in `[server]`.
-3. For `client_token_sha256` and `worker_token_sha256`, follow the
-   [code-only enrollment cutover](operations/upgrade-v0-0-3.md#5-start-the-server-then-clients).
-   Remove both legacy keys from the converted global files. Keep the
-   original files private with the matching deployment and Ledger
-   [for rollback](operations/upgrade-v0-0-3.md#roll-back-deliberately).
-   Move supported global Server keys such as `listen`, `health_port`,
-   `tls_cert`, `tls_key` and `tls_ca` into `[server]` in the same layer.
-   Then add integer `version = 1` at the root of each converted file.
-   Leave `server_url` unset for a Worker that relies on its saved origin.
-4. Resolve the settings again in the same context before starting the
-   converted deployment or running migration. Check that the effective
-   Worker origin and Server database, listener and TLS choices match.
-   Verify Server startup and migration in isolation if needed. Record
-   only `same`, `changed`, or `unverified` per invocation. Resolve
-   differences before proceeding.
+```toml
+listen = "127.0.0.1:7420"
+health_port = 7421
+```
+
+To use the same file for personal and server settings:
+
+1. Move any `listen`, `health_port`, `tls_cert`, `tls_key`, and `tls_ca` entries
+   into `[server]`, preserving their values.
+2. Move any `database_url`, `client_token_sha256`, and
+   `worker_token_sha256` entries to a protected deployment file or use
+   the corresponding server environment variables `AZAMI_DATABASE_URL`,
+   `AZAMI_CLIENT_TOKEN_SHA256`, and `AZAMI_WORKER_TOKEN_SHA256`.
+3. Add `version = 1` at the root. Add personal settings there as needed,
+   following the versioned example above.
+4. If you moved settings to a deployment file, select it with `--config`
+   or `AZAMI_CONFIG` for server startup and migration. Keep the same
+   settings when [checking server readiness](operations/server.md#check-readiness).
 
 See [Server deployment](operations/server.md#configuration-files) for
 moving the separate v0.0.1 working-directory deployment file.
@@ -112,8 +97,14 @@ moving the separate v0.0.1 working-directory deployment file.
 ### Keep credentials separate
 
 Keep Client and Worker token values out of both configuration files.
-Configured Operator commands can use the login Keychain on macOS or Secret
-Service on Linux. Workers use owner-only files, independent of a desktop session.
+On Windows, approval-code enrollment stores Client and Worker credentials
+in Windows Credential Manager. The Worker keeps its saved origin and private
+CA trust under protected LocalAppData. See the
+[Windows Worker walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
+On macOS and Linux, configured Operator commands can use the login Keychain
+or Secret Service, respectively. On those systems, Workers use owner-only
+files, independent of a desktop session.
 A Client without a usable keyring can use an existing owner-only
 file for the configured origin. These files are under
 `$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
@@ -121,33 +112,57 @@ or `$HOME/.local/share/azami/credentials` otherwise. There is no
 credential path to configure. The protected store binds saved credentials
 to the server origin and the Client or Worker scope.
 
-On Linux, a session bus can run without Secret Service. With either a
-missing bus or a bus without Secret Service, a Client save can use the
-protected directory with mode `0700` and files with mode `0600`.
-Use the same account, data directory, and effective origin to read the
-saved credential from a new process.
+When the CLI can select a credential for the configured server, the JSON
+explanation reports its kind in `result.credential_source`. For example,
+`environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
+The explanation omits the token, storage path, and credential identifier.
+It only checks saved credentials when standard input is a TTY.
+On headless Linux, `protected_file` confirms the Client selected an
+existing protected file.
 
-Run `azami login SERVER` to register an Operator Client at the exact HTTPS
-origin. Confirm with the Server administrator. Once enrollment succeeds,
-`azami --json team list --operator </dev/null` verifies a saved credential
-from a fresh noninteractive process. Explicit Operator commands use the
-saved account even with redirected input. Use separate OS accounts to
-isolate automation that must not use the Operator store.
+On Linux or macOS, run `azami operator save` from the Operator's own account
+and enter the token at the hidden prompt. This saves locally for the effective
+`server_url`. The next Operator request checks whether the server accepts
+the token. For example, run `azami team list --operator` directly in a
+terminal without setting `AZAMI_TOKEN`. Saved tokens are selected only when
+standard input is a TTY. Non-interactive agents, including agents running
+under the same OS account, cannot use the saved token through a command
+with redirected standard input. A process with access to the account
+may be able to allocate its own TTY or access the store directly.
+Use separate OS accounts when those processes must be isolated.
 
-`azami --json config explain` reports the credential kind in
-`result.credential_source` without exposing its value, location, or ID.
-On headless Linux, `protected_file` identifies the user-owned file fallback.
-If a Keychain save fails, read the reported operation and OSStatus. Restore
-access to the Keychain or Secret Service and resume the same enrollment.
+If save reports that it used the protected file, an older keyring entry
+may take precedence when keyring access returns. Run `azami operator save`
+again with keyring access to replace that entry. Azami removes an existing
+protected file only when the usual credential lookup returns the newly
+saved value from the keyring. If cleanup is unconfirmed, check keyring
+access and the local credential directory before repeating the save.
 
-`azami operator forget` removes the saved Client for the effective origin.
-Use `azami operator revoke-self` to revoke that Client on the Server.
-Forgetting does not revoke it.
+On macOS, save failures report the Keychain operation and OSStatus. With
+`--json`, the `keychain` field contains `stage`, `os_status`, and `reason`.
+For an interaction refusal, check whether the default Keychain is locked
+and retry from a terminal in the logged-in macOS session. For a permission
+refusal, check that the Keychain is writable and that the Azami process
+has permission to save the item.
 
-Workers have their own saved credentials from
-`azami worker join SERVER --code`. Start the Worker with the same account
-and profile used for enrollment. See the
-[Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
+On Linux or macOS, run `azami operator forget` for the same server origin to
+remove its saved Client token. The command reports the outcome for each store. If keyring
+removal cannot be confirmed, run it again from a session with access to
+that keyring. An unknown protected file location also reports unconfirmed.
+Check `HOME` or an absolute `XDG_DATA_HOME` before retrying. An explicit `AZAMI_TOKEN` still takes
+precedence and must be unset separately. Forgetting a token does not revoke
+it on the server.
+
+Config explanation and explicit token use leave saved files unchanged.
+An Operator can enroll their own Client credential with `azami login SERVER`
+on a compatible HTTPS Server. A Worker saves a separate credential through
+`azami worker join SERVER --code` and uses the same account and data
+directory on restart. See the [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine)
+and [legacy pairing](conventions/cli.md#legacy-worker-pairing) for the one-time
+stdin input used by `azami worker join SERVER` without `--code`.
+
+On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.
+Use an explicit Client token via `AZAMI_TOKEN` if either limitation blocks access.
 
 ### Set a Worker display name
 
@@ -212,6 +227,30 @@ If that socket is definitively unavailable and a listener responds at
 listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
 Setup and worker install verify the selected endpoint with a read-only
 Herdr request.
+
+### Saved PATH and Codex delivery
+
+`azami worker install` saves the invoking terminal's absolute PATH entries
+in order. It discards empty and relative entries and adds no working-directory
+fallback. The service saves only allowed, non-secret environment values.
+LaunchAgent and systemd Workers can find Codex and its dependencies, such as
+Node.js, without reading shell profiles. Install refuses a PATH with no usable
+absolute entries.
+
+Run `azami worker install` from a terminal whose PATH can run Codex. It saves
+a changed PATH without stopping the Worker. Run `azami worker restart` to
+apply the PATH to a running Worker. A stopped Worker uses it on its next start.
+The saved socket and other service settings stay in place.
+
+Install and status find Codex with the saved environment, working directory,
+and delivery's `codex queue --help` capability check. JSON exposes
+`codex_executable`, `codex_delivery`, `minimal_service_path`, and
+`codex_repair_commands`. For an installed service, a null executable or an
+`unavailable` status means the saved-environment check found no usable
+executable. At delivery time, the Worker checks a window's
+[dedicated App Server](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server)
+socket before looking for an executable. Confirm delivery to the intended
+window from the registered Worker before relying on the service.
 
 ## Repository policy
 

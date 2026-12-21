@@ -19,6 +19,10 @@ mod generated;
 pub use generated::azami;
 
 pub mod formation_entry;
+pub mod owned_session;
+
+/// Maximum time to wait for window handoff before committing a Team closure.
+pub const TEAM_CLOSE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl azami::v1::CreateAssignmentRequest {
     /// Check that this command can generate an ID for a single-line Delivery frame.
@@ -49,6 +53,9 @@ pub fn valid_coordinator_guide_team_id(id: &str) -> bool {
 
 /// Capability for handling fixed coordinator guides on the Message notice stream.
 pub const WORKER_COORDINATOR_GUIDE_CAPABILITY: &str = "worker.coordinator-guide";
+
+/// Capability for exchanging a scoped pairing input for an enrolled credential.
+pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
 
 /// Capability for short-code enrollment with approval and proof-bound completion.
 pub const CODE_ENROLLMENT_CAPABILITY: &str = "auth.code-enrollment";
@@ -90,6 +97,19 @@ pub const WORKER_LATE_RECEIPTS_CAPABILITY: &str = "worker.late-receipts";
 
 /// Ability to receive verified Assignment offers and report a pre-input deferral.
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
+/// Ability to submit a whole Message to a pane and return one direct outcome.
+pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-window-v2";
+/// Ability to check a direct reoffer for evidence without submitting its body.
+pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
+    "worker.direct-delivery-read-only-reconciliation";
+/// Ability to check unloaded Codex threads on the Worker heartbeat.
+pub const WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY: &str = "worker.codex-delivery-checks-v2";
+/// A direct Message refusal ends all input attempts under that offer.
+pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery-final-refusal";
+/// The Server can record a Codex Message awaiting pickup without settling its offer.
+pub const WORKER_CODEX_AWAITING_PICKUP_CAPABILITY: &str = "worker.codex-awaiting-pickup";
+/// Ability to submit a fixed seating notice before a conversation is known.
+pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.
 pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
 /// A Worker can bind a new token after a fenced offer changes generation.
@@ -122,7 +142,10 @@ pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-creat
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
 
-/// Sensitive response header carrying a Member credential issued to a Worker.
+/// Sensitive response header carrying the credential issued by enrollment.
+pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
+
+// Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
 /// Sensitive single-use proof binding a credential preparation to its exchange.
@@ -131,13 +154,16 @@ pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 /// Negotiated support for v1 shared Formation entry.
 pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
 
+/// Exact Member ID selection for private Messages.
+pub const EXACT_MESSAGE_RECIPIENT_CAPABILITY: &str = "formation.message-exact-recipient";
+
 /// Sensitive, issuer-local proof for one prepared Formation invocation.
 pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
 
 /// Authenticated instance marker for distinguishing rejected proofs after replacement.
 pub const FORMATION_ISSUER_HEADER: &str = "azami-formation-issuer";
 
-/// Fixed rejection from the Ledger reader gate before the RPC handler runs.
+/// Fixed refusal before command execution when Ledger read access cannot be confirmed.
 pub const LEDGER_READER_UNAVAILABLE: &str = "ledger_reader_unavailable";
 
 /// Sensitive, issuer-local credential for the prepared Task wait reader.
@@ -165,4 +191,3 @@ pub const WORKER_DELIVERY_RECOVERY_CAPABILITY: &str = "worker.delivery_recovery"
 pub const WORKER_CANCELLATION_NOTICE_CAPABILITY: &str = "worker.cancellation-notice";
 /// Minimal same-owner active Team directory with context-bound paging.
 pub const ACTIVE_TEAM_DIRECTORY_CAPABILITY: &str = "formation.active-team-directory";
-pub mod owned_session;

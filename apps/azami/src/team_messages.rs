@@ -1,26 +1,40 @@
 //! Local stdin, seat selection and presentation for Message commands.
 
+#[cfg(any(test, unix))]
+use azami_cli::team_messages::MessageFailure;
+#[cfg(all(test, unix))]
+use azami_cli::team_messages::render;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
 #[cfg(any(test, unix))]
-use azami_cli::team_messages::{MessageFailure, escape_body, render};
+use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::MessageCallError;
-#[cfg(any(test, unix))]
-use azami_client::team_messages::{
-    CoordinatorAnnouncementReceipt, TeamMessagePage, TeamMessageReceipt,
-};
 #[cfg(unix)]
 use azami_client::team_messages::{
-    LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage, TeamMessageRequest,
-    prepare_team_message::Destination, team_message_request::Action,
+    ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
+    TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
     team_message_response::Result as WireResult,
 };
-#[cfg(any(test, unix))]
-use serde_json::{Value, json};
+#[cfg(test)]
+use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
+#[cfg(test)]
+use serde_json::Value;
 #[cfg(unix)]
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
+#[cfg(any(test, unix))]
+mod presentation;
+
+#[cfg(all(test, unix))]
+use presentation::{render_announcement, render_message_notice};
+#[cfg(unix)]
+use presentation::{write_announcement, write_receipt};
+#[cfg(any(test, unix))]
+use presentation::{write_page, write_sent};
+
+#[cfg(test)]
+use super::server_copy::window_task_notice;
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
@@ -43,7 +57,7 @@ pub(super) async fn run(
                 Some(read_body(io::stdin().lock())?)
             }
         }
-        MessageCommand::Read(_) => None,
+        MessageCommand::Read(_) | MessageCommand::List(_) => None,
     };
     #[cfg(not(unix))]
     {
@@ -68,8 +82,7 @@ pub(super) async fn run(
                 }));
                 let (actor, result) = shared_read(action, args.team.as_deref()).await?;
                 let recovery = lookup_command(&actor.run, &command_id);
-                let result =
-                    result.map_err(|error| lookup_failure(error, &command_id, &recovery))?;
+                let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
                         let canonical =
@@ -91,7 +104,6 @@ pub(super) async fn run(
                         MessageCallError::Pending {
                             remaining_ms: pending.remaining_ms,
                         },
-                        &command_id,
                         &recovery,
                     )),
                     _ => Err(message_failure(
@@ -101,6 +113,7 @@ pub(super) async fn run(
                 };
             }
             MessageCommand::Read(args) => return read_messages(args, json, language).await,
+            MessageCommand::List(args) => return list_sent(args, json, language).await,
         };
         send(
             args,
@@ -110,6 +123,44 @@ pub(super) async fn run(
         )
         .await
     }
+}
+
+#[cfg(unix)]
+async fn list_sent(
+    args: azami_cli::team_messages::MessageListArgs,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    const HELP: &str = "azami message list --help";
+    let action = Action::ListSent(Box::new(ListSentTeamMessages {
+        undelivered: args.undelivered,
+        ..Default::default()
+    }));
+    let (_, result) = shared_read(action, args.team.as_deref())
+        .await
+        .map_err(|failure| match failure {
+            Failure::MemberConnection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+            other => other,
+        })?;
+    let WireResult::Sent(page) = result.map_err(|error| match error {
+        MessageCallError::Connection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+        other => message_failure(other, HELP),
+    })?
+    else {
+        return Err(sent_list_unsupported());
+    };
+    crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
+    let mut output = io::stdout().lock();
+    write_sent(&mut output, &page, json, language).map_err(Failure::OutputFailed)?;
+    output.flush().map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+fn sent_list_unsupported() -> Failure {
+    message_failure(
+        MessageCallError::SentListUnsupported,
+        "azami message list --help",
+    )
 }
 
 #[cfg(unix)]
@@ -165,7 +216,7 @@ async fn read_messages(
     write_page(
         &mut output,
         &page,
-        &read_command,
+        &actor,
         args.page_size,
         exact,
         json,
@@ -174,7 +225,7 @@ async fn read_messages(
     output.flush().map_err(Failure::OutputFailed)
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn message_history_command(team: &str) -> String {
     format!(
         "azami message read --team={} --history",
@@ -214,7 +265,13 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
+                if let Some(member) = &args.member_id {
+                    Destination::OwnExactMemberId(member.clone())
+                } else {
+                    Destination::OwnMemberId(
+                        args.recipient().expect("checked recipient").to_owned(),
+                    )
+                },
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -242,7 +299,7 @@ async fn send(
         body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
         ..Default::default()
     };
-    let (actor, command_id, result) = formation_entry::send_message(team, draft, body.into_bytes())
+    let sent = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
             Failure::MemberConnection(ClientError::MemberBinding(
@@ -255,7 +312,29 @@ async fn send(
                 None,
             ),
             error => message_seat_failure(error),
-        })?;
+        });
+    let (actor, command_id, result) = match sent {
+        Err(Failure::Message(mut failure))
+            if matches!(failure.error, MessageCallError::DestinationUnavailable) =>
+        {
+            if team_address {
+                if let (Some(team), Some(target)) = (team, args.destination.as_deref())
+                    && let Some(next) = same_team_recipient_hint(team, target).await
+                {
+                    failure.next = next;
+                    failure.team_address = false;
+                }
+            } else if args.destination.as_deref() == Some("member")
+                && args.member_id.is_none()
+                && let Some((scope, candidates)) = message_recipient_candidates(team).await
+            {
+                failure.next = format!("azami member list --team={}", quote_shell_word(&scope));
+                failure.candidates = candidates;
+            }
+            return Err(Failure::Message(failure));
+        }
+        result => result?,
+    };
     let recovery = lookup_command(&actor.run, &command_id);
     let result = result.map_err(|error| match error {
         MessageCallError::Connection(
@@ -263,12 +342,7 @@ async fn send(
                 azami_client::MemberBindingFailure::ObservationUnavailable(_),
             ),
         ) => Failure::MemberConnection(error).for_member(&actor),
-        error => write_failure(
-            error,
-            &inspect,
-            team_address,
-            Some((&command_id, &recovery)),
-        ),
+        error => write_failure(error, &inspect, team_address, Some(&recovery)),
     })?;
     match result {
         WireResult::Recorded(receipt) => {
@@ -277,13 +351,79 @@ async fn send(
         WireResult::Announcement(receipt) => {
             write_announcement(&receipt, json, language, &command_id, recovery)
         }
-        _ => Err(write_failure(
-            MessageCallError::Unknown,
-            &inspect,
-            team_address,
-            Some((&command_id, &recovery)),
-        )),
+        _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn complete_invalid_destination(mut failure: Failure) -> Failure {
+    if let Failure::Message(message) = &mut failure
+        && let Some((target, Some(team))) = &message.invalid_destination
+        && let Some(next) = same_team_recipient_hint(team, target).await
+    {
+        message.next = next;
+    }
+    failure
+}
+
+#[cfg(unix)]
+async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
+    let (team, candidates) = message_recipient_candidates(Some(team)).await?;
+    let (member, role) = azami_formation::select_member(
+        target,
+        candidates
+            .iter()
+            .map(|(member, role)| (member.as_str(), role.as_str(), (member, role))),
+    )?;
+    let recipient = if member == target {
+        format!("--member-id={}", quote_shell_word(member))
+    } else if role.starts_with('-') {
+        format!("--member={}", quote_shell_word(role))
+    } else {
+        quote_shell_word(role)
+    };
+    Some(format!(
+        "azami message write member {recipient} --team={}",
+        quote_shell_word(&team)
+    ))
+}
+
+#[cfg(unix)]
+async fn message_recipient_candidates(
+    team: Option<&str>,
+) -> Option<(String, Vec<(String, String)>)> {
+    use azami_client::formation_entry::Intent;
+    use formation_entry::{ContextViews, contexts};
+
+    let mut binding = None;
+    let team = match team {
+        Some(team) => team.to_owned(),
+        None => {
+            let own = contexts(None, Intent::MemberShow, &mut binding)
+                .await
+                .ok()??;
+            let [actor] = own.actors.as_slice() else {
+                return None;
+            };
+            actor.run.clone()
+        }
+    };
+    let prepared = contexts(Some(&team), Intent::MemberList, &mut binding)
+        .await
+        .ok()??;
+    let ContextViews::Status(rows) = prepared.views else {
+        return None;
+    };
+    let [status] = rows.as_slice() else {
+        return None;
+    };
+    let candidates = status
+        .message_recipients
+        .recipients
+        .iter()
+        .map(|row| (row.member_id.clone(), row.role_id.clone()))
+        .collect();
+    Some((status.run_id.clone(), candidates))
 }
 
 #[cfg(unix)]
@@ -307,6 +447,7 @@ async fn operator_message(
     } else {
         let body = body.ok_or(Failure::InvalidArguments)?.into_bytes();
         let digest: [u8; 32] = Sha256::digest(&body).into();
+        let mut skipped = Vec::new();
         let proof = MessageSender::prepare_operator(
             &client,
             Intent::MessageWrite(digest),
@@ -317,10 +458,12 @@ async fn operator_message(
                 ..Default::default()
             }),
             deadline,
+            |ids| skipped = ids,
         )
         .await
-        .map_err(|error| {
-            write_failure(error, "azami team list --operator", false, None).for_operator()
+        .map_err(|error| match error {
+            MessageCallError::EmptyAudience => empty_announcement(skipped, true),
+            _ => write_failure(error, "azami team list --operator", false, None).for_operator(),
         })?;
         let id = proof.scope.message_command_id.clone();
         let outcome = sender.send(proof, &id, digest, body, deadline).await;
@@ -335,14 +478,9 @@ async fn operator_message(
     let next = recovery(&id);
     match outcome.map_err(|error| {
         if lookup_only {
-            lookup_failure(error, &id, &next)
+            lookup_failure(error, &next)
         } else {
-            write_failure(
-                error,
-                "azami team list --operator",
-                false,
-                Some((&id, &next)),
-            )
+            write_failure(error, "azami team list --operator", false, Some(&next))
         }
         .for_operator()
     })? {
@@ -354,11 +492,10 @@ async fn operator_message(
             MessageCallError::Pending {
                 remaining_ms: pending.remaining_ms,
             },
-            &id,
             &next,
         )
         .for_operator()),
-        _ => Err(lookup_failure(MessageCallError::Unknown, &id, &next).for_operator()),
+        _ => Err(message_failure(MessageCallError::Unknown, next).for_operator()),
     }
 }
 
@@ -432,11 +569,9 @@ fn write_failure(
     error: MessageCallError,
     inspect: &str,
     team_address: bool,
-    recovery: Option<(&str, &str)>,
+    recovery: Option<&str>,
 ) -> Failure {
     use MessageCallError as Error;
-    let prepare_timed_out =
-        recovery.is_none() && matches!(error, Error::Connection(ClientError::DeadlineExceeded));
     let error = match (error, recovery) {
         (Error::Source, Some(_)) => Error::Unknown,
         (error, _) => error,
@@ -450,22 +585,47 @@ fn write_failure(
         | Error::CrossTeamCoordinatorRequired
         | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
-        Error::Unknown | Error::Conflict => recovery.map_or(WRITE_HELP, |(_, command)| command),
+        Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
+        Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
     };
-    Failure::Message(MessageFailure {
-        command_id: recovery.map(|(id, _)| id.to_owned()),
-        prepare_timed_out,
+    Failure::Message(Box::new(MessageFailure {
+        prepare_timed_out: recovery.is_none()
+            && matches!(error, Error::Connection(ClientError::DeadlineExceeded)),
         team_address,
+        invalid_destination: None,
         error,
         next: next.into(),
         lookup: false,
-    })
+        candidates: Vec::new(),
+        command_id: None,
+        skipped_unseated_teams: Box::default(),
+    }))
 }
 
 #[cfg(unix)]
-fn lookup_failure(error: MessageCallError, id: &str, command: &str) -> Failure {
+pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: bool) -> Failure {
+    Failure::Message(Box::new(MessageFailure {
+        command_id: None,
+        prepare_timed_out: false,
+        error: MessageCallError::EmptyAudience,
+        next: if operator {
+            "azami team list --operator"
+        } else {
+            "azami team list"
+        }
+        .into(),
+        lookup: false,
+        team_address: false,
+        invalid_destination: None,
+        candidates: Vec::new(),
+        skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
+    }))
+}
+
+#[cfg(unix)]
+fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
         | MessageCallError::Unknown
@@ -483,16 +643,17 @@ fn lookup_failure(error: MessageCallError, id: &str, command: &str) -> Failure {
     } else {
         error
     };
-    Failure::Message(MessageFailure {
-        command_id: azami_formation::ShortReference::parse(id)
-            .is_none()
-            .then(|| id.to_owned()),
-        prepare_timed_out: false,
+    Failure::Message(Box::new(MessageFailure {
         error,
         next: next.into(),
         lookup: true,
+        candidates: Vec::new(),
+        command_id: None,
+        prepare_timed_out: false,
+        skipped_unseated_teams: Box::default(),
         team_address: false,
-    })
+        invalid_destination: None,
+    }))
 }
 
 #[cfg(unix)]
@@ -539,321 +700,149 @@ fn read_body(input: impl io::Read) -> Result<String, Failure> {
     Ok(body)
 }
 
-#[cfg(any(test, unix))]
-fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
-    let mut result = json!({
-        "message_id": receipt.message_id,
-        "source_team_id": receipt.source_team_id,
-        "source_member_id": receipt.source_member_id,
-        "recipient_team_id": receipt.recipient_team_id,
-        "recipient_member_id": receipt.recipient_member_id,
-        "accepted_unix_ms": receipt.accepted_unix_ms,
-    });
-    if receipt.operator_sender {
-        result["source_mode"] = json!("operator");
-        result.as_object_mut().unwrap().remove("source_team_id");
-        result.as_object_mut().unwrap().remove("source_member_id");
-    }
-    result
-}
-
-#[cfg(any(test, unix))]
-fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
-    let state = match state {
-        "pending" => "pending",
-        "binding_changed" => "binding-changed",
-        "observation_unavailable" => "observation-unavailable",
-        "retrying" => "retrying",
-        "skipped_capacity" => "capacity",
-        "expired" => "expired",
-        "suppressed" => "suppressed",
-        "deferred" => "deferred",
-        "received" => "received",
-        "turn_started" => "turn-started",
-        "input_unknown" => "unknown",
-        _ => "unavailable",
-    };
-    let state = match (state, reason) {
-        ("retrying", Some("codex_thread_missing")) => "retrying-codex-thread-missing",
-        ("expired", Some("codex_thread_missing")) => "expired-codex-thread-missing",
-        ("deferred", Some("codex_thread_missing")) => "deferred-codex-thread-missing",
-        _ => state,
-    };
-    if short {
-        format!("cli-message-notice-short-{state}")
-    } else {
-        format!("cli-message-notice-{state}")
-    }
-}
-
-#[cfg(any(test, unix))]
-fn notice_status(state: &str) -> &'static str {
-    match state {
-        "received" | "turn_started" => "delivered",
-        "pending" => "pending",
-        "binding_changed" | "observation_unavailable" | "retrying" => "held",
-        "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
-            "not_delivered"
-        }
-        _ => "unknown",
-    }
-}
-
-#[cfg(any(test, unix))]
-fn notice_needs_follow_up(state: &str) -> bool {
-    matches!(notice_status(state), "held" | "not_delivered" | "unknown")
-}
-
-#[cfg(any(test, unix))]
-fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
-    result["notice_state"] = json!(state);
-    if let Some(reason) = reason {
-        result["notice_reason"] = json!(reason);
-    }
-    result["notice_status"] = json!(notice_status(state));
-}
-
-#[cfg(unix)]
-fn write_announcement(
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: String,
-) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
-    render_announcement(&mut output, receipt, json, language, command, &recovery)
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
-}
-
-#[cfg(any(test, unix))]
-fn render_announcement(
-    mut output: impl Write,
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: &str,
-) -> io::Result<()> {
-    let next = receipt
-        .recipients
-        .iter()
-        .any(|recipient| {
-            recipient.notice_state != "not_registered"
-                && notice_needs_follow_up(&recipient.notice_state)
-        })
-        .then(|| render(language, "cli-message-announcement-follow-up", &[]));
-    if json {
-        let recipients: Vec<_> = receipt
-            .recipients
-            .iter()
-            .map(|recipient| {
-                let mut result =
-                    json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(
-                    &mut result,
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                );
-                result
-            })
-            .collect();
-        let mut result = json!({
-            "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-            "lookup_command": recovery,
-        });
-        if let Some(next) = next {
-            result["notice_next"] = json!(next);
-        }
-        write_json(&mut output, &json!({"result": result}))?;
-    } else {
-        let count = receipt.recipients.len().to_string();
-        writeln!(
-            output,
-            "{}",
-            render(
-                language,
-                "cli-message-announcement-recorded",
-                &[("count", azami_i18n::MessageValue::Text(&count))]
-            )
-        )?;
-        for recipient in &receipt.recipients {
-            let label = if recipient.notice_state == "not_registered" {
-                "cli-message-announcement-no-separate-notice".into()
-            } else {
-                notice_label(
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                    true,
-                )
-            };
-            writeln!(
-                output,
-                "{} / {}: {}",
-                recipient.team_id.escape_debug(),
-                recipient.member_id.escape_debug(),
-                render(language, &label, &[])
-            )?;
-        }
-        if let Some(next) = next {
-            writeln!(output, "{next}")?;
-            writeln!(
-                output,
-                "{}",
-                render(language, "cli-message-announcement-read", &[])
-            )?;
-        }
-        writeln!(output, "{recovery}")?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_receipt(
-    receipt: &TeamMessageReceipt,
-    json: bool,
-    language: Language,
-    command_id: &str,
-    recovery: String,
-) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
-    let next = notice_needs_follow_up(&receipt.notice_state).then(|| {
-        let team = quote_shell_word(&receipt.recipient_team_id);
-        render(
-            language,
-            "cli-message-notice-follow-up",
-            &[("team", azami_i18n::MessageValue::Text(&team))],
-        )
-    });
-    let result = if json {
-        let mut result = message_metadata_json(receipt);
-        add_notice_json(
-            &mut result,
-            &receipt.notice_state,
-            receipt.notice_reason.as_deref(),
-        );
-        if let Some(next) = next {
-            result["notice_next"] = json!(next);
-        }
-        result["command_id"] = json!(command_id);
-        result["lookup_command"] = json!(recovery);
-        write_json(&mut output, &json!({"result": result}))
-    } else {
-        (|| {
-            writeln!(
-                output,
-                "{} {} → {} / {}\n{}: {}",
-                render(language, "cli-message-recorded", &[]),
-                receipt.message_id.escape_debug(),
-                receipt.recipient_team_id.escape_debug(),
-                receipt.recipient_member_id.escape_debug(),
-                render(language, "cli-message-notice", &[]),
-                render(
-                    language,
-                    &notice_label(
-                        &receipt.notice_state,
-                        receipt.notice_reason.as_deref(),
-                        false
-                    ),
-                    &[]
-                ),
-            )?;
-            if let Some(next) = next {
-                writeln!(output, "{next}")?;
-            }
-            writeln!(
-                output,
-                "{}",
-                render(language, "cli-message-recipient-can-read", &[])
-            )?;
-            writeln!(output, "{recovery}")
-        })()
-    };
-    result
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
-}
-
-#[cfg(any(test, unix))]
-fn write_page(
-    mut output: impl Write,
-    page: &TeamMessagePage,
-    command: &str,
-    page_size: Option<u32>,
-    exact: bool,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    if json {
-        let messages = page
-            .messages
-            .iter()
-            .map(|item| {
-                let mut result = item
-                    .receipt
-                    .as_option()
-                    .map(message_metadata_json)
-                    .unwrap_or_else(|| json!({}));
-                result["body"] = json!(item.body);
-                result
-            })
-            .collect::<Vec<_>>();
-        return write_json(&mut output, &json!({"result": {
-            "messages": messages, "next_page_token": (!page.next_page_token.is_empty()).then_some(&page.next_page_token),
-        }})).map_err(Failure::OutputFailed);
-    }
-    if page.messages.is_empty() {
-        writeln!(output, "{}", render(language, "cli-message-none", &[]))
-            .map_err(Failure::OutputFailed)?;
-    }
-    for item in &page.messages {
-        let receipt = item
-            .receipt
-            .as_option()
-            .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        if !exact {
-            let sender = if receipt.operator_sender {
-                render(language, "cli-message-operator", &[])
-            } else {
-                format!(
-                    "{} / {}",
-                    receipt.source_team_id.escape_debug(),
-                    receipt.source_member_id.escape_debug()
-                )
-            };
-            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
-                .map_err(Failure::OutputFailed)?;
-        }
-        let body = item
-            .body
-            .as_deref()
-            .map(escape_body)
-            .unwrap_or_else(|| render(language, "cli-message-expired", &[]));
-        writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
-    }
-    if !page.next_page_token.is_empty() {
-        let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
-        writeln!(
-            output,
-            "{} {command}{page_size} --page-token={}",
-            render(language, "cli-message-continue", &[]),
-            quote_shell_word(&page.next_page_token)
-        )
-        .map_err(Failure::OutputFailed)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_queue_acceptance_is_distinct_from_start() {
+        let queued = render_message_notice(
+            Language::Japanese,
+            Some("handed_off"),
+            "received",
+            Some("codex_queued"),
+            false,
+        );
+        assert_eq!(
+            queued,
+            "Codex の列に入れました (今の作業が終わると順に読みます)"
+        );
+        assert_eq!(
+            render_message_notice(
+                Language::Japanese,
+                Some("started"),
+                "turn_started",
+                None,
+                false
+            ),
+            render(Language::Japanese, "cli-message-delivery-started", &[])
+        );
+    }
+
+    #[test]
+    fn sent_output_renders_one_line_per_recipient_and_reports_the_remaining_count() {
+        let mut page = SentTeamMessagePage {
+            messages: vec![azami_client::team_messages::SentTeamMessage {
+                receipt: TeamMessageReceipt {
+                    message_id: "message:sent".into(),
+                    recipient_team_id: "run:destination".into(),
+                    recipient_member_id: "coordinator".into(),
+                    delivery_stage: Some("unknown".into()),
+                    notice_reason: Some("The recipient's window changed before input.".into()),
+                    ..Default::default()
+                }
+                .into(),
+                preview: Some("First line\nSecond line".into()),
+                delivery_unix_ms: 2_000,
+                ..Default::default()
+            }],
+            remaining: 3,
+            ..Default::default()
+        };
+        for (language, stage, reason, remaining) in [
+            (
+                Language::English,
+                "Unknown",
+                "Azami could not verify the recipient's window.",
+                "3 more undelivered recipients.",
+            ),
+            (
+                Language::Japanese,
+                "分からない",
+                "宛先の窓を確認できませんでした。",
+                "このほかに未達の宛先が 3 件あります。",
+            ),
+        ] {
+            let mut output = Vec::new();
+            write_sent(&mut output, &page, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            let lines: Vec<_> = output.lines().collect();
+            assert_eq!(lines.len(), 2, "{output}");
+            for value in [
+                "1970-01-01T00:00:02Z",
+                "run:destination",
+                "coordinator",
+                stage,
+                reason,
+                "First line",
+            ] {
+                assert!(lines[0].contains(value), "{output}");
+            }
+            assert!(!lines[0].contains("Second line"), "{output}");
+            assert!(lines[1].contains(remaining), "{output}");
+        }
+        let mut output = Vec::new();
+        write_sent(&mut output, &page, true, Language::Japanese).unwrap();
+        let result: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(result["remaining"], 3);
+        assert_eq!(result["messages"][0]["delivery_unix_ms"], 2_000);
+        assert_eq!(result["messages"][0]["delivery_stage"], "unknown");
+        assert_eq!(
+            result["messages"][0]["reason"],
+            "The recipient's window changed before input."
+        );
+        page.messages[0]
+            .receipt
+            .as_option_mut()
+            .unwrap()
+            .notice_reason = Some("unconfirmed".into());
+        let mut output = Vec::new();
+        write_sent(&mut output, &page, false, Language::Japanese).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("一覧では未確認"));
+        assert!(output.contains("送り直さず"));
+    }
+
+    #[test]
+    fn lost_window_notice_uses_the_team_language_and_recovery_command() {
+        let team = azami_formation::RunId("run:fixture".into());
+        let member = azami_formation::MemberId("reader".into());
+        let task = azami_formation::TaskId("task:review".into());
+        for (tag, expected) in [
+            (None, "The seated window for reader could not be found"),
+            (Some("ja-JP"), "reader の席の窓が見つかりません"),
+        ] {
+            let body = window_task_notice(tag, &team, &member, 1, &[&task]).unwrap();
+            assert_eq!(body.lines().count(), 1);
+            assert!(body.contains(expected));
+            assert!(body.contains("task:review"));
+            assert!(body.ends_with("azami member rebind --team 'run:fixture' 'reader'"));
+        }
+    }
+
+    #[test]
+    fn lost_window_notice_lists_only_the_first_five_tasks() {
+        let team = azami_formation::RunId("run:fixture".into());
+        let member = azami_formation::MemberId("reader".into());
+        let tasks = (1000..1600)
+            .map(|number| azami_formation::TaskId(format!("task:fixture-with-long-id-{number}")))
+            .collect::<Vec<_>>();
+        let tasks = tasks.iter().collect::<Vec<_>>();
+        for (tag, total, remaining) in [
+            ("en", "Remaining Tasks (600)", "and 595 more"),
+            ("ja", "残っている Task 600 件", "ほか 595 件"),
+        ] {
+            let body = window_task_notice(Some(tag), &team, &member, tasks.len(), &tasks).unwrap();
+            assert!(body.contains(total));
+            assert!(body.contains(remaining));
+            for task in &tasks[..5] {
+                assert!(body.contains(&task.0));
+            }
+            assert!(!body.contains(&tasks[5].0));
+            assert!(body.len() < MESSAGE_BODY_LIMIT);
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -869,12 +858,9 @@ mod tests {
             (Language::English, "original Team"),
             (Language::Japanese, "元の Team"),
         ] {
-            assert!(
-                explicit
-                    .terminal_report(language)
-                    .message
-                    .contains(original)
-            );
+            let message = explicit.terminal_report(language).message;
+            assert!(message.contains(original));
+            assert!(message.contains("azami message read --team TEAM --history --json"));
         }
     }
 
@@ -914,7 +900,10 @@ mod tests {
         write_page(
             &mut output,
             &page,
-            "azami message read --team='run:fixture'",
+            &MemberArgs {
+                run: "run:fixture".into(),
+                as_member: "reviewer".into(),
+            },
             Some(1),
             false,
             false,
@@ -924,7 +913,7 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(
             output.contains(
-                "azami message read --team='run:fixture' --page-size=1 --page-token='fixture-token'"
+                "azami message read --team='run:fixture' --history --page-size=1 --page-token='fixture-token'"
             ),
             "{output}"
         );
@@ -979,18 +968,20 @@ mod tests {
     fn announcement_text_uses_short_states_and_one_read_hint() {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
-        for (language, received, deferred, no_notice) in [
+        for (language, received, deferred, no_notice, skipped) in [
             (
                 Language::English,
                 "Handed off",
                 "Could not notify",
                 "Message recorded. No separate notice. Read it in this Team.",
+                "Teams skipped because no coordinator was seated: run:vacant-a, run:vacant-b",
             ),
             (
                 Language::Japanese,
                 "引き渡し済み",
                 "通知不可",
                 "Message 記録済み。個別通知なし（この Team で読めます）。",
+                "司令塔の席が無いので送らなかった Team: run:vacant-a, run:vacant-b",
             ),
         ] {
             for states in [
@@ -998,7 +989,10 @@ mod tests {
                 ["received", "deferred", "expired"],
                 ["received", "not_registered", "turn_started"],
             ] {
-                let mut receipt = CoordinatorAnnouncementReceipt::default();
+                let mut receipt = CoordinatorAnnouncementReceipt {
+                    skipped_unseated_teams: vec!["run:vacant-a".into(), "run:vacant-b".into()],
+                    ..Default::default()
+                };
                 receipt
                     .recipients
                     .resize_with(states.len(), Default::default);
@@ -1017,6 +1011,11 @@ mod tests {
                     output
                         .lines()
                         .any(|line| line == format!("run:fixture-0 / lead: {received}"))
+                );
+                assert_eq!(
+                    output.lines().filter(|line| *line == skipped).count(),
+                    1,
+                    "{output}"
                 );
                 assert_eq!(
                     output.matches("azami message read").count(),
@@ -1042,6 +1041,35 @@ mod tests {
     }
 
     #[test]
+    fn announcement_text_shows_an_unknown_stage_with_no_separate_notice() {
+        let receipt = CoordinatorAnnouncementReceipt {
+            recipients: vec![
+                azami_protocol::azami::v1::CoordinatorAnnouncementRecipient {
+                    team_id: "run:fixture".into(),
+                    member_id: "lead".into(),
+                    notice_state: "not_registered".into(),
+                    delivery_stage: Some("unknown".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        render_announcement(
+            &mut output,
+            &receipt,
+            false,
+            Language::English,
+            "command",
+            "lookup",
+        )
+        .unwrap();
+        assert!(std::str::from_utf8(&output).unwrap().lines().any(|line|
+            line == "run:fixture / lead: Unknown (Message recorded. No separate notice. Read it in this Team.)"
+        ));
+    }
+
+    #[test]
     fn losing_the_source_at_submit_keeps_the_original_lookup() {
         let lookup = lookup_command("run:fixture", "message-write-original");
         let before = write_failure(MessageCallError::Source, "azami team list", true, None);
@@ -1053,31 +1081,9 @@ mod tests {
             MessageCallError::Source,
             "azami team list",
             true,
-            Some(("message-write-original", &lookup)),
-        );
-        let japanese = after.terminal_report(Language::Japanese).to_string();
-        assert_eq!(
-            japanese.lines().next(),
-            Some(
-                "client_outcome_unknown: Command ID \"message-write-original\"。再送前に結果を照合してください。"
-            )
+            Some(&lookup),
         );
         let after = after.report();
-        let json = serde_json::to_value(&after).unwrap();
-        assert!(json.get("command_id").is_none());
-        assert_eq!(
-            json["message"],
-            "The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again."
-        );
-        let terminal = after.to_string();
-        assert!(
-            terminal
-                .lines()
-                .next()
-                .unwrap()
-                .starts_with("client_outcome_unknown: Command ID \"message-write-original\""),
-            "{terminal}"
-        );
         assert_eq!(after.code, "client_outcome_unknown");
         assert_eq!(after.exit_code, 9);
         assert!(!after.retry_safe);

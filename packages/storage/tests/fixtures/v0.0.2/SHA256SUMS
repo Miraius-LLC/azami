@@ -1,0 +1,4 @@
+991e897ab222d528df1a56fce7ffc03dbd5e8facde56b806ee69ae96fd3e09e2  packages/storage/tests/fixtures/v0.0.2/events.jsonl
+871f8ecd9b6258c479a5b0ff95db5a60da5d56b2e46b9477035ceabe50e1702a  packages/storage/tests/fixtures/v0.0.2/ledger.sql
+cc3f5514f9d37f83e1cc255ae5ffecea3eaad444d6a34f18392efbd20bc498e0  packages/storage/tests/fixtures/v0.0.2/capture.patch
+1a044cfbea07a75c34947e81f306e5b9b65a3259cb505427ffc825b1937dba13  packages/storage/tests/fixtures/v0.0.2/README.md

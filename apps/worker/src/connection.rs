@@ -35,6 +35,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until},
 };
 
+mod direct;
+
+use direct::DirectDeliveries;
+
 /// Value-free transitions for optional foreground presentation.
 ///
 /// Observers run synchronously and must return promptly; they must not alter
@@ -478,6 +482,7 @@ async fn run_connections(
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
+    let mut regular_retry: Option<(Instant, Duration)> = None;
     let report = WorkerHandshake {
         heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
         resources: WorkerResources {
@@ -492,8 +497,14 @@ async fn run_connections(
         ..WorkerHandshake::default()
     };
 
+    let direct_windows = Arc::new(direct::DirectWindows::default());
+    let worker_receipt = Arc::new(WorkerReceiptSlot::default());
+    let seating_notices = host
+        .as_deref()
+        .is_some_and(WorkerHost::supports_seating_notice);
     loop {
         let mut lifecycle_loss = false;
+        let mut early_probe = false;
         let attempt = async {
             let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
             let reports_owned = independent.is_some()
@@ -514,6 +525,17 @@ async fn run_connections(
                 ));
             }
             let worker = if input_gate_enabled {
+                let client = client.clone().with_coordinator_guides();
+                let client = if cfg!(unix) && reports_observations {
+                    client.with_direct_delivery()
+                } else {
+                    client
+                };
+                let client = if seating_notices {
+                    client.with_seating_notices()
+                } else {
+                    client
+                };
                 client
                     .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
@@ -529,7 +551,18 @@ async fn run_connections(
         let connected = tokio::select! {
             biased;
             () = &mut shutdown => return Ok(()),
-            result = attempt => result,
+            result = async {
+                if let Some((started, wait)) = regular_retry {
+                    // The endpoint may still be switching. Let the regular
+                    // attempt determine whether a refusal is terminal.
+                    match tokio::time::timeout(wait.saturating_sub(started.elapsed()), attempt).await {
+                        Ok(Ok(connected)) => Ok(connected),
+                        Ok(Err(_)) | Err(_) => Err(ClientError::Unavailable),
+                    }
+                } else {
+                    attempt.await
+                }
+            } => result,
         };
         let waiting_for_legacy_workers = matches!(
             connected,
@@ -543,6 +576,7 @@ async fn run_connections(
         activation_blocked = waiting_for_legacy_workers;
         let failure = match connected {
             Ok((worker, subscription)) => {
+                regular_retry = None;
                 if subscription.is_some() {
                     observe(WorkerLifecycle::Subscribed);
                 }
@@ -615,6 +649,23 @@ async fn run_connections(
                 });
                 connected_once = true;
                 on_connected(&worker);
+                #[cfg(unix)]
+                let replay_directory = if let Some(control) = &control {
+                    ReceiptStore::replay_directory(
+                        &control.receipt_data_directory,
+                        &client.origin().to_string(),
+                        worker.node_id(),
+                    )
+                } else {
+                    receipts
+                        .store
+                        .lock()
+                        .expect("hook Receipt store")
+                        .as_ref()
+                        .and_then(|store| store.node_directory().ok())
+                };
+                #[cfg(not(unix))]
+                let replay_directory = None;
                 let mut renewed = false;
                 let result = serve_connection(
                     &worker,
@@ -622,8 +673,13 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts, control.as_mut()),
-                    (observation_reports, &observe),
+                    (&mut deliver, receipts, &worker_receipt, control.as_mut()),
+                    (
+                        observation_reports,
+                        &observe,
+                        direct_windows.clone(),
+                        replay_directory.as_deref(),
+                    ),
                 )
                 .await;
                 if renewed {
@@ -635,6 +691,7 @@ async fn run_connections(
                         if let Some(control) = &control {
                             control.report(AdmissionProgress::ServerUnavailable);
                         }
+                        early_probe = renewed;
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -671,7 +728,19 @@ async fn run_connections(
             observe(WorkerLifecycle::InitialWaiting);
             initial_wait_notified = true;
         }
-        let backoff = reconnect_wait(delay, timing.reconnect_max_delay);
+        let backoff = if let Some((started, wait)) = regular_retry.take() {
+            wait.saturating_sub(started.elapsed())
+        } else {
+            let wait = reconnect_wait(delay, timing.reconnect_max_delay);
+            if early_probe {
+                // Give a short interruption one earlier chance. If it misses,
+                // the regular retry is still due at its original deadline.
+                regular_retry = Some((Instant::now(), wait));
+                wait / 3
+            } else {
+                wait
+            }
+        };
         tokio::select! {
             biased;
             () = &mut shutdown => return Ok(()),
@@ -686,7 +755,9 @@ async fn run_connections(
                 });
             }
         }
-        delay = next_retry_delay(delay, timing.reconnect_max_delay);
+        if !early_probe {
+            delay = next_retry_delay(delay, timing.reconnect_max_delay);
+        }
     }
 }
 
@@ -696,13 +767,32 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot, mut control): (
+    (deliver, receipt_slot, worker_receipt, mut control): (
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
+        &Arc<WorkerReceiptSlot>,
         Option<&mut ManagedConnection>,
     ),
-    (reports, observe): (Option<&mut ObservationReports>, &impl Fn(WorkerLifecycle)),
+    (reports, observe, direct_windows, replay_directory): (
+        Option<&mut ObservationReports>,
+        &impl Fn(WorkerLifecycle),
+        Arc<direct::DirectWindows>,
+        Option<&std::path::Path>,
+    ),
 ) -> ConnectionEnd {
+    // Resolve the previous handoff before taking another offer. This slot
+    // only holds a Receipt, so reconnecting cannot start another socket write.
+    let replay = tokio::select! {
+        biased;
+        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        result = worker_receipt.submit(worker) => result,
+    };
+    if let Err(error) = replay
+        && !offer_refused(&error)
+    {
+        return ConnectionEnd::Disconnected(error);
+    }
+
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
     let renew = async {
@@ -713,23 +803,48 @@ async fn serve_connection(
             if let Err(error) = worker.heartbeat().await {
                 return error;
             }
-            renewed_tx.send_if_modified(|value| {
-                let was_new = !*value;
-                *value = true;
-                was_new
-            });
+            renewed_tx.send_replace(true);
         }
     };
     let managed = control.is_some();
+    let direct_input = reports
+        .as_deref()
+        .and_then(ObservationReports::direct_input);
+    let submit_direct = |offer: Delivery, retrying, tracking| {
+        let input = direct_input.clone();
+        let worker = worker.clone();
+        async move {
+            direct::submit(
+                &worker,
+                input
+                    .as_ref()
+                    .map(|(host, agents)| (host.as_ref(), agents.as_ref())),
+                offer,
+                retrying,
+                tracking,
+            )
+            .await
+        }
+    };
+    let mut direct_deliveries = DirectDeliveries::with_heartbeat(
+        direct_windows.clone(),
+        renewed_rx.clone(),
+        Some(worker.clone()),
+    );
     let report = async {
         match reports {
             Some(reports) => {
                 reports
-                    .send_until_disconnected(worker, timing, || {
-                        if !managed {
-                            observe(WorkerLifecycle::SnapshotAccepted);
-                        }
-                    })
+                    .send_until_disconnected(
+                        worker,
+                        timing,
+                        |report| direct_windows.observe(report),
+                        || {
+                            if !managed {
+                                observe(WorkerLifecycle::SnapshotAccepted);
+                            }
+                        },
+                    )
                     .await
             }
             None => pending().await,
@@ -755,15 +870,15 @@ async fn serve_connection(
     let mut capacity_report = None;
     let result = loop {
         let has_capacity_report = capacity_report.is_some();
-        let can_take_offer =
-            queued.work.is_some() || !queued.notices.is_empty() || !has_capacity_report;
+        let has_queued_work = !queued.work.is_empty();
+        let can_take_offer = has_queued_work || !queued.notices.is_empty() || !has_capacity_report;
         let offer = tokio::select! {
             biased;
             () = &mut shutdown => break Ok(()),
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
-            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some() || has_capacity_report) => {
+            request = ManagedConnection::next(control.as_deref_mut(), has_queued_work || has_capacity_report) => {
                 let committed = Arc::clone(&request.committed);
                 let retired = tokio::select! {
                     biased;
@@ -791,7 +906,9 @@ async fn serve_connection(
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
                     None => match subscription.as_mut() {
-                        Some(subscription) => receive_negotiated_offer(worker, subscription).await,
+                        Some(subscription) => receive_for_delivery(
+                        worker, subscription, &mut direct_deliveries, &submit_direct, replay_directory,
+                    ).await,
                         None => pending().await,
                     },
                 }
@@ -810,9 +927,12 @@ async fn serve_connection(
             }
             continue;
         }
-        let input = DeliveryInputGate::for_offer(&offer, worker.generation());
-        let delivery = deliver(worker, &input, offer);
-        tokio::pin!(delivery);
+        let input = DeliveryInputGate::with_worker_receipt(
+            &offer,
+            worker.generation(),
+            Arc::clone(worker_receipt),
+        );
+        let mut delivery = Box::pin(deliver(worker, &input, offer));
         let stop = async {
             tokio::select! {
                 biased;
@@ -824,7 +944,16 @@ async fn serve_connection(
         };
         let interrupted = supervise_delivery(
             async || match subscription.as_mut() {
-                Some(subscription) => receive_negotiated_offer(worker, subscription).await,
+                Some(subscription) => {
+                    receive_for_delivery(
+                        worker,
+                        subscription,
+                        &mut direct_deliveries,
+                        &submit_direct,
+                        replay_directory,
+                    )
+                    .await
+                }
                 None => pending().await,
             },
             |offer| defer_capacity_offer(worker, offer),
@@ -877,6 +1006,7 @@ async fn serve_connection(
                     .await;
                 }
                 drop(capacity_report.take());
+                drop(direct_deliveries);
                 return finish_delivery_interruption(reason, completed, delivery, subscription)
                     .await;
             }
@@ -898,6 +1028,70 @@ async fn serve_connection(
         .await;
     }
     ConnectionEnd::from_result(result)
+}
+
+/// One input handler runs at a time. Keep its confirmed socket handoff across
+/// Server connections without taking ownership of the hook Receipt store.
+#[derive(Default)]
+pub(crate) struct WorkerReceiptSlot(Mutex<Option<(String, RecordDeliveryReceiptRequest)>>);
+
+impl WorkerReceiptSlot {
+    #[cfg(unix)]
+    pub(crate) async fn record(
+        &self,
+        worker: &ConnectedWorker,
+        request: RecordDeliveryReceiptRequest,
+    ) -> Result<(), ClientError> {
+        if let Some(receipt) = request.receipt.as_option() {
+            emit(
+                Priority::Routine,
+                format_args!(
+                    "worker_socket_write_complete: Delivery {:?}",
+                    receipt.delivery_id
+                ),
+            );
+        }
+        *self.0.lock().expect("Worker Receipt slot") = Some((worker.node_id().to_owned(), request));
+        self.submit(worker).await
+    }
+
+    pub(crate) async fn submit(&self, worker: &ConnectedWorker) -> Result<(), ClientError> {
+        let pending = self.0.lock().expect("Worker Receipt slot").clone();
+        let Some((node, request)) = pending else {
+            return Ok(());
+        };
+        let delivery = request
+            .receipt
+            .as_option()
+            .map(|receipt| receipt.delivery_id.clone())
+            .unwrap_or_default();
+        let result = if node == worker.node_id() {
+            worker.record_delivery_receipt(request).await.map(|_| ())
+        } else {
+            emit(
+                Priority::Cause,
+                format_args!(
+                    "worker_receipt_recording_failed: Delivery {delivery:?}, reason=node_changed"
+                ),
+            );
+            *self.0.lock().expect("Worker Receipt slot") = None;
+            return Ok(());
+        };
+        if let Err(error) = &result {
+            emit(
+                Priority::Cause,
+                format_args!(
+                    "worker_receipt_recording_failed: Delivery {delivery:?}, reason={}",
+                    error.code()
+                ),
+            );
+            if should_reconnect(*error) {
+                return result;
+            }
+        }
+        *self.0.lock().expect("Worker Receipt slot") = None;
+        result
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -1273,11 +1467,13 @@ impl ConnectionEnd {
     }
 }
 
+// Allow one eight-seat Task burst to queue behind the active handler.
+const PENDING_WORK_OFFERS: usize = 8;
 const PENDING_MESSAGE_NOTICES: usize = 3;
 
 #[derive(Default)]
 struct QueuedOffers {
-    work: Option<Delivery>,
+    work: VecDeque<Delivery>,
     notices: VecDeque<Delivery>,
 }
 
@@ -1289,23 +1485,72 @@ impl QueuedOffers {
             }
             self.notices.push_back(offer);
         } else {
-            if self.work.is_some() {
+            if self.work.len() == PENDING_WORK_OFFERS {
                 return Some(offer);
             }
-            self.work = Some(offer);
+            self.work.push_back(offer);
         }
         None
     }
 
     fn take(&mut self) -> Option<Delivery> {
-        self.work.take().or_else(|| self.notices.pop_front())
+        self.work.pop_front().or_else(|| self.notices.pop_front())
+    }
+}
+
+async fn receive_for_delivery<
+    F: Future<Output = Result<direct::AttemptOutcome, ClientError>> + Send + 'static,
+>(
+    worker: &ConnectedWorker,
+    subscription: &mut DeliverySubscription,
+    direct: &mut DirectDeliveries,
+    submit_direct: &impl Fn(Delivery, bool, direct::DirectTracking) -> F,
+    replay_directory: Option<&std::path::Path>,
+) -> Result<Option<Delivery>, ClientError> {
+    loop {
+        tokio::select! {
+            biased;
+            offer = receive_negotiated_offer(worker, subscription) => {
+                match offer? {
+                    Some(offer) if matches!(
+                        offer.action.as_known(),
+                        Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
+                    ) || crate::delivery::is_codex_delivery_check(&offer)
+                        || (offer.action.as_known() == Some(DeliveryAction::Reconcile)
+                            && crate::delivery::is_task_failure_notice(&offer)) => {
+                        if worker.supports_direct_delivery() {
+                            let receipt = replay_directory
+                                .filter(|_| offer.retransmission && !offer.short_reference.is_empty())
+                                .map(|directory| direct::ReceiptProbe::from_replay(
+                                    directory.to_owned(), offer.short_reference.clone(),
+                                ));
+                            direct.push_with_receipt(offer, submit_direct, receipt);
+                        }
+                    }
+                    Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
+                        if worker.supports_direct_delivery() {
+                            direct.withdraw(&offer);
+                        }
+                    }
+                    other => return Ok(other),
+                }
+            }
+            result = direct.advance(submit_direct) => result?,
+        }
     }
 }
 
 async fn receive_compatible_offer(
     subscription: &mut DeliverySubscription,
+    legacy_handoff: bool,
 ) -> Result<Option<Delivery>, ClientError> {
-    while let Some(offer) = subscription.receive().await? {
+    while let Some(mut offer) = subscription.receive().await? {
+        if legacy_handoff
+            && offer.action.as_known() == Some(DeliveryAction::HandOff)
+            && offer.owned_binding_revision.is_none()
+        {
+            offer.action = DeliveryAction::FencedHandOff.into();
+        }
         match validate_received_offer(&offer) {
             Ok(()) => return Ok(Some(offer)),
             Err(reason) => emit(
@@ -1321,7 +1566,9 @@ async fn receive_negotiated_offer(
     worker: &ConnectedWorker,
     subscription: &mut DeliverySubscription,
 ) -> Result<Option<Delivery>, ClientError> {
-    while let Some(offer) = receive_compatible_offer(subscription).await? {
+    while let Some(offer) =
+        receive_compatible_offer(subscription, worker.supports_direct_delivery()).await?
+    {
         let required = match (offer.action.as_known(), offer.purpose.as_known()) {
             (_, _)
                 if offer.owned_binding_revision.is_some()
@@ -1367,7 +1614,7 @@ async fn settle_capacity_report<F: Future<Output = Result<(), ClientError>>>(
     result
 }
 
-// Hold one next work offer and a bounded FIFO of notices. While the one
+// Hold separate bounded FIFOs for work and notices. While the one
 // connection-wide overflow report is pending, leave further offers in the
 // subscription. Keep polling the current handler and connection stop signal.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(

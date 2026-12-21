@@ -1,0 +1,13 @@
+{"codex": "0.179.0", "event": "shared_app_server", "thread_read": "notLoaded", "tui_no_daemon": true}
+{"build": "d93b459bdd292f851dc2646126ead72be57f3f6e", "child": 97755, "event": "baseline_worker", "pid": 97721}
+{"body": "stage-one-accepted-before-restart", "command": "message-write-c9d56243204ee127f80a165068f73388722748429acfc189a2bd509faed238b3", "event": "message_recorded", "recipients": 2}
+{"delivery_id": "delivery:message:message-write-c9d56243204ee127f80a165068f73388722748429acfc189a2bd509faed238b3", "event": "accepted_reference_before_restart", "input_unknown": 0, "reason": "codex_queued", "reference": "c9d56243", "started": 0, "state": "waiting"}
+{"body": "stage-one-message-during-stop", "command": "message-write-e04c232c41052ff0063127b1436fc7a025ca180247ed520367641b7855f72002", "event": "message_recorded", "recipients": 2}
+{"before_count": 1, "diagnostic": "Hook receipt not acknowledged for Delivery c9d56243: local connection timed out before sending", "elapsed_ms": 910, "event": "receipt_gap", "exit": 0, "reference": "c9d56243"}
+{"build": "c74422fbe44a08b823bba4aa27682f9c495c3648", "children": 0, "event": "candidate_worker", "pid": 98839}
+{"continuity": "current", "event": "refreshed_observations", "received_at_changed": true, "same_seats": true, "teams": 2}
+{"body": "stage-one-message-after-start", "command": "message-write-9a34a7fe79d54ba6fa2d808c23575d1c61f1528da8ebe91968733ce7b6418b82", "event": "message_recorded", "recipients": 2}
+{"claude": [1, 1], "codex": [1, 1], "event": "native_inputs", "recipients": 2}
+{"event": "codex_transport", "phase": "during_stop", "reference": "e04c232c", "route": "daemon_socket", "thread_read": "notLoaded"}
+{"event": "codex_transport", "phase": "after_start", "reference": "9a34a7fe", "route": "daemon_socket", "thread_read": "notLoaded"}
+{"enqueue_attempts": 1, "event": "same_reference_after_restart", "observation_seconds": 0.822, "original_inputs": 1, "reference": "c9d56243", "resubmitted": 0, "states": [{"input_unknown": 1, "reason": "codex_queued", "started": 0, "state": "waiting"}, {"input_unknown": 0, "reason": null, "started": 0, "state": "handed_off"}]}

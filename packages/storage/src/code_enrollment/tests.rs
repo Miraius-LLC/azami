@@ -1,9 +1,11 @@
 use super::*;
-use crate::MigrationMode;
+use crate::{MigrationMode, WorkerPairingOutcome};
+use std::time::Duration;
 
 const ORIGIN: &str = "https://enrollment.example:8443";
 const KEY: Digest = [41; 32];
 const OPERATOR: Digest = [42; 32];
+const STATIC_WORKER: Digest = [43; 32];
 
 async fn call(storage: &Storage, source: &str, request: Request<'_>) -> Verdict {
     storage
@@ -12,6 +14,7 @@ async fn call(storage: &Storage, source: &str, request: Request<'_>) -> Verdict 
                 origin: ORIGIN,
                 source,
                 code_key: &KEY,
+                legacy_client: None,
             },
             request,
         )
@@ -133,12 +136,128 @@ async fn enrolled_review(storage: &Storage, request: Request<'_>) -> Verdict {
                 origin: ORIGIN,
                 source: "enrolled-review",
                 code_key: &KEY,
+                legacy_client: None,
             },
             request,
             Approver::EnrolledClient,
         )
         .await
         .unwrap()
+}
+
+async fn check_static_client_boundary(storage: &Storage) {
+    const ACTIVE: Digest = [18; 32];
+    const CANDIDATE: Digest = [81; 32];
+    let start_request = || start("legacy-client-boundary", vec![(Scope::Client, CANDIDATE)]);
+    let registry = |legacy_client| Registry {
+        origin: ORIGIN,
+        source: "legacy-client-boundary",
+        code_key: &KEY,
+        legacy_client: Some(legacy_client),
+    };
+    assert!(matches!(
+        storage
+            .code_enrollment(registry(&CANDIDATE), start_request())
+            .await
+            .unwrap(),
+        Err(Refusal::IntentConflict),
+    ));
+    let pending = started(call(storage, "legacy-client-boundary", start_request()).await);
+    let id = &pending.attempt.id;
+    for digest in [&ACTIVE, &CANDIDATE] {
+        assert!(
+            storage
+                .configure_enrollment_registry(
+                    Some(&OPERATOR),
+                    Some(digest),
+                    Some(&STATIC_WORKER),
+                    Some(&KEY),
+                    false,
+                )
+                .await
+                .is_err()
+        );
+    }
+    db::clear_review_fixture_budget(storage, &OPERATOR).await;
+    approve(storage, &pending).await;
+    assert!(matches!(
+        storage
+            .code_enrollment(registry(&CANDIDATE), start_request())
+            .await
+            .unwrap(),
+        Err(Refusal::IntentConflict),
+    ));
+    assert!(matches!(
+        storage
+            .code_enrollment(
+                registry(&CANDIDATE),
+                Request::Complete(proof(id), vec![(Scope::Client, CANDIDATE)]),
+            )
+            .await
+            .unwrap(),
+        Err(Refusal::IntentConflict),
+    ));
+    assert_eq!(
+        attempt(
+            call(
+                storage,
+                "legacy-client-boundary",
+                Request::Resume(proof(id))
+            )
+            .await
+        )
+        .state,
+        State::Approved
+    );
+
+    db::set_fixture_deadline(storage, id, 0).await;
+    for authority in [ACTIVE, [82; 32]] {
+        let reference = handle(&authority, ORIGIN, id);
+        for request in [
+            Request::Preview {
+                authority,
+                code: pending.code.as_deref().unwrap(),
+            },
+            Request::Decide {
+                authority,
+                handle: &reference,
+                decision: Decision::Deny,
+            },
+            Request::ApprovalStatus {
+                authority,
+                handle: &reference,
+            },
+            Request::CancelByOperator { authority, id },
+        ] {
+            assert!(matches!(
+                storage
+                    .code_enrollment_as(registry(&ACTIVE), request, Approver::EnrolledClient)
+                    .await
+                    .unwrap(),
+                Err(Refusal::AuthorityRejected),
+            ));
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            let row = db::lookup(&mut tx, ORIGIN, Lookup::Attempt(id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, State::Approved);
+            assert!(db::is_reserved(&mut tx, &CANDIDATE).await.unwrap());
+            tx.finish(Ok(())).await.unwrap();
+        }
+    }
+    assert_eq!(
+        attempt(
+            call(
+                storage,
+                "legacy-client-boundary",
+                Request::Resume(proof(id))
+            )
+            .await
+        )
+        .state,
+        State::Expired
+    );
 }
 
 async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
@@ -288,6 +407,7 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
                     origin: "https://other.example",
                     source: "wrong-origin",
                     code_key: &KEY,
+                    legacy_client: None,
                 },
                 Request::ApprovalStatus {
                     authority: CLIENT,
@@ -330,10 +450,21 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     );
     const OTHER_ORIGIN: &str = "https://other.example";
     const OTHER_NODE: &str = "node:foreign";
+    let pairing = [83; 32];
     let worker = [84; 32];
-    crate::test_fixtures::seed_enrolled_worker(storage, OTHER_NODE, OTHER_ORIGIN, &worker)
-        .await
-        .unwrap();
+    assert!(
+        storage
+            .create_worker_pairing(OTHER_NODE, OTHER_ORIGIN, &pairing, Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(OTHER_ORIGIN, &pairing, &worker)
+            .await
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled(OTHER_NODE.into())
+    );
     assert!(matches!(
         storage
             .revoke_worker_as_client(OTHER_NODE, ORIGIN, &CLIENT)
@@ -437,18 +568,34 @@ async fn check_registry(url: &str) {
         .await
         .unwrap();
     storage
-        .configure_enrollment_registry(Some(&OPERATOR), Some(&KEY), false)
+        .configure_enrollment_registry(
+            Some(&OPERATOR),
+            None,
+            Some(&STATIC_WORKER),
+            Some(&KEY),
+            false,
+        )
         .await
         .unwrap();
-    let existing = [12; 32];
-    crate::test_fixtures::seed_enrolled_worker(&storage, "existing-node", ORIGIN, &existing)
-        .await
-        .unwrap();
+    let legacy = [12; 32];
+    assert!(
+        storage
+            .create_worker_pairing("legacy", ORIGIN, &[13; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(ORIGIN, &[13; 32], &legacy)
+            .await
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled("legacy".into())
+    );
     assert!(matches!(
         call(
             &storage,
-            "existing-digest",
-            start("worker-digest-conflict", vec![(Scope::Client, existing)])
+            "legacy-digest",
+            start("legacy-conflict", vec![(Scope::Client, legacy)])
         )
         .await,
         Err(Refusal::IntentConflict)
@@ -456,8 +603,8 @@ async fn check_registry(url: &str) {
     assert!(matches!(
         call(
             &storage,
-            "bootstrap-digest",
-            start("authority-conflict", vec![(Scope::Worker, OPERATOR)])
+            "static-digest",
+            start("static-conflict", vec![(Scope::Worker, STATIC_WORKER)])
         )
         .await,
         Err(Refusal::IntentConflict)
@@ -512,9 +659,12 @@ async fn check_registry(url: &str) {
 
     // Force the second scope insert to conflict after the Client insert.
     let node = winner.attempt.effects[1].node_id.as_deref().unwrap();
-    crate::test_fixtures::seed_enrolled_worker(&storage, node, ORIGIN, &[21; 32])
-        .await
-        .unwrap();
+    assert!(
+        storage
+            .create_worker_pairing(node, ORIGIN, &[21; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
     assert!(
         storage
             .code_enrollment(
@@ -522,6 +672,7 @@ async fn check_registry(url: &str) {
                     origin: ORIGIN,
                     source: "complete",
                     code_key: &KEY,
+                    legacy_client: None,
                 },
                 Request::Complete(proof(winner_id), candidates.clone())
             )
@@ -711,7 +862,13 @@ async fn check_registry(url: &str) {
     );
     for key in [[92; 32], KEY] {
         storage
-            .configure_enrollment_registry(Some(&OPERATOR), Some(&key), false)
+            .configure_enrollment_registry(
+                Some(&OPERATOR),
+                None,
+                Some(&STATIC_WORKER),
+                Some(&key),
+                false,
+            )
             .await
             .unwrap();
     }
@@ -751,11 +908,12 @@ async fn check_registry(url: &str) {
 
     db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
 
+    check_static_client_boundary(&storage).await;
     check_enrolled_scope(&storage, &active.effects[0].credential_id).await;
 
     let fresh = [90; 32];
     storage
-        .configure_enrollment_registry(Some(&fresh), Some(&KEY), true)
+        .configure_enrollment_registry(Some(&fresh), None, None, Some(&KEY), true)
         .await
         .unwrap();
     drop(storage);
@@ -764,7 +922,7 @@ async fn check_registry(url: &str) {
         .unwrap();
     assert!(
         restored
-            .configure_enrollment_registry(Some(&fresh), Some(&KEY), false)
+            .configure_enrollment_registry(Some(&fresh), None, None, Some(&KEY), false)
             .await
             .is_err()
     );
@@ -782,7 +940,7 @@ async fn check_registry(url: &str) {
     assert!(restored.reset_enrollment_registry(&fresh).await.unwrap());
     assert!(restored.reset_enrollment_registry(&fresh).await.unwrap());
     restored
-        .configure_enrollment_registry(Some(&fresh), Some(&KEY), false)
+        .configure_enrollment_registry(Some(&fresh), None, None, Some(&KEY), false)
         .await
         .unwrap();
     assert!(
@@ -796,15 +954,24 @@ async fn check_registry(url: &str) {
         active
     );
     assert_eq!(
-        restored
-            .authenticate_worker(ORIGIN, &existing)
-            .await
-            .unwrap(),
+        restored.authenticate_worker(ORIGIN, &legacy).await.unwrap(),
         None
+    );
+    assert!(
+        restored
+            .configure_enrollment_registry(
+                Some(&fresh),
+                None,
+                Some(&STATIC_WORKER),
+                Some(&KEY),
+                false
+            )
+            .await
+            .is_err()
     );
     let second = [91; 32];
     restored
-        .configure_enrollment_registry(Some(&second), Some(&KEY), true)
+        .configure_enrollment_registry(Some(&second), None, None, Some(&KEY), true)
         .await
         .unwrap();
     assert!(!restored.reset_enrollment_registry(&OPERATOR).await.unwrap());
@@ -825,12 +992,12 @@ async fn check_registry(url: &str) {
         .unwrap();
     assert!(reopened.reset_enrollment_registry(&second).await.unwrap());
     reopened
-        .configure_enrollment_registry(Some(&second), Some(&KEY), false)
+        .configure_enrollment_registry(Some(&second), None, None, Some(&KEY), false)
         .await
         .unwrap();
     let third = [92; 32];
     reopened
-        .configure_enrollment_registry(Some(&third), Some(&KEY), true)
+        .configure_enrollment_registry(Some(&third), None, None, Some(&KEY), true)
         .await
         .unwrap();
     for retired in [OPERATOR, fresh] {
@@ -850,7 +1017,7 @@ async fn sqlite_resume_distinguishes_expired_approval_from_an_invalid_proof() {
         .await
         .unwrap();
     storage
-        .configure_enrollment_registry(Some(&OPERATOR), Some(&KEY), false)
+        .configure_enrollment_registry(Some(&OPERATOR), None, None, Some(&KEY), false)
         .await
         .unwrap();
     let approved = started(

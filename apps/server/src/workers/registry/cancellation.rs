@@ -2,7 +2,7 @@
 use super::*;
 use azami_protocol::{
     WORKER_CANCELLATION_NOTICE_CAPABILITY,
-    azami::v1::{DeliveryAction, DeliveryPurpose, Message},
+    azami::v1::{DeliveryPurpose, Message},
 };
 
 impl DeliveryRecovery {
@@ -25,9 +25,10 @@ impl DeliveryRecovery {
         // Revisit skipped/unavailable candidates on the next bounded sweep.
         self.cancellation_cursor = cursor;
         self.next_cancellation_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-        let supported = self
+        let capabilities = self
             .connections
-            .capabilities(&self.node, &self.generation)?
+            .capabilities(&self.node, &self.generation)?;
+        let supported = capabilities
             .iter()
             .any(|c| c == WORKER_CANCELLATION_NOTICE_CAPABILITY);
         for candidate in candidates {
@@ -83,7 +84,7 @@ impl DeliveryRecovery {
                 member_id: candidate.member.0,
                 pane_id: candidate.destination.pane_id,
                 expected_session_id: candidate.destination.session_id,
-                action: DeliveryAction::FencedHandOff.into(),
+                action: handoff_action(&capabilities, false).into(),
                 purpose: DeliveryPurpose::TaskCancellation.into(),
                 message: Message {
                     message_id: format!("message:{}", candidate.delivery.0),

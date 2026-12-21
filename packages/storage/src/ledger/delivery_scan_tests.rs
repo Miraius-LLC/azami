@@ -11,6 +11,7 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -97,6 +98,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -262,7 +264,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     assert!(skipped.is_empty());
 }
 
-async fn append_events(
+pub(super) async fn append_events(
     storage: &Storage,
     team: &str,
     binding: &SeatBinding,

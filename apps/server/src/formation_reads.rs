@@ -169,14 +169,31 @@ pub(super) async fn read_status_with_entry(
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
         let id = run_id(request.run_id)?;
-        let member_ids = lifecycle
-            .read_message_recipient_ids(principal, &id, entry)
+        let seats = lifecycle
+            .read_message_recipients(principal, &id, entry)
             .await
             .map_err(read_error)?;
+        let member_ids = seats
+            .iter()
+            .map(|(member, _, _)| member.0.clone())
+            .collect();
+        let recipients = seats
+            .into_iter()
+            .map(|(member, role, binding)| {
+                let observed = connections.member_observation(Some(&binding), false);
+                azami_protocol::azami::v1::MessageRecipient {
+                    member_id: member.0,
+                    role_id: role.0,
+                    window_label: observed.label.filter(|_| observed.continuity == "current"),
+                    ..Default::default()
+                }
+            })
+            .collect();
         return Response::ok(ReadRunStatusResponse {
             run_id: id.0,
             message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
                 member_ids,
+                recipients,
                 ..Default::default()
             })
             .into(),
@@ -214,6 +231,19 @@ pub(super) async fn read_status_with_entry(
     let more = recovery.len() > 50;
     Response::ok(ReadRunStatusResponse {
         member_overview: Some(member_overview).into(),
+        window_loss_notices: status
+            .window_notices
+            .into_iter()
+            .map(|notice| azami_protocol::azami::v1::WindowLossNotice {
+                notice_id: notice.notice_id,
+                state: notice.state,
+                observed_ms: notice.observed_ms,
+                member_id: notice.member_id,
+                task_count: notice.task_count,
+                task_ids: notice.task_ids,
+                ..Default::default()
+            })
+            .collect(),
         cancellation_notices: status
             .cancellation_notices
             .into_iter()
@@ -226,6 +256,10 @@ pub(super) async fn read_status_with_entry(
         delivery_recovery: recovery.into_iter().take(50).collect(),
         run_id: status.run.0,
         team_name: status.team_name,
+        communication_tag: status.communication_tag,
+        close_ready: status.close_ready,
+        closure_seating_revision: status.closure_seating_revision,
+        close_unresolved_input: status.close_unresolved_input,
         formation_id: status.formation_id,
         ended: status.ended,
         seated_roles: status.seated_roles as u64,
@@ -351,6 +385,7 @@ pub(crate) fn wire_deferral_reason(
         | Reason::WorkerIncompatible => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
+        Reason::AwaitingFirstTurn => DeliveryDeferralReason::AwaitingFirstTurn,
         Reason::NoEligibleNativeRoute
         | Reason::NativeExecutableMissing
         | Reason::NativeAgentUnsupported
@@ -532,12 +567,12 @@ pub(super) async fn list_reports_with_entry(
     let id = run_id(request.run_id)?;
     let task = TaskId(request.assignment_id);
     let after = report_page_position(&request.page_token)?;
+    if request.latest && (!request.page_token.is_empty() || request.page_size != 0) {
+        return Err(ConnectError::invalid_argument(
+            "invalid_task_report_page_token",
+        ));
+    }
     let page = if request.latest {
-        if !request.page_token.is_empty() || request.page_size != 0 {
-            return Err(ConnectError::invalid_argument(
-                "invalid_task_report_page_token",
-            ));
-        }
         lifecycle
             .read_latest_task_report(principal, &id, &task, entry)
             .await

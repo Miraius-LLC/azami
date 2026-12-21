@@ -18,6 +18,8 @@ pub enum ReceiptSessionMatch {
     Missing,
     /// Current evidence conflicts with the hook or is ambiguous.
     Mismatch,
+    /// No observation provider is listening on the selected endpoint.
+    ObserverAbsent,
 }
 
 impl ReceiptSessionMatch {
@@ -185,10 +187,58 @@ pub struct TerminalProcess {
     pub name: String,
 }
 
+/// The endpoint selected by an adapter and the setting that supplied it.
+pub struct WorkerEndpoint {
+    /// The local endpoint path.
+    pub path: PathBuf,
+    /// Name of the winning setting, or `default`.
+    pub source: &'static str,
+}
+
+/// An adapter could not resolve its configured endpoint.
+#[derive(Debug, thiserror::Error)]
+#[error("{diagnostic}")]
+pub struct WorkerEndpointError {
+    /// A non-secret diagnostic about the adapter setting to correct.
+    pub diagnostic: String,
+}
+
+/// An adapter's local endpoint selection and service installation probe.
+pub trait WorkerServiceAdapter: Send + Sync {
+    /// Stable identifier used for plugin-scoped settings.
+    fn id(&self) -> &'static str;
+
+    /// Locate the configured endpoint or detect that the adapter is absent.
+    fn endpoint(
+        &self,
+        home: Option<&Path>,
+        config: Option<&Path>,
+        read_overrides: bool,
+    ) -> Result<Option<WorkerEndpoint>, WorkerEndpointError>;
+
+    /// Read the adapter-specific target of the current invocation.
+    fn invoking_target(&self) -> Option<String>;
+
+    /// Check that the endpoint answers and, when requested, owns the current target.
+    fn probe<'a>(
+        &self,
+        endpoint: &'a Path,
+        expected_target: Option<&'a str>,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
+}
+
 /// An active provider's observation and guarded submission services.
 pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
+
+    /// Read the current identity of the window, independent of its conversation.
+    fn window_id_at<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
 
     /// Whether this host verifies the local owner, pane, logon and tool channel.
     fn supports_owned_observations(&self) -> bool {
@@ -231,6 +281,33 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Confirm that the observed native session still has a foreground agent.
+    /// An unavailable observation is distinct from an observed absence.
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(std::future::ready(Err(HostUnavailable)))
+    }
+
+    /// Match a hook from an isolated Codex launch. None leaves ordinary providers in charge.
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        _peer: u32,
+        _session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    /// Find a listener specific to a verified window and session, if the provider owns one.
+    fn native_socket_for_window<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+        _window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Verify that a known native agent process is still foreground in the target.
     fn is_foreground_process<'a>(
         &'a self,
@@ -240,18 +317,21 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(false)))
     }
 
-    /// Compare a prompt hook's session with local evidence, without opening a delivery route.
+    /// Compare a prompt hook's session and optional agent label with local observations.
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        _peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
         Box::pin(async move {
             let sessions = self.native_sessions().await?;
             Ok(ReceiptSessionMatch::from_count(
                 sessions
                     .iter()
-                    .filter(|session| session.id == session_id)
+                    .filter(|session| {
+                        session.id == session_id
+                            && agent.is_none_or(|agent| session.agent_label == agent)
+                    })
                     .count(),
             ))
         })
@@ -308,11 +388,53 @@ pub trait WorkerHost: Send + Sync {
     /// uncertainty when input may have been sent and the outcome cannot be
     /// confirmed. Reconciliation belongs to the caller.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+
+    /// Submit on a terminal route pinned to the expected opaque window identity.
+    ///
+    /// Both the session and window preconditions must cover text input and the
+    /// submit action. The window ID must be nonempty and at most 256 bytes.
+    /// A separate lookup followed by an unguarded pane write cannot enforce
+    /// this contract. Providers without a guarded route return `Unavailable`.
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        _expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        let outcome = if Instant::now() >= submission.deadline {
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+        } else {
+            SubmissionOutcome::Unavailable
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+
+    /// Whether the host can start a fresh conversation with a seating notice.
+    fn supports_seating_notice(&self) -> bool {
+        false
+    }
+
+    /// Inspect a fresh window immediately before submitting the fixed seating notice once.
+    fn submit_seating_notice<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _window_id: &'a str,
+        _notice: &'a str,
+        _deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
+    }
 }
 
 impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         (**self).observe()
+    }
+
+    fn window_id_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+        (**self).window_id_at(target)
     }
 
     fn supports_owned_observations(&self) -> bool {
@@ -340,6 +462,29 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).native_session_is_foreground(identity)
+    }
+
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        peer: u32,
+        session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        (**self).native_codex_hook_matches(peer, session)
+    }
+
+    fn native_socket_for_window<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        (**self).native_socket_for_window(identity, window_id)
+    }
+
     fn is_foreground_process<'a>(
         &'a self,
         target: &'a TargetId,
@@ -351,9 +496,9 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
-        (**self).receipt_session_match(session_id, peer_pid)
+        (**self).receipt_session_match(session_id, agent)
     }
 
     fn native_socket<'a>(
@@ -379,6 +524,28 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         (**self).submit(submission)
+    }
+
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        expected_window_id: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_to_window(submission, expected_window_id)
+    }
+
+    fn supports_seating_notice(&self) -> bool {
+        (**self).supports_seating_notice()
+    }
+
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_seating_notice(target, window_id, notice, deadline)
     }
 }
 
@@ -521,7 +688,7 @@ pub struct NativeSocket {
     pub path: PathBuf,
     pub process_id: u32,
     /// Kernel-supplied process generation. Omit the socket if it cannot be read.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub process_generation: NonZeroU64,
     /// Session observed for this process generation and pane by the provider.
     #[cfg(target_os = "macos")]
@@ -536,6 +703,16 @@ pub struct ObservationSubscription {
 
 /// Updates ordered within a single subscription.
 pub trait ObservationUpdates: Send {
+    /// The last change completed a coherent refresh that changed pane or window identities.
+    fn window_layout_changed(&self) -> bool {
+        false
+    }
+
+    /// Whether more changes from the current coherent refresh are ready.
+    fn refresh_has_pending_changes(&self) -> bool {
+        false
+    }
+
     /// Ownership verified for this exact pane by this subscription.
     /// EOF or loss of the verified channel must cause an ordered change.
     fn owned_launch(&self, _target: &TargetId) -> Option<OwnedLaunch> {
@@ -549,6 +726,11 @@ pub trait ObservationUpdates: Send {
 
     /// The verified foreground process for the last reported pane.
     fn qualified_foreground_process(&self, _target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        None
+    }
+
+    /// The native conversation belonging to the same verified foreground report.
+    fn foreground_claude_conversation(&self, _target: &TargetId) -> Option<&str> {
         None
     }
 
@@ -583,6 +765,10 @@ pub struct ObservationSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub target: TargetId,
+    /// The opaque identity of this window for its lifetime.
+    pub window_id: Option<String>,
+    /// An opaque, Node-local grouping for display, when the host reports one.
+    pub workspace_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
 }
@@ -590,6 +776,8 @@ pub struct PaneObservation {
 /// Host-reported session facts for Worker normalization.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    /// The foreground terminal had no stopped job that could still own its former seat.
+    pub window_rebind_verified: bool,
     pub id: SessionId,
     pub agent_label: Option<String>,
     pub activity: Option<String>,
@@ -601,6 +789,8 @@ pub struct SessionObservation {
 pub enum ObservationChange {
     PaneUpdated(PaneObservation),
     PaneRemoved(TargetId),
+    /// A native observer verified hangup on this exact terminal instance.
+    NativeWindowClosed(TargetId),
 }
 
 /// Why a subscription requires a new snapshot.
@@ -611,7 +801,7 @@ pub enum ContinuityLost {
     Disconnected,
 }
 
-/// A request scoped to one target and one expected session.
+/// A request for one target, with an expected session for session-bound routes.
 pub struct Submission<'a> {
     pub target: &'a TargetId,
     pub expected_session: &'a SessionId,
@@ -625,7 +815,7 @@ pub struct Submission<'a> {
 pub enum SubmissionOutcome {
     /// The route cannot enforce the precondition. No input was sent.
     Unavailable,
-    /// The host confirmed handoff to the expected session.
+    /// The host confirmed handoff through the selected route.
     ConfirmedHandoff(HandoffEvidence),
     /// The host or provider established that no input or submit action ran.
     DefinitiveNonSubmission(NonSubmissionReason),
@@ -647,4 +837,8 @@ pub enum NonSubmissionReason {
     SessionMismatch,
     DeadlineExpired,
     RejectedBeforeInput,
+    /// The target window has no agent available for input.
+    AgentMissing,
+    /// The agent is waiting for a human response.
+    AgentBlocked,
 }

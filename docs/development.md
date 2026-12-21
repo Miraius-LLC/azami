@@ -11,6 +11,10 @@ mise exec -- lefthook install
 mise run check
 ```
 
+If mise reports that the project configuration is untrusted, review
+`.config/mise.toml` and `.config/mise.lock`. If you trust the configuration,
+run `mise trust` from the checkout root and then run the commands above.
+
 mise installs the tools declared by the project, including Bun for OpenSpec.
 rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
 second command installs the Git hooks in this checkout. Lefthook reads
@@ -75,6 +79,12 @@ To opt in to compiler caching, run `mise run check:cached`. mise makes sccache
 available for this task, and the task calls `mise run check:shared` with the cache
 enabled. The standard setup and pre-push hook work without sccache.
 See [Releasing](release.md) for the maintainer release workflow.
+
+The regular build includes the bundled Herdr integration. To check the CLI
+with no terminal plugin, run
+`cargo build --locked -p azami --no-default-features --bin azami`.
+CI checks that the standalone product dependency graph excludes the plugin
+and runs its Team help entry point.
 
 ## Verify on native Windows
 
@@ -263,10 +273,14 @@ Run `cargo update` from the workspace root so Cargo reads `.cargo/config.toml`.
 Cargo looks for configuration from the current directory and its parents,
 even when `--manifest-path` points to a manifest elsewhere.
 
-To update one crate to a specific version, run:
+Cargo waits three days before resolving newly published registry versions.
+Versions already in `Cargo.lock` stay eligible, and `cargo install` ignores
+the wait. For an urgent fix, override the wait for one targeted update. Use
+the same override if raising a dependency's minimum version makes Cargo
+report that the required release is too new:
 
 ```sh
-cargo update -p CRATE --precise VERSION
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p CRATE --precise VERSION
 ```
 
 For OpenSpec archive preparation, check that the target base

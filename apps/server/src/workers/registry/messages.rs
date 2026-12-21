@@ -3,7 +3,7 @@ use super::*;
 use azami_formation::TransitionError;
 use azami_protocol::{
     WORKER_COORDINATOR_GUIDE_CAPABILITY,
-    azami::v1::{DeliveryAction, DeliveryPurpose, Message},
+    azami::v1::{DeliveryPurpose, Message},
     valid_coordinator_guide_team_id,
 };
 
@@ -13,17 +13,17 @@ impl DeliveryRecovery {
             return Ok(None);
         }
         self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-        let guides_supported = self
+        let capabilities = self
             .connections
-            .capabilities(&self.node, &self.generation)?
-            .iter()
-            .any(|capability| capability == WORKER_COORDINATOR_GUIDE_CAPABILITY);
+            .capabilities(&self.node, &self.generation)?;
+        let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
         let candidates = match self
             .storage
             .scan_message_notice_candidates(
                 &self.node,
                 &self.generation,
-                guides_supported,
+                has(WORKER_COORDINATOR_GUIDE_CAPABILITY),
+                has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
                 &mut self.unreadable_teams,
             )
             .await
@@ -132,7 +132,7 @@ impl DeliveryRecovery {
                 member_id: offer.member.0,
                 pane_id: offer.destination.pane_id,
                 expected_session_id: offer.destination.session_id,
-                action: DeliveryAction::FencedHandOff.into(),
+                action: handoff_action(&capabilities, false).into(),
                 purpose: DeliveryPurpose::TeamMessage.into(),
                 notice_attempt: offer.attempt,
                 short_reference,

@@ -31,6 +31,7 @@ pub struct ManagedConnection {
     pub ready: mpsc::Sender<GenerationReady>,
     pub retirements: mpsc::Receiver<Retirement>,
     pub admission: Option<tokio::sync::watch::Sender<AdmissionProgress>>,
+    pub receipt_data_directory: std::path::PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

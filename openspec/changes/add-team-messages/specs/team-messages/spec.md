@@ -49,8 +49,16 @@ in the sender's authorized scope and verify both endpoints at commit.
 
 - **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope
 - **THEN** the Server refuses without a Message or a notice and uses the same outward failure for hidden and absent targets
-- **AND** when the CLI refuses a Team-addressed send, it explains that Members can message their own Team and offers a command to contact their own coordinator
+- **AND** when the CLI cannot identify a matching recipient in an explicitly selected sender Team, it keeps the guidance to contact the sender's coordinator for a refused Team-addressed send
 - **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
+
+#### Scenario: Correct a bare same-Team recipient
+
+- **WHEN** a fresh send supplies an explicit sender Team and a bare destination that fails Team resolution or Team selector validation
+- **AND** the authorized recipient list for that Team contains the destination as an exact Member ID or an unambiguous Role
+- **THEN** the CLI keeps the refusal and offers the matching explicit `message write member` command
+- **AND** the CLI does not submit the Message to that Member automatically
+- **AND** a Team selector validation error explains the destination syntax
 
 #### Scenario: The preparation response does not reach the sender
 
@@ -278,6 +286,17 @@ generation before disclosing a body.
 - **WHEN** native input could have been submitted and confirmation is missing
 - **THEN** the outcome stays uncertain until evidence resolves it
 - **AND** the system neither repeats the native input nor types through the terminal as a fallback
+
+### Requirement: Verify the recipient before disclosing a Message body
+
+Admission SHALL recheck the pinned recipient, placement, authority and Node
+generation before disclosing a body. Native input can persist in transcripts.
+
+#### Scenario: Lose the native route or change the destination
+
+- **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
+- **THEN** no notice is submitted to another endpoint and the Message remains recorded
+- **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
 
 ### Requirement: Recover committed notices before their first reservation
 

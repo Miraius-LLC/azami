@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    ClientError, ConnectedWorker, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
-    OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
+    ClientError, ConnectedWorker, NATIVE_LAUNCH_TARGET_PREFIX, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedLaunchObservation, OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
 };
 use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
@@ -12,11 +12,7 @@ use azami_plugin::{
     WorkerHost, WorkerProvider, worker::OwnedLaunch,
 };
 
-use crate::{
-    activate_provider,
-    connection::next_retry_delay,
-    observations::{NATIVE_LAUNCH_TARGET_PREFIX, WorkerObservations},
-};
+use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
 
 /// An active provider and its initial local observation subscription.
 pub struct ActiveHost {
@@ -53,6 +49,7 @@ pub enum ObservationPayload {
     Snapshot(Vec<ObservedPane>),
     PaneUpdated(Box<ObservedPane>),
     PaneRemoved(String),
+    NativeWindowClosed(String),
     ContinuityLost(ContinuityLost),
 }
 
@@ -98,6 +95,10 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
+    pub(crate) fn direct_input(&self) -> Option<(Arc<dyn WorkerHost>, Arc<AgentCatalog>)> {
+        Some((self.host.as_ref()?.clone(), self.catalog.clone()))
+    }
+
     pub(crate) fn supports_owned_observations(&self) -> bool {
         self.mixed.is_some()
             || self
@@ -198,6 +199,7 @@ impl ObservationReports {
         &mut self,
         worker: &ConnectedWorker,
         timing: WorkerTiming,
+        mut on_report: impl FnMut(&ObservationPayload),
         mut on_first_snapshot: impl FnMut(),
     ) -> ClientError {
         let mut accepted_snapshot = false;
@@ -209,7 +211,10 @@ impl ObservationReports {
                 Ok(report) => report,
                 Err(_) => return ClientError::Unavailable,
             };
+            on_report(&report.payload);
             let snapshot = matches!(&report.payload, ObservationPayload::Snapshot(_));
+            let native_window_closed =
+                matches!(&report.payload, ObservationPayload::NativeWindowClosed(_));
             let payload = match report.payload {
                 ObservationPayload::Snapshot(panes) => {
                     WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
@@ -218,7 +223,10 @@ impl ObservationReports {
                     }))
                 }
                 ObservationPayload::PaneUpdated(pane) => WorkerObservationReport::PaneUpdated(pane),
-                ObservationPayload::PaneRemoved(id) => WorkerObservationReport::PaneRemovedId(id),
+                ObservationPayload::PaneRemoved(id)
+                | ObservationPayload::NativeWindowClosed(id) => {
+                    WorkerObservationReport::PaneRemovedId(id)
+                }
                 ObservationPayload::ContinuityLost(reason) => {
                     let reason = match reason {
                         ContinuityLost::Disconnected => ObservationContinuityReason::Disconnected,
@@ -230,7 +238,10 @@ impl ObservationReports {
                     }))
                 }
             };
-            match worker.report_observations(report.sequence, payload).await {
+            match worker
+                .report_terminal_observation(report.sequence, payload, native_window_closed)
+                .await
+            {
                 Ok(WorkerObservationOutcome::Accepted) => {
                     if snapshot && !accepted_snapshot {
                         accepted_snapshot = true;
@@ -329,6 +340,9 @@ impl ObservationReports {
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)
                 }
+                Ok(ObservationChange::NativeWindowClosed(target)) => {
+                    ObservationPayload::NativeWindowClosed(target.0)
+                }
                 Err(reason) => {
                     self.snapshot = Some(SnapshotSource::FreshSubscription);
                     ObservationPayload::ContinuityLost(reason)
@@ -339,6 +353,16 @@ impl ObservationReports {
                 }
             }
         };
+        if matches!(
+            &payload,
+            ObservationPayload::PaneUpdated(_) | ObservationPayload::PaneRemoved(_)
+        ) && self
+            .observations
+            .as_ref()
+            .is_some_and(WorkerObservations::window_layout_changed)
+        {
+            self.snapshot = Some(SnapshotSource::CurrentView);
+        }
         self.sequence = sequence;
         Ok(ObservationReport {
             connection_generation: Arc::clone(&self.connection_generation),
@@ -447,6 +471,8 @@ impl MixedObservations {
             let pane = observed_pane(
                 &PaneObservation {
                     target: TargetId(id.clone()),
+                    window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: None,
                 },
@@ -520,13 +546,13 @@ impl MixedObservations {
                             }));
                             payload
                         }
-                        Err(_) => {
+                        Err(reason) => {
                             let retry = self.retry;
                             self.retry = next_retry_delay(retry, self.timing.reconnect_max_delay);
                             self.adapter_poll = host.map(|host| subscribe_adapter(Arc::clone(host), retry));
                             let had_panes = !self.adapter.is_empty();
                             self.adapter.clear();
-                            had_panes.then(|| self.snapshot())
+                            had_panes.then_some(ObservationPayload::ContinuityLost(reason))
                         }
                     }
                 }
@@ -541,7 +567,9 @@ impl MixedObservations {
             };
             // recv can return a buffered message after all senders are gone. Also
             // check after adapter events so their snapshots cannot retain stale native rows.
-            if self.withdraw_closed_native() {
+            if self.withdraw_closed_native()
+                && !matches!(&payload, Some(ObservationPayload::ContinuityLost(_)))
+            {
                 return self.snapshot();
             }
             if let Some(payload) = payload {
@@ -567,7 +595,11 @@ impl MixedObservations {
                 generation,
             )
         };
-        match change {
+        let layout_changed = matches!(
+            &change,
+            Some(ObservationChange::PaneUpdated(_) | ObservationChange::PaneRemoved(_))
+        ) && observations.window_layout_changed();
+        match change.filter(|_| !layout_changed) {
             None => {
                 self.retry = self.timing.reconnect_initial_delay;
                 let panes = observations
@@ -575,7 +607,7 @@ impl MixedObservations {
                     .expect("fresh adapter snapshot")
                     .map(|pane| (pane.target.0.clone(), project(pane)))
                     .collect();
-                if self.adapter == panes {
+                if self.adapter == panes && !layout_changed {
                     return None;
                 }
                 self.adapter = panes;
@@ -593,6 +625,10 @@ impl MixedObservations {
                 .adapter
                 .remove(&target.0)
                 .map(|_| ObservationPayload::PaneRemoved(target.0)),
+            Some(ObservationChange::NativeWindowClosed(target)) => {
+                self.adapter.remove(&target.0);
+                Some(ObservationPayload::NativeWindowClosed(target.0))
+            }
             Some(_) => None,
         }
     }
@@ -642,6 +678,16 @@ fn observed_pane(
 ) -> ObservedPane {
     let mut result = ObservedPane {
         pane_id: pane.target.0.clone(),
+        window_id: pane
+            .window_id
+            .as_ref()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .cloned(),
+        workspace_id: pane
+            .workspace_id
+            .as_ref()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .cloned(),
         label: pane.label.clone(),
         ..ObservedPane::default()
     };
@@ -675,6 +721,7 @@ fn observed_pane(
         .session
         .as_ref()
         .map(|session| ObservedSession {
+            window_rebind_verified: session.window_rebind_verified,
             session_id: session.id.0.clone(),
             agent_runtime_id: session
                 .agent_label
@@ -726,8 +773,11 @@ mod tests {
     fn pane(id: &str, agent: &str) -> PaneObservation {
         PaneObservation {
             target: TargetId(id.into()),
+            window_id: None,
+            workspace_id: None,
             label: Some("window".into()),
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 id: SessionId(format!("session-{id}")),
                 agent_label: Some(agent.into()),
                 activity: Some("idle".into()),
@@ -769,6 +819,49 @@ mod tests {
             "fixture-generation".into(),
             Arc::new(AgentCatalog::bundled().unwrap()),
         )
+    }
+
+    #[tokio::test]
+    async fn independent_launches_preserve_adapter_layout_and_continuity_reports() {
+        struct LayoutThenGap(bool);
+
+        impl ObservationUpdates for LayoutThenGap {
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                let change = if self.0 {
+                    Err(ContinuityLost::Disconnected)
+                } else {
+                    self.0 = true;
+                    Ok(ObservationChange::PaneRemoved(TargetId("closed".into())))
+                };
+                Box::pin(ready(change))
+            }
+
+            fn window_layout_changed(&self) -> bool {
+                self.0
+            }
+        }
+
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let mut reports = mixed_reports(
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![pane("closed", "codex"), pane("retained", "codex")],
+                },
+                updates: Box::new(LayoutThenGap(false)),
+            },
+            receiver,
+        );
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.is_empty()));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 2));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes)
+                if panes.len() == 1 && panes[0].pane_id == "retained"));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::ContinuityLost(ContinuityLost::Disconnected)
+        ));
     }
 
     #[tokio::test]
@@ -1090,6 +1183,67 @@ mod tests {
         };
         assert!(matches!(reports.next_report().await.unwrap().payload,
             ObservationPayload::PaneUpdated(pane) if pane.session.owned_launch.launch_id == "02".repeat(16)));
+    }
+
+    #[tokio::test]
+    async fn sends_a_snapshot_after_both_deltas_of_a_window_move() {
+        struct Layout(VecDeque<ObservationChange>);
+
+        impl ObservationUpdates for Layout {
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                Box::pin(ready(Ok(self
+                    .0
+                    .pop_front()
+                    .expect("unexpected update read"))))
+            }
+
+            fn window_layout_changed(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+
+        let mut original = pane("original", "codex");
+        original.window_id = Some("same-window".into());
+        let moved = PaneObservation {
+            target: TargetId("moved".into()),
+            ..original.clone()
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![original],
+                },
+                updates: Box::new(Layout(VecDeque::from([
+                    ObservationChange::PaneUpdated(moved),
+                    ObservationChange::PaneRemoved(TargetId("original".into())),
+                ]))),
+            },
+        ]))));
+        let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+        let active = ActiveHost { host, observations };
+        let (_, mut reports) = active.into_observation_reports(
+            "generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(_)
+        ));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(_)
+        ));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneRemoved(_)
+        ));
+        let ObservationPayload::Snapshot(panes) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("the completed layout must follow the deltas");
+        };
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].pane_id, "moved");
+        assert_eq!(panes[0].window_id.as_deref(), Some("same-window"));
     }
 
     #[tokio::test]

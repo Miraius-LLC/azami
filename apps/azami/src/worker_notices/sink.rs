@@ -54,21 +54,29 @@ impl NoticeSink for TerminalSink {
             let Some(fd) = &self.fd else {
                 return Ok(());
             };
-            loop {
-                match rustix::io::write(fd, bytes) {
-                    Err(rustix::io::Errno::AGAIN) => {
-                        // Bounded-rate retry of optional output only. Sleep is
-                        // cancellable, unlike a blocking terminal write.
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                    result => return result.map(|_| ()).map_err(io::Error::from),
-                }
-            }
+            write_terminal_notice(|| rustix::io::write(fd, bytes)).await
         }
         #[cfg(not(unix))]
         {
             let _ = bytes;
             Ok(())
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn write_terminal_notice(
+    mut write: impl FnMut() -> rustix::io::Result<usize>,
+) -> io::Result<()> {
+    loop {
+        match write() {
+            Err(rustix::io::Errno::INTR) => tokio::task::yield_now().await,
+            Err(rustix::io::Errno::AGAIN) => {
+                // Bounded-rate retry of optional output only. Sleep is
+                // cancellable, unlike a blocking terminal write.
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            result => return result.map(|_| ()).map_err(io::Error::from),
         }
     }
 }
@@ -84,6 +92,15 @@ impl NoticeSink for Vec<u8> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn interrupted_write_retries_but_partial_write_stops() {
+        let mut writes = [Err(rustix::io::Errno::INTR), Ok(1)].into_iter();
+        write_terminal_notice(|| writes.next().expect("unexpected extra write"))
+            .await
+            .unwrap();
+        assert_eq!(writes.len(), 0);
+    }
+
     #[tokio::test]
     async fn full_pty_is_cancellable_without_changing_original_flags() {
         use rustix::{

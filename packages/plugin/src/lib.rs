@@ -1,6 +1,12 @@
 //! Public contracts for azami's plugin hooks and Worker host services.
 
-pub mod picker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod claude_process;
+pub mod setup;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use terminal::input_closed;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix_process;
 #[cfg(windows)]
@@ -33,8 +39,7 @@ pub trait HookRegistry {
     fn on_server_started(&mut self, priority: Priority, callback: ServerStartedCallback);
 }
 
-/// A skill contributed by a plugin. The host chooses the installation
-/// destinations and applies its ownership and conflict checks.
+/// A skill contributed by a plugin. The host applies installation ownership rules.
 pub struct SkillBundle {
     pub name: &'static str,
     pub markdown: &'static str,
@@ -49,6 +54,11 @@ pub trait Plugin: Send + Sync {
     /// Declare bundled agent guidance for explicit installation by the host.
     fn skills(&self) -> &'static [SkillBundle] {
         &[]
+    }
+
+    /// Discover an optional setup contribution without writing files.
+    fn setup(&self, _selection: setup::Selection) -> HostFuture<'_, Option<setup::Offer>> {
+        Box::pin(async { None })
     }
 
     /// Register callbacks once at startup.

@@ -63,9 +63,9 @@ impl Terminal {
         let prompt = self.render(key, &[])?;
         #[cfg(unix)]
         {
-            let mut cancellation = crate::worker_registration::Cancellation::new()
-                .map_err(|_| LocalError::Terminal)?;
-            let input = crate::worker_registration::terminal_line(Some(&prompt), &mut cancellation)
+            let mut cancellation =
+                crate::worker_pairing::Cancellation::new().map_err(|_| LocalError::Terminal)?;
+            let input = crate::worker_pairing::terminal_line(Some(&prompt), &mut cancellation)
                 .await
                 .map_err(|_| LocalError::Terminal)?;
             Ok(SecretString::from(input.trim()))

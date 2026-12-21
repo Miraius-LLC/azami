@@ -1,11 +1,13 @@
 use super::*;
 use crate::MemberPlacement;
-use std::{cell::Cell, time::Instant};
+use std::cell::Cell;
 
 use azami_formation::DeliveryDeferralReason;
 
 const ORIGIN: &str = "https://directory.example.test";
 const DIGEST: [u8; 32] = [72; 32];
+// Include an ended Team that previously occupied the same seat.
+const MATCHING_BINDING_TEAMS: [usize; 3] = [0, 5, 13];
 // (total Events, Delivery Events, ended), with all source identities removed.
 const TEAMS: [(usize, usize, bool); 29] = [
     (30639, 24343, false),
@@ -47,10 +49,21 @@ pub(in crate::ledger) fn count_rows(rows: usize) {
     let _ = ROWS.try_with(|total| total.set(total.get() + rows));
 }
 
+pub(in crate::ledger) async fn counted_streamed_rows<T>(
+    operation: impl Future<Output = T>,
+) -> (T, usize) {
+    ROWS.scope(Cell::new(0), async {
+        (operation.await, ROWS.with(Cell::get))
+    })
+    .await
+}
+
 #[tokio::test]
-#[ignore = "performance trial uses a synthetic 71,091-Event Ledger"]
+#[ignore = "row-count comparison uses a synthetic 71,091-Event Ledger"]
 async fn sqlite_directory_trial() {
-    let directory = tempfile::tempdir().unwrap();
+    let parent = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let directory = tempfile::tempdir_in(parent).unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
         directory.path().join("directory.sqlite").display()
@@ -59,7 +72,7 @@ async fn sqlite_directory_trial() {
 }
 
 #[tokio::test]
-#[ignore = "performance trial requires an empty disposable PostgreSQL database"]
+#[ignore = "row-count comparison requires an empty disposable PostgreSQL database"]
 async fn postgres_directory_trial() {
     let database = crate::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
@@ -71,9 +84,7 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
         .migrate(crate::MigrationMode::Explicit)
         .await
         .unwrap();
-    crate::test_fixtures::seed_enrolled_worker(storage, &binding.node_id, ORIGIN, &DIGEST)
-        .await
-        .unwrap();
+    super::register_directory_worker(storage, &binding.node_id, ORIGIN, &DIGEST).await;
     for (index, (total, evidence, ended)) in TEAMS.into_iter().enumerate() {
         let id = format!("directory-{index:02}");
         let owner = if index % 3 == 2 {
@@ -82,7 +93,7 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
             "operator"
         };
         let mut seat = binding.clone();
-        if !matches!(index, 0 | 5 | 13) {
+        if !MATCHING_BINDING_TEAMS.contains(&index) {
             seat.pane_id = format!("pane-{index}");
             seat.session_id = format!("session-{index}");
         }
@@ -145,30 +156,12 @@ async fn fixture(storage: &Storage, binding: &SeatBinding) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Arm {
-    Baseline,
-    Active,
-    Shared,
-}
-
-impl Arm {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Baseline => "baseline",
-            Self::Active => "active",
-            Self::Shared => "shared",
-        }
-    }
-}
-
-// The two earlier Execute paths in 9c5aa6d6 and 9836b9bb, with row
-// counting added around the baseline's per-Team range reads.
-async fn earlier_execute(
+// Reuse the current binding selector, then follow the 8e558630 Execute order
+// for the per-Team range reads, including ended Teams in that second pass.
+async fn baseline_execute(
     storage: &Storage,
     query: MemberEntryQuery<'_>,
     expected: &[MemberPlacement],
-    active: bool,
 ) -> Result<Vec<Run>, LedgerError> {
     let mut tx = storage.begin_ledger_read().await?;
     let result = async {
@@ -176,14 +169,11 @@ async fn earlier_execute(
             &mut tx.0,
             query,
             (ORIGIN, &DIGEST),
-            active,
+            false,
             |_, _, _, _| {},
         )
         .await?;
         assert_eq!(placements, expected);
-        if active {
-            return Storage::read_directory_teams(&mut tx.0).await;
-        }
         const IDS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
         let ids: Vec<String> = match tx.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query_scalar(IDS).fetch_all(conn).await,
@@ -206,6 +196,7 @@ async fn earlier_execute(
 
 async fn trial(storage: Storage, backend: &str) {
     let binding = SeatBinding {
+        window_id: None,
         node_id: "fixture-node".into(),
         pane_id: "fixture-pane".into(),
         session_id: "fixture-session".into(),
@@ -234,7 +225,20 @@ async fn trial(storage: Storage, backend: &str) {
         )
     };
     let expected = prepare(MemberEntryAccess::ReadSnapshot).await.unwrap();
-    assert_eq!(expected.len(), 2);
+    let active_binding_teams = MATCHING_BINDING_TEAMS
+        .into_iter()
+        .filter(|&index| !TEAMS[index].2);
+    let expected_placement_ids: Vec<_> = active_binding_teams
+        .clone()
+        .map(|index| format!("directory-{index:02}"))
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .map(|placement| placement.seat.run.0.as_str())
+            .collect::<Vec<_>>(),
+        expected_placement_ids
+    );
     let expected_ids: Vec<_> = TEAMS
         .iter()
         .enumerate()
@@ -246,26 +250,29 @@ async fn trial(storage: Storage, backend: &str) {
         .filter(|(_, _, ended)| !ended)
         .map(|(n, _, _)| n)
         .sum();
-    let selected_rows = TEAMS[0].0 + TEAMS[13].0;
-    let sample = async |phase, pair, order, arm: Arm| {
-        let (prepare_rows, prepare_us) = ROWS
+    // Both Prepare paths and the first pass of baseline Execute select only
+    // non-ended Teams with the matching binding. The second baseline pass
+    // still reads every Team, including ended Teams.
+    let selected_rows: usize = active_binding_teams.map(|index| TEAMS[index].0).sum();
+    let all_rows: usize = TEAMS.iter().map(|(n, _, _)| n).sum();
+    for (label, access) in [
+        ("baseline", MemberEntryAccess::ReadSnapshot),
+        ("candidate", MemberEntryAccess::ActiveDirectory),
+    ] {
+        let (placements, prepare_rows) = ROWS
             .scope(Cell::new(0), async {
-                let access = match arm {
-                    Arm::Baseline => MemberEntryAccess::ReadSnapshot,
-                    _ => MemberEntryAccess::ActiveDirectory,
-                };
-                let start = Instant::now();
                 let placements = prepare(access).await.unwrap();
-                let elapsed = start.elapsed().as_micros();
-                assert_eq!(placements, expected);
-                (ROWS.with(Cell::get), elapsed)
+                (placements, ROWS.with(Cell::get))
             })
             .await;
-        let (execute_rows, execute_us) = ROWS
+        assert_eq!(placements, expected);
+        let (teams, execute_rows) = ROWS
             .scope(Cell::new(0), async {
-                let start = Instant::now();
-                let teams = match arm {
-                    Arm::Shared => {
+                let teams = match access {
+                    MemberEntryAccess::ReadSnapshot => {
+                        baseline_execute(&storage, query, &expected).await
+                    }
+                    MemberEntryAccess::ActiveDirectory => {
                         storage
                             .read_member_directory_snapshot(&binding, (ORIGIN, &DIGEST), |actual| {
                                 assert_eq!(actual, expected);
@@ -273,54 +280,26 @@ async fn trial(storage: Storage, backend: &str) {
                             })
                             .await
                     }
-                    Arm::Baseline => earlier_execute(&storage, query, &expected, false).await,
-                    Arm::Active => earlier_execute(&storage, query, &expected, true).await,
+                    MemberEntryAccess::WriterFence
+                    | MemberEntryAccess::SharedWriterFence
+                    | MemberEntryAccess::SharedReadSnapshot => unreachable!(),
                 }
                 .unwrap();
-                let elapsed = start.elapsed().as_micros();
-                let visible: Vec<_> = teams
-                    .iter()
-                    .filter(|team| !team.is_ended() && team.operator_id() == Some("operator"))
-                    .map(|team| &team.id().0)
-                    .collect();
-                assert_eq!(visible, expected_ids.iter().collect::<Vec<_>>());
-                (ROWS.with(Cell::get), elapsed)
+                (teams, ROWS.with(Cell::get))
             })
             .await;
-        let counts = match arm {
-            Arm::Baseline => (
-                selected_rows + TEAMS[5].0,
-                selected_rows + TEAMS[5].0 + 71_091,
-            ),
-            Arm::Active => (selected_rows, selected_rows + active_rows),
-            Arm::Shared => (selected_rows, active_rows),
+        let visible: Vec<_> = teams
+            .iter()
+            .filter(|team| !team.is_ended() && team.operator_id() == Some("operator"))
+            .map(|team| &team.id().0)
+            .collect();
+        assert_eq!(visible, expected_ids.iter().collect::<Vec<_>>());
+        let counts = if matches!(access, MemberEntryAccess::ActiveDirectory) {
+            (selected_rows, active_rows - selected_rows)
+        } else {
+            (selected_rows, selected_rows + all_rows)
         };
         assert_eq!((prepare_rows, execute_rows), counts);
-        println!(
-            "{backend}\t{phase}\t{pair}\t{order}\t{}\t{prepare_rows}\t{execute_rows}\t{prepare_us}\t{execute_us}",
-            arm.label()
-        );
-    };
-    for (order, arm) in [Arm::Baseline, Arm::Active, Arm::Shared]
-        .into_iter()
-        .enumerate()
-    {
-        sample("warm", 0, order, arm).await;
-    }
-    for pair in 0..5 {
-        for order in 0..2 {
-            sample("aa", pair, order, Arm::Baseline).await;
-        }
-    }
-    for (phase, candidate) in [("active", Arm::Active), ("shared", Arm::Shared)] {
-        for pair in 0..10 {
-            let mut pair_arms = [Arm::Baseline, candidate];
-            if pair % 2 != 0 {
-                pair_arms.reverse();
-            }
-            for (order, arm) in pair_arms.into_iter().enumerate() {
-                sample(phase, pair, order, arm).await;
-            }
-        }
+        println!("{backend}\t{label}\t{prepare_rows}\t{execute_rows}");
     }
 }

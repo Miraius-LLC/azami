@@ -45,6 +45,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Wall | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-20 | Diagnosis | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
 | 2026-12-19 | Diagnosis | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
 | 2026-12-19 | Diagnosis | Survey retained function copies in release and dist builds | On hold | The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
@@ -69,6 +70,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 ## Revisit conditions
 
+- **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
 - **Survey retained function copies in release and dist builds** — Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests. ([Record](../check/azami-release-monomorphization.md#mono-watch-profiles))

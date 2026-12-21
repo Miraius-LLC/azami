@@ -45,14 +45,14 @@ This is an incident inspection, not a comparative performance trial.
 
 SHA-256 of supplied inputs:
 
-- dev: `6e6a7c3399aa7ad508362e7dbf630ec7fa38e00617e665f029b58103e933ac1c`
+- Development-build log: `6e6a7c3399aa7ad508362e7dbf630ec7fa38e00617e665f029b58103e933ac1c`
 - v0.0.2: `32b91592c5d349cdee8ac37d9c9ee3543b72b78dde8e404479881769e83556de`
 
 ## 1. What the logs establish
 
 Incident times are relative to the start of draining.
 
-| Observation | Supplied dev log | Supplied v0.0.2 log |
+| Observation | Supplied development-build log | Supplied v0.0.2 log |
 | --- | --- | --- |
 | SQL warnings over 1 second | 23: 15 COMMIT, 8 advisory-lock waits | 2: 1 COMMIT, 1 advisory-lock wait |
 | Slow COMMIT range | 1.005–19.984 seconds | 2.289 seconds |

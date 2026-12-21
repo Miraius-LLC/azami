@@ -17,6 +17,7 @@ fn principal(run: &RunId) -> RunPrincipal {
         member: MemberId("leader".into()),
         role: RoleId("lead".into()),
         binding: SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "a".into(),
             session_id: "a".into(),
@@ -272,6 +273,7 @@ async fn task_retry_reoffers_only_with_recovery(fixture: &Fixture, run: &RunId) 
             connections,
             principal(run),
             request.clone(),
+            None,
             None,
         )
         .await

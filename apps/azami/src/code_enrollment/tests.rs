@@ -620,7 +620,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), OTHER);
     assert_eq!(
         store
-            .resolve(&other)
+            .resolve(&other, None, None, false)
             .unwrap()
             .unwrap()
             .secret

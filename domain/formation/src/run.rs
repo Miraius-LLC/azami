@@ -178,6 +178,7 @@ pub enum DeliveryDeferralReason {
     NativeAgentUnsupported,
     NativeSocketMissing,
     CodexThreadMissing,
+    AwaitingFirstTurn,
 }
 
 impl DeliveryDeferralReason {
@@ -191,7 +192,8 @@ impl DeliveryDeferralReason {
             Self::NativeExecutableMissing
             | Self::NativeAgentUnsupported
             | Self::NativeSocketMissing
-            | Self::CodexThreadMissing => Self::NoEligibleNativeRoute,
+            | Self::CodexThreadMissing
+            | Self::AwaitingFirstTurn => Self::NoEligibleNativeRoute,
             other => other,
         }
     }
@@ -318,9 +320,10 @@ pub struct RunEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunTransition {
-    Start(RunStart),
+    // Start facts occur once per Team. Keep them out of every Event slot.
+    Start(Box<RunStart>),
     StartWithSeating {
-        start: RunStart,
+        start: Box<RunStart>,
         operator_id: String,
         communication_tag: Option<String>,
         source_run: Option<RunId>,
@@ -343,6 +346,11 @@ pub enum RunTransition {
     },
     End,
     ChangeSeat(SeatingChange),
+    MemberSessionAttached {
+        member: MemberId,
+        window_id: String,
+        session_id: String,
+    },
     MemberRebound {
         member: MemberId,
         previous_placement: String,
@@ -415,6 +423,7 @@ pub enum RunTransition {
         delivery: DeliveryId,
         predecessor: DeliveryId,
         destination: SeatBinding,
+        before_admission: bool,
     },
     RecordDeliveryRecovery {
         delivery: DeliveryId,
@@ -506,6 +515,7 @@ impl RunTransition {
             | Self::RebindMessageNotice { .. }
             | Self::RegisterReboundDelivery { .. }
             | Self::MemberRebound { .. }
+            | Self::MemberSessionAttached { .. }
             | Self::RecordDeliveryRecovery { .. }
             | Self::RegisterDelivery { .. }
             | Self::ReserveDeliveryOffer { .. }
@@ -530,6 +540,7 @@ pub struct TaskState {
     closed: bool,
     cancellation_reason: Option<String>,
     reports: Vec<Report>,
+    current_report_start: usize,
     current_result: bool,
 }
 
@@ -755,6 +766,18 @@ impl Run {
         self.tasks.values().any(|state| !state.is_closed())
     }
 
+    /// Check the work that would prevent the Team from closing.
+    ///
+    /// # Errors
+    /// Returns an unresolved input or unfinished Task.
+    pub fn close_readiness(&self) -> Result<(), TransitionError> {
+        self.require_no_unresolved_input(None)?;
+        if self.has_open_tasks() {
+            return Err(TransitionError::RunHasOpenTasks);
+        }
+        Ok(())
+    }
+
     pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
         self.tasks.get(task)
     }
@@ -793,8 +816,8 @@ impl Run {
             RunTransition::Start(start) | RunTransition::StartWithSeating { start, .. } => start,
             _ => return Err(ReplayError::MissingStart),
         };
-        let mut run =
-            Self::start(first.run.clone(), start.clone()).map_err(|source| invalid(0, source))?;
+        let mut run = Self::start(first.run.clone(), start.as_ref().clone())
+            .map_err(|source| invalid(0, source))?;
         let mut index = 1;
         if let RunTransition::StartWithSeating {
             operator_id,
@@ -807,29 +830,45 @@ impl Run {
             run.operator_id = Some(operator_id.clone());
             run.name = name.clone();
             run.communication_tag = communication_tag.clone();
-            index = run.replay_seating_batch(events, index, *seats, true)?;
+            index = run.replay_seating_batch(events, index, *seats, true, 0)?;
         }
 
+        run.replay_from(events, index)?;
+        Ok(run)
+    }
+
+    /// Apply the next complete transactions in a previously validated history.
+    /// Discard the projection on error. Error positions are relative to the suffix.
+    ///
+    /// # Errors
+    /// Rejects invalid lifecycle Events and incomplete seating batches.
+    pub fn replay_suffix(&mut self, events: &[RunEvent]) -> Result<(), ReplayError> {
+        self.replay_from(events, 0)
+    }
+
+    fn replay_from(&mut self, events: &[RunEvent], mut index: usize) -> Result<(), ReplayError> {
+        let invalid = |index, source| ReplayError::InvalidEvent { index, source };
+        let preceding = self.event_count - index;
         while let Some(event) = events.get(index) {
-            if event.run != run.id {
+            if event.run != self.id {
                 return Err(invalid(index, TransitionError::WrongRun));
             }
             if let RunTransition::RolesAdded { roles, .. } = &event.transition {
                 let error = || invalid(index, TransitionError::InvalidSeatingBatch);
                 let mut seen = HashSet::new();
-                if run.ended
+                if self.ended
                     || roles.is_empty()
                     || roles.iter().any(|id| {
                         id.0.trim().is_empty()
                             || id.0.chars().any(char::is_control)
                             || !seen.insert(id)
-                            || run.effective_roles().any(|role| role.id == *id)
+                            || self.effective_roles().any(|role| role.id == *id)
                     })
                 {
                     return Err(error());
                 }
                 let count = roles.len();
-                if !matches!(events.get(index + 1), Some(header) if header.run == run.id
+                if !matches!(events.get(index + 1), Some(header) if header.run == self.id
                     && header.transition == (RunTransition::SeatingPlanApplied { entries: count }))
                 {
                     return Err(error());
@@ -841,23 +880,23 @@ impl Run {
                 }) {
                     return Err(error());
                 }
-                run.added_roles
+                self.added_roles
                     .extend(roles.iter().cloned().map(|id| Role { id }));
-                run.event_count += 1;
-                index = run.replay_seating_batch(events, first, count, false)?;
+                self.event_count += 1;
+                index = self.replay_seating_batch(events, first, count, false, preceding)?;
                 continue;
             }
 
             if let RunTransition::SeatingPlanApplied { entries } = event.transition {
-                index = run.replay_seating_batch(events, index + 1, entries, false)?;
+                index = self.replay_seating_batch(events, index + 1, entries, false, preceding)?;
                 continue;
             }
 
-            run.apply_event(event, true)
+            self.apply_event(event, true)
                 .map_err(|source| invalid(index, source))?;
             index += 1;
         }
-        Ok(run)
+        Ok(())
     }
 
     fn open_member(&self, id: &TaskId) -> Option<&MemberId> {
@@ -895,7 +934,10 @@ impl Run {
                 self.last_open_work_change.insert(member, self.event_count);
             }
         }
-        if matches!(event.transition, RunTransition::SeatMember { .. }) {
+        if matches!(
+            event.transition,
+            RunTransition::SeatMember { .. } | RunTransition::MemberRebound { .. }
+        ) {
             self.last_seating_change = self.event_count;
         }
         self.event_count += 1;
@@ -927,10 +969,7 @@ impl Run {
                 Ok(())
             }
             RunTransition::End => {
-                self.require_no_unresolved_input(None)?;
-                if self.has_open_tasks() {
-                    return Err(TransitionError::RunHasOpenTasks);
-                }
+                self.close_readiness()?;
                 self.ended = true;
                 Ok(())
             }
@@ -938,6 +977,11 @@ impl Run {
             | RunTransition::SeatingPlanApplied { .. }
             | RunTransition::ChangeSeat(_)
             | RunTransition::SeatingHandover { .. } => Err(TransitionError::InvalidSeatingBatch),
+            RunTransition::MemberSessionAttached {
+                member,
+                window_id,
+                session_id,
+            } => self.attach_member_session(member, window_id, session_id),
             RunTransition::MemberRebound {
                 member,
                 destination,
@@ -1020,7 +1064,13 @@ impl Run {
                 delivery,
                 predecessor,
                 destination,
-            } => self.register_rebound_delivery(delivery, predecessor, destination),
+                before_admission,
+            } => self.register_rebound_delivery(
+                delivery,
+                predecessor,
+                destination,
+                *before_admission,
+            ),
             RunTransition::RecordDeliveryRecovery { delivery, outcome } => {
                 self.record_delivery_recovery(delivery, *outcome)
             }
@@ -1129,6 +1179,21 @@ impl Run {
         Ok(())
     }
 
+    /// Whether the assignment that owns this Delivery has a recorded Report.
+    #[must_use]
+    pub fn delivery_has_current_assignment_report(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries.get(delivery).is_some_and(|delivery| {
+            delivery
+                .task
+                .as_ref()
+                .and_then(|task| self.task(task))
+                .is_some_and(|task| {
+                    task.generation == delivery.task_generation
+                        && task.reports.len() > task.current_report_start
+                })
+        })
+    }
+
     /// Returns the original Task and destination of a registered Delivery.
     #[must_use]
     pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&TaskId, &SeatBinding)> {
@@ -1155,7 +1220,35 @@ impl Run {
         &self,
         delivery: &DeliveryId,
     ) -> Option<DeliveryDeferralReason> {
-        self.deliveries.get(delivery)?.deferred
+        let state = self.deliveries.get(delivery)?;
+        if state.destination.awaiting_session() {
+            return Some(DeliveryDeferralReason::AwaitingFirstTurn);
+        }
+        match state.deferred {
+            Some(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                Some(DeliveryDeferralReason::WorkerUnavailable)
+            }
+            reason => reason,
+        }
+    }
+
+    /// The open Tasks whose first offer waited for this seat's conversation.
+    pub fn first_turn_deliveries(&self, member: &MemberId) -> Vec<(DeliveryId, Task)> {
+        let mut ready: Vec<_> = self
+            .deliveries
+            .iter()
+            .filter_map(|(id, state)| {
+                if state.deferred != Some(DeliveryDeferralReason::AwaitingFirstTurn)
+                    || state.destination.awaiting_session()
+                {
+                    return None;
+                }
+                let task = self.eligible_delivery_task(id).ok()?.task();
+                (&task.member == member).then(|| (id.clone(), task.clone()))
+            })
+            .collect();
+        ready.sort_by(|(left, _), (right, _)| left.0.cmp(&right.0));
+        ready
     }
 
     /// Members with an active Codex store deferral for an open Task at their current seat.
@@ -1311,9 +1404,14 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        if state.offered_generation.is_some() || state.deferred.is_some() {
+        if state.offered_generation.is_some()
+            || state
+                .deferred
+                .is_some_and(|reason| reason != DeliveryDeferralReason::AwaitingFirstTurn)
+        {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
+        state.deferred = None;
         state.offered_generation = Some(generation.to_owned());
         Ok(())
     }
@@ -1482,7 +1580,7 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        if state.retired || state.deferred.is_some() {
+        if state.retired || state.deferred.is_some() || state.destination.awaiting_session() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
         if state.destination.session_id != evidence.session_id()
@@ -1510,7 +1608,7 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        if state.deferred.is_some() {
+        if state.deferred.is_some() || state.destination.awaiting_session() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
         if ((state.retired || state.task.is_none()) && state.input.is_none())
@@ -1617,6 +1715,7 @@ impl Run {
                 closed: false,
                 cancellation_reason: None,
                 reports: Vec::new(),
+                current_report_start: 0,
                 current_result: false,
             },
         );
@@ -1697,6 +1796,7 @@ impl TaskState {
         self.generation += 1;
         // The recorded acknowledgment belongs to the previous assignee.
         self.acknowledged = false;
+        self.current_report_start = self.reports.len();
         self.current_result = false;
     }
 
@@ -1758,18 +1858,21 @@ impl Run {
         member: &MemberId,
         destination: &SeatBinding,
     ) -> Result<(), TransitionError> {
-        if delivery.0.trim().is_empty() || self.seat_binding(member) != Some(destination) {
+        let seat = self
+            .seat_binding(member)
+            .filter(|seat| seat.matches_notice_destination(destination))
+            .ok_or(TransitionError::InvalidDeliveryDestination)?;
+        if delivery.0.trim().is_empty() {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
+        let destination = seat.clone();
         if self.deliveries.contains_key(delivery) {
             return Err(TransitionError::DuplicateDelivery);
         }
         self.message_notices
             .insert(delivery.clone(), member.clone());
-        self.deliveries.insert(
-            delivery.clone(),
-            DeliveryState::new(None, 0, destination.clone()),
-        );
+        self.deliveries
+            .insert(delivery.clone(), DeliveryState::new(None, 0, destination));
         Ok(())
     }
 
@@ -1781,6 +1884,12 @@ impl Run {
     }
 
     fn eligible_delivery(&self, delivery: &DeliveryId) -> Result<(), TransitionError> {
+        if self
+            .delivery_destination(delivery)
+            .is_some_and(SeatBinding::awaiting_session)
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
         if !self.is_message_notice(delivery) {
             return self.eligible_delivery_task(delivery).map(|_| ());
         }

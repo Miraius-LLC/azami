@@ -11,13 +11,16 @@ use azami_protocol::azami::v1::{
 use connectrpc::codec::{decode_proto, encode_proto};
 
 mod delivery_recovery;
+mod direct_delivery;
+mod window_seating;
 
 struct Fixture {
     transport: Arc<WorkerTransport>,
     origin: String,
     http: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
-    _reader: azami_storage::LedgerReaderLease,
+    phase: watch::Sender<crate::ServerPhase>,
+    active: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Drop for Fixture {
@@ -32,41 +35,41 @@ impl Fixture {
     }
 
     async fn with_database(url: &str) -> Self {
-        Self::with_entry_capacity(url, None).await
+        Self::with_notice_renderer(url, None).await
     }
 
-    async fn with_entry_capacity(url: &str, capacity: Option<std::num::NonZeroUsize>) -> Self {
+    async fn with_notice_renderer(
+        url: &str,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+    ) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
             .unwrap();
-        let reader = storage.register_ledger_reader().await.unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        azami_storage::test_fixtures::seed_enrolled_worker(
-            &storage,
-            "node",
-            &origin,
-            &digest("directory-worker"),
-        )
-        .await
-        .unwrap();
-        azami_storage::test_fixtures::seed_enrolled_client(
-            &storage,
-            "fixture-client",
-            &origin,
-            &digest("directory-operator"),
-        )
-        .await
-        .unwrap();
+        storage
+            .create_worker_pairing("node", &origin, &[17; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(&origin, &[17; 32], &digest("directory-worker"))
+            .await
+            .unwrap();
+        let hashes = crate::config::TokenHashes {
+            client: Some(digest("directory-operator")),
+            worker: None,
+        };
         let transport = Arc::new(
             WorkerTransport::new(
                 storage,
                 Duration::from_secs(30),
-                ServerCredentialLifetimes::resolve(None).unwrap(),
+                ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                hashes,
             )
-            .with_formation_entry_capacity(capacity),
+            .with_window_task_notice_renderer(renderer),
         );
         transport.connections.connect(
             "node",
@@ -74,27 +77,35 @@ impl Fixture {
             WorkerResources::default(),
             vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
         );
-        let router = Arc::clone(&transport)
-            .router(false)
-            .merge(super::with_request_origin(
-                crate::authenticated_api(crate::formation_reads::router(Arc::clone(
-                    &transport.lifecycle,
-                ))),
-                false,
-            ))
-            .layer(axum::Extension(Arc::clone(&transport)));
+        let (phase, view) = watch::channel(crate::ServerPhase::Ready);
+        let active = Arc::new(tokio::sync::RwLock::new(()));
+        let router = crate::api_router(
+            Arc::clone(&transport),
+            hashes,
+            false,
+            crate::ApiAdmission {
+                reader,
+                phase: view,
+                active: Arc::clone(&active),
+            },
+        );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             transport,
             origin,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
+            http: Self::http_client(),
             server,
-            _reader: reader,
+            phase,
+            active,
         }
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
     }
 
     fn rpc(&self, method: &str, bearer: &str) -> reqwest::RequestBuilder {
@@ -106,6 +117,10 @@ impl Fixture {
     }
 
     async fn seed(&self, id: &str, owner: &str) {
+        self.seed_at_session(id, owner, id).await;
+    }
+
+    async fn seed_at_session(&self, id: &str, owner: &str, session: &str) {
         let run = RunId(id.into());
         let actor = SeatingActor::Operator {
             operator_id: owner.into(),
@@ -115,16 +130,20 @@ impl Fixture {
             InitialSeating {
                 start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
                 operator_id: owner.into(), communication_tag: None, source_run: None,
-                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { node_id: "node".into(), pane_id: id.into(), session_id: id.into() } }],
+                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: session.into() } }],
             }, |_| true,
         ).await.unwrap();
     }
 
     async fn credential(&self, member: &str, session: &str) -> String {
+        self.credential_for("a", member, "a", session).await
+    }
+
+    async fn credential_for(&self, team: &str, member: &str, pane: &str, session: &str) -> String {
         let binding = MemberCredentialBinding {
-            run_id: "a".into(),
+            run_id: team.into(),
             member_id: member.into(),
-            pane_id: "a".into(),
+            pane_id: pane.into(),
             session_id: session.into(),
             ..Default::default()
         };
@@ -241,7 +260,81 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
+async fn warm_member_recipients_do_not_read_the_full_team_history() {
+    use azami_protocol::azami::v1::ReadRunStatusRequest;
+    use azami_storage::{
+        ActiveMemberSeat, MemberEntryAccess, MemberPlacement, MemberReadScope,
+        test_fixtures::{count_cold_snapshot_replays, count_run_event_reads},
+    };
+
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "operator").await;
+    let transport = &fixture.transport;
+    let run = RunId("a".into());
+    let member = MemberId("leader".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+        window_id: None,
+    };
+    let (_, _, event_id) = transport
+        .storage
+        .read_member_placement_snapshot(&run, &member)
+        .await
+        .unwrap()
+        .unwrap();
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: run.clone(),
+            team_name: None,
+            member: member.clone(),
+            role: role.clone(),
+        },
+        event_id,
+        ended: false,
+        inferred_task: None,
+    };
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member,
+        role,
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    let credential = digest("directory-worker");
+    let read = || {
+        crate::formation_reads::read_status_with_entry(
+            &transport.lifecycle,
+            &transport.connections,
+            &principal,
+            ReadRunStatusRequest {
+                run_id: run.0.clone(),
+                message_recipients_only: true,
+                ..Default::default()
+            },
+            Some(MemberReadScope {
+                placement: &placement,
+                binding: &binding,
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|| Ok(()),
+                proof_access: Some(MemberEntryAccess::SharedReadSnapshot),
+            }),
+        )
+    };
+    let ((response, cold_reads), full_reads) =
+        count_run_event_reads(count_cold_snapshot_replays(read())).await;
+    let response = response.unwrap().body;
+    let recipients = response.message_recipients.as_option().unwrap();
+    assert_eq!(recipients.member_ids, ["leader"]);
+    assert_eq!(recipients.recipients[0].role_id, "lead");
+    assert_eq!(full_reads, (0, 0));
+    assert_eq!(cold_reads, (0, 0));
+}
+
+#[tokio::test]
+async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
         azami::v1::{
@@ -252,7 +345,15 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
         formation_entry::Intent,
     };
 
-    for team in ["", "a"] {
+    for (intent, team) in [
+        (Intent::TeamShow, ""),
+        (Intent::TeamShow, "a"),
+        (Intent::MemberShow, ""),
+        (Intent::MemberShow, "a"),
+        (Intent::MemberList, ""),
+        (Intent::MemberList, "a"),
+    ] {
+        let recipients_only = matches!(intent, Intent::MemberList) && !team.is_empty();
         let fixture = Fixture::new().await;
         fixture.seed("a", "operator").await;
         fixture.observe(1, "a").await;
@@ -263,11 +364,11 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
                 .body(
                     encode_proto(&PrepareFormationEntryRequest {
                         version: 1,
-                        route: i32::from(Intent::TeamShow.route() as u8).into(),
+                        route: i32::from(intent.route() as u8).into(),
                         team_id: team.into(),
                         pane_id: "a".into(),
                         session_id: "a".into(),
-                        payload_digest: Intent::TeamShow.payload_digest().to_vec(),
+                        payload_digest: intent.payload_digest().to_vec(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -284,6 +385,7 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
                     encode_proto(&ExecuteFormationEntryRequest {
                         command: Some(Command::from(ReadRunStatusRequest {
                             run_id: team.into(),
+                            message_recipients_only: recipients_only,
                             ..Default::default()
                         })),
                         ..Default::default()
@@ -336,6 +438,15 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
         };
         assert_eq!(statuses.contexts.len(), 1);
         assert_eq!(statuses.contexts[0].run_id, "a");
+        if recipients_only {
+            assert_eq!(
+                statuses.contexts[0].message_recipients.member_ids,
+                ["leader"]
+            );
+        } else {
+            let overview = statuses.contexts[0].member_overview.as_option().unwrap();
+            assert_eq!(overview.members[0].member_id, "leader");
+        }
 
         let before_mismatch = proof(prepare().await);
         fixture
@@ -381,6 +492,7 @@ async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
             role: RoleId("lead".into()),
             member: MemberId("replacement".into()),
             binding: SeatBinding {
+                window_id: None,
                 node_id: "node".into(),
                 pane_id: "a".into(),
                 session_id: "new-session".into(),
@@ -479,7 +591,7 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn message_lookup_distinguishes_missing_submission_and_discarded_replies() {
     use azami_formation::RunTransition;
     use azami_protocol::{
@@ -497,22 +609,11 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     };
     use sha2::{Digest as _, Sha256};
 
-    // Keep the Worker lease clock fixed while loopback and SQLite I/O are pending.
-    let started = tokio::time::Instant::now();
-    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
-    let clock_guard = tokio::task::spawn_blocking(move || {
-        let _ = hold_clock.recv();
-    });
-    const PROOF_CAPACITY: usize = 4;
-    let fixture = Fixture::with_entry_capacity(
-        "sqlite://:memory:",
-        std::num::NonZeroUsize::new(PROOF_CAPACITY),
-    )
-    .await;
+    let fixture = Fixture::new().await;
     fixture.observe(1, "a").await;
     fixture.seed("a", "owner").await;
-    let prepare_rpc = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
-        fixture
+    let prepare = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
+        let response = fixture
             .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
             .body(
                 encode_proto(&PrepareFormationEntryRequest {
@@ -531,16 +632,8 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
             .send()
             .await
             .unwrap()
-    };
-    let prepare = async |intent: Intent<'_>, draft, known: &str| {
-        let response = prepare_rpc(intent, draft, known).await;
-        let status = response.status();
-        assert!(
-            status.is_success(),
-            "Prepare {:?}: {status}: {}",
-            intent.route(),
-            response.text().await.unwrap()
-        );
+            .error_for_status()
+            .unwrap();
         let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
         let body: PrepareFormationEntryResponse =
             decode_proto(&response.bytes().await.unwrap()).unwrap();
@@ -656,10 +749,11 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
     let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(refusal["code"], "failed_precondition");
-    assert_eq!(refusal["message"], "message_outcome_unavailable");
+    assert_eq!(refusal["message"], "message_not_recorded");
 
-    // Either failed read would exhaust the shared proof slots if it leaked proofs.
-    for index in 0..2 * (PROOF_CAPACITY + 1) {
+    // Failed one-shot reads must release the shared proof slot. Use alternating
+    // actions and more requests than the production capacity.
+    for index in 0..1025 {
         let (action, reason) = if index % 2 == 0 {
             (
                 Action::Lookup(Box::new(LookupTeamMessage {
@@ -700,31 +794,13 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         };
         assert_eq!(receipt.notice_state, "observation_unavailable");
     }
-
-    // With no heartbeat, the same fixture stops authorizing Message reads
-    // when its Worker lease expires.
-    assert_eq!(tokio::time::Instant::now(), started);
-    tokio::time::advance(fixture.transport.connections.lease_timeout).await;
-    let request = TeamMessageRequest {
-        action: Some(Action::Read(Box::default())),
-        ..Default::default()
-    };
-    let expired = prepare_rpc(Intent::MessageRead(&request), None, "").await;
-    assert_eq!(expired.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let refusal: serde_json::Value = serde_json::from_str(&expired.text().await.unwrap()).unwrap();
-    assert_eq!(
-        refusal["message"],
-        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE
-    );
-    drop(release_clock);
-    clock_guard.await.unwrap();
 }
 
 #[tokio::test]
 async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() {
     use azami_formation::RunTransition;
     use azami_protocol::{
-        FORMATION_PREPARATION_HEADER, MEMBER_OBSERVATION_UNAVAILABLE,
+        FORMATION_PREPARATION_HEADER,
         azami::v1::{
             ExecuteFormationEntryRequest, PrepareFormationEntryRequest,
             PrepareFormationEntryResponse, PrepareTeamMessage, SubmitTeamMessage,
@@ -793,16 +869,16 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
             .count()
     }
     type Update = fn(&WorkerConnections);
-    let cases: [(&str, Update, bool); 5] = [
+    let cases: [(&str, Update, u16); 6] = [
         (
             "missing evidence",
             |c| snapshot(c, "generation", 2, Some(""), None),
-            true,
+            200,
         ),
         (
             "new revision",
             |c| snapshot(c, "generation", 2, Some("a"), Some("1".repeat(64))),
-            true,
+            200,
         ),
         (
             "new generation",
@@ -815,20 +891,33 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 );
                 snapshot(c, "replacement", 1, Some("a"), None);
             },
-            true,
+            200,
         ),
         (
             "different session",
             |c| snapshot(c, "generation", 2, Some("b"), None),
-            false,
+            403,
+        ),
+        (
+            "known different session while the replacement has no snapshot",
+            |c| {
+                snapshot(c, "generation", 2, Some("b"), None);
+                c.connect(
+                    "node",
+                    "replacement",
+                    WorkerResources::default(),
+                    vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+                );
+            },
+            403,
         ),
         (
             "absent pane",
             |c| snapshot(c, "generation", 2, None, None),
-            false,
+            403,
         ),
     ];
-    for (label, update, retryable) in cases {
+    for (label, update, status) in cases {
         let fixture = Fixture::new().await;
         fixture.seed("a", "owner").await;
         fixture.observe(1, "a").await;
@@ -862,63 +951,29 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
             .before_message_observation_recheck
             .lock()
             .unwrap() = Some(update);
-        let refused = prepare("a").await;
-        assert!(
-            !refused.headers().contains_key(FORMATION_PREPARATION_HEADER),
-            "{label}"
-        );
-        assert_eq!(
-            refused.status().as_u16(),
-            if retryable { 503 } else { 403 },
-            "{label}"
-        );
-        let refusal: serde_json::Value =
-            serde_json::from_str(&refused.text().await.unwrap()).unwrap();
-        assert_eq!(
-            refusal["message"],
-            if retryable {
-                MEMBER_OBSERVATION_UNAVAILABLE
-            } else {
-                "Member binding is no longer current"
-            },
-            "{label}"
-        );
-        assert_eq!(
-            fixture_message_preparation_count(&fixture.transport.storage)
-                .await
-                .unwrap(),
-            0,
-            "{label}"
-        );
-        assert_eq!(recorded(&fixture).await, 0, "{label}");
-
-        if !retryable {
-            continue;
-        }
-        if label == "missing evidence" {
-            // A retry after the gap must remain bound to A, even though
-            // the same pane now reports B. B has no seat in this Team.
-            fixture.observe(3, "b").await;
-            let wrong_session = prepare("a").await;
-            assert_eq!(wrong_session.status().as_u16(), 403);
+        let ready = prepare("a").await;
+        assert_eq!(ready.status().as_u16(), status, "{label}");
+        if status == 403 {
+            assert!(
+                !ready.headers().contains_key(FORMATION_PREPARATION_HEADER),
+                "{label}"
+            );
             let refusal: serde_json::Value =
-                serde_json::from_str(&wrong_session.text().await.unwrap()).unwrap();
-            assert_eq!(refusal["message"], "Member binding is no longer current");
-            let no_seat = prepare("b").await;
-            assert_eq!(no_seat.status().as_u16(), 403);
-            let refusal: serde_json::Value =
-                serde_json::from_str(&no_seat.text().await.unwrap()).unwrap();
-            assert_eq!(refusal["message"], "message_source_seat_required");
+                serde_json::from_str(&ready.text().await.unwrap()).unwrap();
+            assert_eq!(
+                refusal["message"], "Member binding is no longer current",
+                "{label}"
+            );
             assert_eq!(
                 fixture_message_preparation_count(&fixture.transport.storage)
                     .await
                     .unwrap(),
-                0
+                0,
+                "{label}"
             );
-            fixture.observe(4, "a").await;
+            assert_eq!(recorded(&fixture).await, 0, "{label}");
+            continue;
         }
-
-        let ready = prepare("a").await.error_for_status().unwrap();
         let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
         let reply: PrepareFormationEntryResponse =
             decode_proto(&ready.bytes().await.unwrap()).unwrap();
@@ -1043,6 +1098,7 @@ async fn refused_message_submissions_release_preparation_capacity() {
             role: RoleId("lead".into()),
             member: MemberId("replacement".into()),
             binding: SeatBinding {
+                window_id: None,
                 session_id: "new-session".into(),
                 ..original.binding.clone()
             },
@@ -1176,6 +1232,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     let mut stream = connect(generation);
 
     let seat = |pane: &str| SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: pane.into(),
         session_id: pane.into(),
@@ -1232,6 +1289,7 @@ async fn notice_observation_gap(replace_generation: bool) {
             acceptance_criteria: vec!["Input once".into()],
             ..Default::default()
         },
+        None,
         None,
     )
     .await

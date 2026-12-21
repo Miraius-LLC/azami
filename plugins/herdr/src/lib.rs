@@ -5,6 +5,10 @@
 mod observation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod picker;
+#[cfg(unix)]
+pub mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod setup;
 #[cfg(windows)]
 pub mod windows_foreground;
 #[cfg(unix)]
@@ -32,6 +36,14 @@ impl Plugin for HerdrPlugin {
         &SKILLS
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn setup(
+        &self,
+        selection: azami_plugin::setup::Selection,
+    ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
+        Box::pin(setup::discover(selection))
+    }
+
     fn register(&self, hooks: &mut dyn HookRegistry) {
         hooks.on_server_started(
             DEFAULT_PRIORITY,
@@ -41,6 +53,9 @@ impl Plugin for HerdrPlugin {
         );
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use worker::{codex_launch_directory_at, current_unix_pane};
 
 #[cfg(all(test, unix))]
 fn report_latency(name: &str, mut samples: Vec<u128>) {

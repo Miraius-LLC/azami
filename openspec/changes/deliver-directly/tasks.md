@@ -3,19 +3,21 @@
 ## 1. Messages
 
 - [x] 1.1 Deliver the whole Message body to Claude Code and Codex
-- [ ] 1.2 Add the delivery row and write it with the Message
-- [ ] 1.3 Push committed Messages to the Worker and record one outcome
-- [ ] 1.4 Submit from the Worker without bind and admission writes
-- [ ] 1.5 Write into the window from the Herdr plugin when the native route fails
-- [ ] 1.6 Tell the sender about non-delivery
-- [ ] 1.7 Retry in the same window, and send again when it closes before the turn starts
-- [ ] 1.8 Accept reads, Messages, and Reports while observations refresh
-- [ ] 1.9 Verify that removing a duplicate observation wakes a waiting Message once, including controls for an ordinary return and a different window at the same pane address
+- [x] 1.2 Add the delivery row and write it with the Message
+- [x] 1.3 Push committed Messages to the Worker and record the observed outcome
+- [x] 1.4 Submit from the Worker without bind and admission writes
+- [x] 1.5 Use the terminal host for agents that only support terminal input
+- [x] 1.6 Tell the sender about non-delivery
+- [x] 1.17 Reconcile uncertain Codex input by client ID or delivery reference without submitting it again
+- [x] 1.18 Show waiting, handed off, started, and unknown in Message receipts,
+  command lookup, and the sent list.
+- [x] 1.19 Add a Message to a running Codex turn, and queue it when Codex refuses
 
 ## 2. Tasks and Reports
 
-- [ ] 2.1 Deliver Tasks and cancellations through the same path, and withdraw unsent canceled Tasks
-- [ ] 2.2 Deliver Reports to the coordinator's conversation
+- [ ] 2.1 Deliver Tasks and cancellations through the same path
+- [x] 2.2 Deliver Reports to the coordinator's conversation
+- [x] 2.3 Guide coordinators to end their turn when Reports arrive directly
 
 ## 3. Removal
 

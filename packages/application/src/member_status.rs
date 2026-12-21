@@ -2,10 +2,8 @@
 
 use std::collections::HashSet;
 
-use azami_formation::{
-    MemberId, Report, ReportKind, RoleId, Run, RunTransition, SeatBinding, TaskId,
-};
-use azami_storage::LedgerEvent;
+use azami_formation::{MemberId, Report, RoleId, Run, RunTransition, SeatBinding, TaskId};
+use azami_storage::{HistoryEvents, LedgerEvent};
 
 use crate::RunPrincipal;
 
@@ -30,6 +28,7 @@ pub struct MemberStatus {
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenTaskStatus {
     pub task: TaskId,
+    pub summary: String,
     pub has_result: bool,
     pub latest_report: Option<StatusReport>,
 }
@@ -52,7 +51,7 @@ pub struct StatusCancellation {
 
 pub(crate) fn member_overview(
     run: &Run,
-    events: &[LedgerEvent],
+    events: HistoryEvents<'_>,
     principal: &RunPrincipal,
 ) -> MemberOverview {
     let definition = &run.start_facts().definition;
@@ -112,10 +111,8 @@ pub(crate) fn member_overview(
                     }
                     Some(OpenTaskStatus {
                         task: task.id.clone(),
-                        has_result: state
-                            .reports()
-                            .iter()
-                            .any(|report| report.kind == ReportKind::Result),
+                        summary: state.task().summary.clone(),
+                        has_result: state.has_current_result(),
                         latest_report: events
                             .iter()
                             .rev()
@@ -166,7 +163,7 @@ mod tests {
     fn an_empty_projection_is_distinct_from_unsupported() {
         let run = Run::replay(&[RunEvent {
             run: RunId("empty".into()),
-            transition: RunTransition::Start(RunStart {
+            transition: RunTransition::Start(Box::new(RunStart {
                 definition: FormationDefinition::from_toml(
                     "version=1\nid='team'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
                 )
@@ -175,10 +172,14 @@ mod tests {
                 azami_version: "0.0.2".into(),
                 policy_version: "1".into(),
                 enrolled_create: None,
-            }),
+            })),
         }])
         .unwrap();
-        let overview = member_overview(&run, &[], &RunPrincipal::deployment_operator());
+        let overview = member_overview(
+            &run,
+            HistoryEvents::from_slice(&[]),
+            &RunPrincipal::deployment_operator(),
+        );
         assert_eq!(overview.scope, "run");
         assert!(overview.members.is_empty());
     }

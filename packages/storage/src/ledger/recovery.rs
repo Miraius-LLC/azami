@@ -1,4 +1,4 @@
-//! Version 1 recovery records and atomic successor reservation.
+//! Versioned recovery records and atomic successor reservation.
 
 use super::*;
 use azami_formation::DeliveryRecoveryOutcome;
@@ -14,6 +14,11 @@ enum RecoveryEvent {
         predecessor: String,
     },
     Rebound {
+        delivery: String,
+        predecessor: String,
+        destination: v1::Binding,
+    },
+    ReboundBeforeAdmission {
         delivery: String,
         predecessor: String,
         destination: v1::Binding,
@@ -55,11 +60,25 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
             delivery,
             predecessor,
             destination,
-        } => RecoveryEvent::Rebound {
-            delivery: delivery.0.clone(),
-            predecessor: predecessor.0.clone(),
-            destination: destination.into(),
-        },
+            before_admission,
+        } => {
+            let delivery = delivery.0.clone();
+            let predecessor = predecessor.0.clone();
+            let destination = destination.into();
+            if *before_admission {
+                RecoveryEvent::ReboundBeforeAdmission {
+                    delivery,
+                    predecessor,
+                    destination,
+                }
+            } else {
+                RecoveryEvent::Rebound {
+                    delivery,
+                    predecessor,
+                    destination,
+                }
+            }
+        }
         RunTransition::RecordDeliveryRecovery { delivery, outcome } => RecoveryEvent::Observed {
             delivery: delivery.0.clone(),
             outcome: *outcome,
@@ -86,6 +105,17 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
             destination: destination.into(),
+            before_admission: false,
+        },
+        RecoveryEvent::ReboundBeforeAdmission {
+            delivery,
+            predecessor,
+            destination,
+        } => RunTransition::RegisterReboundDelivery {
+            delivery: DeliveryId(delivery),
+            predecessor: DeliveryId(predecessor),
+            destination: destination.into(),
+            before_admission: true,
         },
         RecoveryEvent::NoticeRebound {
             delivery,
@@ -107,6 +137,8 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 
 #[derive(Debug, Clone)]
 pub struct DeliveryRecoveryCandidate {
+    pub registration_sequence: i64,
+    pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
     pub team_name: Option<String>,
     pub delivery: DeliveryId,
@@ -135,7 +167,7 @@ impl Storage {
             let cursor = rows.last().map_or(0, |row| row.0);
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (_, run, delivery) in rows {
+            for (registration_sequence, run, delivery) in rows {
                 let run = RunId(run);
                 let Some(projection) =
                     restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
@@ -144,6 +176,8 @@ impl Storage {
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     candidates.push(DeliveryRecoveryCandidate {
+                        registration_sequence,
+                        deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
                         run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),
@@ -166,7 +200,13 @@ impl Storage {
         generation: &str,
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<DeliveryId>, LedgerError> {
+    ) -> Result<
+        (
+            Option<DeliveryId>,
+            Option<azami_formation::message::MessageEndpoint>,
+        ),
+        LedgerError,
+    > {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -189,7 +229,7 @@ impl Storage {
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
             {
-                return Ok(None);
+                return Ok((None, None));
             }
             confirm_binding()?;
             let now = database_time_ms(&mut tx).await?;
@@ -226,7 +266,14 @@ impl Storage {
                 append_worker_event_in_write(&mut tx, &event).await?;
             }
             if outcome != DeliveryRecoveryOutcome::Ready {
-                return Ok(None);
+                let notice = super::messages::direct::register_task_failure(
+                    &mut tx,
+                    &projection,
+                    &candidate.delivery,
+                    false,
+                )
+                .await?;
+                return Ok((None, notice));
             }
             let delivery = if projection.rebound_delivery_awaits_first_offer(&candidate.delivery) {
                 candidate.delivery.clone()
@@ -262,7 +309,7 @@ impl Storage {
                 .apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut tx, &event).await?;
-            Ok(Some(delivery))
+            Ok((Some(delivery), None))
         }
         .await;
         tx.finish(result).await

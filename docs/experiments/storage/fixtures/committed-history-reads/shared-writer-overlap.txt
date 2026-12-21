@@ -1,0 +1,30 @@
+aa1
+shared_history filled=37700 copies=1 copied_events=37700 history_sql=1 history_rows=1 hold_us=15372 shared_prefix=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 0.62s
+EXIT 0
+2b9bfb0e08a6c99ec102ab7b6b05747c1461fa8854066d0c8b3bace29545b84d  aa1.raw
+aa2
+shared_history filled=37700 copies=1 copied_events=37700 history_sql=1 history_rows=1 hold_us=21610 shared_prefix=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 0.57s
+EXIT 0
+2eb291fcc626c2092120f3ba47fc17fb25d0c7933fd7b40addb0931e2754f391  aa2.raw
+ab1
+shared_history filled=37700 copies=1 copied_events=37700 history_sql=1 history_rows=1 hold_us=20230 shared_prefix=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 0.52s
+EXIT 0
+800171a742d190859087ddfdf847fc24c04909304e18b969edda3ac7b0735191  ab1.raw
+ab2
+shared_history filled=37700 copies=0 copied_events=0 history_sql=1 history_rows=1 hold_us=5284 shared_prefix=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 0.64s
+EXIT 0
+a7434c6cbad76c015235a618eae9d3ea4173c932967514fb16641bcf5ae62d0c  ab2.raw
+ba1
+shared_history filled=37700 copies=0 copied_events=0 history_sql=1 history_rows=1 hold_us=8079 shared_prefix=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 0.64s
+EXIT 0
+3fc5cf4dfbc0abfced8815292ab36907c6bf8207ee0b589bea8f07331f29dad1  ba1.raw
+ba2
+shared_history filled=37700 copies=1 copied_events=37700 history_sql=1 history_rows=1 hold_us=26752 shared_prefix=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 0.63s
+EXIT 0
+3083435c46e7be8fbbb735f079ebb2200d8f40eb46aed3024d0becbbdd771c61  ba2.raw

@@ -4,6 +4,7 @@ use std::{
 };
 
 use azami_cli::{Language, setup_message, skills::Agent};
+use azami_plugin::input_closed;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
@@ -11,7 +12,6 @@ use crossterm::{
     style::{Attribute, Print, SetAttribute},
     terminal::{Clear, ClearType},
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use unicode_width::UnicodeWidthChar;
 
 use super::{
@@ -54,7 +54,10 @@ pub(super) fn select(
 ) -> io::Result<Option<Vec<bool>>> {
     let mut screen = Screen::open(io::stderr())?;
     let style = Style::detect(io::stderr().is_terminal(), Background::Terminal);
-    let mut selected = steps.iter().map(Step::available).collect::<Vec<_>>();
+    let mut selected = steps
+        .iter()
+        .map(Step::initially_selected)
+        .collect::<Vec<_>>();
     let mut focus = if steps.is_empty() {
         0
     } else {
@@ -74,7 +77,7 @@ pub(super) fn select(
         let (group, label) = match &step.component {
             Component::Skills(agent) => (Some(agent_group(*agent)), "skills"),
             Component::Hooks(agent) => (Some(agent_group(*agent)), "hooks"),
-            Component::HerdrPlugin => (Some("plugins"), "herdr-enable"),
+            Component::Plugin => (Some("plugins"), "plugin"),
             Component::WorkerService => (None, "autostart"),
         };
         if group != previous_group && index > 0 {
@@ -143,7 +146,11 @@ pub(super) fn select(
                     } else {
                         " "
                     };
-                    let name = setup_message(language, label);
+                    let name = if steps[index].component.is_plugin() {
+                        steps[index].review_label(language)
+                    } else {
+                        setup_message(language, label)
+                    };
                     if !steps[index].available() {
                         format!(
                             "{cursor} {indent}[-] {name}: {}",
@@ -233,19 +240,9 @@ pub(super) fn select(
     }
 }
 
-pub(super) fn input_closed() -> io::Result<bool> {
-    let input = io::stdin();
-    // Darwin only reports a PTY hangup when polled for input.
-    let mut fds = [PollFd::new(&input, PollFlags::IN)];
-    poll(&mut fds, Some(&Timespec::default()))?;
-    Ok(fds[0]
-        .revents()
-        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
-}
-
 fn read_event() -> io::Result<Event> {
     loop {
-        if input_closed()? {
+        if input_closed(io::stdin())? {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         // Crossterm does not report a disconnected PTY as a key event.

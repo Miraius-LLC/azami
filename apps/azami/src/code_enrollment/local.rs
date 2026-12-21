@@ -133,7 +133,9 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         scope: CredentialScope,
     ) -> Result<Option<azami_config::ResolvedCredential>> {
         let target = CredentialTarget::new(self.origin, scope)?;
-        Ok(self.store.resolve(&target)?)
+        Ok(self
+            .store
+            .resolve(&target, None, self.paths.token.clone(), true)?)
     }
 
     fn check_worker_origin(&self) -> Result<()> {

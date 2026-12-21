@@ -88,7 +88,7 @@ impl WorkerTransport {
             anchor
         };
         let initial_revision = if action == Action::Observe {
-            let Some((_, revision)) = self.connections.continuation_observations(
+            let Some(observed) = self.connections.continuation_observations(
                 generation,
                 &destination,
                 &destination,
@@ -96,7 +96,7 @@ impl WorkerTransport {
             ) else {
                 return Ok(response);
             };
-            revision
+            observed.destination
         } else {
             request.destination_revision
         };
@@ -139,14 +139,16 @@ impl WorkerTransport {
                 &request.foreground_launch,
             )
         };
-        let Some(observed) = observation().filter(|(_, target)| target == &initial_revision) else {
+        let Some(observed) =
+            observation().filter(|snapshot| snapshot.destination == initial_revision)
+        else {
             if action == Action::Observe {
                 return Ok(response);
             }
             return Err(rebind_error(LedgerError::TargetSessionIneligible));
         };
         let scope_revision = plan
-            .scope_revision(observed.0.as_deref())
+            .scope_revision(observed.source.as_deref())
             .map_err(rebind_error)?;
         if action == Action::Observe {
             return Ok(ClaimContinuationSeatResponse {
@@ -169,16 +171,30 @@ impl WorkerTransport {
                     .await;
                 let checked = observation()
                     .filter(|snapshot| {
-                        snapshot == &observed && observed_anchor().as_ref() == Some(&anchor)
+                        snapshot.source == observed.source
+                            && snapshot.destination == observed.destination
+                            && observed_anchor().as_ref() == Some(&anchor)
                     })
-                    .map(|_| ())
+                    .map(|snapshot| snapshot.window)
                     .ok_or(LedgerError::TargetSessionIneligible);
                 (guard, checked)
             })
             .await
             .map_err(rebind_error)?;
+        for team in result.teams.iter().filter(|team| team.moved) {
+            self.withdraw_moved_direct_offers(&azami_formation::RunId(team.team.clone()))
+                .await;
+        }
+        self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
+            .await;
         Ok(recorded_response(result))
     }
+}
+
+struct ContinuationObservations {
+    source: Option<String>,
+    destination: String,
+    window: Option<String>,
 }
 
 impl WorkerConnections {
@@ -188,7 +204,7 @@ impl WorkerConnections {
         source: &SeatBinding,
         destination: &SeatBinding,
         launch: &str,
-    ) -> Option<(Option<String>, String)> {
+    ) -> Option<ContinuationObservations> {
         self.confirm_input_subscription(&destination.node_id, generation)
             .ok()?;
         self.with_active_projection(&destination.node_id, |active, observations| {
@@ -211,7 +227,11 @@ impl WorkerConnections {
                 PaneView::Unavailable => None,
                 PaneView::Stale(_) => return None,
             };
-            Some((source, target.opaque_token()))
+            Some(ContinuationObservations {
+                source,
+                destination: target.opaque_token(),
+                window: target_pane.observation.window_id.clone(),
+            })
         })?
     }
 }
@@ -247,6 +267,7 @@ fn binding(node: &str, wire: Option<&ContinuationBinding>) -> Result<SeatBinding
         .filter(|wire| bounded(&wire.pane_id) && bounded(&wire.session_id))
         .ok_or_else(|| ConnectError::invalid_argument("invalid_continuation_binding"))?;
     Ok(SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: wire.pane_id.clone(),
         session_id: wire.session_id.clone(),

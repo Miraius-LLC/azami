@@ -3,9 +3,10 @@
 use super::*;
 use azami_protocol::azami::v1::TeamMessageRefusal;
 pub use azami_protocol::azami::v1::{
-    CoordinatorAnnouncementReceipt, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
-    SubmitTeamMessage, TeamMessagePage, TeamMessageReceipt, TeamMessageRequest,
-    TeamMessageResponse, prepare_team_message, team_message_request, team_message_response,
+    CoordinatorAnnouncementReceipt, ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage,
+    ReadTeamMessage, SentTeamMessage, SentTeamMessagePage, SubmitTeamMessage, TeamMessagePage,
+    TeamMessageReceipt, TeamMessageRequest, TeamMessageResponse, prepare_team_message,
+    team_message_request, team_message_response,
 };
 
 /// Redacted failures from a Message call.
@@ -45,12 +46,16 @@ pub enum MessageCallError {
     Unknown,
     #[error("the Message outcome is unavailable")]
     OutcomeUnavailable,
+    #[error("the Message was not recorded")]
+    NotRecorded,
     #[error("the Message is not available to this reader")]
     NotFound,
     #[error("use the full Message ID")]
     FullIdRequired,
     #[error("the live Message body is missing from the ledger")]
     BodyMissing,
+    #[error("this Server does not support listing sent Messages yet")]
+    SentListUnsupported,
     #[error("the Message page cursor is invalid")]
     Page,
     #[error("the Message rate limit was reached")]
@@ -111,6 +116,12 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
             "message_announcement_response_too_large",
             5,
             Failure::AnnouncementResponseTooLarge,
+        ),
+        (
+            FailedPrecondition,
+            "message_not_recorded",
+            5,
+            Failure::NotRecorded,
         ),
         (NotFound, "message_not_found", 5, Failure::NotFound),
         (

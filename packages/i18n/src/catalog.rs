@@ -15,6 +15,8 @@ pub enum MessageValue<'a> {
 /// A failure to load or render a message catalog.
 #[derive(Debug, Error)]
 pub enum CatalogError {
+    #[error("invalid Fluent language tag")]
+    LanguageTag,
     #[error("invalid Fluent syntax: {0:?}")]
     Syntax(Vec<FluentError>),
     #[error("conflicting Fluent entries: {0:?}")]
@@ -34,13 +36,15 @@ pub struct Catalog(FluentBundle<FluentResource>);
 impl Catalog {
     /// Parse a caller-supplied FTL resource and reject invalid or duplicate entries.
     pub fn new(language: Language, source: &str) -> Result<Self, CatalogError> {
+        Self::for_tag(language.tag(), source)
+    }
+
+    /// Parse a catalog whose language tag comes from a product catalog registry.
+    pub fn for_tag(tag: &str, source: &str) -> Result<Self, CatalogError> {
         let resource = FluentResource::try_new(source.to_owned()).map_err(|(_, errors)| {
             CatalogError::Syntax(errors.into_iter().map(FluentError::from).collect())
         })?;
-        let locale = language
-            .tag()
-            .parse()
-            .expect("supported language tags are valid");
+        let locale = tag.parse().map_err(|_| CatalogError::LanguageTag)?;
         let mut bundle = FluentBundle::new_concurrent(vec![locale]);
         // Keep interpolated terminal and machine-readable values byte-for-byte.
         bundle.set_use_isolating(false);

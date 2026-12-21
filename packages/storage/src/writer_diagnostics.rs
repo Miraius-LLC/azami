@@ -76,6 +76,11 @@ impl WriterDiagnostics {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_WRITER_HOLD: std::cell::Cell<Duration>;
+}
+
 pub(super) struct WriterHold(Timer);
 
 impl WriterHold {
@@ -90,7 +95,12 @@ impl WriterHold {
             (true, false) => Outcome::Rollback,
             (false, _) => Outcome::CompletionUnconfirmed,
         };
-        self.0.record(Instant::now(), outcome);
+        let ended = Instant::now();
+        #[cfg(test)]
+        let _ = TEST_WRITER_HOLD.try_with(|sample| {
+            sample.set(sample.get() + ended.duration_since(self.0.started_at));
+        });
+        self.0.record(ended, outcome);
         result
     }
 }
@@ -159,10 +169,6 @@ impl Timer {
             return;
         };
         let elapsed = ended_at.duration_since(self.started_at);
-        #[cfg(test)]
-        if phase == Phase::Hold {
-            crate::ledger::messages::tests::record_writer_hold(elapsed.as_micros());
-        }
         if let Some(sender) = self.diagnostics.sender.as_ref()
             && elapsed >= SLOW_WRITER_THRESHOLD
         {
@@ -229,9 +235,19 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn assert_cancelled_acquisition(receiver: &mpsc::Receiver<Record>, entry: &str) {
+    #[test]
+    fn cancelled_writer_acquisition_is_reported_as_a_lower_bound() {
+        let (diagnostics, receiver, _) = recorder(1);
+        let mut waiting = Timer::new(diagnostics, writer_entry!(), Phase::Acquire);
+        waiting.started_at -= SLOW_WRITER_THRESHOLD;
+        drop(waiting);
+
         let cancelled = receiver.try_recv().unwrap();
-        assert!(cancelled.entry.ends_with(entry));
+        assert!(
+            cancelled
+                .entry
+                .ends_with("::cancelled_writer_acquisition_is_reported_as_a_lower_bound")
+        );
         assert_eq!(
             (cancelled.phase, cancelled.outcome),
             (Phase::Acquire, Outcome::Cancelled)

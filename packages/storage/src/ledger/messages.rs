@@ -7,20 +7,23 @@ use sqlx::FromRow;
 use thiserror::Error;
 
 use super::message_notices;
-pub use super::message_notices::MessageNotice;
+pub use super::message_notices::{DeliveryIssue, LEGACY_EXPIRED_WAITING, MessageNotice};
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
+    enrolled_seats::{CurrentSeat, current_member_seat, current_seats_at, current_team_seats},
     member_entry::placement_event_id,
     read_run_events_through, record_command_range, recorded_range, require_active,
-    team_names::{active_team_allocation, active_team_by_name},
     transaction_time_ms, write_secrets,
 };
-use azami_formation::{MemberId, SeatBinding, TeamName};
+use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
+pub use direct::{
+    CODEX_HOLD_EXPIRED, CODEX_QUEUED, DirectMessageOutcome, NON_DELIVERY_PREFIX,
+    WindowNoticeStatus, WindowTaskNoticeRenderer,
+};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const RATE_MS: i64 = 60_000;
 const CLEANUP_BATCH: i64 = 128;
 pub(super) const EVENT_KIND: &str = "message_recorded";
 
@@ -45,9 +48,18 @@ macro_rules! execute {
 }
 
 mod announcements;
+pub(super) mod direct;
+mod sent;
+pub use sent::SentMessagePage;
 #[cfg(test)]
 pub(crate) mod tests;
-pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
+pub use announcements::{
+    AnnouncementAudience, AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope,
+};
+pub use direct::{
+    DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, MalformedDirectDelivery,
+    WaitingDirectMessages,
+};
 
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -71,7 +83,7 @@ pub enum MessageError {
     #[error("the announcement has too many active Teams or eligible coordinators")]
     AudienceLimit,
     #[error("there are no eligible coordinator recipients")]
-    EmptyAudience,
+    EmptyAudience(Vec<String>),
     #[error("the announcement preparation expired and was closed")]
     AnnouncementExpired,
     #[error("the announcement receipt cannot fit the transport response")]
@@ -80,6 +92,8 @@ pub enum MessageError {
     Conflict,
     #[error("the Message outcome could not be verified")]
     OutcomeUnavailable,
+    #[error("the Message was not recorded")]
+    NotRecorded,
     #[error("the Message could not be found")]
     NotFound,
     #[error("the abbreviated Message must be selected by full ID")]
@@ -88,14 +102,14 @@ pub enum MessageError {
     BodyMissing,
     #[error("the Message page cursor is invalid for this mailbox")]
     Page,
-    #[error("the Message rate limit was reached")]
-    Rate { retry_after_ms: i64 },
     #[error("the Message capacity limit was reached")]
     Capacity,
     #[error("the Message ledger operation failed")]
     Storage,
     #[error("the Message commit could not be confirmed")]
     CommitUnknown,
+    #[error("the Message commit could not be confirmed")]
+    DeliveryCommitUnknown(Vec<MessageEndpoint>),
 }
 
 impl From<LedgerError> for MessageError {
@@ -147,6 +161,7 @@ pub enum MessageOutcome {
     Recorded(MessageWriteReceipt),
     Announcement(AnnouncementReceipt),
     Pending { remaining_ms: i64 },
+    NotRecorded,
     Unavailable,
 }
 
@@ -179,13 +194,14 @@ struct PinnedName {
 }
 
 /// A requested destination before it is pinned inside the ledger writer fence.
-pub enum MessageDestination {
+pub enum MessageDestination<'a> {
     Route(MessageRoute),
+    ExactOwnMember(MemberId),
     TeamName(TeamName),
-    AllCoordinators { response_limit: usize },
+    AllCoordinators(AnnouncementAudience<'a>),
 }
 
-impl From<MessageRoute> for MessageDestination {
+impl From<MessageRoute> for MessageDestination<'_> {
     fn from(route: MessageRoute) -> Self {
         Self::Route(route)
     }
@@ -345,21 +361,6 @@ fn replay_team(
     Ok(Some((run, rows)))
 }
 
-async fn named_team(
-    tx: &mut LedgerWriteTx,
-    source: &Run,
-    name: &TeamName,
-) -> Result<Option<(String, Run, Vec<super::LedgerEvent>)>, MessageError> {
-    let Some(operator) = source.operator_id() else {
-        return Ok(None);
-    };
-    let Some((allocation, rows)) = active_team_by_name(tx.connection(), operator, name).await?
-    else {
-        return Ok(None);
-    };
-    Ok(replay_team(rows)?.map(|(team, rows)| (allocation, team, rows)))
-}
-
 fn placement(
     team: &Run,
     history: &[super::LedgerEvent],
@@ -431,60 +432,184 @@ async fn source_placement(
     Ok((team, history, current))
 }
 
-async fn destination(
-    tx: &mut LedgerWriteTx,
-    source: &Run,
-    history: &[super::LedgerEvent],
-    actor: &MessagePlacement,
-    route: &MessageRoute,
-    named: Option<(&Run, &[super::LedgerEvent])>,
+async fn member_placement(
+    tx: &mut LedgerTransaction,
+    seat: &CurrentSeat,
+) -> Result<MessagePlacement, MessageError> {
+    Ok(MessagePlacement {
+        endpoint: MessageEndpoint {
+            team: RunId(seat.team_id.clone()),
+            member: MemberId(seat.member_id.clone()),
+        },
+        role: seat.role(tx).await?,
+        epoch: seat.placement_event_id.clone(),
+    })
+}
+
+async fn current_message_source(
+    tx: &mut LedgerTransaction,
+    scope: MessageScope<'_>,
+) -> Result<MessagePlacement, MessageError> {
+    crate::workers::require_worker_on_connection(
+        tx.connection(),
+        &scope.binding.node_id,
+        scope.credential.0,
+        scope.credential.1,
+    )
+    .await?;
+    let seat = current_member_seat(tx, scope.team, scope.member)
+        .await?
+        .filter(|seat| &seat.binding() == scope.binding)
+        .ok_or(MessageError::Source)?;
+    member_placement(tx, &seat).await
+}
+
+async fn other_member_destination(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    member: &MemberId,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
-    let target_team = route.team(source.id());
-    let same_team = target_team == source.id();
-    let is_coordinator = actor.role == source.start_facts().definition.coordinator;
-    if !same_team && (!is_coordinator || source.operator_id().is_none()) {
-        return Err(MessageError::DestinationUnavailable);
-    }
-    let other = if same_team || named.is_some() {
-        None
-    } else {
-        Some(
-            load_team(&mut tx.0, target_team)
-                .await?
-                .ok_or(MessageError::DestinationUnavailable)?,
-        )
-    };
-    let (target, history) = named
-        .or_else(|| other.as_ref().map(|(team, rows)| (team, rows.as_slice())))
-        .unwrap_or((source, history));
-    if target.is_ended()
-        || !route.allows(
-            same_team,
-            source.operator_id() == target.operator_id(),
-            is_coordinator,
-            &actor.endpoint.member,
-        )
-    {
-        return Err(MessageError::DestinationUnavailable);
-    }
-    let recipient = match route {
-        MessageRoute::OwnMember(member) => Some(member),
-        _ => target.occupant(&target.start_facts().definition.coordinator),
-    }
-    .ok_or(MessageError::DestinationUnavailable)?;
-    let binding: &SeatBinding = target
-        .seat_binding(recipient)
+    let seat = current_member_seat(tx, team, member)
+        .await?
         .ok_or(MessageError::DestinationUnavailable)?;
+    let placement = member_placement(tx, &seat).await?;
+    seat_destination(tx, &seat, placement).await
+}
+
+async fn seat_destination(
+    tx: &mut LedgerTransaction,
+    seat: &CurrentSeat,
+    placement: MessagePlacement,
+) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let registered = query!(tx, |conn| {
         sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM azami_worker_registrations WHERE node_id = $1 AND worker_digest IS NOT NULL AND NOT revoked)")
-            .bind(&binding.node_id).fetch_one(conn)
+            .bind(&seat.node_id).fetch_one(conn)
     })?;
     if !registered {
         return Err(MessageError::DestinationUnavailable);
     }
-    let recipient =
-        placement(target, history, recipient).ok_or(MessageError::DestinationUnavailable)?;
-    Ok((recipient, binding.clone()))
+    Ok((placement, seat.binding()))
+}
+
+async fn message_team_start(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+) -> Result<(azami_formation::RoleId, Option<String>), MessageError> {
+    let row = query!(tx, |conn| {
+        sqlx::query_as::<_, super::EventRow>(super::READ_MESSAGE_TEAM_START)
+            .bind(&team.0)
+            .fetch_optional(conn)
+    })?
+    .ok_or(MessageError::DestinationUnavailable)?;
+    #[cfg(test)]
+    tests::record_point_event();
+    match row.decode()?.entry.event.transition {
+        RunTransition::Start(start) => Ok((start.definition.coordinator, None)),
+        RunTransition::StartWithSeating {
+            start, operator_id, ..
+        } => Ok((start.definition.coordinator, Some(operator_id))),
+        _ => Err(MessageError::Storage),
+    }
+}
+
+async fn check_own_member_route(
+    tx: &mut LedgerTransaction,
+    actor: &MessagePlacement,
+    route: &MessageRoute,
+) -> Result<(), MessageError> {
+    let sender = &actor.endpoint.member;
+    // The common peer case does not need to read the Team's coordinator Role.
+    if route.allows(true, true, false, sender) {
+        return Ok(());
+    }
+    let (coordinator, _) = message_team_start(tx, &actor.endpoint.team).await?;
+    if route.allows(true, true, actor.role == coordinator, sender) {
+        Ok(())
+    } else {
+        Err(MessageError::DestinationUnavailable)
+    }
+}
+
+async fn projected_destination(
+    tx: &mut LedgerTransaction,
+    actor: &MessagePlacement,
+    route: &MessageRoute,
+) -> Result<(MessagePlacement, SeatBinding), MessageError> {
+    let source_team = &actor.endpoint.team;
+    if let MessageRoute::OwnMember(member) = route {
+        check_own_member_route(tx, actor, route).await?;
+        return other_member_destination(tx, source_team, member).await;
+    }
+    let target_team = route.team(source_team);
+    let same_team = target_team == source_team;
+    let (coordinator, owner) = message_team_start(tx, source_team).await?;
+    let is_coordinator = actor.role == coordinator;
+    if !same_team && !is_coordinator {
+        return Err(MessageError::CrossTeamCoordinatorRequired);
+    }
+    let sender = &actor.endpoint.member;
+    if !route.allows(same_team, owner.is_some(), is_coordinator, sender) {
+        return Err(MessageError::DestinationUnavailable);
+    }
+    let target_coordinator = if same_team {
+        coordinator
+    } else {
+        let (target_coordinator, target_owner) = message_team_start(tx, target_team).await?;
+        if !route.allows(same_team, owner == target_owner, is_coordinator, sender) {
+            return Err(MessageError::DestinationUnavailable);
+        }
+        target_coordinator
+    };
+    for seat in current_team_seats(tx, target_team).await? {
+        let placement = member_placement(tx, &seat).await?;
+        if placement.role == target_coordinator {
+            return seat_destination(tx, &seat, placement).await;
+        }
+    }
+    Err(MessageError::DestinationUnavailable)
+}
+
+async fn member_selector(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    selector: &MemberId,
+) -> Result<CurrentSeat, MessageError> {
+    if let Some(seat) = current_member_seat(tx, team, selector).await? {
+        return Ok(seat);
+    }
+    let mut seats = Vec::new();
+    for seat in current_team_seats(tx, team).await? {
+        seats.push((seat.role(tx).await?, seat));
+    }
+    let index = azami_formation::select_member(
+        &selector.0,
+        seats
+            .iter()
+            .enumerate()
+            .map(|(index, (role, seat))| (seat.member_id.as_str(), role.0.as_str(), index)),
+    )
+    .ok_or(MessageError::DestinationUnavailable)?;
+    Ok(seats.swap_remove(index).1)
+}
+
+async fn named_message_team(
+    tx: &mut LedgerTransaction,
+    source: &RunId,
+    name: &TeamName,
+) -> Result<(RunId, String), MessageError> {
+    let (_, owner) = message_team_start(tx, source).await?;
+    let owner = owner.ok_or(MessageError::DestinationUnavailable)?;
+    let (run_id, allocation) = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT run_id, allocation_event_id FROM azami_active_team_names
+             WHERE operator_id = $1 AND name = $2",
+        )
+        .bind(owner)
+        .bind(name.as_str())
+        .fetch_optional(conn)
+    })?
+    .ok_or(MessageError::DestinationUnavailable)?;
+    Ok((RunId(run_id), allocation))
 }
 
 async fn preparation(
@@ -523,8 +648,8 @@ async fn remove_preparation(tx: &mut LedgerWriteTx, command: &str) -> Result<(),
 }
 
 /// Fresh preparation carries a destination. Renewal only carries an existing ID.
-pub enum MessageEntryIntent {
-    Fresh(MessageDestination),
+pub enum MessageEntryIntent<'a> {
+    Fresh(MessageDestination<'a>),
     Resume(String),
 }
 
@@ -609,67 +734,47 @@ async fn reserve_preparation(
 
 async fn reserve_message(
     tx: &mut LedgerWriteTx,
-    team: &Run,
-    history: &[super::LedgerEvent],
     actor: &MessagePlacement,
-    address: MessageDestination,
+    address: MessageDestination<'_>,
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
-    let crosses_team = match &address {
-        MessageDestination::Route(route) => route.team(team.id()) != team.id(),
-        MessageDestination::TeamName(name) => team.name() != Some(name),
-        MessageDestination::AllCoordinators { .. } => false,
-    };
-    if crosses_team && actor.role != team.start_facts().definition.coordinator {
-        return Err(MessageError::CrossTeamCoordinatorRequired);
-    }
-    let (route, name, target) = match address {
-        MessageDestination::AllCoordinators { .. } => {
+    let (route, name, recipient) = match address {
+        MessageDestination::AllCoordinators(_) => {
             return Err(MessageError::DestinationUnavailable);
         }
-        MessageDestination::Route(route) => (route, None, None),
-        MessageDestination::TeamName(name)
-            if team.name() == Some(&name) && team.operator_id().is_some() =>
-        {
-            let operator = team
-                .operator_id()
-                .ok_or(MessageError::DestinationUnavailable)?;
-            let allocation_event_id =
-                active_team_allocation(tx.connection(), operator, &name, team.id())
-                    .await?
-                    .ok_or(MessageError::DestinationUnavailable)?;
-            (
-                MessageRoute::TeamCoordinator(team.id().clone()),
-                Some(PinnedName {
-                    name,
-                    allocation_event_id,
-                }),
-                None,
-            )
+        MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
+            let team = &actor.endpoint.team;
+            let seat = member_selector(&mut tx.0, team, &selector).await?;
+            let route = MessageRoute::OwnMember(MemberId(seat.member_id.clone()));
+            check_own_member_route(&mut tx.0, actor, &route).await?;
+            let placement = member_placement(&mut tx.0, &seat).await?;
+            let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
+            (route, None, recipient)
+        }
+        MessageDestination::ExactOwnMember(member) => {
+            let route = MessageRoute::OwnMember(member);
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
+            (route, None, recipient)
+        }
+        MessageDestination::Route(route) => {
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
+            (route, None, recipient)
         }
         MessageDestination::TeamName(name) => {
-            let (allocation_event_id, target, rows) = named_team(tx, team, &name)
-                .await?
-                .ok_or(MessageError::DestinationUnavailable)?;
+            let (target, allocation_event_id) =
+                named_message_team(&mut tx.0, &actor.endpoint.team, &name).await?;
+            let route = MessageRoute::TeamCoordinator(target);
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
-                MessageRoute::TeamCoordinator(target.id().clone()),
+                route,
                 Some(PinnedName {
                     name,
                     allocation_event_id,
                 }),
-                Some((target, rows)),
+                recipient,
             )
         }
     };
-    let (recipient, _) = destination(
-        tx,
-        team,
-        history,
-        actor,
-        &route,
-        target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
-    )
-    .await?;
     let recipient_endpoint = recipient.endpoint.clone();
     let (command_id, deadline_ms) =
         reserve_preparation(tx, SenderColumns::member(&actor.endpoint), 0, |id| {
@@ -689,6 +794,35 @@ async fn reserve_message(
     })
 }
 
+async fn current_message_placements(
+    tx: &mut LedgerTransaction,
+    query: crate::MemberEntryQuery<'_>,
+    credential: (&str, &[u8; 32]),
+) -> Result<Vec<crate::MemberPlacement>, MessageError> {
+    crate::workers::require_worker_on_connection(
+        tx.connection(),
+        &query.binding.node_id,
+        credential.0,
+        credential.1,
+    )
+    .await?;
+    let seats = current_seats_at(tx, query.binding).await?;
+    let mut placements = Vec::new();
+    for seat in seats {
+        if query.team.is_some_and(|team| team.0 != seat.team_id)
+            || query
+                .team_name
+                .is_some_and(|name| Some(name.as_str()) != seat.team_name.as_deref())
+        {
+            continue;
+        }
+        placements.push(seat.into_member_placement(tx).await?);
+    }
+    placements
+        .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
+    Ok(placements)
+}
+
 impl Storage {
     /// Select the verified sender, reserve or verify the ID, and issue proof under one writer fence.
     ///
@@ -698,7 +832,7 @@ impl Storage {
         &self,
         query: crate::MemberEntryQuery<'_>,
         credential: (&str, &[u8; 32]),
-        intent: MessageEntryIntent,
+        intent: MessageEntryIntent<'_>,
         body_sha256: [u8; 32],
         select: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(crate::MemberPlacement, V), E>
         + Send,
@@ -708,37 +842,35 @@ impl Storage {
         let result = async {
             let announcement = matches!(
                 intent,
-                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(_))
             );
             let mut owners = std::collections::HashMap::new();
-            let mut source = None;
-            let mut multiple_sources = false;
-            let placements = super::member_entry::read_member_placements_inspecting(
-                &mut tx.0,
-                query,
-                credential,
-                announcement,
-                |team, history, preferred, other| {
-                    if announcement {
-                        for placement in preferred.iter().chain(other) {
-                            if let Ok(owner) =
-                                announcements::coordinator_owner(&team, &placement.seat.role)
-                            {
-                                owners.insert(placement.event_id.clone(), owner.to_owned());
+            let placements = if !announcement
+                && query.authorize.is_none()
+                && !query.infer_task
+                && !query.allow_ended_coordinator
+            {
+                current_message_placements(&mut tx.0, query, credential).await?
+            } else {
+                super::member_entry::read_member_placements_inspecting(
+                    &mut tx.0,
+                    query,
+                    credential,
+                    announcement,
+                    |team, _, preferred, other| {
+                        if announcement {
+                            for placement in preferred.iter().chain(other) {
+                                if let Ok(owner) =
+                                    announcements::coordinator_owner(&team, &placement.seat.role)
+                                {
+                                    owners.insert(placement.event_id.clone(), owner.to_owned());
+                                }
                             }
                         }
-                    } else if matches!(intent, MessageEntryIntent::Fresh(_)) && !multiple_sources {
-                        // Retain the replay only while there is one matching Team.
-                        if source.is_some() {
-                            source = None;
-                            multiple_sources = true;
-                        } else {
-                            source = Some((team, std::mem::take(history)));
-                        }
-                    }
-                },
-            )
-            .await?;
+                    },
+                )
+                .await?
+            };
             let (placement, observation) = match select(placements) {
                 Ok(selected) => selected,
                 Err(error) => return Ok(Err(error)),
@@ -752,9 +884,7 @@ impl Storage {
                 epoch: placement.event_id.clone(),
             };
             let (command_id, announcement) = match intent {
-                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
-                    response_limit,
-                }) => {
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(audience)) => {
                     let owner = owners.get(&actor.epoch).ok_or(MessageError::Source)?;
                     let id = announcements::reserve(
                         &mut tx,
@@ -762,25 +892,15 @@ impl Storage {
                         owner,
                         Some(query.binding),
                         body_sha256,
-                        response_limit,
+                        audience,
                     )
                     .await?;
                     (id, true)
                 }
                 MessageEntryIntent::Fresh(address) => {
-                    let (team, history) = match source {
-                        Some((team, history)) if team.id() == &actor.endpoint.team => {
-                            (team, history)
-                        }
-                        _ if multiple_sources => load_team(&mut tx.0, &actor.endpoint.team)
-                            .await?
-                            .ok_or(MessageError::Source)?,
-                        _ => return Err(MessageError::Source),
-                    };
-                    let id =
-                        reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
-                            .await?
-                            .command_id;
+                    let id = reserve_message(&mut tx, &actor, address, body_sha256)
+                        .await?
+                        .command_id;
                     (id, false)
                 }
                 MessageEntryIntent::Resume(id) => {
@@ -809,24 +929,16 @@ impl Storage {
     /// # Errors
     /// Returns an authority, quota, or storage error without recording text.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub async fn prepare_message(
+    pub async fn prepare_message<'a>(
         &self,
         scope: MessageScope<'_>,
-        address: impl Into<MessageDestination> + Send,
+        address: impl Into<MessageDestination<'a>> + Send,
         body_sha256: [u8; 32],
     ) -> Result<MessagePreparation, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            let (team, history, actor) = source(&mut tx.0, scope).await?;
-            let prepared = reserve_message(
-                &mut tx,
-                &team,
-                &history,
-                &actor,
-                address.into(),
-                body_sha256,
-            )
-            .await?;
+            let actor = current_message_source(&mut tx.0, scope).await?;
+            let prepared = reserve_message(&mut tx, &actor, address.into(), body_sha256).await?;
             (scope.confirm_live)(&actor)?;
             Ok(prepared)
         }
@@ -860,10 +972,39 @@ impl Storage {
         body: impl AsRef<[u8]> + Send,
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, None)
+            .await
+    }
+
+    /// Record a Message with its durable delivery row in the same transaction.
+    ///
+    /// # Errors
+    /// Returns the same errors as the legacy writer.
+    pub async fn submit_direct_message(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
+    ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_message_with_route(scope, command, body, consume, Some(legacy))
+            .await
+    }
+
+    async fn submit_message_with_route(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: impl AsRef<[u8]> + Send,
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
+    ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            let (team, history, actor) = source(&mut tx.0, scope).await?;
+            let actor = current_message_source(&mut tx.0, scope).await?;
+            (scope.confirm_live)(&actor)?;
             consume()?;
             let digest = intent_digest(command, Sha256::digest(body).into());
             if let Some(row) = recorded(&mut tx.0, command).await? {
@@ -886,9 +1027,13 @@ impl Storage {
                     notice,
                 )));
             }
-            let prepared = preparation(&mut tx.0, command)
-                .await?
-                .ok_or(MessageError::OutcomeUnavailable)?;
+            let Some(prepared) = preparation(&mut tx.0, command).await? else {
+                if close_unrecorded(&mut tx, command).await? {
+                    (scope.confirm_live)(&actor)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
+                return Err(MessageError::OutcomeUnavailable);
+            };
             if prepared.announcement != 0 {
                 return Err(MessageError::OutcomeUnavailable);
             }
@@ -898,6 +1043,10 @@ impl Storage {
             }
             let now = database_time_ms(&mut tx).await?;
             if prepared.deadline_ms <= now {
+                if close_unrecorded(&mut tx, command).await? {
+                    (scope.confirm_live)(&actor)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
                 return Err(MessageError::OutcomeUnavailable);
             }
             if intent.digest != digest || recorded_range(tx.connection(), command).await?.is_some()
@@ -906,33 +1055,34 @@ impl Storage {
             }
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
             let pending = async {
-                let target = if let Some(pinned) = &intent.name {
-                    let (allocation, target, rows) = named_team(&mut tx, &team, &pinned.name)
-                        .await?
-                        .ok_or(MessageError::DestinationChanged)?;
+                if let Some(pinned) = &intent.name {
+                    let (target, allocation) =
+                        named_message_team(&mut tx.0, &actor.endpoint.team, &pinned.name)
+                            .await
+                            .map_err(|error| match error {
+                                MessageError::DestinationUnavailable => {
+                                    MessageError::DestinationChanged
+                                }
+                                error => error,
+                            })?;
                     if allocation != pinned.allocation_event_id
-                        || target.id() != &intent.recipient.endpoint.team
+                        || target != intent.recipient.endpoint.team
                     {
                         return Err(MessageError::DestinationChanged);
                     }
-                    Some((target, rows))
-                } else {
-                    None
-                };
-                let (recipient, binding) = destination(
-                    &mut tx,
-                    &team,
-                    &history,
-                    &actor,
-                    &intent.route,
-                    target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
-                )
-                .await?;
+                }
+                let (recipient, binding) =
+                    projected_destination(&mut tx.0, &actor, &intent.route).await?;
                 if recipient != intent.recipient {
                     return Err(MessageError::DestinationChanged);
                 }
                 validate_message_body(body)?;
-                check_rate(&mut tx, &intent, now).await?;
+                let awaiting_session = binding.awaiting_session();
+                let legacy_route = !awaiting_session
+                    && (legacy.is_none_or(|legacy| legacy(&binding))
+                        || direct::window(&mut tx, &recipient.endpoint)
+                            .await?
+                            .is_none());
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,
@@ -953,7 +1103,7 @@ impl Storage {
                         },
                     },
                 };
-                record_message(
+                let sequence = record_message(
                     &mut tx,
                     &event,
                     None,
@@ -968,15 +1118,24 @@ impl Storage {
                     },
                 )
                 .await?;
-                let notice = message_notices::register(
-                    &mut tx,
-                    command,
-                    message_notices::NoticeKind::Message(&event.event_id),
-                    &recipient.endpoint,
-                    binding,
-                    now,
-                )
-                .await?;
+                let direct_notice = if legacy.is_some() || awaiting_session {
+                    Some(direct::register(&mut tx, sequence, command, &recipient.endpoint).await?)
+                } else {
+                    None
+                };
+                let notice = if legacy_route {
+                    message_notices::register(
+                        &mut tx,
+                        command,
+                        message_notices::NoticeKind::Message(&event.event_id),
+                        &recipient.endpoint,
+                        binding,
+                        now,
+                    )
+                    .await?
+                } else {
+                    direct_notice.expect("the direct route recorded a row")
+                };
                 remove_preparation(&mut tx, command).await?;
                 (scope.confirm_live)(&actor)?;
                 Ok(receipt(command, now, intent, notice))
@@ -993,7 +1152,6 @@ impl Storage {
                     | MessageError::Secret
                     | MessageError::DestinationUnavailable
                     | MessageError::DestinationChanged
-                    | MessageError::Rate { .. }
                     | MessageError::Capacity),
                 ) => {
                     close_submission(&mut tx, command, true).await?;
@@ -1004,10 +1162,39 @@ impl Storage {
             }
         }
         .await;
-        finish(tx, result, true).await?
+        self.finish_message_submission(tx, result, |receipt| vec![receipt.receipt.recipient])
+            .await
     }
 
-    /// Inspect the current outcome without submitting or consuming a preparation.
+    async fn finish_message_submission<T>(
+        &self,
+        tx: LedgerWriteTx,
+        result: Result<Result<T, MessageError>, MessageError>,
+        recipients: impl FnOnce(T) -> Vec<MessageEndpoint>,
+    ) -> Result<T, MessageError> {
+        let receipt = match result {
+            Ok(Ok(receipt)) => receipt,
+            other => return finish(tx, other, true).await?,
+        };
+        let completion = finish(tx, Ok(()), true).await;
+        #[cfg(feature = "test-fixtures")]
+        let completion = if completion.is_ok()
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(MessageError::CommitUnknown)
+        } else {
+            completion
+        };
+        match completion {
+            Ok(()) => Ok(receipt),
+            Err(_) => Err(MessageError::DeliveryCommitUnknown(recipients(receipt))),
+        }
+    }
+
+    /// Inspect the current outcome without submitting a Message.
+    /// Expired preparations may be closed under the writer fence.
     ///
     /// # Errors
     /// Returns an authority or storage error without revealing another outcome.
@@ -1016,24 +1203,21 @@ impl Storage {
         scope: MessageScope<'_>,
         command: &str,
     ) -> Result<MessageOutcome, MessageError> {
-        let mut tx = self.begin_ledger_read().await?.0;
-        let result = async {
-            let actor = match source_placement(&mut tx, scope).await {
-                Ok((_, _, actor)) => actor,
-                Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
-                Err(error) => return Err(error),
-            };
-            reject_changed_source(scope, &actor)?;
-            let sender = announcements::Sender::Member(actor.clone());
-            let outcome = lookup_outcome(&mut tx, command, &sender).await?;
-            if matches!(outcome, MessageOutcome::Unavailable) {
-                return Ok((outcome, None));
-            }
-            Ok((outcome, Some(actor)))
-        }
-        .await;
-        tx.complete(result.is_ok()).await?;
+        let mut read = self.begin_ledger_read().await?.0;
+        let result = lookup_member_outcome(&mut read, scope, command).await;
+        read.complete(result.is_ok()).await?;
         let (outcome, actor) = result?;
+        let (outcome, actor) = if outcome == MessageOutcome::NotRecorded {
+            let mut write = crate::ledger::ledger_write!(self).await?;
+            let result = async {
+                let (outcome, actor) = lookup_member_outcome(&mut write.0, scope, command).await?;
+                Ok((settle_lookup(&mut write, command, outcome).await?, actor))
+            }
+            .await;
+            finish(write, result, false).await?
+        } else {
+            (outcome, actor)
+        };
         if let Some(actor) = actor {
             (scope.confirm_live)(&actor)?;
         }
@@ -1063,6 +1247,59 @@ impl Storage {
         .await;
         finish(tx, result, false).await
     }
+}
+
+async fn lookup_member_outcome(
+    tx: &mut LedgerTransaction,
+    scope: MessageScope<'_>,
+    command: &str,
+) -> Result<(MessageOutcome, Option<MessagePlacement>), MessageError> {
+    let actor = match current_message_source(tx, scope).await {
+        Ok(actor) => actor,
+        Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
+        Err(error) => return Err(error),
+    };
+    reject_changed_source(scope, &actor)?;
+    let sender = announcements::Sender::Member(actor.clone());
+    let outcome = lookup_outcome(tx, command, &sender).await?;
+    let actor = (outcome != MessageOutcome::Unavailable).then_some(actor);
+    Ok((outcome, actor))
+}
+
+fn is_message_command_id(command: &str) -> bool {
+    command.strip_prefix("message-write-").is_some_and(|id| {
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
+// Only call after the writer checked the receipt and found no live preparation.
+// Retiring an expired row also makes the result final if the database clock moves back.
+async fn close_unrecorded(tx: &mut LedgerWriteTx, command: &str) -> Result<bool, MessageError> {
+    if !is_message_command_id(command) {
+        return Ok(false);
+    }
+    match recorded_range(tx.connection(), command).await {
+        Ok(None) => {
+            remove_preparation(tx, command).await?;
+            Ok(true)
+        }
+        Ok(Some(_)) | Err(LedgerError::CommandConflict) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn settle_lookup(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    outcome: MessageOutcome,
+) -> Result<MessageOutcome, MessageError> {
+    if outcome == MessageOutcome::NotRecorded && !close_unrecorded(tx, command).await? {
+        return Ok(MessageOutcome::Unavailable);
+    }
+    Ok(outcome)
 }
 
 async fn lookup_outcome(
@@ -1106,18 +1343,24 @@ async fn lookup_exact_outcome(
                 )));
             }
         }
-    } else if let Some(row) = preparation(tx, command).await? {
-        let matches = || announcements::matching_digest(row.announcement, &row.intent, sender);
-        let operator = matches!(sender, Sender::Operator(_));
-        if operator && matches()?.is_none() {
+        return Ok(MessageOutcome::Unavailable);
+    }
+    if let Some(row) = preparation(tx, command).await? {
+        if announcements::matching_digest(row.announcement, &row.intent, sender)?.is_none() {
             return Ok(MessageOutcome::Unavailable);
         }
         let remaining_ms = row.deadline_ms - transaction_time_ms(tx).await?;
-        if remaining_ms > 0 && (operator || matches()?.is_some()) {
+        if remaining_ms > 0 {
             return Ok(MessageOutcome::Pending { remaining_ms });
         }
     }
-    Ok(MessageOutcome::Unavailable)
+    // This is only a candidate in a read snapshot. Another transaction can
+    // have written a Message without committing it yet.
+    Ok(if is_message_command_id(command) {
+        MessageOutcome::NotRecorded
+    } else {
+        MessageOutcome::Unavailable
+    })
 }
 
 async fn close_submission(
@@ -1159,55 +1402,6 @@ impl<'a> SenderColumns<'a> {
             operator: None,
         }
     }
-}
-
-async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result<(), MessageError> {
-    check_sender_recipient_rate(
-        tx,
-        SenderColumns::member(&intent.source.endpoint),
-        &intent.recipient.endpoint,
-        now,
-    )
-    .await
-}
-
-async fn check_sender_recipient_rate(
-    tx: &mut LedgerWriteTx,
-    source: SenderColumns<'_>,
-    recipient: &MessageEndpoint,
-    now: i64,
-) -> Result<(), MessageError> {
-    let retry_from = query!(tx, |conn| {
-        sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT MAX(accepted_ms) FROM (
-                SELECT accepted_ms FROM (
-                    SELECT accepted_ms FROM azami_messages
-                    WHERE source_team = $1 AND source_member = $2 AND accepted_ms > $5
-                      AND source_operator IS NOT DISTINCT FROM $6 AND announcement <> 2
-                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 19
-                ) AS sender
-                UNION ALL
-                SELECT accepted_ms FROM (
-                    SELECT accepted_ms FROM azami_messages
-                    WHERE recipient_team = $3 AND recipient_member = $4 AND accepted_ms > $5
-                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 59
-                ) AS recipient
-            ) AS exceeded",
-        )
-        .bind(source.team)
-        .bind(source.member)
-        .bind(&recipient.team.0)
-        .bind(&recipient.member.0)
-        .bind(now - RATE_MS)
-        .bind(source.operator)
-        .fetch_one(conn)
-    })?;
-    if let Some(accepted_ms) = retry_from {
-        return Err(MessageError::Rate {
-            retry_after_ms: accepted_ms.saturating_add(RATE_MS).saturating_sub(now),
-        });
-    }
-    Ok(())
 }
 
 async fn charge_body(
@@ -1256,7 +1450,7 @@ async fn record_message(
     event: &NewLedgerEvent,
     actor: Option<&azami_formation::SeatingActor>,
     record: MessageRecord<'_>,
-) -> Result<(), MessageError> {
+) -> Result<i64, MessageError> {
     charge_body(
         tx,
         record.recipient,
@@ -1277,7 +1471,8 @@ async fn record_message(
         &[sequence],
     )
     .await?;
-    insert_message(tx, sequence, record).await
+    insert_message(tx, sequence, record).await?;
+    Ok(sequence)
 }
 
 struct MessageRecord<'a> {
@@ -1427,7 +1622,7 @@ impl Storage {
     ) -> Result<MessageRead, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source_placement(&mut tx, scope).await?;
+            let actor = current_message_source(&mut tx, scope).await?;
             reject_changed_source(scope, &actor)?;
             let now = transaction_time_ms(&mut tx).await?;
             let row = if let Some(reference) = azami_formation::ShortReference::parse(id) {
@@ -1464,7 +1659,7 @@ impl Storage {
     ) -> Result<MessagePage, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source_placement(&mut tx, scope).await?;
+            let actor = current_message_source(&mut tx, scope).await?;
             let limit = i64::from(limit.unwrap_or(20));
             if !(1..=50).contains(&limit) {
                 return Err(MessageError::Page);
@@ -1519,12 +1714,27 @@ impl Storage {
     /// Seal one bounded batch of expired preparations and purge expired bodies.
     ///
     /// # Errors
-    /// Returns a storage error, leaving the batch available for a later sweep.
+    /// Returns a storage error. Expiry commits before live notice reconciliation,
+    /// so a failed reconciliation never undoes a completed expiry batch.
     pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
+        self.sweep_messages_with_notices()
+            .await
+            .map(|(counts, _)| counts)
+    }
+
+    /// Sweep expired Messages and return the direct delivery recipients to wake.
+    ///
+    /// # Errors
+    /// Returns a Storage error if the sweep cannot commit.
+    pub async fn sweep_messages_dispatching(
+        &self,
+        mut dispatch: impl FnMut(Vec<MessageEndpoint>) + Send,
+    ) -> Result<(u64, u64), MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            message_notices::sweep(&mut tx, now).await?;
+            let mut senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
+            direct::notice_expired_codex(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN
@@ -1584,9 +1794,223 @@ impl Storage {
                     .bind(CLEANUP_BATCH)
                     .execute(conn)
             })?;
-            Ok((sealed, expired))
+            Ok(((sealed, expired), senders))
         }
         .await;
-        finish(tx, result, false).await
+        let (expired, senders) = finish(tx, result, false).await?;
+        dispatch(senders);
+        message_notices::sweep(self, &mut dispatch).await?;
+        Ok(expired)
+    }
+
+    /// Sweep expired Messages and collect their notification recipients.
+    ///
+    /// # Errors
+    /// Returns a storage error if the sweep fails.
+    pub async fn sweep_messages_with_notices(
+        &self,
+    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
+        let mut senders = Vec::new();
+        let counts = self
+            .sweep_messages_dispatching(|batch| senders.extend(batch))
+            .await?;
+        Ok((counts, senders))
+    }
+}
+
+// The distinct prefix leaves caller-authored commands and short references intact.
+fn formation_notice_command(seating_command: &str, member: &MemberId) -> String {
+    let mut digest = Sha256::new();
+    digest.update((seating_command.len() as u64).to_be_bytes());
+    digest.update(seating_command.as_bytes());
+    digest.update(member.0.as_bytes());
+    format!("formation-notice:{}", hex::encode(digest.finalize()))
+}
+
+/// The direct delivery identifier of the Message for this notice recipient.
+pub fn formation_notice_delivery_id(command: &str, member: &MemberId) -> String {
+    format!(
+        "delivery:{}",
+        message_id(&formation_notice_command(command, member))
+    )
+}
+
+pub(super) async fn retract_formation_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    member: &MemberId,
+) -> Result<bool, LedgerError> {
+    let command = formation_notice_command(command, member);
+    let delivery = format!("delivery:{}", message_id(&command));
+    let status = message_notices::state(&mut tx.0, &command).await?;
+    let handed_off = matches!(
+        status,
+        MessageNotice::State("received" | "turn_started")
+            | MessageNotice::Direct {
+                compatibility: "received",
+                ..
+            }
+    );
+    if handed_off {
+        return Ok(true);
+    }
+    let claimed: bool = query!(tx, |conn| sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
+         WHERE delivery_id = $1 AND direct_reference IS NOT NULL)"
+    )
+    .bind(&delivery)
+    .fetch_one(conn))
+    .map_err(|_| LedgerError::Read)?;
+    let now = database_time_ms(tx).await?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = $2 WHERE command_id = $1 AND expires_ms > $2"
+    )
+    .bind(&command)
+    .bind(now)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_notices SET state = 'suppressed'
+         WHERE command_id = $1 AND state = 'pending'"
+    )
+    .bind(&command)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    Ok(claimed || matches!(status, MessageNotice::State("input_unknown")))
+}
+
+pub(super) async fn try_formation_notices(
+    tx: &mut LedgerWriteTx,
+    seating_command: &str,
+    run: &Run,
+    mut messages: std::collections::HashMap<MemberId, String>,
+) -> Result<(), LedgerError> {
+    let (Some(owner), Some(team_name)) = (run.operator_id(), run.name()) else {
+        return Ok(());
+    };
+    for role in run.effective_roles() {
+        let Some(member) = run.occupant(&role.id) else {
+            continue;
+        };
+        let (Some(body), Some(binding)) = (messages.remove(member), run.seat_binding(member))
+        else {
+            continue;
+        };
+        let endpoint = MessageEndpoint {
+            team: run.id().clone(),
+            member: member.clone(),
+        };
+        let command = formation_notice_command(seating_command, &endpoint.member);
+        try_formation_notice(
+            tx,
+            &command,
+            (owner, team_name),
+            (&endpoint, binding),
+            &body,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn try_formation_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    (owner, team_name): (&str, &TeamName),
+    (endpoint, binding): (&MessageEndpoint, &SeatBinding),
+    body: &str,
+) -> Result<(), LedgerError> {
+    let actor = SeatingActor::Operator {
+        operator_id: owner.into(),
+    };
+    message_savepoint(tx, "SAVEPOINT formation_notice")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let result = async {
+        validate_message_body(body.as_bytes())?;
+        let now = database_time_ms(tx).await?;
+        let event = NewLedgerEvent {
+            event_id: message_id(command),
+            occurred_at: now,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: endpoint.team.clone(),
+                transition: RunTransition::RecordOperatorMessage {
+                    operator_id: owner.into(),
+                },
+            },
+        };
+        let sender = SenderColumns {
+            team: "",
+            member: "",
+            operator: Some(owner),
+        };
+        let sequence = record_message(
+            tx,
+            &event,
+            Some(&actor),
+            MessageRecord {
+                command,
+                now,
+                sender,
+                recipient: endpoint,
+                encoded: "{}",
+                body: body.as_bytes(),
+                announcement: 0,
+            },
+        )
+        .await?;
+        direct::register(tx, sequence, command, endpoint).await?;
+        message_notices::register(
+            tx,
+            command,
+            message_notices::NoticeKind::Formation {
+                id: &event.event_id,
+                team_name: team_name.as_str(),
+            },
+            endpoint,
+            binding.clone(),
+            now,
+        )
+        .await?;
+        Ok::<(), MessageError>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::debug!(%error, "Formation Message could not be registered");
+        message_savepoint(tx, "ROLLBACK TO SAVEPOINT formation_notice")
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
+    message_savepoint(tx, "RELEASE SAVEPOINT formation_notice")
+        .await
+        .map_err(|_| LedgerError::Write)
+}
+
+impl Storage {
+    /// Available only through a seating result that has already been authorized.
+    pub async fn formation_notice_status(
+        &self,
+        seating_command: &str,
+        recipient: &MemberId,
+    ) -> String {
+        let command = formation_notice_command(seating_command, recipient);
+        let result = async {
+            let mut tx = self.begin_ledger_read().await?;
+            let status = message_notices::state(&mut tx.0, &command).await;
+            tx.finish(status).await
+        }
+        .await;
+        match result {
+            Ok(MessageNotice::Pending { .. }) => "pending",
+            Ok(MessageNotice::State(status)) => status,
+            Ok(MessageNotice::Direct { compatibility, .. }) => compatibility,
+            Err(_) => "unknown",
+        }
+        .to_owned()
     }
 }

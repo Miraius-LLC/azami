@@ -38,8 +38,8 @@ migrations, benchmarks, or tests were run.
   data and actor. For example, Role addition also checks the current
   actor binding before returning its historical receipt.
   [Receipt write](../../packages/storage/src/ledger.rs#L2657),
-  [SQLite schema](../../packages/storage/tests/fixtures/pre-baseline/sqlite/0003_ledger_command_results.sql#L1),
-  [PostgreSQL schema](../../packages/storage/tests/fixtures/pre-baseline/postgres/0003_formation_ledger.sql#L26),
+  [SQLite schema](../../packages/storage/migrations/sqlite/0003_ledger_command_results.sql#L1),
+  [PostgreSQL schema](../../packages/storage/migrations/postgres/0003_formation_ledger.sql#L26),
   [append transaction](../../packages/storage/src/ledger.rs#L2372),
   [replay checks](../../packages/storage/src/ledger.rs#L3054).
 

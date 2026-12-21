@@ -84,13 +84,14 @@ impl Terminal {
             .replace("\r\n", "\n")
     }
 
-    fn read_output(&mut self) -> Vec<u8> {
+    pub(super) fn read_output(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
             match self.master.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(error) => panic!("PTY read failed: {error}"),
             }
@@ -153,7 +154,7 @@ impl Terminal {
         // Darwin sets PENDIN when canonical mode is restored. Observing
         // readability lets the kernel process that transient flag.
         let mut fds = [PollFd::new(&self.slave, PollFlags::IN)];
-        poll(&mut fds, Some(&Timespec::default())).unwrap();
+        rustix::io::retry_on_intr(|| poll(&mut fds, Some(&Timespec::default()))).unwrap();
         let restored = tcgetattr(&self.slave).unwrap();
         assert_eq!(restored.local_modes, self.original.local_modes);
         assert_eq!(restored.input_modes, self.original.input_modes);
@@ -162,9 +163,17 @@ impl Terminal {
     }
 }
 
-pub fn finish(mut child: Child) -> Output {
+pub fn finish(child: Child) -> Output {
+    finish_with(child, || {})
+}
+
+pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut()) -> Output {
     let until = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
+    loop {
+        drain();
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
         if Instant::now() >= until {
             let _ = child.kill();
             let _ = child.wait();
@@ -172,5 +181,6 @@ pub fn finish(mut child: Child) -> Output {
         }
         thread::sleep(Duration::from_millis(10));
     }
+    drain();
     child.wait_with_output().unwrap()
 }

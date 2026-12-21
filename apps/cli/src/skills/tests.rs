@@ -957,23 +957,16 @@ fn all_bundled_commands_parse_after_task_cutover() {
 
     for args in bundled_commands() {
         let parsed = crate::Cli::try_parse_from(&args);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        if let [_, command, action, trailing @ ..] = args.as_slice() {
-            let expected = match (command.as_str(), action.as_str(), trailing) {
-                ("member", "restart", _) => Some(ErrorKind::InvalidSubcommand),
-                ("agent", "run", [provider, ..]) if provider == "claude" => {
-                    if cfg!(windows) {
-                        Some(ErrorKind::InvalidValue)
-                    } else {
-                        Some(ErrorKind::InvalidSubcommand)
-                    }
-                }
-                _ => None,
-            };
-            if let Some(expected) = expected {
-                assert_eq!(parsed.err().unwrap().kind(), expected, "{args:?}");
-                continue;
-            }
+        // These bundled examples name native Unix integration entry points.
+        if !cfg!(any(target_os = "macos", target_os = "linux"))
+            && matches!(
+                args.as_slice(),
+                [_, command, action, ..]
+                    if matches!((command.as_str(), action.as_str()), ("member", "restart") | ("agent", "run"))
+            )
+        {
+            assert_eq!(parsed.err().unwrap().kind(), ErrorKind::InvalidSubcommand);
+            continue;
         }
         assert!(
             parsed.is_ok() || parsed.is_err_and(|error| error.kind() == ErrorKind::DisplayHelp),
@@ -1209,4 +1202,33 @@ fn declared_install_api_reports_a_skipped_codex_only_destination() {
         "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
+}
+
+#[test]
+fn declared_cleanup_reports_an_edit_and_removes_the_unchanged_copy() {
+    let (_temp, context) = fixture();
+    let bundle = declared("fixture");
+    let entries =
+        apply_declared(&context, SkillsCommand::Install { agent: None }, &bundle).unwrap();
+    let edited = entries
+        .iter()
+        .find(|entry| entry.agent == Agent::Claude)
+        .unwrap()
+        .path
+        .join("SKILL.md");
+    let unchanged = &entries
+        .iter()
+        .find(|entry| entry.agent == Agent::Codex)
+        .unwrap()
+        .path;
+    fs::write(&edited, "Local edit").unwrap();
+    let outcomes = context.uninstall_contribution(&bundle, |_, _, _| {});
+    assert_eq!(outcomes.len(), 2);
+    assert!(matches!(&outcomes[0], (Agent::Codex, Ok(()))));
+    assert!(matches!(
+        &outcomes[1],
+        (Agent::Claude, Err(SkillsError::Conflict(_)))
+    ));
+    assert_eq!(fs::read_to_string(edited).unwrap(), "Local edit");
+    assert!(!unchanged.exists());
 }

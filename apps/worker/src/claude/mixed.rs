@@ -1,0 +1,1052 @@
+//! Merge the native terminal view with an optional terminal plugin.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use azami_plugin::{
+    HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
+    PaneObservation, SessionId, TargetId, WorkerHost,
+    claude_process::ProcessConversation,
+    worker::{ContinuityLost, ObservationUpdates},
+};
+use tokio::sync::mpsc;
+
+use super::{
+    plain::PlainClaude,
+    window_pins::{Alias, Leader, Process, WindowPins},
+};
+
+type Panes = HashMap<TargetId, Pane>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Pane {
+    observation: PaneObservation,
+    process: Option<Process>,
+    conversation: Option<String>,
+    continuity_only: bool,
+    owned: Option<azami_plugin::worker::OwnedLaunch>,
+}
+
+impl Pane {
+    fn read(observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
+        let target = &observation.target;
+        Self {
+            process: updates.qualified_foreground_process(target),
+            conversation: updates
+                .foreground_claude_conversation(target)
+                .map(str::to_owned),
+            continuity_only: updates.continuity_only(target),
+            owned: updates.owned_launch(target),
+            observation,
+        }
+    }
+}
+
+fn initial(subscription: &mut ObservationSubscription) -> Panes {
+    std::mem::take(&mut subscription.initial.panes)
+        .into_iter()
+        .map(|pane| {
+            (
+                pane.target.clone(),
+                Pane::read(pane, &*subscription.updates),
+            )
+        })
+        .collect()
+}
+
+fn apply(
+    panes: &mut Panes,
+    change: ObservationChange,
+    source: &dyn ObservationUpdates,
+) -> Result<(), ContinuityLost> {
+    match change {
+        ObservationChange::PaneUpdated(pane) => {
+            panes.insert(pane.target.clone(), Pane::read(pane, source));
+        }
+        ObservationChange::PaneRemoved(target) | ObservationChange::NativeWindowClosed(target) => {
+            panes.remove(&target);
+        }
+        _ => return Err(ContinuityLost::Gap),
+    }
+    Ok(())
+}
+
+struct PluginView {
+    panes: Panes,
+    layout_changed: bool,
+}
+
+async fn track_plugin(
+    mut subscription: Option<ObservationSubscription>,
+    mut panes: Panes,
+    sender: mpsc::Sender<Result<PluginView, ContinuityLost>>,
+    terminal: Arc<dyn WorkerHost>,
+) {
+    while subscription.is_none() {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(mut source) = terminal.observe().await {
+            panes = initial(&mut source);
+            let view = PluginView {
+                panes: panes.clone(),
+                layout_changed: true,
+            };
+            if sender.send(Ok(view)).await.is_err() {
+                return;
+            }
+            subscription = Some(source);
+        }
+    }
+    let Some(mut source) = subscription else {
+        return;
+    };
+    let lost = loop {
+        let change = match source.updates.next().await {
+            Ok(change) => change,
+            Err(reason) => break reason,
+        };
+        if let Err(reason) = apply(&mut panes, change, &*source.updates) {
+            break reason;
+        }
+        // Merge a plugin refresh only after every delta in its view
+        // has arrived. A move may remove the old target first.
+        if source.updates.refresh_has_pending_changes() {
+            continue;
+        }
+        let view = PluginView {
+            panes: panes.clone(),
+            layout_changed: source.updates.window_layout_changed(),
+        };
+        if sender.send(Ok(view)).await.is_err() {
+            return;
+        }
+    };
+    // A new subscription supplies the next baseline. A later layout must
+    // not turn the plugin's period of absence into a disappearance.
+    let _ = sender.send(Err(lost)).await;
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Windows {
+    choices: Arc<Mutex<Choices>>,
+    pins: Option<Arc<WindowPins>>,
+    publishes_observations: bool,
+}
+
+#[derive(Clone)]
+struct Choice {
+    observation: PaneObservation,
+    alias: Option<Alias>,
+    process: Option<Process>,
+}
+
+impl Alias {
+    fn matches(&self, conversation: &ProcessConversation) -> bool {
+        self.process == (conversation.pid, conversation.generation)
+            && self.verified_conversation.as_deref() == Some(conversation.session_id.as_str())
+    }
+}
+
+#[derive(Default)]
+struct Choices {
+    // keyed by the native terminal ID, which is stable across foreground replacements
+    canonical: HashMap<TargetId, Choice>,
+    // aliases currently backed by the native terminal instead of the plugin
+    fallback: HashMap<TargetId, TargetId>,
+    hidden: HashSet<TargetId>,
+    ttys_published_during_ambiguity: HashSet<TargetId>,
+    native_pins: HashMap<Process, TargetId>,
+}
+
+impl Windows {
+    pub(super) fn persistent(directory: PathBuf, publishes_observations: bool) -> Self {
+        Self {
+            pins: Some(Arc::new(WindowPins(directory))),
+            publishes_observations,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn hidden(&self, target: &TargetId) -> bool {
+        self.choices
+            .lock()
+            .expect("window choices")
+            .hidden
+            .contains(target)
+    }
+
+    pub(super) fn alias(&self, target: &TargetId) -> Option<(TargetId, Alias)> {
+        let choices = self.choices.lock().expect("window choices");
+        let native = choices.fallback.get(target)?;
+        let proof = choices.canonical.get(native)?.alias.as_ref()?;
+        Some((native.clone(), proof.clone()))
+    }
+
+    pub(super) fn project_native(
+        &self,
+        identities: Vec<azami_plugin::worker::NativeSessionIdentity>,
+    ) -> Vec<azami_plugin::worker::NativeSessionIdentity> {
+        let choices = self.choices.lock().expect("window choices");
+        identities
+            .into_iter()
+            .filter_map(|identity| {
+                let Some(choice) = choices.canonical.get(&identity.target) else {
+                    return Some(identity);
+                };
+                let observation = &choice.observation;
+                if observation.target == identity.target
+                    || choices
+                        .ttys_published_during_ambiguity
+                        .contains(&identity.target)
+                {
+                    return Some(identity);
+                }
+                let proof = choice.alias.as_ref().filter(|alias| {
+                    alias.verified_conversation.as_deref() == Some(identity.id.as_str())
+                })?;
+                let binding = SessionId(proof.binding.clone());
+                choices.fallback.contains_key(&observation.target).then(|| {
+                    azami_plugin::worker::NativeSessionIdentity {
+                        target: observation.target.clone(),
+                        binding,
+                        ..identity
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn merge(
+        &self,
+        native: &Panes,
+        plugin: &Panes,
+        pins: Option<&WindowPins>,
+        evidence: impl Fn(&TargetId) -> Option<(Leader, ProcessConversation)>,
+    ) -> Panes {
+        let mut choices = self.choices.lock().expect("window choices");
+        choices.native_pins.retain(|process, terminal| {
+            native.contains_key(terminal)
+                || plugin.values().any(|pane| pane.process == Some(*process))
+        });
+        choices.fallback.clear();
+        choices.hidden.clear();
+        choices.ttys_published_during_ambiguity.clear();
+        let mut current: Panes = plugin
+            .iter()
+            .filter(|(target, _)| !target.0.starts_with("tty:"))
+            .map(|(target, pane)| (target.clone(), pane.clone()))
+            .collect();
+        let mut counterparts = HashMap::new();
+        for (_, pane) in plugin
+            .iter()
+            .filter(|(target, _)| current.contains_key(*target))
+        {
+            if let Some(process) = pane.process {
+                counterparts
+                    .entry(process)
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(Some(pane));
+            }
+        }
+        let ambiguous = |process: Option<Process>| {
+            process.is_some_and(|process| matches!(counterparts.get(&process), Some(None)))
+        };
+        current.retain(|target, pane| {
+            if ambiguous(pane.process) {
+                choices.hidden.insert(target.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let alias_may_still_own_target = |target: &TargetId, process| {
+            plugin
+                .get(target)
+                .and_then(|pane| pane.process)
+                .is_none_or(|current| Some(current) == process)
+        };
+        let Choices {
+            canonical, hidden, ..
+        } = &mut *choices;
+        canonical.retain(|target, choice| {
+            let observation = &choice.observation;
+            if let Some(alias) = &choice.alias
+                && ambiguous(Some(alias.process))
+            {
+                if alias_may_still_own_target(&observation.target, Some(alias.process)) {
+                    current.remove(&observation.target);
+                    hidden.insert(observation.target.clone());
+                }
+                return true;
+            }
+            native.contains_key(target)
+                || plugin
+                    .get(&observation.target)
+                    .is_some_and(|pane| pane.observation.window_id == observation.window_id)
+        });
+
+        // An adapter-only view cannot make the old native window look gone.
+        // Keep its address pending until the native route supplies its proof.
+        for pane in counterparts.values().flatten() {
+            let Some(terminal) = pane
+                .process
+                .and_then(|process| choices.native_pins.get(&process))
+            else {
+                continue;
+            };
+            if !native.contains_key(terminal) {
+                let target = &pane.observation.target;
+                current.remove(target);
+                let mut pending = (*pane).clone();
+                pending.observation.target = terminal.clone();
+                pending.observation.window_id = Some(terminal.0.clone());
+                pending.observation.session = None;
+                current.insert(terminal.clone(), pending);
+                choices.hidden.insert(target.clone());
+            }
+        }
+        for (target, local) in native {
+            if local
+                .observation
+                .session
+                .as_ref()
+                .is_some_and(|session| session.agent_label.as_deref() == Some("codex"))
+            {
+                // Native Codex already has a stable terminal address and its own launch proof.
+                current.insert(target.clone(), local.clone());
+                continue;
+            }
+            let counterpart = local
+                .process
+                .and_then(|process| counterparts.get(&process).copied().flatten());
+            let evidence = evidence(target)
+                .filter(|(_, owner)| local.process == Some((owner.pid, owner.generation)));
+            if self.pins.is_some() && evidence.is_none() {
+                continue;
+            }
+            let fresh_alias = counterpart
+                .zip(evidence.as_ref())
+                .and_then(|(other, (_, owner))| {
+                    if other.conversation.as_deref() != Some(owner.session_id.as_str()) {
+                        return None;
+                    }
+                    Some(Alias {
+                        target: other.observation.target.0.clone(),
+                        window: other.observation.window_id.clone()?,
+                        binding: other.observation.session.as_ref()?.id.0.clone(),
+                        process: (owner.pid, owner.generation),
+                        verified_conversation: Some(owner.session_id.clone()),
+                    })
+                });
+
+            let choice = match choices.canonical.entry(target.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let first = if self.pins.is_some()
+                        && self.publishes_observations
+                        && fresh_alias.is_none()
+                    {
+                        local
+                    } else {
+                        counterpart.unwrap_or(local)
+                    };
+                    let mut chosen = Choice {
+                        observation: first.observation.clone(),
+                        alias: fresh_alias.clone(),
+                        process: local.process,
+                    };
+                    if let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref()) {
+                        match pins.load(&target.0, *leader) {
+                            Ok(Some((process, None))) => {
+                                chosen.process = Some(process);
+                                chosen.observation = local.observation.clone();
+                                chosen.alias = None;
+                            }
+                            Ok(Some((_, Some(saved)))) => {
+                                chosen.observation = local.observation.clone();
+                                chosen.observation.target = TargetId(saved.target.clone());
+                                chosen.observation.window_id = Some(saved.window.clone());
+                                chosen.observation.session =
+                                    chosen.observation.session.filter(|_| saved.matches(owner));
+                                if let Some(session) = &mut chosen.observation.session {
+                                    session.id = SessionId(saved.binding.clone());
+                                }
+                                chosen.alias = Some(saved);
+                            }
+                            Ok(None) if self.publishes_observations => {
+                                if let Err(error) = pins.save(
+                                    &target.0,
+                                    *leader,
+                                    (owner.pid, owner.generation),
+                                    chosen.alias.as_ref(),
+                                ) {
+                                    window_store_error(error);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                // Keep the same live choice as on a first observation.
+                                window_store_error(error);
+                            }
+                        }
+                    }
+                    entry.insert(chosen)
+                }
+            };
+            if ambiguous(local.process)
+                || choice
+                    .alias
+                    .as_ref()
+                    .is_some_and(|alias| ambiguous(Some(alias.process)))
+            {
+                // Keep the saved choice for recovery, but publish only the
+                // independently verified TTY while the plugin claims conflict.
+                let alias_target = choice.observation.target.clone();
+                let alias_process = choice
+                    .alias
+                    .as_ref()
+                    .map(|alias| alias.process)
+                    .or(choice.process);
+                if alias_target != *target {
+                    choices.fallback.remove(&alias_target);
+                    if alias_may_still_own_target(&alias_target, alias_process) {
+                        choices.hidden.insert(alias_target.clone());
+                        current.remove(&alias_target);
+                    }
+                }
+                if evidence.is_some() {
+                    current.insert(target.clone(), local.clone());
+                    choices
+                        .ttys_published_during_ambiguity
+                        .insert(target.clone());
+                }
+                continue;
+            }
+            if choice.observation.target == *target && choice.process != local.process {
+                if let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
+                    && self.publishes_observations
+                    && let Err(error) =
+                        pins.save(&target.0, *leader, (owner.pid, owner.generation), None)
+                {
+                    window_store_error(error);
+                }
+                choice.process = local.process;
+            }
+            // The same verified plugin window can report a new conversation.
+            // Preserve the window choice and refresh the fallback proof.
+            let mut conflicting_conversation = false;
+            if let Some(other) = counterpart
+                && other.observation.target == choice.observation.target
+                && other.observation.window_id == choice.observation.window_id
+            {
+                if let Some(alias) = fresh_alias {
+                    if choice.alias.as_ref() != Some(&alias)
+                        && let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
+                        && self.publishes_observations
+                        && let Err(error) = pins.save(
+                            &target.0,
+                            *leader,
+                            (owner.pid, owner.generation),
+                            Some(&alias),
+                        )
+                    {
+                        window_store_error(error);
+                    }
+                    choice.observation = other.observation.clone();
+                    choice.alias = Some(alias);
+                } else if let Some(pane) = current.get_mut(&other.observation.target) {
+                    // Both sources see this process, but disagree about its conversation.
+                    pane.observation.session = None;
+                    conflicting_conversation = true;
+                }
+            }
+            let canonical = choice.observation.clone();
+            let fallback_binding = choice
+                .alias
+                .as_ref()
+                .filter(|alias| {
+                    evidence
+                        .as_ref()
+                        .is_some_and(|(_, owner)| alias.matches(owner))
+                })
+                .map(|alias| alias.binding.clone());
+            // A saved alias cannot make an ambiguous plugin target usable.
+            if choices.hidden.contains(&canonical.target) {
+                continue;
+            }
+            if conflicting_conversation {
+                choices.hidden.insert(canonical.target.clone());
+            }
+
+            if &canonical.target == target {
+                if let Some(process) = local.process {
+                    choices
+                        .native_pins
+                        .retain(|known, terminal| terminal != target || *known == process);
+                    choices.native_pins.insert(process, target.clone());
+                }
+                if let Some(other) = counterpart {
+                    current.remove(&other.observation.target);
+                    choices.hidden.insert(other.observation.target.clone());
+                }
+                current.insert(target.clone(), local.clone());
+            } else if counterpart.is_none_or(|other| {
+                other.observation.target != canonical.target
+                    || other.observation.window_id != canonical.window_id
+            }) {
+                // Do not send via a reused plugin target. The former target is
+                // only usable as a local alias while its ID has no other owner.
+                if current.contains_key(&canonical.target)
+                    && counterpart.is_none_or(|other| other.observation.target != canonical.target)
+                {
+                    continue;
+                }
+                if let Some(other) = counterpart
+                    && other.observation.target != canonical.target
+                {
+                    current.remove(&other.observation.target);
+                    choices.hidden.insert(other.observation.target.clone());
+                }
+                let mut local = local.clone();
+                local.observation.target.clone_from(&canonical.target);
+                local.observation.window_id.clone_from(&canonical.window_id);
+                if let (Some(session), Some(binding)) =
+                    (&mut local.observation.session, fallback_binding)
+                {
+                    session.id = SessionId(binding);
+                    choices
+                        .fallback
+                        .insert(canonical.target.clone(), target.clone());
+                } else {
+                    local.observation.session = None;
+                }
+                current.insert(canonical.target, local);
+            }
+        }
+        current
+    }
+
+    pub(super) async fn observe(
+        &self,
+        plain: &PlainClaude,
+        terminal: Arc<dyn WorkerHost>,
+    ) -> Result<ObservationSubscription, HostUnavailable> {
+        let pins = if let Some(pins) = self.pins.clone() {
+            match tokio::task::spawn_blocking(move || pins.prepare().map(|known| (pins, known)))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|result| result)
+            {
+                Ok((pins, known)) => {
+                    self.choices.lock().expect("window choices").native_pins = known;
+                    Some(pins)
+                }
+                Err(error) => {
+                    window_store_error(error);
+                    self.choices
+                        .lock()
+                        .expect("window choices")
+                        .native_pins
+                        .clear();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (native, plugin) = tokio::join!(plain.observe(), terminal.observe());
+        let mut native = native?;
+        let mut plugin = plugin.ok();
+        let native_panes = initial(&mut native);
+        let plugin_panes = plugin.as_mut().map_or_else(Panes::new, initial);
+        let current = self.merge(&native_panes, &plugin_panes, pins.as_deref(), |target| {
+            plain.window_evidence(target)
+        });
+        let (sender, receiver) = mpsc::channel(8);
+        let task = tokio::spawn(track_plugin(plugin, plugin_panes.clone(), sender, terminal));
+        Ok(ObservationSubscription {
+            initial: ObservationSnapshot {
+                panes: current
+                    .values()
+                    .map(|pane| pane.observation.clone())
+                    .collect(),
+            },
+            updates: Box::new(Updates {
+                windows: self.clone(),
+                pins,
+                plain: plain.clone(),
+                native: native.updates,
+                native_panes,
+                plugin: receiver,
+                plugin_panes,
+                task,
+                current,
+                pending: VecDeque::new(),
+                window_layout_changed: false,
+            }),
+        })
+    }
+}
+
+fn window_store_error(error: io::Error) {
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Cause,
+        format_args!("Claude window choice is unavailable: {}", error.kind()),
+    );
+}
+
+struct Updates {
+    windows: Windows,
+    pins: Option<Arc<WindowPins>>,
+    plain: PlainClaude,
+    native: Box<dyn ObservationUpdates>,
+    native_panes: Panes,
+    plugin: mpsc::Receiver<Result<PluginView, ContinuityLost>>,
+    plugin_panes: Panes,
+    task: tokio::task::JoinHandle<()>,
+    current: Panes,
+    pending: VecDeque<ObservationChange>,
+    window_layout_changed: bool,
+}
+
+impl Drop for Updates {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ObservationUpdates for Updates {
+    fn window_layout_changed(&self) -> bool {
+        self.window_layout_changed && self.pending.is_empty()
+    }
+
+    fn qualified_foreground_process(&self, target: &TargetId) -> Option<Process> {
+        self.current.get(target)?.process
+    }
+
+    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        self.current.get(target)?.owned.clone()
+    }
+
+    fn continuity_only(&self, target: &TargetId) -> bool {
+        self.current
+            .get(target)
+            .is_some_and(|pane| pane.continuity_only)
+    }
+
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+        Box::pin(async move {
+            loop {
+                if let Some(change) = self.pending.pop_front() {
+                    return Ok(change);
+                }
+                self.window_layout_changed = tokio::select! {
+                    change = self.native.next() => {
+                        let change = change?;
+                        if let ObservationChange::NativeWindowClosed(target) = &change {
+                            self.pending.push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                        }
+                        apply(&mut self.native_panes, change, &*self.native)?;
+                        false
+                    }
+                    view = self.plugin.recv() => {
+                        let view = view.ok_or(ContinuityLost::Disconnected)??;
+                        self.plugin_panes = view.panes;
+                        view.layout_changed
+                    }
+                };
+                let view = self.windows.merge(
+                    &self.native_panes,
+                    &self.plugin_panes,
+                    self.pins.as_deref(),
+                    |target| self.plain.window_evidence(target),
+                );
+                self.pending.extend(
+                    self.current
+                        .keys()
+                        .filter(|id| !view.contains_key(*id))
+                        .cloned()
+                        .map(ObservationChange::PaneRemoved),
+                );
+                self.pending.extend(
+                    view.iter()
+                        .filter(|(id, pane)| self.current.get(*id) != Some(pane))
+                        .map(|(_, pane)| ObservationChange::PaneUpdated(pane.observation.clone())),
+                );
+                self.current = view;
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use azami_plugin::{SessionId, SessionObservation};
+
+    use super::*;
+    use crate::SYNTHETIC_PID;
+
+    const OTHER_SYNTHETIC_PID: u32 = SYNTHETIC_PID + 1;
+
+    fn pane(target: &str, window_id: &str, pid: u32) -> (TargetId, Pane) {
+        let target = TargetId(target.into());
+        let observation = PaneObservation {
+            target: target.clone(),
+            window_id: Some(window_id.into()),
+            workspace_id: None,
+            label: None,
+            session: Some(SessionObservation {
+                window_rebind_verified: false,
+                id: SessionId(format!("session-{pid}")),
+                agent_label: Some("claude".into()),
+                activity: None,
+            }),
+        };
+        (
+            target,
+            Pane {
+                observation,
+                process: Some((pid, NonZeroU64::MIN)),
+                conversation: Some("conversation".into()),
+                continuity_only: false,
+                owned: None,
+            },
+        )
+    }
+
+    #[test]
+    fn keeps_verified_codex_visible_across_worker_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let (target, mut codex) = pane("tty:codex", "tty:codex", 1);
+        codex.observation.session.as_mut().unwrap().agent_label = Some("codex".into());
+        codex.process = None;
+        let native = Panes::from([(target.clone(), codex.clone())]);
+
+        for _ in 0..2 {
+            let windows = Windows::persistent(root.path().join("pins"), true);
+            windows.pins.as_ref().unwrap().prepare().unwrap();
+            let result = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| None);
+            assert_eq!(result, native);
+            assert!(windows.alias(&target).is_none());
+        }
+    }
+
+    #[test]
+    fn keeps_the_published_window_after_replacing_the_worker() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let leader = Leader(pid, process_stamp(pid, uid).unwrap().0);
+        let evidence = |_: &TargetId| {
+            Some((
+                leader,
+                ProcessConversation {
+                    pid: SYNTHETIC_PID,
+                    generation: NonZeroU64::MIN,
+                    session_id: "conversation".into(),
+                },
+            ))
+        };
+        let root = tempfile::tempdir().unwrap();
+
+        for (original_plugin, first_plugin, expected) in [
+            (&plugin, &Panes::new(), "pane"),
+            (&Panes::new(), &plugin, "tty:plain"),
+        ] {
+            let directory = root.path().join(expected);
+            let original = Windows::persistent(directory.clone(), true);
+            original.pins.as_ref().unwrap().prepare().unwrap();
+            let before =
+                original.merge(&native, original_plugin, original.pins.as_deref(), evidence);
+            assert_eq!(before.len(), 1);
+            let target = TargetId(expected.into());
+            assert!(before.contains_key(&target));
+            drop(original);
+
+            let replacement = Windows::persistent(directory, true);
+            replacement.choices.lock().unwrap().native_pins =
+                replacement.pins.as_ref().unwrap().prepare().unwrap();
+            if expected == "tty:plain" {
+                let partial = replacement.merge(
+                    &Panes::new(),
+                    &plugin,
+                    replacement.pins.as_deref(),
+                    evidence,
+                );
+                assert_eq!(partial.len(), 1);
+                assert_eq!(
+                    partial[&target].observation.window_id,
+                    before[&target].observation.window_id
+                );
+                assert!(partial[&target].observation.session.is_none());
+            }
+            let first =
+                replacement.merge(&native, first_plugin, replacement.pins.as_deref(), evidence);
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[&target].observation, before[&target].observation);
+            let current =
+                replacement.merge(&native, &plugin, replacement.pins.as_deref(), evidence);
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[&target].observation, before[&target].observation);
+            if expected == "pane" {
+                let mut ambiguous = plugin.clone();
+                ambiguous.extend([pane("other-pane", "other-window", SYNTHETIC_PID)]);
+                let pinned = replacement.pins.as_deref();
+                let duplicates = replacement.merge(&native, &ambiguous, pinned, evidence);
+                assert!(duplicates.contains_key(&TargetId("tty:plain".into())));
+                assert!(replacement.alias(&target).is_none());
+
+                let recovered = replacement.merge(&native, &Panes::new(), pinned, evidence);
+                assert_eq!(recovered[&target].observation, before[&target].observation);
+                assert!(replacement.alias(&target).is_some());
+
+                let switched = replacement.merge(&native, &Panes::new(), pinned, |target| {
+                    let (leader, mut owner) = evidence(target).unwrap();
+                    owner.session_id = "new-conversation".into();
+                    Some((leader, owner))
+                });
+                assert!(switched[&target].observation.session.is_none());
+                assert!(replacement.alias(&target).is_none());
+            }
+        }
+
+        let replacement = Windows::persistent(root.path().join("pane"), true);
+        let different_conversation = |target: &TargetId| {
+            let (leader, mut owner) = evidence(target).unwrap();
+            owner.session_id = "new-conversation".into();
+            Some((leader, owner))
+        };
+        let view = replacement.merge(
+            &native,
+            &Panes::new(),
+            replacement.pins.as_deref(),
+            different_conversation,
+        );
+        assert!(view[&TargetId("pane".into())].observation.session.is_none());
+        assert!(replacement.alias(&TargetId("pane".into())).is_none());
+    }
+
+    #[test]
+    fn a_lagging_adapter_cannot_bind_a_new_conversation_to_the_old_seat() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("windows");
+        let windows = Windows::persistent(path.clone(), true);
+        windows.pins.as_ref().unwrap().prepare().unwrap();
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let mut plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let target = TargetId("pane".into());
+        plugin.get_mut(&target).unwrap().conversation = Some("old".into());
+        let observed = |session: &str| {
+            Some((
+                leader,
+                ProcessConversation {
+                    pid: SYNTHETIC_PID,
+                    generation: NonZeroU64::MIN,
+                    session_id: session.into(),
+                },
+            ))
+        };
+        let first = windows.merge(&native, &plugin, windows.pins.as_deref(), |_| {
+            observed("old")
+        });
+        assert!(first[&target].observation.session.is_some());
+
+        // The native registration changes before the provider reports it.
+        let stale = windows.merge(&native, &plugin, windows.pins.as_deref(), |_| {
+            observed("new")
+        });
+        assert!(stale[&target].observation.session.is_none());
+        assert!(windows.hidden(&target));
+        let fallback = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| {
+            observed("new")
+        });
+        assert!(fallback[&target].observation.session.is_none());
+        assert!(windows.alias(&target).is_none());
+
+        let windows = Windows::persistent(path, true);
+        windows.pins.as_ref().unwrap().prepare().unwrap();
+        let after_restart = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| {
+            observed("new")
+        });
+        assert!(after_restart[&target].observation.session.is_none());
+        assert!(windows.alias(&target).is_none());
+
+        let pane = plugin.get_mut(&target).unwrap();
+        pane.conversation = Some("new".into());
+        pane.observation.session.as_mut().unwrap().id = SessionId("new-binding".into());
+        windows.merge(&native, &plugin, windows.pins.as_deref(), |_| {
+            observed("new")
+        });
+        let fallback = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| {
+            observed("new")
+        });
+        assert_eq!(
+            fallback[&target].observation.session.as_ref().unwrap().id.0,
+            "new-binding"
+        );
+        assert_eq!(windows.alias(&target).unwrap().1.binding, "new-binding");
+    }
+
+    fn observed_terminal(_: &TargetId) -> Option<(Leader, ProcessConversation)> {
+        Some((
+            Leader(OTHER_SYNTHETIC_PID, NonZeroU64::MIN),
+            ProcessConversation {
+                pid: SYNTHETIC_PID,
+                generation: NonZeroU64::MIN,
+                session_id: "conversation".into(),
+            },
+        ))
+    }
+
+    #[test]
+    fn an_unreadable_window_pin_does_not_interrupt_other_observations() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let leader = Leader(pid, process_stamp(pid, uid).unwrap().0);
+        let evidence = |target: &TargetId| {
+            Some((
+                leader,
+                ProcessConversation {
+                    pid: if target.0 == "tty:broken" {
+                        SYNTHETIC_PID
+                    } else {
+                        OTHER_SYNTHETIC_PID
+                    },
+                    generation: NonZeroU64::MIN,
+                    session_id: "conversation".into(),
+                },
+            ))
+        };
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("windows");
+        let before = Windows::persistent(directory.clone(), true);
+        before.pins.as_ref().unwrap().prepare().unwrap();
+        let broken = pane("tty:broken", "tty:broken", SYNTHETIC_PID);
+        let (provider_target, provider_pane) =
+            pane("provider-pane", "provider-window", SYNTHETIC_PID);
+        let mut provider = Panes::from([(provider_target.clone(), provider_pane)]);
+        let broken_view = Panes::from([broken.clone()]);
+        before.merge(&broken_view, &provider, before.pins.as_deref(), evidence);
+        before.merge(
+            &broken_view,
+            &Panes::new(),
+            before.pins.as_deref(),
+            evidence,
+        );
+        assert!(before.alias(&provider_target).is_some());
+
+        let pin = std::fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(pin, b"invalid pin").unwrap();
+        provider.get_mut(&provider_target).unwrap().conversation = Some("old-conversation".into());
+
+        let replacement = Windows::persistent(directory, true);
+        replacement.pins.as_ref().unwrap().prepare().unwrap();
+        let broken_target = broken.0.clone();
+        let current = broken.1.observation.clone();
+        let (live_target, live) = pane("tty:live", "tty:live", OTHER_SYNTHETIC_PID);
+        let healthy = live.observation.clone();
+        let native = Panes::from([broken, (live_target.clone(), live)]);
+        let initial = replacement.merge(&native, &provider, replacement.pins.as_deref(), evidence);
+        assert_eq!(initial[&broken_target].observation, current);
+        assert!(!initial.contains_key(&provider_target));
+        assert!(replacement.hidden(&provider_target));
+        assert!(replacement.alias(&provider_target).is_none());
+        assert_eq!(initial[&live_target].observation, healthy);
+
+        let updated = replacement.merge(
+            &native,
+            &Panes::new(),
+            replacement.pins.as_deref(),
+            evidence,
+        );
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[&broken_target].observation, current);
+        assert_eq!(updated[&live_target].observation, healthy);
+        assert!(replacement.alias(&provider_target).is_none());
+    }
+
+    #[test]
+    fn preserves_native_window_across_plugin_start_and_stop() {
+        let windows = Windows::default();
+        let plain = TargetId("tty:plain".into());
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let plugin = Panes::from([
+            pane("pane", "plugin-id", SYNTHETIC_PID),
+            pane("other", "other-id", OTHER_SYNTHETIC_PID),
+        ]);
+        let initial = windows.merge(
+            &native,
+            &Panes::new(),
+            windows.pins.as_deref(),
+            observed_terminal,
+        );
+        let running = windows.merge(&native, &plugin, windows.pins.as_deref(), observed_terminal);
+        assert_eq!(running.len(), 2);
+        assert_eq!(running[&plain], initial[&plain]);
+        assert!(windows.hidden(&TargetId("pane".into())));
+        assert_eq!(
+            windows.merge(
+                &native,
+                &Panes::new(),
+                windows.pins.as_deref(),
+                observed_terminal
+            ),
+            initial
+        );
+    }
+
+    #[test]
+    fn preserves_plugin_window_while_its_native_terminal_remains_live() {
+        let windows = Windows::default();
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let first = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let replacement = Panes::from([pane("pane", "restarted-plugin-id", SYNTHETIC_PID)]);
+        let initial = windows.merge(&native, &first, windows.pins.as_deref(), observed_terminal);
+        assert_eq!(
+            windows.merge(
+                &native,
+                &Panes::new(),
+                windows.pins.as_deref(),
+                observed_terminal
+            ),
+            initial
+        );
+        let pane = TargetId("pane".into());
+        assert_eq!(windows.alias(&pane).unwrap().0.0, "tty:plain");
+        assert_eq!(
+            windows.merge(
+                &native,
+                &replacement,
+                windows.pins.as_deref(),
+                observed_terminal
+            ),
+            initial
+        );
+        assert_eq!(windows.alias(&pane).unwrap().1.window, "plugin-id");
+    }
+}

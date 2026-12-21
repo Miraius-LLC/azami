@@ -1,7 +1,7 @@
 //! Cross-Team continuation claims under the shared placement and Delivery writer.
 
 use super::{
-    rebind::{MemberRebind, append_rebind, finish_observed},
+    rebind::{MemberRebind, append_rebind, finish_observed, worker_rebind_event},
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -207,7 +207,7 @@ impl Storage {
         use_event: &ContinuationUse<'_>,
         expected: &ContinuationPlan,
         occurred_at: i64,
-        confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
+        confirm: impl AsyncFnOnce() -> (G, Result<Option<String>, LedgerError>),
     ) -> Result<ContinuationOutcome, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -230,12 +230,27 @@ impl Storage {
             )
             .await?;
             let (guard, checked) = confirm().await;
-            Ok((
-                checked
-                    .and_then(|()| use_event.check_fresh())
-                    .map(|()| (outcome, false)),
-                Some(guard),
-            ))
+            let result = async {
+                let window = checked?;
+                use_event.check_fresh()?;
+                // Without an observed window there is no evidence that this
+                // continuation left the original delivery window.
+                if let Some(window) = window.as_deref() {
+                    for team in outcome.teams.iter().filter(|team| team.moved) {
+                        super::messages::direct::record_moved_message_notices(
+                            &mut tx,
+                            &RunId(team.team.clone()),
+                            Some(&MemberId(team.member.clone())),
+                            Some(window),
+                        )
+                        .await?;
+                    }
+                    use_event.check_fresh()?;
+                }
+                Ok((outcome, false))
+            }
+            .await;
+            Ok((result, Some(guard)))
         }
         .await;
         let (result, guard) = result.unwrap_or_else(|error| (Err(error), None));
@@ -370,6 +385,7 @@ async fn plan(
     let source = lineage.as_ref().map_or_else(
         || use_event.anchor.clone(),
         |lineage| SeatBinding {
+            window_id: None,
             node_id: use_event.anchor.node_id.clone(),
             pane_id: lineage.head_pane.clone(),
             session_id: lineage.head_session.clone(),
@@ -485,50 +501,27 @@ async fn apply(
                     "continuation-{}",
                     digest(&(&plan.intent, &team.0, &member.0))?
                 );
-                let event = format!("member-rebind:{command}");
-                let entry = NewLedgerEvent {
-                    event_id: event.clone(),
+                let request = MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &placement.event,
+                    destination,
+                    binding_revision: revision,
+                    command_id: &command,
                     occurred_at,
-                    source_at: None,
-                    actor: LedgerActor::default(),
-                    node_id: Some(destination.node_id.clone()),
-                    command_id: Some(command.clone()),
-                    causation_id: Some(placement.event.clone()),
-                    event: RunEvent {
-                        run: team.clone(),
-                        transition: RunTransition::MemberRebound {
-                            member: member.clone(),
-                            previous_placement: placement.event.clone(),
-                            coordinator_placement: run
-                                .occupant(&run.start_facts().definition.coordinator)
-                                .and_then(|coordinator| {
-                                    member_entry::placement_event_id(&rows, coordinator)
-                                })
-                                .unwrap_or_default()
-                                .into(),
-                            destination: destination.clone(),
-                            binding_revision: revision.into(),
-                        },
-                    },
                 };
+                let entry = worker_rebind_event(&request, &run, &rows);
+                let event = entry.event_id.clone();
                 outcome.continued = append_rebind(
                     tx,
-                    &MemberRebind {
-                        run: &team,
-                        member: &member,
-                        previous_placement: &placement.event,
-                        destination,
-                        binding_revision: revision,
-                        command_id: &command,
-                        occurred_at,
-                    },
+                    &request,
                     entry,
                     &SeatingActor::EnrolledWorker {
                         node_id: destination.node_id.clone(),
                     },
                     &mut run,
                     &rows,
-                    (rebind::RebindDelivery::Native, true),
+                    (rebind::RebindDelivery::Native, true, None),
                 )
                 .await?
                 .into_iter()

@@ -69,7 +69,7 @@ impl FixtureOperator {
         let target =
             azami_config::CredentialTarget::new(origin, azami_config::CredentialScope::Client)
                 .unwrap();
-        assert!(store.resolve(&target).unwrap().is_none());
+        assert!(store.resolve(&target, None, None, false).unwrap().is_none());
         let fixture = Self { store, target };
         fixture.replace(bearer);
         fixture
@@ -89,7 +89,12 @@ impl FixtureOperator {
         self.store
             .forget_client(self.target.origin().as_str())
             .unwrap();
-        assert!(self.store.resolve(&self.target).unwrap().is_none());
+        assert!(
+            self.store
+                .resolve(&self.target, None, None, false)
+                .unwrap()
+                .is_none()
+        );
     }
 }
 

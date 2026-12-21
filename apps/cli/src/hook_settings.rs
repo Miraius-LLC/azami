@@ -3,7 +3,7 @@
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Read as _, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -71,13 +71,20 @@ fn matches_homebrew_release(path: &Path, release: &ReleaseExecutable<'_>) -> Opt
     if !metadata.is_file() || metadata.len() != release.size {
         return None;
     }
+    verify_release_contents(file, release)
+}
+
+fn verify_release_contents(file: impl Read, release: &ReleaseExecutable<'_>) -> Option<()> {
     let mut hash = Sha256::new();
     // The extra byte detects a file that grew during the read.
     let limit = release.size.checked_add(1)?;
     let mut reader = file.take(limit);
     let mut buffer = [0; 8192];
     loop {
-        let count = reader.read(&mut buffer).ok()?;
+        let count = match reader.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result.ok()?,
+        };
         if count == 0 {
             break;
         }
@@ -335,7 +342,7 @@ enum EditError {
 }
 
 fn edit(
-    install_clear: bool,
+    claude_lifecycle: bool,
     mut settings: Value,
     action: Action<'_>,
     executable: Option<&Path>,
@@ -355,8 +362,9 @@ fn edit(
         ("UserPromptSubmit", None),
         ("SessionStart", Some("clear")),
         ("SessionEnd", Some("clear")),
+        ("SessionStart", Some("startup|resume|fork")),
     ] {
-        if matcher.is_some() && !install_clear {
+        if matcher.is_some() && !claude_lifecycle {
             continue;
         }
         let status = edit_event(hooks, event, matcher, action, executable, releases)?;
@@ -997,6 +1005,34 @@ mod tests {
         assert_eq!(uninstalled.replacement, Some(settings(&unrelated)));
     }
 
+    #[test]
+    fn interrupted_release_read_preserves_the_bytes_already_hashed() {
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    Ok(0)
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            }
+        }
+
+        let contents = b"release executable";
+        let digest = digest_hex(&Sha256::digest(contents));
+        let release = ReleaseExecutable {
+            homebrew_prefix: "/unused",
+            version: "0.0.2",
+            size: contents.len() as u64,
+            sha256: &digest,
+        };
+        let interrupted = (&contents[..7]).chain(InterruptOnce(false));
+        assert_eq!(
+            verify_release_contents(interrupted.chain(&contents[7..]), &release),
+            Some(())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn retargets_v002_hooks_only_when_homebrew_entry_release_and_command_match() {
@@ -1229,6 +1265,8 @@ exit 0
             assert_eq!(failure.report().exit_code, 1);
             assert!(!failure.report().retry_safe);
 
+            // A parallel test can fork before close-on-exec releases its copy.
+            lock.unlock().unwrap();
             drop(lock);
             apply_to_files(&claude, &codex, [action; 2], None, persist).unwrap();
         }
@@ -1348,7 +1386,7 @@ exit 0
             persist,
         )
         .unwrap();
-        for (path, count) in [(&claude, 3), (&codex, 1)] {
+        for (path, count) in [(&claude, 4), (&codex, 1)] {
             let settings = std::fs::read_to_string(path).unwrap();
             assert_eq!(settings.matches(&command).count(), count);
         }

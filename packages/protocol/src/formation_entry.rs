@@ -33,6 +33,7 @@ pub enum Route {
     MemberRebindPreview = 18,
     MemberRebind = 19,
     MemberRestart = 20,
+    MessageSent = 21,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -69,6 +70,7 @@ impl Route {
             Self::MemberRebindPreview,
             Self::MemberRebind,
             Self::MemberRestart,
+            Self::MessageSent,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -180,6 +182,14 @@ impl<'a> Intent<'a> {
             Self::TaskList { .. } => Route::TaskList,
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
+            Self::MessageRead(request)
+                if matches!(
+                    request.action,
+                    Some(crate::azami::v1::team_message_request::Action::ListSent(_))
+                ) =>
+            {
+                Route::MessageSent
+            }
             Self::MessageRead(_) => Route::MessageRead,
             Self::MessageWrite(_) => Route::MessageWrite,
             Self::TeamList(_) => Route::TeamList,
@@ -347,7 +357,8 @@ mod tests {
         assert_eq!(Route::from_code(18), Some(Route::MemberRebindPreview));
         assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
         assert_eq!(Route::from_code(20), Some(Route::MemberRestart));
-        assert_eq!(Route::from_code(21), None);
+        assert_eq!(Route::from_code(21), Some(Route::MessageSent));
+        assert_eq!(Route::from_code(22), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -384,6 +395,7 @@ mod tests {
             (18, FormationEntryRoute::MemberRebindPreview),
             (19, FormationEntryRoute::MemberRebind),
             (20, FormationEntryRoute::MemberRestart),
+            (21, FormationEntryRoute::MessageSent),
         ] {
             assert_eq!(route as i32, number);
         }

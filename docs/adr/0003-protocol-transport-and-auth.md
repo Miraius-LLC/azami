@@ -58,22 +58,19 @@ have upgraded to N, remove the old RPC or shape in release N+1. The
 Server accepts its own CLI release and the immediately preceding one.
 That is the full CLI compatibility window.
 
-The v0.0.3 cutover is a one-time exception for retired peer routes and
-legacy authentication. As required by
-[ADR 0013](0013-fresh-ledger-release-cutover.md), start with a fresh Ledger
-and matching Server, Worker, and CLI builds. Retire legacy Worker pairing
-and static Client and Worker authentication, manual Operator token input and
-environment selection, legacy rebind targets and their result matching,
-and ordinary API use of bootstrap credentials in that release. Keep the
-prior Ledger, matching binaries, effective configuration and origin,
-credential and pending stores, and service wiring together. Use that
-set for access to prior data or rollback. Subsequent retirements follow
-the normal consecutive-release policy above.
-
 During replacement, the Server can be upgraded before the CLI. Removing
 the old Message RPC in the same release that switched the CLI caused
 `client_protocol_incompatible` on about half of Message writes over
 roughly 70 seconds.
+
+The v0.0.3 cutover also tracks the one-time retirement of legacy Worker
+pairing, static Client and Worker credentials, manual Operator tokens, and
+legacy rebind paths. Qualify that cutover with matching components and a
+fresh Ledger. Development deployments that retain their Ledger follow the
+[replacement procedure](../operations/upgrade-v0-0-3.md#replace-a-development-build).
+Keep the prior binaries, effective configuration, origin, credentials,
+pending enrollment state, and Worker service wiring for access or rollback.
+Subsequent RPC retirements follow the normal consecutive-release policy.
 
 ### Authentication and remote access
 

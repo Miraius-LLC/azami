@@ -1,0 +1,834 @@
+//! Reconcile raw pane facts against the Worker's native Claude process evidence.
+
+use super::{
+    ForegroundClaudePrompt, ReconnectDestination, ReconnectRejection, ReconnectSource,
+    matches_claude_session,
+};
+use azami_plugin::{
+    HostFuture, PaneObservation, SessionId, SessionObservation, TargetId,
+    worker::{PaneQualification, PaneQualifier, TerminalHost, TerminalPeer},
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::time::Instant;
+
+const CLEAR_PAIR_WINDOW: Duration = Duration::from_secs(2);
+
+type Panes = BTreeMap<String, PaneObservation>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ClaudeLaunch {
+    pub target: TargetId,
+    pub binding: SessionId,
+    pub process: (u32, std::num::NonZeroU64),
+    pub transcript: Option<super::ClaudeTranscript>,
+    pub terminal_peer: Option<TerminalPeer>,
+}
+
+#[derive(Default)]
+struct LaunchHistory {
+    launches: VecDeque<ClaudeLaunch>,
+    incomplete: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ClaudeLaunches {
+    history: std::sync::Mutex<LaunchHistory>,
+    clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
+    clear_ends: std::sync::Mutex<VecDeque<(ClaudeLaunch, std::time::Instant)>>,
+    changed: tokio::sync::Notify,
+}
+
+impl ClaudeLaunches {
+    pub fn history(&self) -> Vec<ClaudeLaunch> {
+        self.history
+            .lock()
+            .expect("Claude launches")
+            .launches
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn reconnect_sources(
+        &self,
+        destination: &ReconnectDestination,
+    ) -> Result<Vec<(SessionId, ReconnectSource)>, ReconnectRejection> {
+        use super::{LaunchState, launch_state};
+
+        let history = self.history.lock().expect("Claude launches");
+        if history.incomplete {
+            return Err(ReconnectRejection::HistoryIncomplete);
+        }
+        let expected = Some(destination.terminal);
+        let uid = destination.terminal.uid;
+        let mut sources = BTreeMap::new();
+        for launch in &history.launches {
+            if launch.target != destination.identity.target
+                || launch.binding == destination.identity.binding
+            {
+                continue;
+            }
+            let state = if launch.terminal_peer == expected {
+                match launch_state(launch.process, uid) {
+                    LaunchState::Alive => ReconnectSource::Alive,
+                    LaunchState::Ended => ReconnectSource::Ended,
+                    LaunchState::Unknown => ReconnectSource::Unknown,
+                }
+            } else if launch.terminal_peer.is_some() {
+                ReconnectSource::DifferentTerminal
+            } else {
+                ReconnectSource::Unknown
+            };
+            let previous = sources.entry(launch.binding.0.clone()).or_insert(state);
+            *previous = match (*previous, state) {
+                (ReconnectSource::Alive, _) | (_, ReconnectSource::Alive) => ReconnectSource::Alive,
+                (ReconnectSource::Unknown, _) | (_, ReconnectSource::Unknown) => {
+                    ReconnectSource::Unknown
+                }
+                (ReconnectSource::DifferentTerminal, _)
+                | (_, ReconnectSource::DifferentTerminal) => ReconnectSource::DifferentTerminal,
+                _ => ReconnectSource::Ended,
+            };
+        }
+        Ok(sources
+            .into_iter()
+            .map(|(binding, state)| (SessionId(binding), state))
+            .collect())
+    }
+
+    fn record(&self, panes: &Panes, evidence: &BTreeMap<String, ClaudeEvidence>) {
+        const MAX_LAUNCHES: usize = 512;
+        let mut history = self.history.lock().expect("Claude launches");
+        for (pane, stamp) in evidence {
+            if stamp.continuity_only {
+                continue;
+            }
+            if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
+                let seen = history.launches.iter().position(|seen| {
+                    seen.target.0 == *pane
+                        && seen.binding == session.id
+                        && seen.process == stamp.process
+                        && seen.terminal_peer == stamp.terminal_peer
+                });
+                let previous = seen.and_then(|index| history.launches.remove(index));
+                let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
+                    let id = crate::claude_binding::parse(&session.id)?;
+                    super::observed_claude_transcript(stamp.process, &id)
+                });
+                if history.launches.len() == MAX_LAUNCHES
+                    && let Some(old) = history.launches.pop_front()
+                    && !history.incomplete
+                    && old.terminal_peer.is_none_or(|peer| {
+                        super::launch_state(old.process, peer.uid) != super::LaunchState::Ended
+                    })
+                {
+                    history.incomplete = true;
+                }
+                history.launches.push_back(ClaudeLaunch {
+                    target: TargetId(pane.clone()),
+                    binding: session.id.clone(),
+                    process: stamp.process,
+                    transcript,
+                    terminal_peer: stamp.terminal_peer,
+                });
+            }
+        }
+    }
+
+    pub fn end_for_clear(&self, session: &str, ancestry: &[(u32, std::num::NonZeroU64)]) {
+        let history = self.history();
+        let mut ends = self.clear_ends.lock().expect("Claude clear endings");
+        ends.retain(|(known, at)| {
+            at.elapsed() < CLEAR_PAIR_WINDOW && !ancestry.contains(&known.process)
+        });
+        if let Some(previous) = history.iter().rev().find(|known| {
+            ancestry.contains(&known.process) && matches_claude_session(&known.binding, session)
+        }) {
+            if ends.len() == 512 {
+                ends.pop_front();
+            }
+            ends.push_back((previous.clone(), std::time::Instant::now()));
+        }
+    }
+
+    pub fn record_clear(&self, destination: ClaudeLaunch) {
+        let history = self.history();
+        if history.iter().any(|known| {
+            known.binding == destination.binding && known.process != destination.process
+        }) {
+            return;
+        }
+        let previous = {
+            let mut ends = self.clear_ends.lock().expect("Claude clear endings");
+            let end = ends
+                .iter()
+                .position(|(known, _)| {
+                    known.target == destination.target && known.process == destination.process
+                })
+                .and_then(|index| ends.remove(index));
+            let Some((previous, at)) = end else {
+                return;
+            };
+            if at.elapsed() >= CLEAR_PAIR_WINDOW || previous.binding == destination.binding {
+                return;
+            }
+            previous
+        };
+        let mut clears = self.clears.lock().expect("Claude clear transitions");
+        if clears.iter().any(|(known, _)| known == &destination) {
+            return;
+        }
+        let anchor = clears
+            .iter()
+            .find(|(known, _)| {
+                known.target == previous.target
+                    && known.binding == previous.binding
+                    && known.process == previous.process
+            })
+            .map_or_else(|| previous.clone(), |(_, anchor)| anchor.clone());
+        if clears.len() == 512 {
+            clears.pop_front();
+        }
+        clears.push_back((destination, anchor));
+    }
+
+    pub fn clear_anchor(&self, destination: &ForegroundClaudePrompt) -> Option<ClaudeLaunch> {
+        self.clears
+            .lock()
+            .expect("Claude clear transitions")
+            .iter()
+            .find(|(known, _)| {
+                known.target == destination.identity.target
+                    && known.binding == destination.identity.binding
+                    && known.process == (destination.process_id, destination.process_generation)
+            })
+            .map(|(_, anchor)| anchor.clone())
+    }
+
+    pub fn refresh(&self) {
+        self.changed.notify_one();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ClaudeEvidence {
+    process: (u32, std::num::NonZeroU64),
+    terminal_peer: Option<TerminalPeer>,
+    pub(super) continuity_only: bool,
+}
+
+#[derive(Clone)]
+struct KnownPaneStart {
+    pane_id: String,
+    retry_interrupted: bool,
+}
+
+#[derive(Clone, Default)]
+struct ClaudeReconciliation {
+    known_cursor: Option<KnownPaneStart>,
+    discovery_cursor: Option<String>,
+    evidence: BTreeMap<String, ClaudeEvidence>,
+    provider_sessions: BTreeMap<String, Option<SessionId>>,
+}
+
+impl ClaudeReconciliation {
+    #[cfg(test)]
+    fn continuity_only(&self) -> std::collections::BTreeSet<String> {
+        self.evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.continuity_only)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn refresh(
+        &mut self,
+        terminal: &dyn TerminalHost,
+        panes: &mut Panes,
+        previous: &Panes,
+        deadline: Instant,
+    ) {
+        self.reconcile(
+            terminal,
+            panes,
+            previous,
+            deadline,
+            |terminal, pane, prior| Box::pin(resolve_claude_pane(terminal, pane, prior)),
+        )
+        .await;
+    }
+
+    async fn reconcile<C: ?Sized + Sync>(
+        &mut self,
+        context: &C,
+        panes: &mut Panes,
+        previous: &Panes,
+        deadline: Instant,
+        mut resolve: impl for<'a> FnMut(
+            &'a C,
+            &'a mut PaneObservation,
+            Option<&'a SessionId>,
+        ) -> HostFuture<'a, Option<ClaudeEvidence>>
+        + Send,
+    ) {
+        const DISCOVERY_BATCH: usize = 8;
+        const PANE_BUDGET: Duration = Duration::from_millis(225);
+        let provider_sessions: BTreeMap<_, _> = panes
+            .iter()
+            .filter(|(_, pane)| claude_candidate(pane))
+            .map(|(id, pane)| {
+                (
+                    id.clone(),
+                    pane.session.as_ref().map(|session| session.id.clone()),
+                )
+            })
+            .collect();
+        let cold = previous.is_empty();
+        let earlier = std::mem::take(&mut self.evidence);
+        let (mut known, unknown): (Vec<_>, Vec<_>) = provider_sessions.keys().partition(|id| {
+            provider_sessions.get(*id).is_some_and(Option::is_some)
+                || earlier.contains_key(*id)
+                || self
+                    .provider_sessions
+                    .get(*id)
+                    .is_some_and(|prior| Some(prior) != provider_sessions.get(*id))
+        });
+        // Resume after a budget cutoff. On a fresh pass, check changed provider
+        // facts first. Unchecked panes lose their input evidence in either order.
+        let resume = self.known_cursor.take();
+        if let Some(start) = &resume {
+            let first = known.partition_point(|id| **id < start.pane_id);
+            known.rotate_left(first);
+        } else {
+            known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
+        }
+        let first = unknown.partition_point(|id| {
+            self.discovery_cursor
+                .as_ref()
+                .is_some_and(|cursor| *id <= cursor)
+        });
+        let discover = unknown
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(DISCOVERY_BATCH.min(unknown.len()))
+            .copied();
+        let known_deadline = if unknown.is_empty() {
+            deadline
+        } else {
+            deadline - PANE_BUDGET.min(deadline.saturating_duration_since(Instant::now()) / 2)
+        };
+        let known = known.into_iter().map(|id| (id, known_deadline, false));
+        let discover = discover.map(|id| (id, deadline, true));
+        for (id, deadline, discovering) in known.chain(discover) {
+            let retry_interrupted = resume
+                .as_ref()
+                .is_some_and(|start| start.retry_interrupted && start.pane_id == *id);
+            if Instant::now() >= deadline {
+                if discovering {
+                    break;
+                }
+                self.known_cursor.get_or_insert_with(|| KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted,
+                });
+                continue;
+            }
+            if discovering {
+                self.discovery_cursor = Some(id.clone());
+            }
+            let pane = panes.get_mut(id).expect("candidate came from panes");
+            let prior = previous
+                .get(id)
+                .and_then(|pane| pane.session.as_ref())
+                .map(|session| &session.id);
+            let pane_deadline = Instant::now() + PANE_BUDGET;
+            let evidence =
+                tokio::time::timeout_at(deadline.min(pane_deadline), resolve(context, pane, prior))
+                    .await;
+            if !discovering && !retry_interrupted && evidence.is_err() && deadline < pane_deadline {
+                self.known_cursor = Some(KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted: true,
+                });
+            }
+            let evidence = evidence.ok().flatten();
+            if let Some(evidence) = evidence
+                && (!evidence.continuity_only
+                    || cold
+                    || (earlier
+                        .get(id)
+                        .is_some_and(|old| old.process == evidence.process)
+                        && pane
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| prior == Some(&session.id))))
+            {
+                self.evidence.insert(id.clone(), evidence);
+            }
+        }
+        // A reported Claude identity requires fresh evidence in this refresh.
+        for id in provider_sessions
+            .keys()
+            .filter(|id| !self.evidence.contains_key(*id))
+        {
+            panes
+                .get_mut(id)
+                .expect("candidate came from panes")
+                .session = None;
+        }
+        self.provider_sessions = provider_sessions;
+    }
+}
+
+fn claude_candidate(pane: &PaneObservation) -> bool {
+    pane.session.as_ref().is_none_or(|session| {
+        session
+            .agent_label
+            .as_deref()
+            .is_none_or(|label| label == "claude")
+    })
+}
+
+pub(super) async fn resolve_claude_pane(
+    terminal: &dyn TerminalHost,
+    pane: &mut PaneObservation,
+    prior: Option<&SessionId>,
+) -> Option<ClaudeEvidence> {
+    if !claude_candidate(pane) {
+        return None;
+    }
+    let mut process = None;
+    pane.session = match super::resolve_claude(terminal, &pane.target).await {
+        Ok(observed)
+            if !observed.continuity_only
+                || prior == Some(&observed.identity.binding)
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == observed.identity.binding) =>
+        {
+            process = Some(ClaudeEvidence {
+                process: observed.generation(),
+                terminal_peer: observed.terminal_peer(),
+                continuity_only: observed.continuity_only,
+            });
+            Some(SessionObservation {
+                window_rebind_verified: false,
+                id: observed.identity.binding,
+                agent_label: Some(observed.identity.agent_label),
+                activity: pane
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.activity.clone()),
+            })
+        }
+        _ => None,
+    };
+    process
+}
+
+pub(super) struct Qualification {
+    terminal: Arc<dyn TerminalHost>,
+    launches: Arc<ClaudeLaunches>,
+    state: ClaudeReconciliation,
+}
+
+impl Qualification {
+    pub(super) fn new(terminal: Arc<dyn TerminalHost>, launches: Arc<ClaudeLaunches>) -> Self {
+        Self {
+            terminal,
+            launches,
+            state: ClaudeReconciliation::default(),
+        }
+    }
+}
+
+impl PaneQualifier for Qualification {
+    fn reconcile<'a>(
+        &'a mut self,
+        panes: &'a mut Panes,
+        previous: &'a Panes,
+        deadline: std::time::Instant,
+    ) -> HostFuture<'a, BTreeMap<String, PaneQualification>> {
+        Box::pin(async move {
+            self.state
+                .refresh(self.terminal.as_ref(), panes, previous, deadline.into())
+                .await;
+            self.launches.record(panes, &self.state.evidence);
+            self.state
+                .evidence
+                .iter()
+                .map(|(id, evidence)| {
+                    (
+                        id.clone(),
+                        PaneQualification {
+                            process: evidence.process,
+                            continuity_only: evidence.continuity_only,
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn changed(&self) -> HostFuture<'_, ()> {
+        Box::pin(self.launches.changed.notified())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{claude_identity, process_stamp, worker_effective_uid};
+    use super::*;
+    use azami_plugin::ObservationChange;
+    use std::collections::BTreeSet;
+    const OBSERVATION_SNAPSHOT_BUDGET: Duration = Duration::from_secs(2);
+    fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange> {
+        let removed = previous
+            .iter()
+            .filter(|(id, _)| !current.contains_key(*id))
+            .map(|(_, pane)| ObservationChange::PaneRemoved(pane.target.clone()));
+        let updated = current
+            .iter()
+            .filter(|(id, pane)| previous.get(*id) != Some(*pane))
+            .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone()));
+        removed.chain(updated).collect()
+    }
+
+    #[test]
+    fn an_evicted_live_launch_leaves_reconnect_history_incomplete() {
+        let target = TargetId("pane".into());
+        let uid = worker_effective_uid().unwrap();
+        let pid = std::process::id();
+        let (start, _) = process_stamp(pid, uid).unwrap();
+        let terminal_peer = Some(TerminalPeer { uid, pid, start });
+        let launches = ClaudeLaunches::default();
+        let old = claude_identity(&target, "old".into()).binding;
+        let reused = std::num::NonZeroU64::new(start.get().checked_add(1).unwrap()).unwrap();
+        {
+            let mut history = launches.history.lock().unwrap();
+            for (index, stamp) in std::iter::once(start)
+                .chain(std::iter::repeat_n(reused, 511))
+                .enumerate()
+            {
+                let binding = if index < 2 {
+                    old.clone()
+                } else {
+                    SessionId(index.to_string())
+                };
+                history.launches.push_back(ClaudeLaunch {
+                    target: target.clone(),
+                    binding,
+                    process: (pid, stamp),
+                    terminal_peer,
+                    transcript: None,
+                });
+            }
+        }
+        let identity = claude_identity(&target, "replacement".into());
+        let old_destination = ReconnectDestination {
+            identity: identity.clone(),
+            claude: (pid, start),
+            terminal: TerminalPeer { uid, pid, start },
+        };
+        assert_eq!(
+            launches
+                .reconnect_sources(&old_destination)
+                .unwrap()
+                .into_iter()
+                .find(|(binding, _)| binding == &old),
+            Some((old, ReconnectSource::Alive))
+        );
+        let pane = PaneObservation {
+            window_id: None,
+            workspace_id: None,
+            target: target.clone(),
+            label: None,
+            session: Some(SessionObservation {
+                window_rebind_verified: false,
+                id: identity.binding,
+                agent_label: Some("claude".into()),
+                activity: None,
+            }),
+        };
+        launches.record(
+            &BTreeMap::from([(target.0.clone(), pane)]),
+            &BTreeMap::from([(
+                target.0,
+                ClaudeEvidence {
+                    process: (pid, start),
+                    terminal_peer,
+                    continuity_only: false,
+                },
+            )]),
+        );
+        assert_eq!(
+            launches.reconnect_sources(&old_destination),
+            Err(ReconnectRejection::HistoryIncomplete)
+        );
+    }
+
+    #[test]
+    fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
+        let launches = ClaudeLaunches::default();
+        let target = TargetId("pane".into());
+        let process = (42, std::num::NonZeroU64::MIN);
+        let launch = |session: &str| ClaudeLaunch {
+            target: target.clone(),
+            binding: claude_identity(&target, session.into()).binding,
+            process,
+            transcript: None,
+            terminal_peer: None,
+        };
+        let original = launch("old");
+        launches
+            .history
+            .lock()
+            .unwrap()
+            .launches
+            .push_back(original.clone());
+        let cleared = launch("after-clear");
+        let prompt = ForegroundClaudePrompt {
+            identity: claude_identity(&target, "after-clear".into()),
+            anchor_target: target.clone(),
+            anchor_binding: cleared.binding.clone(),
+            anchor_process: process,
+            anchor_transcript: None,
+            transcript: None,
+            process_id: process.0,
+            process_generation: process.1,
+        };
+        launches.record_clear(cleared.clone());
+        assert_eq!(launches.clear_anchor(&prompt), None);
+        launches.end_for_clear("unobserved-resume", &[process]);
+        launches.record_clear(cleared.clone());
+        assert_eq!(launches.clear_anchor(&prompt), None);
+        launches.end_for_clear("old", &[process]);
+        launches.record_clear(cleared);
+        assert_eq!(launches.clear_anchor(&prompt), Some(original));
+        launches.record_clear(launch("second-session"));
+        assert_eq!(launches.clears.lock().unwrap().len(), 1);
+    }
+
+    fn claude_panes(total: u32) -> Panes {
+        (0..total)
+            .map(|index| {
+                let name = format!("pane-{index}");
+                (
+                    name.clone(),
+                    PaneObservation {
+                        window_id: None,
+                        workspace_id: None,
+                        target: TargetId(name),
+                        label: None,
+                        session: Some(SessionObservation {
+                            window_rebind_verified: false,
+                            id: SessionId("A".into()),
+                            agent_label: Some("claude".into()),
+                            activity: None,
+                        }),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn snapshot_keeps_finished_checks_and_resumes_at_the_first_unchecked_pane() {
+        let raw = claude_panes(9);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            process: (1, std::num::NonZeroU64::MIN),
+            terminal_peer: None,
+            continuity_only: false,
+        };
+
+        for expected in [
+            Some("pane-1"),
+            Some("pane-3"),
+            Some("pane-5"),
+            None,
+            Some("pane-8"),
+        ] {
+            let mut refreshed = raw.clone();
+            let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+            // Charge snapshot collection to the same clock as the pane checks.
+            tokio::time::sleep(Duration::from_millis(1725)).await;
+            state
+                .reconcile(&(), &mut refreshed, &previous, deadline, |_, pane, _| {
+                    let fast = matches!(
+                        pane.target.0.as_str(),
+                        "pane-1" | "pane-3" | "pane-5" | "pane-8"
+                    );
+                    Box::pin(async move {
+                        if !fast {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                        Some(proof)
+                    })
+                })
+                .await;
+            assert_eq!(Instant::now(), deadline);
+            assert!(refreshed["pane-0"].session.is_none());
+            let observed: Vec<_> = refreshed
+                .iter()
+                .filter(|(_, pane)| pane.session.is_some())
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert_eq!(observed, expected.into_iter().collect::<Vec<_>>());
+            previous = refreshed;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_pane_interrupted_by_the_refresh_deadline_starts_next() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for expected in ["pane-0", "pane-1"] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    &(),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(250),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 100 } else { 200 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                process: (1, std::num::NonZeroU64::MIN),
+                                terminal_peer: None,
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed[expected].session.is_some());
+            previous = refreshed;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pane_interrupted_twice_yields_to_the_next_pane() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for fast_is_seen in [false, false, true] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    &(),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(100),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 150 } else { 10 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                process: (1, std::num::NonZeroU64::MIN),
+                                terminal_peer: None,
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed["pane-0"].session.is_none());
+            assert_eq!(refreshed["pane-1"].session.is_some(), fast_is_seen);
+            previous = refreshed;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_ninth_pane_is_checked_first_and_its_old_identity_is_withdrawn() {
+        let raw = claude_panes(9);
+        let mut previous = raw.clone();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            process: (1, std::num::NonZeroU64::MIN),
+            terminal_peer: None,
+            continuity_only: false,
+        };
+        state
+            .reconcile(
+                &(),
+                &mut previous,
+                &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                |_, _, _| Box::pin(std::future::ready(Some(proof))),
+            )
+            .await;
+        assert_eq!(state.evidence.len(), 9);
+
+        for replacement in [Some(SessionId("B".into())), None] {
+            let mut refreshed = raw.clone();
+            refreshed.get_mut("pane-8").unwrap().session =
+                replacement.map(|id| SessionObservation {
+                    window_rebind_verified: false,
+                    id,
+                    agent_label: Some("claude".into()),
+                    activity: None,
+                });
+            let mut checked = Vec::new();
+            state
+                .reconcile(
+                    &(),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                    |_, pane, _| {
+                        checked.push(pane.target.clone());
+                        let changed = pane.target.0 == "pane-8";
+                        Box::pin(async move {
+                            if changed {
+                                tokio::time::sleep(OBSERVATION_SNAPSHOT_BUDGET).await;
+                            }
+                            Some(proof)
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(checked[0].0, "pane-8");
+            assert!(refreshed["pane-8"].session.is_none());
+            assert!(differences(&previous, &refreshed).iter().any(
+                |change| matches!(change, ObservationChange::PaneUpdated(pane)
+                    if pane.target.0 == "pane-8" && pane.session.is_none())
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn cold_snapshot_reports_a_corroborated_seat_without_a_listening_socket() {
+        let mut panes = claude_panes(1);
+        let mut state = ClaudeReconciliation::default();
+        state
+            .reconcile(
+                &(),
+                &mut panes,
+                &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                |_, pane, prior| {
+                    assert!(prior.is_none());
+                    assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
+                    Box::pin(std::future::ready(Some(ClaudeEvidence {
+                        process: (1, std::num::NonZeroU64::MIN),
+                        terminal_peer: None,
+                        continuity_only: true,
+                    })))
+                },
+            )
+            .await;
+        assert_eq!(panes["pane-0"].session.as_ref().unwrap().id.0, "A");
+        assert_eq!(state.continuity_only(), BTreeSet::from(["pane-0".into()]));
+    }
+}

@@ -24,11 +24,24 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
+| 2026-12-21 | Diagnosis | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
+| 2026-12-21 | Latency | Measure history reads for Member listing | Adopted | The enrolled Member list stopped rereading complete warm histories on both backends, with equivalent responses. | [Record](../storage/member-list-history-reads.md#results) |
+| 2026-12-21 | Diagnosis | Count complete history reads at seated command entry | Adopted | A retained Team now serves Member show and waited Reports without a full history read, with the same authority checks. | [Record](../storage/member-show-and-entry-history-reads.md) |
+| 2026-12-21 | Diagnosis | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
+| 2026-12-21 | Diagnosis | Bound compact Receipt lookups in sent Message lists | Adopted | Shared indexed ranges reduced dense lookup repetitions from 2,000 to one while preserving the exact unresolved total. | [Record](../storage/sent-message-receipt-lookup.md) |
+| 2026-12-21 | Diagnosis | Diagnose the direct delivery waiting query on reconnect | Adopted | Adopted the Team-start CASE guard after it removed the per-Message scans and preserved ordered results on the isolated PostgreSQL 19 fixture. | [Record](../storage/waiting-delivery-sql.md) |
+| 2026-12-21 | Latency | Reuse committed history for Worker deferrals | Adopted | The warm deferral decoded zero of 40,000 prior Events and retained eight PostgreSQL exchanges. Every paired latency gain exceeded the largest A/A difference. | [Record](../storage/worker-delivery-history-reuse.md#worker-deferrals) |
+| 2026-12-21 | Latency | Reuse committed history when a Worker reconnects | Adopted | The warm reconnect scan decoded three new Events instead of 80,004 and reduced PostgreSQL exchanges from 13 to five for the same ordered candidates. | [Record](../storage/worker-delivery-history-reuse.md#worker-reconnect) |
+| 2026-12-21 | Memory | Reuse writer history under mixed Formation writes | Adopted | All six storage regressions passed. The candidate retained 70–85 MiB less anonymous memory in two matched isolated mixed-write runs. | [Record](../storage/writer-history-reuse.md) |
 | 2026-12-20 | Diagnosis | Verify active Team directory reads on the retained Ledger | Adopted | SQLite and PostgreSQL both return 95,793 Event rows instead of 136,399, with the same active placements and visible Team IDs. | [Record](../storage/active-team-directory-retained-ledger.md#results) |
 | 2026-12-20 | Wall | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
+| 2026-12-20 | CPU | Reuse committed Team history in wait and directory reads | Adopted | Held waits and Team directory Execute decoded fewer Events and used less CPU while preserving the existing wait SQL budget. | [Record](../storage/committed-history-reads.md) |
+| 2026-12-20 | Diagnosis | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
 | 2026-12-20 | Wall | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-20 | Diagnosis | Count Team replays while Message notices remain pending | Adopted | On both backends, one cold replay served 60 idle notice scans or two idle sweeps with the same pending result. | [Record](../storage/idle-message-notice-replays.md) |
 | 2026-12-20 | Diagnosis | Resume writer history from committed Team Events | Adopted | In the 40,000-Event fixture, the warm writer reads only the committed suffix on the measured commands. Member addition falls from 80,014 Event rows to one and Delivery input admission falls from 40,012 rows to one. | [Record](../storage/incremental-writer-history.md) |
+| 2026-12-20 | Latency | Separate Message expiry from notice history replay | Adopted | Expiry committed before blocked history replay, and a competing writer entered in both candidate runs. | [Record](../storage/message-sweep-writer.md#results) |
 | 2026-12-20 | Wall | Reuse one Team replay within a Member write transaction | Adopted | Both backends replayed one 20,000-Event history for each of the five prepared write cases. | [Record](../storage/one-replay-per-member-write.md) |
 | 2026-12-20 | Diagnosis | Count Event rows in the scoped single-table control | Adopted | Both backends returned 5,000 instead of 20,000 rows for the scoped operations. | [Record](../storage/scoped-single-table-control.md) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
@@ -59,6 +72,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
+| 2026-12-21 | Latency | Measure the Team status window notice read | On hold | Team status added one PostgreSQL statement with a p95 of 0.053–0.063 ms. CLI latency stayed inside A/A variation on both synthetic Teams. | [Record](../storage/team-show-window-notice-cost.md) |
 | 2026-12-20 | Diagnosis | Limit cancellation notice discovery to matching Events | On hold | Full-sweep scans dropped from about 65,000 ledger rows to at most 40 matching rows. Integration and migration rehearsal are pending. | [Record](../storage/cancellation-notice-index.md) |
 | 2026-12-20 | Diagnosis | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | Diagnosis | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
@@ -75,10 +90,18 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Memory | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Member listing with a changing observation timestamp | Stopped | The byte comparison included the receipt time of the refreshed observation. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
+| 2026-12-21 | Latency | Member listing with a short fixture Worker lease | Stopped | The Worker lease expired before the baseline sampling finished. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
 | 2026-12-20 | Wall | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
 | 2026-12-20 | Diagnosis | Validate the cancellation index probe | Stopped | Two probes stopped before valid comparison: direct index-name lookup missed the bitmap node and the next probe exposed a mismatch in the counted boundary. | [Record](../storage/cancellation-notice-index.md#stopped-index-probes) |
 | 2026-12-20 | Diagnosis | Capture conditions for Message notice replay samples | Stopped | Localized CPU headers interrupted the first queued run before samples. | [Record](../storage/idle-message-notice-replays.md#stopped-environment-capture) |
@@ -94,6 +117,10 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
+- **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Measure the Team status window notice read** — Repeat authorized Team status with retained notices and representative database latency if the query or its data distribution changes. ([Record](../storage/team-show-window-notice-cost.md))
 - **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Limit cancellation notice discovery to matching Events** — Run the same bound query on a representative Ledger. Before deployment, time the combined index build with writers stopped. ([Record](../storage/cancellation-notice-index.md))
 - **Validate the cancellation index probe** — Repeat the same bound query with recursive plan inspection and separate matching and returned row counts. ([Record](../storage/cancellation-notice-index.md#stopped-index-probes))

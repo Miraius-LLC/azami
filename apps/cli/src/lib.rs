@@ -21,6 +21,7 @@ pub mod task_selection;
 pub mod task_wait;
 pub mod team_directory;
 pub mod team_messages;
+mod worker_pairing;
 mod worker_registration;
 mod worker_running;
 
@@ -34,27 +35,34 @@ pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
-pub use config::{ConfigCommand, LocalConfig, explain_config};
+pub use config::{
+    ConfigCommand, LocalConfig, PluginCommand, explain_config, formation_communication_tag,
+};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, TrustFailure,
-    WorkerRetirementReason,
+    Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure, WorkerRetirementReason,
 };
 pub use formation::provisioned_ca;
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
-    RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
-    list_panes, lookup_enrolled_create, member_client, operator_client, read_enrolled_panes,
-    read_report_input, report_retry_command, submit_enrolled_create, task_completion_failure,
-    team_close_command_id, team_close_failure, team_inspection_command, team_rename_failure,
-    write_member_panes, write_member_status, write_prepared_member_status, write_run_end_result,
-    write_run_status, write_task_create_result, write_task_report_result, write_task_reports,
-    write_team_rename_result,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
+    MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,
+    end_run, enrolled_create_id, enrolled_create_source, list_panes, lookup_enrolled_create,
+    member_add_intent, member_client, operator_client, read_enrolled_panes, read_report_input,
+    report_retry_command, submit_enrolled_create, task_completion_failure, team_close_command_id,
+    team_close_failure, team_close_notice_failure, team_inspection_command, team_rename_failure,
+    write_member_panes, write_member_status, write_prepared_member_status,
+    write_run_end_notice_result, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports, write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{write_worker_recovery, write_worker_revocation};
+pub use worker_pairing::{
+    EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
+    worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
+    write_worker_recovery,
+};
+pub use worker_registration::write_worker_revocation;
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -158,7 +166,12 @@ pub enum Command {
         #[command(subcommand)]
         action: PaneCommand,
     },
-    /// Inspect shared configuration.
+    /// Inspect verified seating targets.
+    Target {
+        #[command(subcommand)]
+        action: PaneCommand,
+    },
+    /// Inspect settings and manage integrations.
     #[command(display_order = 102)]
     Config {
         #[command(subcommand)]
@@ -213,6 +226,9 @@ pub enum AgentCommand {
         /// Select a Member by ID within the selected Team.
         #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         member: Option<String>,
+        /// Arguments passed to Codex after `--`.
+        #[arg(last = true, allow_hyphen_values = true, conflicts_with = "team")]
+        arguments: Vec<std::ffi::OsString>,
     },
 }
 
@@ -226,10 +242,12 @@ pub enum ManagedAgentRuntime {
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
-    /// Remove the saved Operator credential for the configured server.
-    Forget,
+    /// Save the token from standard input, with hidden terminal input.
+    Save,
     /// Revoke the enrolled credential selected for this invocation.
     RevokeSelf,
+    /// Remove the saved token for the configured server.
+    Forget,
 }
 
 #[derive(Subcommand)]
@@ -373,7 +391,9 @@ pub enum WorkerCommand {
     Recover { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
+    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
+    Pairing { server: String },
+    /// Revoke a Worker as an Operator, authenticated via standard input.
     Revoke { server: String, node: String },
 }
 
@@ -735,6 +755,7 @@ mod tests {
                     runtime: ManagedAgentRuntime::Codex,
                     team: Some(team),
                     member: Some(member),
+                    ..
                 }
             } if team == "run:fixture" && member == "member-2"
         ));
@@ -804,6 +825,12 @@ mod tests {
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
         let id = "a".repeat(64);
+        assert!(matches!(
+            Cli::try_parse_from(["azami", "target", "list", "--operator", "--machine", &id])
+                .unwrap().command,
+            Command::Target { action: PaneCommand::List { machine: Some(value), operator: true } }
+                if value == id
+        ));
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();
         assert!(
             matches!(parsed.command, Command::Pane { action: PaneCommand::List { machine: Some(value), operator: false }} if value == id)
@@ -1292,8 +1319,7 @@ mod tests {
                 commands,
                 [
                     "azami server start --help",
-                    "azami login --help",
-                    "azami approve --help",
+                    "azami worker pairing --help",
                     "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",
@@ -1528,6 +1554,16 @@ pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
     };
     match event.hook_event_name.as_str() {
         "SessionStart" if clear("source") => return Some(ClaudeHook::ClearStart(event.session_id)),
+        "SessionStart"
+            if event
+                .fields
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|source| matches!(source, "startup" | "resume" | "fork"))
+                && !event.session_id.is_empty() =>
+        {
+            return Some(ClaudeHook::Observed(event.session_id));
+        }
         "SessionEnd" if clear("reason") => return Some(ClaudeHook::ClearEnd(event.session_id)),
         _ => {}
     }
@@ -1537,6 +1573,7 @@ pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
 pub enum ClaudeHook {
     ClearStart(String),
     ClearEnd(String),
+    Observed(String),
     Prompt(HookSubmission),
 }
 
@@ -1591,9 +1628,13 @@ mod receipt_hook_input_tests {
         assert!(
             matches!(read_claude_hook(clear.as_bytes()), Some(ClaudeHook::ClearStart(id)) if id == "next")
         );
-        for source in ["startup", "resume", "fork", "compact"] {
-            assert!(read_claude_hook(clear.replace("clear", source).as_bytes()).is_none());
+        for source in ["startup", "resume", "fork"] {
+            assert!(matches!(
+                read_claude_hook(clear.replace("clear", source).as_bytes()),
+                Some(ClaudeHook::Observed(id)) if id == "next"
+            ));
         }
+        assert!(read_claude_hook(clear.replace("clear", "compact").as_bytes()).is_none());
         let end = r#"{"hook_event_name":"SessionEnd","session_id":"old","reason":"clear"}"#;
         assert!(
             matches!(read_claude_hook(end.as_bytes()), Some(ClaudeHook::ClearEnd(id)) if id == "old")

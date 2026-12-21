@@ -17,13 +17,13 @@ fn fixture(run: &RunId) -> Vec<NewLedgerEvent> {
         "version=1\nid='survey'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
     )
     .unwrap();
-    let start = RunTransition::Start(RunStart {
+    let start = RunTransition::Start(Box::new(RunStart {
         definition,
         definition_digest: "fixture".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
         enrolled_create: None,
-    });
+    }));
     std::iter::once(start)
         .chain((1..COUNT).map(|i| RunTransition::SeatMember {
             member: MemberId(format!("member-{i}")),

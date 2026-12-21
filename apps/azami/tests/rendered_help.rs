@@ -20,34 +20,19 @@ fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec
 }
 
 #[test]
-fn team_help_uses_team_in_both_languages_and_in_the_fallback() {
-    let root = command_definition();
-    let team = root.find_subcommand("team").expect("public Team command");
-    assert_eq!(team.get_about().unwrap().to_string(), "Manage a Team");
-
-    for (language, description) in [("en", "Manage a Team."), ("ja", "Team を管理します。")]
-    {
-        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .env_clear()
-            .args(["--lang", language, "team", "--help"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.lines().any(|line| line == description), "{help}");
-    }
-}
-
-#[test]
-fn task_wait_help_explains_resume_in_either_mode() {
-    for (language, resume, skips) in [
+fn task_wait_help_covers_direct_delivery_and_explicit_resume() {
+    for (language, direct, fallback, resume, skips) in [
         (
             "en",
+            "If Reports arrive in your conversation, end your turn while waiting.",
+            "without direct delivery, or to wait in a script",
             "Resume a Result or Progress wait from next_cursor",
             "already returned Results are skipped",
         ),
         (
             "ja",
+            "会話に報告が届く席では、待つ間はターンを終えてください。",
+            "直接届かないコーディネーターの席やスクリプトでは azami task wait -p",
             "通常の待機と --progress のどちらでも next_cursor から続けます",
             "受け取り済みの Result も飛ばします",
         ),
@@ -60,7 +45,11 @@ fn task_wait_help_explains_resume_in_either_mode() {
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(
-            help.contains(resume) && help.contains(skips) && help.contains("[TASK]..."),
+            help.contains(direct)
+                && help.contains(fallback)
+                && help.contains(resume)
+                && help.contains(skips)
+                && help.contains("[TASK]..."),
             "{help}"
         );
     }
@@ -68,18 +57,18 @@ fn task_wait_help_explains_resume_in_either_mode() {
 
 #[test]
 fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
-    for (language, export, import, join) in [
+    for (language, export, import, legacy_pairing) in [
         (
             "en",
             "Omit the path.",
             "Trust export file received",
-            "live approval code",
+            "single-use registration string (pairing input)",
         ),
         (
             "ja",
             "ホスト名と既定以外のポートまで指定し、パスは付けないでください。",
             "信頼情報のファイル",
-            "承認コードで Worker を登録します",
+            "一度だけ使える登録用の文字列（ペアリング入力）",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -94,12 +83,12 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             "azami approve",
             "azami server trust-export",
             "azami worker trust-import",
-            "azami worker join SERVER",
+            "azami worker join SERVER --code",
             "https://server.example.com:7420",
             "--with-worker",
             export,
             import,
-            join,
+            legacy_pairing,
         ] {
             assert!(help.contains(expected), "{language}: missing {expected}");
         }

@@ -1,6 +1,5 @@
 use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{ConnectionFailure, MigrationFailure, compatibility};
-use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
@@ -298,6 +297,23 @@ async fn drop_postgres_fixture(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
+    let url = test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("a disposable PostgreSQL test database");
+    let mut connection = PgConnection::connect(&url)
+        .await
+        .expect("connect to the fixture database");
+    sqlx::query(create)
+        .execute(&mut connection)
+        .await
+        .expect("create the fixture schema");
+    let mut url = url::Url::parse(&url).expect("validated fixture URL");
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    url.into()
+}
+
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
     if marker == Some("1") {
         Ok(())
@@ -325,13 +341,17 @@ fn validate_postgres_test_url(
     if options.get_socket().is_some() {
         return Ok(());
     }
+    let mut hostaddr = inherited_hostaddr.and_then(|address| address.parse::<IpAddr>().ok());
     let mut explicit_host = url.has_host();
     let mut explicit_hostaddr = false;
     let mut explicit_tls_mode = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
             "host" => explicit_host = !value.is_empty(),
-            "hostaddr" => explicit_hostaddr = true,
+            "hostaddr" => {
+                hostaddr = Some(value.parse().map_err(|_| InvalidUrl)?);
+                explicit_hostaddr = true;
+            }
             "sslmode" | "ssl-mode" => explicit_tls_mode = true,
             _ => {}
         }
@@ -339,7 +359,7 @@ fn validate_postgres_test_url(
     if !explicit_host && !explicit_hostaddr {
         return Err(MissingEndpoint);
     }
-    let address = effective_hostaddr(&url, inherited_hostaddr).or_else(|| {
+    let address = hostaddr.or_else(|| {
         options
             .get_host()
             .trim_start_matches('[')
@@ -358,19 +378,6 @@ fn validate_postgres_test_url(
     } else {
         Err(TlsRequired)
     }
-}
-
-// SQLx exposes host and socket but has no hostaddr getter. Its last URL
-// parameter overrides the inherited address, which it ignores for Unix sockets.
-fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<IpAddr> {
-    let explicit = url
-        .query_pairs()
-        .filter(|(key, _)| key == "hostaddr")
-        .last();
-    explicit.map_or_else(
-        || inherited.and_then(|address| address.parse().ok()),
-        |(_, address)| address.parse().ok(),
-    )
 }
 
 #[cfg(test)]
@@ -578,12 +585,7 @@ mod target_tests {
     }
 }
 
-pub(crate) static BASELINE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
-pub(crate) const MIGRATION_HISTORY_QUERY: &str =
-    "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
-
-#[cfg(test)]
-pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/pre-baseline/postgres");
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[cfg(test)]
 mod admission_tests;
@@ -604,6 +606,8 @@ fn ledger_database(options: &PgConnectOptions) -> &str {
 /// # Errors
 /// Rejects invalid PostgreSQL connection settings.
 pub fn postgres_ledger_selector(raw: &str) -> Result<Vec<u8>, ConnectionFailure> {
+    use sha2::{Digest as _, Sha256};
+
     let url = url::Url::parse(raw).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
     let options = ledger_options(&url)?;
     let host = options.get_host();
@@ -642,139 +646,40 @@ pub fn postgres_ledger_selector(raw: &str) -> Result<Vec<u8>, ConnectionFailure>
     .map_err(|_| ConnectionFailure::InvalidConfiguration)
 }
 
+fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<std::net::IpAddr> {
+    let explicit = url
+        .query_pairs()
+        .filter(|(key, _)| key == "hostaddr")
+        .last();
+    explicit.map_or_else(
+        || inherited.and_then(|address| address.parse().ok()),
+        |(_, address)| address.parse().ok(),
+    )
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "The PostgreSQL adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
-    let url = url::Url::parse(url).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
-    let options = ledger_options(&url)?;
-    let database = ledger_database(&options);
+    let options: PgConnectOptions = url
+        .parse()
+        .map_err(|_| ConnectionFailure::InvalidConfiguration)?;
     // The pool retries connection refusals until its deadline and masks the
     // I/O cause. Use a single handshake to validate this deployment's settings.
     let classify = |error| connection_failure(error, &options);
-    let mut connection = options.connect().await.map_err(classify)?;
-    let target = LedgerTarget::resolve(&mut connection, database).await?;
+    let connection = options.connect().await.map_err(classify)?;
     connection.close().await.map_err(classify)?;
     PgPoolOptions::new()
-        .after_connect(move |connection, _| {
-            let target = target.clone();
-            Box::pin(async move { target.bind(connection).await })
-        })
         .connect_with(options.clone())
         .await
         .map_err(classify)
 }
 
-#[derive(Clone)]
-struct LedgerTarget {
-    database: String,
-    schema: String,
-    oid: i64,
-}
-
-impl LedgerTarget {
-    async fn resolve(
-        connection: &mut PgConnection,
-        database: &str,
-    ) -> Result<Self, ConnectionFailure> {
-        let (role, path, default): (String, String, bool) = sqlx::query_as(
-            "SELECT current_user::text, setting, source = 'default'
-             FROM pg_catalog.pg_settings
-             WHERE name = 'search_path' AND pg_catalog.current_database() = $1",
-        )
-        .bind(database)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|_| ConnectionFailure::InvalidSchema)?
-        .ok_or(ConnectionFailure::InvalidSchema)?;
-
-        let schema = if default && path == r#""$user", public"# {
-            if Self::usable_namespace(connection, &role).await?.is_some() {
-                role
-            } else {
-                "public".to_owned()
-            }
-        } else {
-            let schema = Self::first_configured_schema(connection, &path).await?;
-            if schema == "$user" { role } else { schema }
-        };
-        let oid = Self::usable_namespace(connection, &schema)
-            .await?
-            .ok_or(ConnectionFailure::InvalidSchema)?;
-        Ok(Self {
-            database: database.to_owned(),
-            schema,
-            oid,
-        })
-    }
-
-    async fn first_configured_schema(
-        connection: &mut PgConnection,
-        path: &str,
-    ) -> Result<String, ConnectionFailure> {
-        // Read the first configured identifier before PostgreSQL resolves away
-        // missing namespaces. Quoted identifiers may contain commas.
-        let names: Vec<String> = sqlx::query_scalar(
-            r#"SELECT pg_catalog.parse_ident(
-                substring($1 from '^\s*("(?:[^"]|"")*"|[^,]+)'), true)"#,
-        )
-        .bind(path)
-        .fetch_one(connection)
-        .await
-        .map_err(|_| ConnectionFailure::InvalidSchema)?;
-        match names.as_slice() {
-            [name] => Ok(name.clone()),
-            _ => Err(ConnectionFailure::InvalidSchema),
-        }
-    }
-
-    async fn usable_namespace(
-        connection: &mut PgConnection,
-        schema: &str,
-    ) -> Result<Option<i64>, ConnectionFailure> {
-        if schema.starts_with("pg_") || schema == "information_schema" {
-            return Err(ConnectionFailure::InvalidSchema);
-        }
-        sqlx::query_scalar(
-            "SELECT oid::bigint FROM pg_catalog.pg_namespace
-             WHERE nspname = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
-        )
-        .bind(schema)
-        .fetch_optional(connection)
-        .await
-        .map_err(|_| ConnectionFailure::InvalidSchema)
-    }
-
-    async fn bind(&self, connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-        let bound: Option<String> = sqlx::query_scalar(
-            "/* Bind the new Ledger connection to its verified target. */
-             SELECT pg_catalog.set_config(
-                 'search_path', pg_catalog.format('%I, pg_temp', nspname), false
-             )
-             FROM pg_catalog.pg_namespace
-             WHERE pg_catalog.current_database() = $1
-               AND nspname = $2 AND oid::bigint = $3
-               AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
-        )
-        .bind(&self.database)
-        .bind(&self.schema)
-        .bind(self.oid)
-        .fetch_optional(connection)
-        .await?;
-        bound
-            .map(|_| ())
-            .ok_or_else(|| sqlx::Error::Configuration(Box::new(ConnectionFailure::InvalidSchema)))
-    }
-}
-
 fn connection_failure(error: sqlx::Error, options: &PgConnectOptions) -> ConnectionFailure {
     use ConnectionFailure as Cause;
     match error {
-        sqlx::Error::Configuration(error) => error
-            .downcast_ref::<ConnectionFailure>()
-            .copied()
-            .unwrap_or(Cause::InvalidConfiguration),
+        sqlx::Error::Configuration(_) => Cause::InvalidConfiguration,
         sqlx::Error::Tls(_) => Cause::TlsFailed,
         sqlx::Error::PoolTimedOut => Cause::Timeout,
         sqlx::Error::Database(error) => match error.code().as_deref() {
@@ -840,12 +745,7 @@ pub(super) async fn migrate_diagnosed(
     deadline: Option<Instant>,
     diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    let first = migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics).await;
-    compatibility::reconcile_commit(
-        first,
-        migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics),
-    )
-    .await
+    migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await
 }
 
 #[cfg(test)]
@@ -875,23 +775,12 @@ async fn migrate_with_diagnostics(
     // SQLx's session lock also serializes with pre-contract binaries. Never
     // put a connection with session settings or a session lock back in the pool.
     connection.close_on_drop();
-    let original_timeouts: (String, String) = compatibility::within_startup(deadline, async {
-        let original = if deadline.is_some() {
-            sqlx::query_as(
-                "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')",
-            )
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(failed)?
-        } else {
-            Default::default()
-        };
+    compatibility::within_startup(deadline, async {
         set_migration_timeouts(&mut connection, deadline, false).await?;
         connection.lock().await.map_err(|error| match error {
             sqlx::migrate::MigrateError::Execute(error) => failed(error),
             _ => MigrationFailure::Apply,
-        })?;
-        Ok(original)
+        })
     })
     .await?;
     let mut transaction =
@@ -907,25 +796,14 @@ async fn migrate_with_diagnostics(
             .map_err(failed)?;
         writer = Some(hold);
         validate_and_apply(&mut transaction, migrations, deadline).await?;
-        if deadline.is_some() {
-            // The startup estimate limits the work before COMMIT. Await
-            // COMMIT under the deployment's original PostgreSQL settings.
-            sqlx::query("SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)")
-                .bind(&original_timeouts.0)
-                .bind(&original_timeouts.1)
-                .execute(&mut *transaction)
-                .await
-                .map_err(failed)?;
+        set_migration_timeouts(&mut transaction, deadline, true).await
+    })
+    .await
+    .and_then(|()| {
+        if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(MigrationFailure::StartupTimeout);
         }
         Ok(())
-    })
-    .await;
-    let result = result.and_then(|()| {
-        if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
-            Err(MigrationFailure::StartupTimeout)
-        } else {
-            Ok(())
-        }
     });
     if let Err(failure) = result {
         let rollback = transaction.rollback();
@@ -941,7 +819,7 @@ async fn migrate_with_diagnostics(
         Some(writer) => writer.complete(true, commit).await,
         None => commit.await,
     }
-    .map_err(|error| compatibility::commit_failure(deadline, &error))?;
+    .map_err(failed)?;
     connection
         .unlock()
         .await
@@ -970,17 +848,15 @@ async fn set_migration_timeouts(
     Ok(())
 }
 
-async fn validate_and_apply(
+const MIGRATION_HISTORY_QUERY: &str =
+    "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
+
+async fn validate_release(
     connection: &mut PgConnection,
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    #[cfg(test)]
-    if !std::ptr::eq(migrations, &BASELINE_MIGRATIONS) {
-        return validate_and_apply_legacy(connection, migrations, deadline).await;
-    }
-
-    let [baseline, successor] = compatibility::migration_plan(migrations, 16, 17)?;
+    let plan = compatibility::release_plan(migrations, crate::Backend::Postgres)?;
     let fail = |failure| {
         move |error: sqlx::Error| compatibility::database_failure(deadline, &error, failure)
     };
@@ -1007,7 +883,7 @@ async fn validate_and_apply(
             .map_err(|error| {
                 compatibility::migration_error(deadline, error, MigrationFailure::Apply)
             })?;
-        for migration in [baseline, successor] {
+        for migration in &plan {
             set_migration_timeouts(connection, deadline, true).await?;
             connection
                 .apply(&migrations.table_name, migration)
@@ -1025,7 +901,8 @@ async fn validate_and_apply(
         .fetch_all(&mut *connection)
         .await
         .map_err(fail(MigrationFailure::InvalidHistory))?;
-    let current = compatibility::validate_history(&records, [baseline, successor])?;
+    let applied = compatibility::release_history(&records, &plan)?;
+    let current = applied >= 2;
 
     let actual: Vec<String> = sqlx::query_scalar(include_str!("postgres/baseline_catalog.sql"))
         .fetch_all(&mut *connection)
@@ -1092,12 +969,12 @@ async fn validate_and_apply(
     if !required {
         return Err(MigrationFailure::IncompleteSchema);
     }
-    if !current {
-        if deadline.is_some() {
-            return Err(MigrationFailure::RequiresMigration);
-        }
+    let pending = &plan[applied..];
+    compatibility::admit_release_suffix(applied, pending, deadline)?;
+    for migration in pending {
+        set_migration_timeouts(connection, deadline, true).await?;
         connection
-            .apply(&migrations.table_name, successor)
+            .apply(&migrations.table_name, migration)
             .await
             .map_err(|error| {
                 compatibility::migration_error(deadline, error, MigrationFailure::Apply)
@@ -1106,8 +983,22 @@ async fn validate_and_apply(
     Ok(())
 }
 
+async fn validate_and_apply(
+    connection: &mut PgConnection,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    #[cfg(test)]
+    if migrations.iter().next().is_some_and(|migration| {
+        migration.version != compatibility::release_baseline(crate::Backend::Postgres)
+    }) {
+        return validate_test_migrations(connection, migrations, deadline).await;
+    }
+    validate_release(connection, migrations, deadline).await
+}
+
 #[cfg(test)]
-async fn validate_and_apply_legacy(
+async fn validate_test_migrations(
     connection: &mut PgConnection,
     migrations: &Migrator,
     deadline: Option<Instant>,
@@ -1207,6 +1098,102 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_report_upgrade_preserves_direct_delivery_evidence() {
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        let schema = "azami_direct_report_upgrade";
+        sqlx::query("CREATE SCHEMA azami_direct_report_upgrade")
+            .execute(&setup)
+            .await
+            .unwrap();
+        let pool = schema_pool(&options, schema).await;
+        let previous = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 18)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&pool, &previous, None).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../docs/experiments/server/fixtures/direct-report-migration/seed.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let snapshot = || {
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT count(*), md5(string_agg(row(delivery_id, kind, team_id, member_id,
+                     message_sequence, state, reason, outcome_ms, notice_body, offer_route,
+                     started_ms, input_unknown)::text, '' ORDER BY delivery_id))
+                 FROM azami_direct_deliveries",
+            )
+            .fetch_one(&pool)
+        };
+        let original = snapshot().await.unwrap();
+        assert_eq!(original.0, 32_000);
+        let mut broken = Migrator {
+            migrations: MIGRATIONS.iter().cloned().collect::<Vec<_>>().into(),
+            ..Migrator::DEFAULT
+        };
+        let report_migration = broken
+            .migrations
+            .to_mut()
+            .iter_mut()
+            .find(|migration| migration.version == 19)
+            .unwrap();
+        report_migration.sql = sqlx::SqlStr::from_static(concat!(
+            include_str!("../migrations/postgres/0019_direct_report_delivery.sql"),
+            "\nSELECT * FROM missing_fixture_table;",
+        ));
+        assert_eq!(
+            migrate_with(&pool, &broken, None).await,
+            Err(MigrationFailure::Apply)
+        );
+        assert_eq!(snapshot().await.unwrap(), original);
+        let before: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before, 18);
+
+        let started = Instant::now();
+        migrate(&pool, None).await.unwrap();
+        println!(
+            "explicit migration events=80000 deliveries=32000 elapsed_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+        assert_eq!(snapshot().await.unwrap(), original);
+        let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 20);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_pending_window_notices")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0,
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_ledger_events")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            80_000,
+        );
+        sqlx::query("DROP SCHEMA azami_direct_report_upgrade CASCADE")
+            .execute(&setup)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_rejects_applied_migration_without_event_table() {
         let database = crate::PostgresDatabase::create().await.unwrap();
         let url = database.url();
@@ -1237,12 +1224,9 @@ mod tests {
         tx.ensure_migrations_table("_sqlx_migrations")
             .await
             .unwrap();
-        tx.apply(
-            "_sqlx_migrations",
-            BASELINE_MIGRATIONS.iter().next().unwrap(),
-        )
-        .await
-        .unwrap();
+        tx.apply("_sqlx_migrations", MIGRATIONS.iter().next().unwrap())
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO azami_worker_registrations (node_id, origin, pairing_expires_at_ms, worker_digest, revoked, display_name)
              VALUES ('node', 'https://fixture.example', 0, $1, TRUE, 'Fixture')",
@@ -1272,7 +1256,7 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, [16, 17]);
+        assert_eq!(versions, [16, 17, 18, 19, 20, 21, 22]);
         let actual: (String, String, Vec<u8>, bool, String) = sqlx::query_as(
             "SELECT node_id, origin, worker_digest, revoked, display_name FROM azami_worker_registrations",
         ).fetch_one(&pool).await.unwrap();
@@ -1296,6 +1280,169 @@ mod tests {
             .execute(&control)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL fixture"]
+    async fn postgres_direct_delivery_upgrades_0015_without_rewriting_events() {
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        let previous = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version <= 15)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        let through_seats = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version <= 16)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        let sample = std::env::var_os("AZAMI_DIRECT_MIGRATION_SAMPLE").is_some();
+        let trials = if sample { 3 } else { 1 };
+        let schemas = [
+            (
+                "azami_direct_upgrade_1",
+                "CREATE SCHEMA azami_direct_upgrade_1",
+            ),
+            (
+                "azami_direct_upgrade_2",
+                "CREATE SCHEMA azami_direct_upgrade_2",
+            ),
+            (
+                "azami_direct_upgrade_3",
+                "CREATE SCHEMA azami_direct_upgrade_3",
+            ),
+        ];
+        for (index, (schema, create)) in schemas.into_iter().take(trials).enumerate() {
+            sqlx::query(create).execute(&setup).await.unwrap();
+            let pool = schema_pool(&options, schema).await;
+            migrate_with(&pool, &previous, None).await.unwrap();
+            let fixture = if sample {
+                r#"
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'old-' || i, 'team-' || i, 'member_seated_with_actor', 1, 1,
+                    jsonb_build_object('member_seated_with_actor', jsonb_build_object(
+                        'member', 'member', 'binding', jsonb_build_object(
+                            'node_id', 'old', 'pane_id', 'old', 'session_id', 'old'
+                        )))::text
+                FROM generate_series(1, 1000) i;
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'rebound-' || i, 'team-' || i, 'member_rebound', 1, 2,
+                    jsonb_build_object('member_rebound', jsonb_build_object(
+                        'member', 'member', 'binding', jsonb_build_object(
+                            'node_id', 'current', 'pane_id', 'pane-' || i, 'session_id', 'session-' || i
+                        )))::text
+                FROM generate_series(1, 1000) i;
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                SELECT 'message-' || i, 'team-' || (i % 1000 + 1), 'message_recorded', 1, 3,
+                       '{"message_recorded":{"by":"member"}}'
+                FROM generate_series(1, 78000) i;
+                "#
+            } else {
+                r#"
+                INSERT INTO azami_ledger_events
+                    (event_id, run_id, event_type, schema_version, occurred_at, transition)
+                VALUES
+                    ('old', 'team', 'member_seated_with_actor', 1, 1,
+                     '{"member_seated_with_actor":{"member":"member","binding":{"node_id":"old","pane_id":"old","session_id":"old"}}}'),
+                    ('rebound', 'team', 'member_rebound', 1, 2,
+                     '{"member_rebound":{"member":"member","binding":{"node_id":"current","pane_id":"pane","session_id":"session"}}}'),
+                    ('vacated-seed', 'team', 'member_seated_with_actor', 1, 3,
+                     '{"member_seated_with_actor":{"member":"vacated","binding":{"node_id":"old","pane_id":"vacated","session_id":"vacated"}}}'),
+                    ('vacated', 'team', 'member_unseated', 1, 4, '{"member_unseated":{"member":"vacated"}}'),
+                    ('ended-seed', 'ended', 'member_seated_with_actor', 1, 1,
+                     '{"member_seated_with_actor":{"member":"ended","binding":{"node_id":"old","pane_id":"ended","session_id":"ended"}}}'),
+                    ('ended', 'ended', 'run_ended', 1, 2, '{"run_ended":{}}');
+                "#
+            };
+            sqlx::raw_sql(fixture).execute(&pool).await.unwrap();
+            let history = || {
+                sqlx::query_as::<_, (i64, Vec<u8>)>(
+                    "SELECT version, checksum FROM _sqlx_migrations ORDER BY version",
+                )
+                .fetch_all(&pool)
+            };
+            let events = || {
+                sqlx::query_as::<_, (i64, String)>(
+                "SELECT count(*), md5(string_agg(transition, '' ORDER BY sequence)) FROM azami_ledger_events",
+            ).fetch_one(&pool)
+            };
+            let prefix = history().await.unwrap();
+            let original = events().await.unwrap();
+            assert_eq!(prefix.last().unwrap().0, 15);
+            assert_eq!(original.0, if sample { 80_000 } else { 6 });
+            let startup = || Some(Instant::now() + Duration::from_secs(11));
+            assert_eq!(
+                migrate(&pool, startup()).await,
+                Err(MigrationFailure::RequiresMigration)
+            );
+            assert_eq!(history().await.unwrap(), prefix);
+            let started = Instant::now();
+            migrate_with(&pool, &through_seats, None).await.unwrap();
+            let elapsed = started.elapsed();
+            let applied = history().await.unwrap();
+            assert_eq!(applied.len(), prefix.len() + 1);
+            assert_eq!(&applied[..prefix.len()], prefix);
+            assert_eq!(applied.last().unwrap().0, 16);
+            assert_eq!(events().await.unwrap(), original);
+            let seats: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT node_id, pane_id, session_id, placement_event_id FROM azami_delivery_seats",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            if sample {
+                assert_eq!(seats.len(), 1000);
+                assert!(seats.iter().all(|(node, pane, session, event)| {
+                    let suffix = pane.strip_prefix("pane-").unwrap();
+                    node == "current"
+                        && session == &format!("session-{suffix}")
+                        && event == &format!("rebound-{suffix}")
+                }));
+                println!(
+                    "direct_migration trial={} events=80000 elapsed_ms={}",
+                    index + 1,
+                    elapsed.as_secs_f64() * 1000.0
+                );
+            } else {
+                assert_eq!(
+                    seats,
+                    [(
+                        "current".into(),
+                        "pane".into(),
+                        "session".into(),
+                        "rebound".into()
+                    )]
+                );
+            }
+            assert_eq!(
+                migrate_with(&pool, &previous, startup()).await,
+                Err(MigrationFailure::IncompatibleGeneration)
+            );
+            assert_eq!(
+                migrate(&pool, startup()).await,
+                Err(MigrationFailure::RequiresMigration)
+            );
+            assert_eq!(history().await.unwrap(), applied);
+            migrate(&pool, None).await.unwrap();
+            let latest = history().await.unwrap();
+            assert_eq!(&latest[..applied.len()], applied);
+            assert_eq!(latest.last().unwrap().0, 20);
+            assert_eq!(events().await.unwrap(), original);
+            migrate(&pool, startup()).await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1344,10 +1491,10 @@ mod tests {
                 .into(),
             ..Migrator::DEFAULT
         };
-        migrate_with(&fresh, &MIGRATIONS, startup()).await.unwrap();
+        migrate(&fresh, startup()).await.unwrap();
         migrate_with(&upgrade, &formation, startup()).await.unwrap();
         assert_eq!(
-            migrate_with(&upgrade, &MIGRATIONS, startup()).await,
+            migrate(&upgrade, startup()).await,
             Err(MigrationFailure::RequiresMigration)
         );
         let batch_36 = Migrator {
@@ -1388,7 +1535,7 @@ mod tests {
         assert_eq!(history().await.unwrap(), expected);
 
         assert_eq!(
-            migrate_with(&upgrade, &MIGRATIONS, startup()).await,
+            migrate(&upgrade, startup()).await,
             Err(MigrationFailure::RequiresMigration)
         );
         assert_eq!(history().await.unwrap(), expected);
@@ -1431,7 +1578,7 @@ mod tests {
                      VALUES ('legacy-node', 'https://legacy.example', $1, 0)")
             .bind(&[37_u8; 32][..]).execute(&upgrade).await.unwrap();
         assert_eq!(
-            migrate_with(&upgrade, &MIGRATIONS, startup()).await,
+            migrate(&upgrade, startup()).await,
             Err(MigrationFailure::RequiresMigration)
         );
         assert_eq!(history().await.unwrap(), expected);
@@ -1459,14 +1606,40 @@ mod tests {
                 .unwrap();
         assert_eq!(digests, [vec![7; 32], vec![37; 32]]);
         assert_eq!(history().await.unwrap(), expected);
-        migrate_with(&upgrade, &MIGRATIONS, startup())
-            .await
-            .unwrap();
         let names = MIGRATIONS
             .iter()
             .find(|migration| migration.version == 15)
             .unwrap();
         expected.push((15, names.checksum.to_vec()));
+        let through_names = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 15)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_names, startup())
+            .await
+            .unwrap();
+        assert_eq!(history().await.unwrap(), expected);
+        assert_eq!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        migrate(&upgrade, None).await.unwrap();
+        let seats = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 16)
+            .unwrap();
+        expected.push((16, seats.checksum.to_vec()));
+        expected.extend(
+            MIGRATIONS
+                .iter()
+                .filter(|entry| entry.version > 16)
+                .map(|entry| (entry.version, entry.checksum.to_vec())),
+        );
         assert_eq!(history().await.unwrap(), expected);
         assert_eq!(
             migrate_with(&upgrade, &through_enrollment, startup()).await,
@@ -1554,7 +1727,7 @@ mod tests {
             assert_eq!(tables.len(), 5);
         }
 
-        migrate_with(&upgrade, &MIGRATIONS, None).await.unwrap();
+        migrate(&upgrade, None).await.unwrap();
         let registration: (String, Vec<u8>, bool) = sqlx::query_as(
             "SELECT origin, worker_digest, revoked FROM azami_worker_registrations
              WHERE node_id = 'node-before-upgrade'",
@@ -1615,6 +1788,104 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_fresh_startup_uses_the_deadline_and_rolls_back_partial_schema() {
+        use sqlx::migrate::{Migration, MigrationType};
+
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        sqlx::query("CREATE DATABASE azami_fresh_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test owns a disposable database."
+        )]
+        let pool = PgPoolOptions::new()
+            .connect_with(options.database("azami_fresh_startup"))
+            .await
+            .unwrap();
+        let mut migrations: Vec<_> = MIGRATIONS.iter().cloned().collect();
+        migrations.push(Migration::new(
+            997,
+            "interrupt fresh initialization".into(),
+            MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE azami_interrupted (id BIGINT);
+                 SELECT pg_sleep(30)",
+            ),
+            false,
+        ));
+        let interrupted = Migrator {
+            migrations: migrations.into(),
+            ..Migrator::DEFAULT
+        };
+        let mut inspector = pool.acquire().await.unwrap();
+        let startup = || Some(Instant::now() + Duration::from_secs(5));
+        let migration = migrate_with(&pool, &interrupted, startup());
+        tokio::pin!(migration);
+        let reached_sql = async {
+            loop {
+                let sleeping: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event = 'PgSleep')",
+                )
+                .fetch_one(&mut *inspector)
+                .await
+                .unwrap();
+                if sleeping {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut migration => panic!("startup ended before the last migration's SQL: {result:?}"),
+            () = reached_sql => {}
+        }
+        assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
+
+        let objects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace",
+        )
+        .fetch_one(&mut *inspector)
+        .await
+        .unwrap();
+        assert_eq!(
+            objects, 0,
+            "schema, migration history, and metadata roll back"
+        );
+        drop(inspector);
+
+        migrate(&pool, startup()).await.unwrap();
+        let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<_> = MIGRATIONS
+            .iter()
+            .map(|migration| (migration.version, migration.checksum.to_vec()))
+            .collect();
+        assert_eq!(applied, expected);
+        let generation: i64 =
+            sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(generation, 1);
+        pool.close().await;
+        sqlx::query("DROP DATABASE azami_fresh_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_additive_startup_refuses_the_previous_image() {
         let database = crate::PostgresDatabase::create().await.unwrap();
         let url = database.url();
@@ -1632,8 +1903,7 @@ mod tests {
             &MIGRATIONS,
             migrate_with,
             "BEGIN",
-            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE",
-            true
+            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE"
         );
         pool.close().await;
     }

@@ -71,6 +71,7 @@ pub(crate) fn wire_overview(
                     .map(|task| {
                         Ok(wire::OpenTaskStatus {
                             task_id: task.task.0,
+                            summary: Some(task.summary),
                             has_result: task.has_result,
                             latest_report: task.latest_report.map(report).transpose()?.into(),
                             ..Default::default()
@@ -127,7 +128,7 @@ fn report(value: azami_application::StatusReport) -> Result<wire::StatusReport, 
 mod tests {
     use super::*;
     use azami_storage::{MigrationMode, Storage};
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     #[tokio::test]
     async fn display_name_projection_uses_authorized_registrations() {
@@ -144,8 +145,15 @@ mod tests {
         let origin = "https://server.example";
         let node = "fixture-node".to_owned();
         let second = "fixture-second-node".to_owned();
-        for (id, digest) in [(&node, [92; 32]), (&second, [95; 32])] {
-            azami_storage::test_fixtures::seed_enrolled_worker(&storage, id, origin, &digest)
+        for (id, pairing, digest) in [(&node, [91; 32], [92; 32]), (&second, [94; 32], [95; 32])] {
+            assert!(
+                storage
+                    .create_worker_pairing(id, origin, &pairing, Duration::from_secs(60))
+                    .await
+                    .unwrap()
+            );
+            storage
+                .redeem_worker_pairing(origin, &pairing, &digest)
                 .await
                 .unwrap();
             storage

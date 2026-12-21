@@ -11,6 +11,12 @@ impl Manager for NativeManager {
             Platform::Linux => inspect(paths, &Systemctl),
         }
     }
+    fn inspect_update(&self, paths: &Paths) -> Result<Option<Job>, Error> {
+        match self.0 {
+            Platform::Mac => Launchctl.inspect(paths),
+            Platform::Linux => inspect_unit(paths, &Systemctl, true),
+        }
+    }
     fn action(&self, args: &[String]) -> Result<(), Error> {
         match self.0 {
             Platform::Mac => Launchctl.action(args),
@@ -103,6 +109,14 @@ fn run_control(program: &str, args: &[String]) -> Result<(bool, String), Error> 
 }
 
 fn inspect(paths: &Paths, control: &impl Control) -> Result<Option<Job>, Error> {
+    inspect_unit(paths, control, false)
+}
+
+fn inspect_unit(
+    paths: &Paths,
+    control: &impl Control,
+    recovering: bool,
+) -> Result<Option<Job>, Error> {
     let (ok, text) = control.run(&[
         "show".into(),
         paths.label.clone(),
@@ -125,7 +139,6 @@ fn inspect(paths: &Paths, control: &impl Control) -> Result<Option<Job>, Error> 
     }
     if values.get("LoadState") != Some(&"loaded")
         || values.get("DropInPaths") != Some(&"")
-        || values.get("NeedDaemonReload") != Some(&"no")
         || values.get("FragmentPath").copied() != paths.plist.to_str()
     {
         return Err(Error::DefinitionConflict);
@@ -145,6 +158,12 @@ fn inspect(paths: &Paths, control: &impl Control) -> Result<Option<Job>, Error> 
         Some("activating" | "deactivating") => "transitioning",
         _ => "unknown",
     };
+    let safe_reload = recovering && pid == 0 && matches!(state, "stopped" | "failed");
+    match values.get("NeedDaemonReload").copied() {
+        Some("no") => {}
+        Some("yes") if safe_reload => {}
+        _ => return Err(Error::DefinitionConflict),
+    }
     Ok(Some(Job {
         path: paths.plist.clone(),
         arguments: arguments(paths, &manifest.plan)?,
@@ -256,7 +275,7 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
         .map_err(|_| Error::StartFailed)?;
     wait_started(paths, manager).await
 }
-async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+pub(super) async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
     // --no-block avoids waiting for the stop job inside systemctl. The poll
     // window is checked between observations; each manager call has its own
@@ -292,8 +311,20 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
+    reload_updated_definition(paths, manager)?;
+    start_updated(paths, manager).await
+}
+
+pub(super) fn reload_updated_definition(
+    paths: &Paths,
+    manager: &impl Manager,
+) -> Result<(), Error> {
     enable(paths)?;
     manager.action(&["daemon-reload".into()])?;
+    Ok(())
+}
+
+pub(super) async fn start_updated(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
     manager.action(&["reset-failed".into(), paths.label.clone()])?;
     manager
@@ -368,10 +399,21 @@ pub(super) fn validate_managed_start(paths: &Paths) -> Result<Manifest, Error> {
             Err(Error::OperationFailed)
         }
     }
-    owned(paths, &FilesOnly)?
+    let update = read_update(paths)?;
+    if update.as_ref().is_some_and(|update| !update.starting) {
+        return Err(Error::AdapterRestartRequired);
+    }
+    let manifest = owned(paths, &FilesOnly)?
         .0
         .filter(|_| paths.plist.exists())
-        .ok_or(Error::DefinitionConflict)
+        .ok_or(Error::DefinitionConflict)?;
+    if update
+        .as_ref()
+        .is_some_and(|update| manifest != update.next)
+    {
+        return Err(Error::AdapterRestartRequired);
+    }
+    Ok(manifest)
 }
 
 #[cfg(target_os = "linux")]
@@ -420,7 +462,7 @@ mod tests {
             executable: "/bin/sh".into(),
             config: None,
             working_directory: home.clone(),
-            provider_socket: home.join("herdr.sock"),
+            provider_socket: Some(home.join("herdr.sock")),
             provider_source: "default".into(),
             environment: BTreeMap::from([
                 ("HOME".into(), string(&home).unwrap()),
@@ -721,6 +763,21 @@ mod tests {
                 Err(Error::DefinitionConflict)
             ));
         }
+        let dirty = base.replace("NeedDaemonReload=no", "NeedDaemonReload=yes");
+        assert!(inspect_unit(&paths, &show(dirty.clone(), true), true).is_err());
+        let inactive = dirty
+            .replace("MainPID=42", "MainPID=0")
+            .replace("ActiveState=active", "ActiveState=inactive");
+        assert!(inspect(&paths, &show(inactive.clone(), true)).is_err());
+        assert_eq!(
+            inspect_unit(&paths, &show(inactive.clone(), true), true)
+                .unwrap()
+                .unwrap()
+                .state,
+            "stopped"
+        );
+        let drop_in = inactive.replace("DropInPaths=", "DropInPaths=/foreign.conf");
+        assert!(inspect_unit(&paths, &show(drop_in, true), true).is_err());
         assert!(matches!(
             inspect(&paths, &show(String::new(), false)),
             Err(Error::ManagerUnavailable)

@@ -561,6 +561,7 @@ pub(super) async fn run(
     json_output: bool,
     language: azami_i18n::Language,
     selection: azami_client::formation_entry::FormationEntryActor,
+    target: Option<azami_plugin::TargetId>,
 ) -> Result<(), Error> {
     use std::io::IsTerminal as _;
 
@@ -576,7 +577,7 @@ pub(super) async fn run(
     let member_launch = if json_output {
         None
     } else {
-        crate::owned_mcp::Launch::from_environment(selection)
+        crate::owned_mcp::Launch::from_environment(selection, target)
             .await
             .map_err(|_| Error::OwnedWorker)?
     };

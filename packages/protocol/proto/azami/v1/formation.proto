@@ -23,6 +23,15 @@ service HandshakeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
 }
 
+// Exchanges a scoped pairing input for a protected credential.
+// Advertised as auth.enrollment.
+service EnrollmentService {
+  // A negotiated caller presents the pairing input as an Authorization bearer.
+  // A successful response carries the new credential in the sensitive
+  // Azami-Enrollment-Credential response header. Redact both headers.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
 // Streams Deliveries to Workers and accepts Receipts and observations.
 service WorkerService {
   // Open an outbound subscription from a Worker to the server.
@@ -89,6 +98,62 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
+// Outcomes for Workers that advertise worker.direct-delivery-window-v2.
+service DirectDeliveryService {
+  rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
+}
+
+message ReportDirectDeliveryOutcomeRequest {
+  string delivery_id = 1;
+  string connection_generation = 2;
+  DirectDeliveryOutcome outcome = 3;
+  // A user-facing explanation for non-delivery. Omit on success.
+  string reason = 4;
+  // Route selected by the Worker, when it could identify the agent.
+  DirectDeliveryRoute route = 5;
+  // Identity from the offer whose outcome this request reports.
+  optional string window_id = 6;
+  CodexDeliveryCheck codex_check = 7;
+  // Echo the reference of the direct offer being acknowledged.
+  optional string direct_offer_reference = 8;
+  // False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+  // available for history checks on this subscription. Older Workers omit it.
+  optional bool reconciliation_pending = 9;
+}
+
+message CodexDeliveryCheck {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_HELD_BEFORE_INPUT = 1;
+    STATE_LOADED = 2;
+    STATE_STILL_UNLOADED = 3;
+  }
+  State state = 1;
+  // The expected session in the read-only offer. Omitted for the initial refusal.
+  string session_id = 2;
+}
+
+message ReportDirectDeliveryOutcomeResponse {}
+
+enum DirectDeliveryOutcome {
+  // Retired draft outcomes for the unloaded, ready, and still-unloaded checks.
+  reserved 4 to 6;
+  DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
+  DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
+  DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
+  // A Message is queued in Codex and still needs pickup evidence.
+  DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7;
+}
+
+enum DirectDeliveryRoute {
+  DIRECT_DELIVERY_ROUTE_UNSPECIFIED = 0;
+  DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1;
+  DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2;
+  DIRECT_DELIVERY_ROUTE_TERMINAL = 3;
+  DIRECT_DELIVERY_ROUTE_CODEX_QUEUED = 4;
+}
+
 message RequestManagedRestartRequest {
   string team_id = 1;
   string member_id = 2;
@@ -134,6 +199,7 @@ message TeamMessageRequest {
   oneof action {
     LookupTeamMessage lookup = 3;
     ReadTeamMessage read = 4;
+    ListSentTeamMessages list_sent = 5;
   }
 }
 
@@ -143,6 +209,8 @@ message PrepareTeamMessage {
     string coordinator_team_id = 2;
     string own_member_id = 3;
     string coordinator_team_name = 5;
+    // A separate destination so older Servers reject it instead of matching a Role.
+    string own_exact_member_id = 6;
     bool all_coordinators = 18;
   }
   bytes body_sha256 = 4 [debug_redact = true];
@@ -162,12 +230,28 @@ message ReadTeamMessage {
   reserved 4;
 }
 
+message ListSentTeamMessages {
+  bool undelivered = 1;
+}
+
+message SentTeamMessagePage {
+  repeated SentTeamMessage messages = 1;
+  uint64 remaining = 2;
+}
+
+message SentTeamMessage {
+  TeamMessageReceipt receipt = 1;
+  optional string preview = 2 [debug_redact = true];
+  int64 delivery_unix_ms = 3;
+}
+
 message TeamMessageResponse {
   reserved 1;
   oneof result {
     TeamMessageReceipt recorded = 2;
     TeamMessagePending pending = 3;
     TeamMessagePage page = 4;
+    SentTeamMessagePage sent = 5;
     CoordinatorAnnouncementReceipt announcement = 19;
   }
 }
@@ -181,12 +265,14 @@ message TeamMessageReceipt {
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
   optional string notice_reason = 8;
+  optional string delivery_stage = 9;
   bool operator_sender = 20;
 }
 
 message CoordinatorAnnouncementReceipt {
   repeated CoordinatorAnnouncementRecipient recipients = 1;
   optional string command_id = 2;
+  repeated string skipped_unseated_teams = 3;
 }
 
 message CoordinatorAnnouncementRecipient {
@@ -194,6 +280,7 @@ message CoordinatorAnnouncementRecipient {
   string member_id = 2;
   string notice_state = 3;
   optional string notice_reason = 4;
+  optional string delivery_stage = 5;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -324,6 +411,38 @@ enum EnrollmentScope {
   ENROLLMENT_SCOPE_UNSPECIFIED = 0;
   ENROLLMENT_SCOPE_CLIENT = 1;
   ENROLLMENT_SCOPE_WORKER = 2;
+}
+
+message EnrollRequest {
+  // The server validates this requested scope against the pairing input.
+  EnrollmentScope scope = 1;
+}
+
+message EnrollResponse {
+  oneof outcome {
+    Enrollment enrolled = 1;
+    EnrollmentRejection rejection = 2;
+  }
+}
+
+message Enrollment {
+  // The scope granted by the server.
+  EnrollmentScope scope = 1;
+
+  // Stable server-assigned Node ID. Present only for Worker enrollment.
+  optional string node_id = 2;
+}
+
+message EnrollmentRejection {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_PAIRING_INVALID = 1;
+    CODE_PAIRING_EXPIRED = 2;
+    CODE_PAIRING_REVOKED = 3;
+    CODE_SCOPE_MISMATCH = 4;
+  }
+
+  Code code = 1;
 }
 
 // Compatibility information sent by a client or Worker before any other RPC.
@@ -543,6 +662,9 @@ message ReportObservationsRequest {
   // subsequent report. A retry sends the same sequence and payload.
   uint64 sequence = 2;
 
+  // A verified native terminal hangup. Only valid with pane_removed_id.
+  bool native_window_closed = 7;
+
   oneof report {
     // Replaces the view. An empty snapshot records that no panes are present.
     ObservationSnapshot snapshot = 3;
@@ -569,6 +691,12 @@ message ObservedPane {
 
   // Absent when the Worker has no session observation for this pane.
   ObservedSession session = 3;
+
+  // Opaque provider identity for this window's lifetime across conversations.
+  optional string window_id = 4;
+
+  // Opaque display grouping within this Node. It grants no seat authority.
+  optional string workspace_id = 5;
 }
 
 message ObservedSession {
@@ -590,6 +718,9 @@ message ObservedSession {
 
   // Sent only by a Worker that verified the owner, pane and live tool channel.
   OwnedLaunchObservation owned_launch = 6;
+  // The Worker tied this session to the foreground process on the terminal.
+  bool window_rebind_verified = 7;
+
 }
 
 message OwnedLaunchObservation {
@@ -644,6 +775,14 @@ enum DeliveryAction {
 
   // Hand off input after committing a reservation for this connection generation.
   DELIVERY_ACTION_FENCED_HAND_OFF = 4;
+
+  // Submit the whole body to pane_id and report one direct outcome.
+  // The current conversation in the pane receives it. No Bind or Begin is needed.
+  DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
+  // Stop any pending input from the identified direct offer.
+  DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
+  // Submit only the fixed seating notice to a verified window without a conversation.
+  DELIVERY_ACTION_SEATING_NOTICE = 7;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -672,6 +811,7 @@ message Delivery {
   // The target session verified when the Delivery was registered.
   string expected_session_id = 8;
 
+  // Identifies a read-only recovery check or a direct Codex offer after a hold.
   string recovery_check_id = 9;
   DeliveryPurpose purpose = 10;
   // Monotonic within one optional Team Message notice. Zero for other offers.
@@ -682,8 +822,27 @@ message Delivery {
 
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
+
   // Present only for a work Task offered to the verified owned launch.
   optional string owned_binding_revision = 14;
+
+  // Required for direct handoff. The Worker checks the live window before input.
+  optional string window_id = 15;
+  // The same Delivery may already have reached the recipient.
+  bool retransmission = 16;
+
+  // Display labels for the fixed first-turn notice. No Task or Message body.
+  SeatingNotice seating_notice = 17;
+
+  // Identifies this direct offer, independent of its reusable hook reference.
+  optional string direct_offer_reference = 18;
+}
+
+message SeatingNotice {
+  string team_name = 1;
+  string role_name = 2;
+  string coordinator_name = 3;
+  optional string body = 4;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -848,6 +1007,7 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5;
   DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6;
   DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7;
+  DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8;
 }
 
 // Additional context for an existing reason. Unknown details do not change
@@ -948,6 +1108,7 @@ message StartRunRequest {
   optional string source_run_id = 4;
   string team_name = 5;
   WorkerCreateSource worker_create = 6;
+  optional string formation_notice_language = 7;
 }
 
 message WorkerCreateSource {
@@ -972,6 +1133,7 @@ message StartRunResponse {
   // Policy version recorded when the Run started.
   string policy_version = 4;
   string team_name = 5;
+  optional string formation_notice_status = 6;
 }
 
 message RenameTeamRequest {
@@ -1113,6 +1275,9 @@ message ApplySeatingPlanRequest {
   // Versioned encoding of the caller's original, unresolved seating intent.
   // Absent for clients that retry with the same resolved changes.
   optional bytes seating_intent = 5;
+  optional string formation_notice_language = 6;
+  // Local display language for CLI additions that notify only the newly seated Members.
+  optional string member_notice_language = 7;
 }
 
 message ApplySeatingPlanResponse {
@@ -1120,6 +1285,7 @@ message ApplySeatingPlanResponse {
   string run_id = 1;
   // Confirmed Stage B allocations, including when the command was replayed.
   repeated PickerSeat added_seats = 2;
+  optional string formation_notice_status = 3;
 }
 
 // An explicit change within a confirmed plan.
@@ -1140,6 +1306,7 @@ message SeatTarget {
 
   // Opaque precondition from the server's Worker observation.
   string binding_revision = 4;
+  optional string window_id = 5;
 }
 
 message SeatAdd {
@@ -1175,12 +1342,28 @@ message EndRunRequest {
 
   // The Run to end.
   string run_id = 2;
+
+  // A client declaring this field receives the announced closure workflow.
+  optional string closure_notice_language = 3;
+  // Seating revision shown in the Picker's confirmation, when available.
+  optional uint64 confirmed_seating_revision = 4;
 }
 
 // Confirms that the Run end was durably recorded.
 message EndRunResponse {
   // The ended Run.
   string run_id = 1;
+
+  // Role names for which the closure notice did not reach a window before Close.
+  repeated string unconfirmed_notice_roles = 2;
+
+  // True for a fresh notice result, false when replayed, absent without notice support.
+  optional bool closure_notices_reported = 3;
+}
+
+message ClosureNoticeRefusal {
+  // Seats whose correction was not confirmed at the time of the refusal.
+  repeated string unconfirmed_correction_roles = 1;
 }
 
 message AbandonDeliveryInputRequest {
@@ -1246,11 +1429,34 @@ message ReadRunStatusResponse {
   repeated string vacant_role_ids = 32;
   optional string team_name = 33;
   MessageRecipients message_recipients = 34;
+  optional string communication_tag = 35;
+  optional bool close_ready = 36;
+  optional string close_unresolved_input = 37;
+  // Captured with the Close readiness and seats in this status.
+  optional uint64 closure_seating_revision = 38;
+  repeated WindowLossNotice window_loss_notices = 39;
 }
 
-// A verified Member's recipient IDs in the selected Team.
+// A notice's delivery evidence or its retained pre-addressing facts.
+message WindowLossNotice {
+  string notice_id = 1;
+  string state = 2;
+  int64 observed_ms = 3;
+  optional string member_id = 4;
+  optional uint64 task_count = 5;
+  repeated string task_ids = 6;
+}
+
+// A verified Member's recipients in the selected Team.
 message MessageRecipients {
   repeated string member_ids = 1;
+  repeated MessageRecipient recipients = 2;
+}
+
+message MessageRecipient {
+  string member_id = 1;
+  string role_id = 2;
+  optional string window_label = 3;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.
@@ -1281,6 +1487,7 @@ message OpenTaskStatus {
   string task_id = 1;
   bool has_result = 2;
   StatusReport latest_report = 3;
+  optional string summary = 4;
 }
 
 message StatusReport {
@@ -1508,6 +1715,7 @@ message PickerSeat {
   string node_id = 3;
   string pane_id = 4;
   string session_id = 5;
+  optional string window_id = 6;
 }
 
 // Node identity is derived exclusively from the Worker credential.
@@ -1634,6 +1842,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
   FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
+  FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21;
 }
 
 message PrepareFormationEntryRequest {
@@ -1716,6 +1925,13 @@ message MemberRebindCandidate {
   optional string label = 3;
   string short_session_id = 4;
   string target = 5;
+  repeated RebindCandidateSeat other_team_seats = 6;
+}
+
+message RebindCandidateSeat {
+  string team_id = 1;
+  optional string team_name = 2;
+  string member_id = 3;
 }
 
 message MemberRebindPreview {

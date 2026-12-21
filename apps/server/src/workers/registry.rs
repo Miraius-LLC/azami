@@ -1,6 +1,9 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 mod cancellation;
+mod direct;
+
+pub(super) use direct::{DirectOfferExpiry, DirectWindow};
 mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
@@ -42,6 +45,9 @@ use crate::observations::{
 };
 
 use super::{delivery_receipt_error, now_ms};
+
+// Buffer one eight-seat Task burst while the subscription catches up.
+const SUBSCRIPTION_OFFER_CAPACITY: usize = 8;
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
@@ -157,15 +163,27 @@ impl RetirementPause {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum WorkerCapacity {
+    #[default]
+    Idle,
+    Waiting,
+    Released,
+}
+
 struct Connection {
     disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    capacity_reoffer: Option<DeliveryId>,
+    queued_task_scan_after: Option<i64>,
+    worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
+    direct: Option<direct::DirectSubscription>,
     retirement: Option<RetirementPause>,
 }
 
@@ -259,6 +277,24 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
     }
 }
 
+// Direct-delivery peers from the everyday line still use HandOff for
+// native input. Their Bind and Begin must still pass the Ledger fence.
+fn handoff_action(
+    capabilities: &[String],
+    owned: bool,
+) -> azami_protocol::azami::v1::DeliveryAction {
+    use azami_protocol::azami::v1::DeliveryAction;
+    if !owned
+        && capabilities
+            .iter()
+            .any(|cap| cap == azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY)
+    {
+        DeliveryAction::HandOff
+    } else {
+        DeliveryAction::FencedHandOff
+    }
+}
+
 fn owned_offer_revision(binding: &SeatBinding, revision: &BindingRevision) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
@@ -272,6 +308,20 @@ fn owned_offer_revision(binding: &SeatBinding, revision: &BindingRevision) -> Op
     }
     digest.update(revision.opaque_token());
     Some(hex::encode(digest.finalize()))
+}
+
+fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> Option<String> {
+    let PaneView::Current(pane) = projection.pane(pane_id) else {
+        return None;
+    };
+    let window = pane.observation.window_id.as_ref()?;
+    (projection
+        .panes()
+        .filter(|pane| pane.observation.window_id.as_ref() == Some(window))
+        .take(2)
+        .count()
+        == 1)
+        .then(|| window.clone())
 }
 
 impl WorkerConnections {
@@ -462,9 +512,13 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            capacity_reoffer: None,
+            queued_task_scan_after: None,
+            worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
             deliveries: None,
+            direct: None,
             retirement: None,
         });
     }
@@ -570,14 +624,16 @@ impl WorkerConnections {
             if connection.deliveries.is_some() {
                 return Err(ConnectError::already_exists("Worker is already subscribed"));
             }
-            let (deliveries, receiver) = mpsc::channel(1);
+            let (deliveries, receiver) = mpsc::channel(SUBSCRIPTION_OFFER_CAPACITY);
             connection.deliveries = Some(deliveries);
+            let direct = connection.subscribe_direct();
             Subscription {
                 owner: Arc::clone(self),
                 node_id: node_id.to_owned(),
                 generation: generation.to_owned(),
                 deadline: connection.deadline.subscribe(),
                 receiver,
+                direct,
             }
         };
         Ok(Box::pin(futures_util::stream::unfold(
@@ -630,6 +686,60 @@ impl WorkerConnections {
                     .map(|offer| offer.map(|item| (item, recovery)))
             },
         ))
+    }
+
+    pub(crate) fn wake_delivery_recovery(&self, node: &str, generation: Option<&str>) {
+        if let Some(connection) = self
+            .nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            && generation.is_none_or(|generation| connection.generation == generation)
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn wake_queued_task_recovery(&self, node: &str, first_sequence: Option<i64>) {
+        if let Some(connection) = self
+            .nodes()
+            .get_mut(node)
+            .and_then(|node| node.connection.as_mut())
+        {
+            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
+                connection.queued_task_scan_after = Some(
+                    connection
+                        .queued_task_scan_after
+                        .map_or(after, |pending| pending.min(after)),
+                );
+            }
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(super) fn delivery_capacity_progress(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+        worker_queue_busy: bool,
+    ) {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, node, generation) else {
+            return;
+        };
+        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        if recovered {
+            connection.capacity_reoffer = None;
+        }
+        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        if released {
+            connection.worker_capacity = WorkerCapacity::Released;
+        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+            connection.worker_capacity = WorkerCapacity::Waiting;
+        }
+        if recovered || released {
+            connection.observations_changed.send_replace(());
+        }
     }
 
     pub(super) fn recovery_observations(
@@ -707,6 +817,7 @@ impl WorkerConnections {
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)?;
         if node.projection.panes().any(|pane| {
             let binding = SeatBinding {
+                window_id: None,
                 node_id: node_id.into(),
                 pane_id: pane.observation.pane_id.clone(),
                 session_id: session.into(),
@@ -858,6 +969,9 @@ impl WorkerConnections {
         destination: &SeatBinding,
         previous_generation: Option<&str>,
     ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
+        if destination.awaiting_session() {
+            return Err(DeliveryDeferralReason::AwaitingFirstTurn);
+        }
         if self.stock_codex_retired()
             && azami_storage::is_stock_codex_session(&destination.session_id)
         {
@@ -942,6 +1056,7 @@ impl WorkerConnections {
         lifecycle: &RunLifecycle,
         reservation: TaskOfferReservation,
         mut offer: Delivery,
+        wake: impl FnOnce(azami_formation::message::MessageEndpoint),
     ) -> TaskOfferDispatch {
         let TaskOfferReservation {
             destination,
@@ -980,11 +1095,21 @@ impl WorkerConnections {
                     Ok(current) if current == &revision => {
                         offer.owned_binding_revision =
                             owned_offer_revision(&destination, &revision);
+                        if let Some(connection) = node.connection.as_ref() {
+                            offer.action = handoff_action(
+                                &connection.capabilities,
+                                offer.owned_binding_revision.is_some(),
+                            )
+                            .into();
+                        }
                         return if permit.send(offer).is_closed() {
                             TaskOfferDispatch::WorkerConnectionEnded
                         } else {
                             TaskOfferDispatch::Queued
                         };
+                    }
+                    Ok(_) if ExternalSession::classify(&destination.session_id).is_native() => {
+                        DeliveryDeferralReason::ObservationUnavailable
                     }
                     Ok(_) => DeliveryDeferralReason::BindingChanged,
                     Err(reason) => reason,
@@ -1000,8 +1125,8 @@ impl WorkerConnections {
             }
         };
         match lifecycle
-            .defer_delivery_checked(
-                &destination.node_id,
+            .defer_delivery_with_credential(
+                (&destination.node_id, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
@@ -1010,12 +1135,17 @@ impl WorkerConnections {
                 },
                 &generation,
                 reason,
-                None,
+                (None, None),
                 || self.confirm_delivery_generation(&destination.node_id, &generation),
             )
             .await
         {
-            Ok(_) => TaskOfferDispatch::Deferred(reason),
+            Ok((_, recipient)) => {
+                if let Some(recipient) = recipient {
+                    wake(recipient);
+                }
+                TaskOfferDispatch::Deferred(reason)
+            }
             Err(DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired)) => {
                 TaskOfferDispatch::WorkerConnectionEnded
             }
@@ -1062,6 +1192,19 @@ impl WorkerConnections {
                         .iter()
                         .any(|id| id == azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY)
             })
+    }
+
+    pub(super) fn last_observation_conflicts(&self, binding: &SeatBinding) -> bool {
+        self.nodes().get(&binding.node_id).is_some_and(|node| {
+            match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) | PaneView::Stale(pane) => pane
+                    .observation
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id != binding.session_id),
+                PaneView::Unavailable => node.projection.is_current(),
+            }
+        })
     }
 
     pub(super) fn authorization_gate(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1192,17 +1335,25 @@ impl WorkerConnections {
             PaneView::Current(pane) | PaneView::Stale(pane) => pane,
             PaneView::Unavailable => return unavailable("not_observed"),
         };
-        let Some(session) = pane
-            .observation
-            .session
-            .as_ref()
-            .filter(|s| s.session_id == binding.session_id)
-        else {
-            return unavailable("session_mismatch");
+        let activity = if let Some(launch) = pane.observation.owned_codex() {
+            if launch.session() != binding.session_id {
+                return unavailable("session_mismatch");
+            }
+            None
+        } else {
+            let Some(session) = pane
+                .observation
+                .session
+                .as_ref()
+                .filter(|session| session.session_id == binding.session_id)
+            else {
+                return unavailable("session_mismatch");
+            };
+            if self.stock_codex_retired() && session.is_stock_codex() {
+                return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
+            }
+            session.activity.clone()
         };
-        if self.stock_codex_retired() && session.is_stock_codex() {
-            return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
-        }
         let now = Instant::now();
         let received = pane
             .received_at
@@ -1220,7 +1371,7 @@ impl WorkerConnections {
                 "stale"
             }
             .into(),
-            activity: session.activity.clone(),
+            activity,
             label: pane.observation.label.clone(),
             received_at_unix_ms: received.filter(|_| age.is_some()),
             age_ms: age.filter(|_| received.is_some()),
@@ -1229,10 +1380,21 @@ impl WorkerConnections {
     }
 
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(None)
+    }
+
+    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(Some(node))
+    }
+
+    fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
         for (node_id, node) in nodes.iter() {
+            if requested.is_some_and(|requested| requested != node_id) {
+                continue;
+            }
             let current = node.projection.is_current() && node.has_live_connection(now);
             let freshness = if current {
                 ObservationFreshness::Current
@@ -1247,6 +1409,12 @@ impl WorkerConnections {
                         node_id: node_id.clone(),
                         pane: ObservedPane {
                             pane_id: observation.pane_id.clone(),
+                            window_id: requested
+                                .and(observation.window_id.as_deref())
+                                .map(str::to_owned),
+                            workspace_id: requested
+                                .and(observation.workspace_id.as_deref())
+                                .map(str::to_owned),
                             label: observation.label.clone(),
                             session: ObservedSession {
                                 session_id: launch.session(),
@@ -1271,6 +1439,10 @@ impl WorkerConnections {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
+                        window_id: observation.window_id.clone(),
+                        workspace_id: requested
+                            .and(observation.workspace_id.as_deref())
+                            .map(str::to_owned),
                         label: observation.label.clone(),
                         session: observation
                             .session
@@ -1288,11 +1460,13 @@ impl WorkerConnections {
                     .into(),
                     freshness: freshness.into(),
                     binding_revision: (current
-                        && observation.can_seat_or_deliver(self.stock_codex_retired()))
+                        && (observation.can_seat_or_deliver(self.stock_codex_retired())
+                            || (observation.session.is_none() && observation.window_id.is_some())))
                     .then(|| pane.revision.opaque_token()),
                     seating_issue: (current
                         && !stock_codex
-                        && !observation.can_seat_or_deliver(self.stock_codex_retired()))
+                        && !observation.can_seat_or_deliver(self.stock_codex_retired())
+                        && (observation.session.is_some() || observation.window_id.is_none()))
                     .then(identity_pending_issue)
                     .into(),
                     ..Default::default()
@@ -1312,6 +1486,9 @@ impl WorkerConnections {
         let nodes = self.nodes();
         let now = Instant::now();
         for (binding, expected) in targets {
+            if binding.window_id.is_some() && !binding.awaiting_session() {
+                return Err(SeatingBindingRejection::SelectionChanged);
+            }
             if self.stock_codex_retired()
                 && azami_storage::is_stock_codex_session(&binding.session_id)
             {
@@ -1323,6 +1500,22 @@ impl WorkerConnections {
             match node.projection.pane(&binding.pane_id) {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
+                }
+                PaneView::Current(pane) if binding.awaiting_session() => {
+                    if pane.observation.window_id != binding.window_id
+                        || pane.observation.session.is_some()
+                        || pane.revision.opaque_token() != *expected
+                        || node
+                            .projection
+                            .panes()
+                            .filter(|candidate| {
+                                candidate.observation.window_id == binding.window_id
+                            })
+                            .count()
+                            != 1
+                    {
+                        return Err(SeatingBindingRejection::SelectionChanged);
+                    }
                 }
                 PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
                     if !pane.observation.owned_codex().is_some_and(|launch| {
@@ -1381,45 +1574,83 @@ impl WorkerConnections {
         })
     }
 
+    pub(crate) fn observed_seat_window(
+        &self,
+        binding: &SeatBinding,
+        revision: &str,
+    ) -> Option<String> {
+        let (_, observed_revision, window) = self.observed_seat_identity(binding)?;
+        (observed_revision == revision).then_some(window).flatten()
+    }
+
+    pub(super) fn observed_window_rebind_verified(&self, binding: &SeatBinding) -> bool {
+        self.with_active_projection(&binding.node_id, |_, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return false;
+            };
+            pane.observation.session.as_ref().is_some_and(|session| {
+                session.session_id == binding.session_id && session.window_rebind_verified
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn observed_seat_identity(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String, Option<String>)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let revision = projection.current_input_binding_revision(
+                &binding.node_id,
+                &binding.pane_id,
+                &binding.session_id,
+            )?;
+            let window = unique_seating_window(projection, &binding.pane_id);
+            Some((generation.to_owned(), revision.opaque_token(), window))
+        })
+        .flatten()
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,
         new: &SeatBinding,
         revision: &str,
-    ) -> Result<(), LedgerError> {
-        let eligible = old.node_id == new.node_id
-            && self.with_active_projection(&old.node_id, |_, projection| {
-                let stock_recovery = ExternalSession::classify(&new.session_id).is_owned_codex()
-                    && azami_storage::is_stock_codex_session(&old.session_id)
-                    && (self.stock_codex_retired()
-                        || matches!(projection.pane(&old.pane_id), PaneView::Current(pane)
-                            if pane.observation.session.is_none()
-                                && pane.observation.owned_launch.is_none()));
-                let old_is_gone = stock_recovery
-                    || match projection.pane(&old.pane_id) {
-                        PaneView::Unavailable => projection.is_current(),
-                        PaneView::Current(pane) => {
-                            if let Some(launch) = pane.observation.owned_codex() {
-                                launch.session() != old.session_id
-                            } else {
-                                pane.observation.session.as_ref().is_some_and(|session| {
-                                    (self.stock_codex_retired() && session.is_stock_codex())
-                                        || session.session_id != old.session_id
-                                })
-                            }
-                        }
-                        PaneView::Stale(_) => false,
-                    };
-                old_is_gone
-                    && projection
-                        .current_seating_binding_revision(new)
-                        .is_some_and(|current| current.opaque_token() == revision)
-            }) == Some(true);
-        if eligible {
-            Ok(())
-        } else {
-            Err(LedgerError::TargetSessionIneligible)
+    ) -> Result<Option<String>, LedgerError> {
+        if old.node_id != new.node_id {
+            return Err(LedgerError::TargetSessionIneligible);
         }
+        self.with_active_projection(&old.node_id, |_, projection| {
+            let old_is_gone = match projection.pane(&old.pane_id) {
+                PaneView::Unavailable => projection.is_current(),
+                PaneView::Current(pane) => {
+                    let native = pane
+                        .observation
+                        .session
+                        .as_ref()
+                        .map(|session| session.session_id.as_str());
+                    let owned = pane
+                        .observation
+                        .owned_codex()
+                        .map(|launch| launch.session());
+                    let stock_recovery = ExternalSession::classify(&new.session_id)
+                        .is_owned_codex()
+                        && azami_storage::is_stock_codex_session(&old.session_id)
+                        && (self.stock_codex_retired() || (native.is_none() && owned.is_none()));
+                    (stock_recovery || native.is_some() || owned.is_some())
+                        && native != Some(old.session_id.as_str())
+                        && owned.as_deref() != Some(old.session_id.as_str())
+                }
+                PaneView::Stale(_) => false,
+            };
+            (old_is_gone
+                && projection
+                    .current_seating_binding_revision(new)
+                    .is_some_and(|current| current.opaque_token() == revision))
+            .then(|| unique_seating_window(projection, &new.pane_id))
+        })
+        .flatten()
+        .ok_or(LedgerError::TargetSessionIneligible)
     }
 
     fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
@@ -1562,6 +1793,30 @@ impl WorkerConnections {
         Ok(())
     }
 
+    pub(super) fn window_session_is_current(
+        &self,
+        binding: &SeatBinding,
+        generation: &str,
+        session: &str,
+    ) -> bool {
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(&binding.node_id) else {
+            return false;
+        };
+        node.connection.as_ref().is_some_and(|connection| {
+            connection.generation == generation && connection.is_live(Instant::now())
+        }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
+                if pane.observation.window_id == binding.window_id
+                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired())
+                    && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
+            && node
+                .projection
+                .panes()
+                .filter(|pane| pane.observation.window_id == binding.window_id)
+                .count()
+                == 1
+    }
+
     pub(super) fn report_observations(
         &self,
         node_id: &str,
@@ -1591,6 +1846,12 @@ impl WorkerConnections {
                     .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY));
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
+        if request.native_window_closed && !matches!(request.report, Some(Report::PaneRemovedId(_)))
+        {
+            return Err(ConnectError::invalid_argument(
+                "Invalid Worker observation report",
+            ));
+        }
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
                 snapshot
@@ -1600,6 +1861,9 @@ impl WorkerConnections {
                     .collect::<Result<_, _>>()?,
             ),
             Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
+            Some(Report::PaneRemovedId(id)) if request.native_window_closed => {
+                ObservationReport::NativeWindowClosed(id)
+            }
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(
@@ -1652,6 +1916,38 @@ impl WorkerConnections {
             outcome: Some(outcome),
             ..Default::default()
         })
+    }
+
+    pub(super) fn reconcile_window_report(
+        &self,
+        node: &str,
+        generation: &str,
+        sequence: u64,
+        seated: Option<&std::collections::HashSet<String>>,
+    ) -> Option<Vec<String>> {
+        let mut nodes = self.nodes();
+        current(&mut nodes, node, generation).ok()?;
+        let projection = &mut nodes.get_mut(node)?.projection;
+        projection
+            .is_current()
+            .then(|| projection.reconcile_window_report(sequence, seated))
+    }
+
+    pub(super) fn finish_window_loss(
+        &self,
+        node: &str,
+        generation: &str,
+        sequence: u64,
+        window: &str,
+        keep_candidate: bool,
+    ) {
+        let mut nodes = self.nodes();
+        if current(&mut nodes, node, generation).is_ok()
+            && let Some(node) = nodes.get_mut(node)
+        {
+            node.projection
+                .finish_window_loss(sequence, window, keep_candidate);
+        }
     }
 
     pub(crate) fn request_disconnect(self: &Arc<Self>, node_id: &str, generation: &str) {
@@ -1725,6 +2021,11 @@ fn projectable_pane(
     owned_observations: bool,
 ) -> Result<PaneObservation, ConnectError> {
     let mut projection = PaneObservation {
+        window_id: pane.window_id.filter(|id| !id.is_empty()),
+        workspace_id: pane
+            .workspace_id
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .map(String::into_boxed_str),
         pane_id: pane.pane_id,
         label: pane.label,
         session: None,
@@ -1753,6 +2054,7 @@ fn projectable_pane(
             || session.agent_runtime_id.as_deref() != Some(provider.runtime())
             || session.foreground_launch.is_some()
             || session.continuity_only
+            || session.window_rebind_verified
         {
             return Err(invalid());
         }
@@ -1766,6 +2068,7 @@ fn projectable_pane(
             return Err(invalid());
         }
         projection.session = Some(SessionObservation {
+            window_rebind_verified: session.window_rebind_verified,
             session_id: session.session_id,
             agent_runtime_id: session.agent_runtime_id,
             activity: session.activity,
@@ -1984,7 +2287,14 @@ impl DeliveryRecovery {
                 let remaining = prior
                     .deadline
                     .saturating_duration_since(self.connections.recovery_now());
-                sleep(prior.retry.min(remaining)).await;
+                tokio::select! {
+                    () = sleep(prior.retry.min(remaining)) => {}
+                    changed = self.observations_changed.changed() => {
+                        if changed.is_err() {
+                            return Ok(None);
+                        }
+                    }
+                }
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
@@ -2099,6 +2409,13 @@ impl DeliveryRecovery {
                         );
                         offer.short_reference = short_reference;
                         offer.owned_binding_revision = owned_offer_revision(destination, &revision);
+                        offer.action = handoff_action(
+                            &self
+                                .connections
+                                .capabilities(&self.node, &self.generation)?,
+                            offer.owned_binding_revision.is_some(),
+                        )
+                        .into();
                         let mut waiting_at_sequence = None;
                         if let Some((run, sequence)) = self
                             .lifecycle
@@ -2187,6 +2504,7 @@ struct Subscription {
     generation: String,
     deadline: watch::Receiver<Instant>,
     receiver: mpsc::Receiver<Delivery>,
+    direct: Option<mpsc::UnboundedReceiver<Delivery>>,
 }
 
 impl Subscription {
@@ -2197,7 +2515,13 @@ impl Subscription {
                 biased;
                 changed = self.deadline.changed() => changed.ok()?,
                 () = sleep_until(deadline) => return None,
-                offer = self.receiver.recv() => return offer,
+                offer = direct::receive(&mut self.direct) => return offer,
+                offer = self.receiver.recv() => {
+                    if self.receiver.capacity() == 1 {
+                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    }
+                    return offer;
+                }
             }
         }
     }
@@ -2271,6 +2595,7 @@ mod tests {
     fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {
         let connections = WorkerConnections::new(Duration::from_secs(30));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2288,9 +2613,12 @@ mod tests {
                     sequence,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
+                        window_id: None,
+                        workspace_id: None,
                         label: None,
                         owned_launch: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
@@ -2350,6 +2678,7 @@ mod tests {
         let lifetime = Duration::from_secs(1);
         let connections = WorkerConnections::new(lifetime);
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2357,9 +2686,12 @@ mod tests {
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
+            window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
@@ -2402,6 +2734,7 @@ mod tests {
     async fn dropped_subscription_invalidates_observations_before_guarded_cleanup() {
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "target".into(),
             session_id: "session".into(),
@@ -2418,10 +2751,112 @@ mod tests {
                     generation,
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        owned_launch: None,
+                        pane_id: binding.pane_id.clone(),
+                        window_id: None,
+                        workspace_id: None,
+                        label: None,
+                        session: Some(SessionObservation {
+                            window_rebind_verified: false,
+                            session_id: binding.session_id.clone(),
+                            agent_runtime_id: None,
+                            activity: None,
+                            continuity_only: false,
+                            foreground_launch: None,
+                        }),
+                    }]),
+                );
+            connections.picker_observations()[0]
+                .binding_revision
+                .clone()
+                .unwrap()
+        };
+
+        let revision = publish("first");
+        let subscription = connections.subscribe("node", "first").unwrap();
+        let guard = connections.create_observations.read().await;
+        let targets = [(binding.clone(), revision)];
+        let old = SeatBinding {
+            window_id: None,
+            pane_id: "old-target".into(),
+            session_id: "old-session".into(),
+            ..binding.clone()
+        };
+        let check_rebind = || connections.check_rebind(&old, &binding, &targets[0].1);
+        assert_eq!(connections.check_seating_bindings(&targets), Ok(()));
+        assert!(check_rebind().is_ok());
+        for (sequence, report) in [
+            (
+                2,
+                ObservationReport::PaneUpdated(PaneObservation {
+                    owned_launch: None,
+                    pane_id: old.pane_id.clone(),
+                    window_id: None,
+                    workspace_id: None,
+                    label: None,
+                    session: None,
+                }),
+            ),
+            (3, ObservationReport::PaneRemoved(old.pane_id.clone())),
+        ] {
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report("node", "first", sequence, report);
+            assert_eq!(check_rebind().is_ok(), sequence == 3);
+        }
+        drop(subscription);
+        assert!(connections.nodes()["node"].projection.is_current());
+        assert!(matches!(
+            check_rebind(),
+            Err(LedgerError::TargetSessionIneligible)
+        ));
+        assert_eq!(
+            connections.check_seating_bindings(&targets),
+            Err(SeatingBindingRejection::ObservationStale)
+        );
+        drop(guard);
+
+        let revision = {
+            let _guard = connections.create_observations.write().await;
+            publish("replacement")
+        };
+        assert_eq!(
+            connections.check_seating_bindings(&[(binding, revision)]),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_subscribed_worker_cannot_reserve_assignment_input() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        let binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "target".into(),
+            session_id: "session".into(),
+        };
+        let publish = |generation: &str| {
+            connections.connect("node", generation, WorkerResources::default(), vec![]);
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report(
+                    "node",
+                    generation,
+                    1,
+                    ObservationReport::Snapshot(vec![PaneObservation {
+                        window_id: None,
+                        workspace_id: None,
                         pane_id: binding.pane_id.clone(),
                         label: None,
                         owned_launch: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
@@ -2452,6 +2887,8 @@ mod tests {
             (
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
+                    window_id: None,
+                    workspace_id: None,
                     pane_id: old.pane_id.clone(),
                     label: None,
                     owned_launch: None,
@@ -2493,6 +2930,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribed_worker_missing_any_native_capability_cannot_reserve_input() {
         let destination = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2543,6 +2981,7 @@ mod tests {
 
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         let destination = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -2576,10 +3015,13 @@ mod tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    window_id: None,
+                    workspace_id: None,
                     pane_id: destination.pane_id.clone(),
                     label: None,
                     owned_launch: None,
                     session: Some(SessionObservation {
+                        window_rebind_verified: false,
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
                         agent_runtime_id: None,
@@ -2588,7 +3030,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2596,7 +3040,91 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerMaintenance)
+        ));
+        connections
+            .update_retirement("node", "generation", "switch", Action::Release)
+            .unwrap();
+        assert!(reserve().is_ok());
+        drop(subscription);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerOffline)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_paused_worker_and_disconnected_worker_have_distinct_reasons_with_owned_observations()
+     {
+        use crate::observations::{ObservationReport, PaneObservation, SessionObservation};
+        use azami_protocol::{WORKER_RETIREMENT_CAPABILITY, azami::v1::worker_retirement::Action};
+
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        let destination = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let reserve = || connections.reserve_task_offer(&destination, None);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerOffline)
+        ));
+
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+                WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+                WORKER_RETIREMENT_CAPABILITY.into(),
+            ],
+        );
+        let subscription = connections.subscribe("node", "generation").unwrap();
+        connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .projection
+            .report(
+                "node",
+                "generation",
+                1,
+                ObservationReport::Snapshot(vec![PaneObservation {
+                    owned_launch: None,
+                    pane_id: destination.pane_id.clone(),
+                    window_id: None,
+                    workspace_id: None,
+                    label: None,
+                    session: Some(SessionObservation {
+                        window_rebind_verified: false,
+                        continuity_only: false,
+                        session_id: destination.session_id.clone(),
+                        agent_runtime_id: None,
+                        activity: None,
+                        foreground_launch: None,
+                    }),
+                }]),
+            );
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerQueueFull)
+        ));
+        connections
+            .update_retirement("node", "generation", "switch", Action::Pause)
+            .unwrap();
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)
@@ -2888,6 +3416,7 @@ mod tests {
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(10)));
         let launch_id = "c7ae21c8151f46fd8d32b24ee253bd29";
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: format!("owned:codex:{launch_id}"),
@@ -3108,6 +3637,7 @@ mod tests {
             );
         }
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id,
@@ -3238,6 +3768,7 @@ mod member_status_tests {
     fn observation_matches_the_seat_and_preserves_stale_and_unknown_evidence() {
         let connections = WorkerConnections::new(Duration::from_secs(20));
         let binding = SeatBinding {
+            window_id: None,
             node_id: "node".into(),
             pane_id: "pane".into(),
             session_id: "session".into(),
@@ -3258,9 +3789,12 @@ mod member_status_tests {
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
+                    window_id: None,
+                    workspace_id: None,
                     label: Some("Review".into()),
                     owned_launch: None,
                     session: Some(SessionObservation {
+                        window_rebind_verified: false,
                         continuity_only: false,
                         session_id: "session".into(),
                         agent_runtime_id: None,
@@ -3276,6 +3810,7 @@ mod member_status_tests {
         assert!(observed.activity.is_none());
         assert!(observed.received_at_unix_ms.is_some() && observed.age_ms.is_some());
         let changed = SeatBinding {
+            window_id: None,
             session_id: "replacement".into(),
             ..binding.clone()
         };

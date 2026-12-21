@@ -170,7 +170,6 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
-    Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     {
         Failure::require_local_protected_state(if scopes == Scopes::Worker {
@@ -206,15 +205,13 @@ pub(crate) async fn register(
         };
         let _worker_lock = if scopes.worker() {
             Some(
-                crate::worker_registration::lock_enrollment(paths.worker()?).map_err(
-                    |failure| {
-                        if matches!(failure, Failure::WorkerEnrollmentBusy) {
-                            LocalError::Busy
-                        } else {
-                            LocalError::Store
-                        }
-                    },
-                )?,
+                crate::worker_pairing::lock_enrollment(paths.worker()?).map_err(|failure| {
+                    if matches!(failure, Failure::WorkerEnrollmentBusy) {
+                        LocalError::Busy
+                    } else {
+                        LocalError::Store
+                    }
+                })?,
             )
         } else {
             None
@@ -287,7 +284,6 @@ pub(crate) async fn approve(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
-    Failure::reject_legacy_operator_token()?;
     #[cfg(not(any(unix, windows)))]
     Failure::require_local_protected_state("azami approve --help")?;
     let next = server.map_or_else(
@@ -307,8 +303,13 @@ pub(crate) async fn approve(
         let client = registry_client(origin, paths.budget, false)?;
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
+        let token = paths.token.filter(|_| {
+            configured
+                .as_deref()
+                .is_none_or(|configured| configured == client.origin())
+        });
         let operator = store
-            .resolve(&target)?
+            .resolve(&target, None, token, true)?
             .ok_or(Error::MissingOperatorCredential)?;
         review_approval(
             &RemoteApproval {

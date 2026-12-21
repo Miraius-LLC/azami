@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use azami_formation::{
-    FormationDefinition, MemberId, RoleId, Run, RunEvent, RunId, RunStart, RunTransition, Task,
-    TaskId,
+    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent, RunId,
+    RunStart, RunTransition, Task, TaskId,
 };
 use azami_storage::{
     Backend, ConnectionFailure, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
@@ -94,6 +94,309 @@ async fn reports_an_unavailable_sqlite_file() {
 }
 
 // Ledger replay
+
+#[tokio::test]
+async fn rebuilds_legacy_run_and_assignment_from_reopened_sqlite_ledger() {
+    let directory = tempfile::Builder::new()
+        .prefix("azami-storage-")
+        .tempdir()
+        .unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let storage = Storage::connect(&url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let run_id = RunId("run-1".into());
+    let lead = MemberId("lead".into());
+    let original = MemberId("original".into());
+    let successor = MemberId("successor".into());
+    let worker = RoleId("worker".into());
+    let task = TaskId("assignment-1".into());
+    let start = RunStart {
+        definition: FormationDefinition::from_toml(
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
+        ).unwrap(),
+        definition_digest: "fixture-digest".into(),
+        azami_version: "0.1.0".into(),
+        policy_version: "1".into(),
+        enrolled_create: None,
+    };
+    let mut live = Run::start(run_id.clone(), start.clone()).unwrap();
+    let transitions = [
+        RunTransition::Start(Box::new(start.clone())),
+        RunTransition::SeatMember {
+            member: lead.clone(),
+            role: RoleId("lead".into()),
+        },
+        RunTransition::SeatMember {
+            member: original.clone(),
+            role: worker.clone(),
+        },
+        RunTransition::IssueTask {
+            by: lead.clone(),
+            task: Task {
+                id: task.clone(),
+                member: original.clone(),
+                summary: "Check the example".into(),
+                touching: vec![],
+                acceptance: vec!["The example runs".into()],
+            },
+        },
+        RunTransition::AcknowledgeTask {
+            by: original,
+            task: task.clone(),
+        },
+        RunTransition::SeatMember {
+            member: successor.clone(),
+            role: worker.clone(),
+        },
+        RunTransition::HandoverTask {
+            by: lead.clone(),
+            task: task.clone(),
+            successor: successor.clone(),
+        },
+        RunTransition::AcknowledgeTask {
+            by: successor.clone(),
+            task: task.clone(),
+        },
+        RunTransition::RecordReport {
+            task: task.clone(),
+            report: Report {
+                id: ReportId("report-1".into()),
+                kind: ReportKind::Result,
+                by: successor.clone(),
+            },
+        },
+        RunTransition::CloseTask {
+            by: lead,
+            task: task.clone(),
+        },
+    ];
+    let mut expected = Vec::new();
+    for (index, transition) in transitions.into_iter().enumerate() {
+        let event = RunEvent {
+            run: run_id.clone(),
+            transition,
+        };
+        if index != 0 {
+            live.apply(&event).unwrap();
+        }
+        let entry = NewLedgerEvent {
+            event_id: format!("event-{index}"),
+            occurred_at: 1_000,
+            source_at: Some(900),
+            actor: LedgerActor {
+                expected_placement_event: None,
+                member: event.transition.acting_member().cloned(),
+                role: Some(worker.clone()),
+                session_id: Some("session-1".into()),
+            },
+            node_id: Some("node-1".into()),
+            command_id: Some(format!("command-{index}")),
+            causation_id: (index > 0).then(|| format!("event-{}", index - 1)),
+            event,
+        };
+        if matches!(entry.event.transition, RunTransition::IssueTask { .. }) {
+            let mut contradictory = entry.clone();
+            contradictory.actor.member = Some(MemberId("another-member".into()));
+            assert_eq!(
+                storage.append_run_event(&contradictory).await,
+                Err(LedgerError::InvalidEvent)
+            );
+        }
+        let sequence = storage.append_run_event(&entry).await.unwrap();
+        expected.push((sequence, entry));
+        if index == 0 {
+            let mut interleaved = expected[0].1.clone();
+            interleaved.event_id = "other-event".into();
+            interleaved.command_id = Some("other-command".into());
+            interleaved.event.run = RunId("run-2".into());
+            storage.append_run_event(&interleaved).await.unwrap();
+        }
+    }
+    assert_eq!(
+        storage.append_run_event(&expected[0].1).await,
+        Ok(expected[0].0)
+    );
+    drop(storage);
+
+    let reopened = Storage::connect(&url).await.unwrap();
+    reopened.migrate(MigrationMode::Explicit).await.unwrap();
+    let records = reopened.read_run_events(&run_id).await.unwrap();
+    assert_eq!(records.len(), expected.len());
+    assert!(records[1].sequence > records[0].sequence + 1);
+    for (actual, (sequence, entry)) in records.iter().zip(expected) {
+        assert_eq!(actual.sequence, sequence);
+        assert_eq!(actual.schema_version, 1);
+        assert_eq!(actual.entry, entry);
+    }
+    let history: Vec<_> = records
+        .into_iter()
+        .map(|record| record.entry.event)
+        .collect();
+    let replayed = Run::replay(&history).unwrap();
+    assert_eq!(replayed, live);
+    let state = replayed.task(&task).unwrap();
+    assert_eq!(state.task().member, successor);
+    assert!(state.is_acknowledged() && state.is_closed());
+    assert_eq!(state.reports().len(), 1);
+}
+
+#[tokio::test]
+async fn rejects_replayed_member_attribution_that_contradicts_the_transition() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("ledger.db");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", database.display()))
+        .await
+        .unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let run = RunId("run-1".into());
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: "event-1".into(),
+            occurred_at: 0,
+            source_at: None,
+            actor: LedgerActor {
+                member: Some(MemberId("member-a".into())),
+                ..LedgerActor::default()
+            },
+            node_id: None,
+            command_id: None,
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::AcknowledgeTask {
+                    by: MemberId("member-b".into()),
+                    task: TaskId("assignment-1".into()),
+                },
+            },
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        storage.read_run_events(&run).await,
+        Err(LedgerError::InvalidEvent)
+    );
+}
+
+// Version 1 payload compatibility
+
+const V1_PAYLOADS: &str = include_str!("fixtures/ledger-v1.jsonl");
+
+#[tokio::test]
+async fn reads_and_writes_frozen_v1_payloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let storage = Storage::connect(&url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
+    let legacy_run = RunId("legacy".into());
+    let new_run = RunId("new".into());
+    let event_types = [
+        "run_started",
+        "member_seated",
+        "assignment_issued",
+        "assignment_handed_over",
+        "assignment_acknowledged",
+        "assignment_reported",
+        "assignment_reported",
+        "assignment_closed",
+    ];
+    let payloads: Vec<_> = V1_PAYLOADS.lines().collect();
+    assert_eq!(event_types.len(), payloads.len());
+
+    // Populate the ledger with bytes captured before the storage codec existed.
+    for (index, (kind, payload)) in event_types.iter().zip(&payloads).enumerate() {
+        sqlx::query(
+            "INSERT INTO azami_ledger_events
+             (event_id, run_id, assignment_id, event_type, schema_version, occurred_at, command_id, transition)
+             VALUES (?, ?, ?, ?, 1, 0, ?, ?)",
+        )
+        .bind(format!("legacy-{index}"))
+        .bind(&legacy_run.0)
+        .bind((index >= 2).then_some("assignment-1"))
+        .bind(kind)
+        .bind((index < 2).then_some("legacy-command"))
+        .bind(payload)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+
+    let events = storage.read_run_events(&legacy_run).await.unwrap();
+    assert_eq!(events.len(), payloads.len());
+    let RunTransition::Start(start) = &events[0].entry.event.transition else {
+        panic!("expected a Run start");
+    };
+    assert_eq!(start.definition.coordinator.0, "lead");
+    assert_eq!(start.definition.task_defaults.touching, ["docs/"]);
+    assert_eq!(start.definition_digest, "fixture-digest");
+    let RunTransition::IssueTask { task, .. } = &events[2].entry.event.transition else {
+        panic!("expected an Assignment");
+    };
+    assert_eq!(task.member, MemberId("worker-member".into()));
+    assert_eq!(task.touching, ["docs/guide.md"]);
+    for (index, expected) in [(5, ReportKind::Progress), (6, ReportKind::Result)] {
+        let RunTransition::RecordReport { report, .. } = &events[index].entry.event.transition
+        else {
+            panic!("expected a report");
+        };
+        assert_eq!(report.kind, expected);
+        assert_eq!(report.by, MemberId("successor".into()));
+    }
+
+    // The earlier writer stored only a sequence range for this command.
+    sqlx::query(
+        "INSERT INTO azami_ledger_command_results
+         (command_id, run_id, first_sequence, last_sequence) VALUES (?, ?, ?, ?)",
+    )
+    .bind("legacy-command")
+    .bind(&legacy_run.0)
+    .bind(events[0].sequence)
+    .bind(events[1].sequence)
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let mut retry = [events[0].entry.clone(), events[1].entry.clone()];
+    for entry in &mut retry {
+        entry.event_id.push_str("-retry");
+    }
+    let result = storage.append_run_command(&retry).await.unwrap();
+    assert_eq!(result.sequences, [events[0].sequence, events[1].sequence]);
+    assert_eq!(
+        result.projection.occupant(&RoleId("lead".into())),
+        Some(&MemberId("lead-member".into()))
+    );
+    assert_eq!(storage.read_run_events(&legacy_run).await.unwrap(), events);
+
+    let mut rewritten_entries: Vec<_> = events.into_iter().map(|row| row.entry).collect();
+    for (index, entry) in rewritten_entries.iter_mut().enumerate() {
+        entry.event_id = format!("new-{index}");
+        entry.event.run = new_run.clone();
+        entry.command_id = (index < 2).then(|| "new-command".into());
+    }
+    storage
+        .append_run_command(&rewritten_entries[..2])
+        .await
+        .unwrap();
+    for entry in &rewritten_entries[2..] {
+        storage.append_run_event(entry).await.unwrap();
+    }
+
+    let rewritten: Vec<String> = sqlx::query_scalar(
+        "SELECT transition FROM azami_ledger_events WHERE run_id = ? ORDER BY sequence",
+    )
+    .bind(&new_run.0)
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(rewritten, payloads);
+}
 
 #[tokio::test]
 async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
@@ -231,7 +534,20 @@ fn operator() -> azami_formation::SeatingActor {
 }
 
 fn start() -> NewLedgerEvent {
-    credential_test_event("start", credential_test_start())
+    let RunTransition::Start(start) = credential_test_start() else {
+        unreachable!()
+    };
+    credential_test_event(
+        "start",
+        RunTransition::StartWithSeating {
+            name: Some(azami_formation::TeamName::parse("fixture").unwrap()),
+            start,
+            operator_id: "fixture-operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: 1,
+        },
+    )
 }
 
 async fn seed_start(storage: &Storage, start: &NewLedgerEvent) {
@@ -510,8 +826,7 @@ fn credential_test_event(id: &str, transition: RunTransition) -> NewLedgerEvent 
 }
 
 fn credential_test_start() -> RunTransition {
-    RunTransition::StartWithSeating {
-        start: RunStart {
+    RunTransition::Start(Box::new(RunStart {
         definition: FormationDefinition::from_toml(
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
         )
@@ -520,13 +835,7 @@ fn credential_test_start() -> RunTransition {
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
         enrolled_create: None,
-        },
-        operator_id: "fixture-operator".into(),
-        communication_tag: None,
-        source_run: None,
-        seats: 1,
-        name: Some(azami_formation::TeamName::parse("fixture-team").unwrap()),
-    }
+    }))
 }
 
 fn credential_test_seat(member: &str, role: &str) -> RunTransition {
@@ -534,6 +843,7 @@ fn credential_test_seat(member: &str, role: &str) -> RunTransition {
         member: MemberId(member.into()),
         role: RoleId(role.into()),
         binding: azami_formation::SeatBinding {
+            window_id: None,
             node_id: "fixture-node".into(),
             pane_id: format!("{role}-pane"),
             session_id: format!("{role}-session"),
@@ -614,11 +924,18 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     let run = RunId("new-run".into());
     let mut entry = credential_test_event("start-with-defaults", credential_test_start());
     entry.event.run = run.clone();
-    let RunTransition::StartWithSeating { start, name, .. } = &mut entry.event.transition else {
+    let RunTransition::Start(mut start) = entry.event.transition else {
         unreachable!();
     };
-    *name = Some(azami_formation::TeamName::parse("new-fixture-team").unwrap());
     start.definition.task_defaults.acceptance = vec![text.clone()];
+    entry.event.transition = RunTransition::StartWithSeating {
+        start,
+        operator_id: "fixture-operator".into(),
+        name: Some(azami_formation::TeamName::parse("new-fixture-team").unwrap()),
+        communication_tag: None,
+        source_run: None,
+        seats: 1,
+    };
 
     let mut seat = entry.clone();
     seat.event_id = "new-seat".into();

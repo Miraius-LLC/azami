@@ -269,6 +269,66 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The compatibility test launches this server in a child test process.
+    (
+        "azami::shared_entry_compat",
+        "serve_fixture_with_bound_listeners",
+    ),
+    // The burst trial is a manual measurement, separate from its normal assertions.
+    (
+        "azami-server",
+        "workers::tests::capacity::twelve_task_capacity_burst_trial",
+    ),
+    // These native terminal cases require external PTY fixtures.
+    (
+        "azami-worker",
+        "claude::terminal::tests::native_terminal_observer_requires_pty_master_hangup",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_cannot_receive_direct_delivery",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::an_unreadable_pin_delivers_once_to_the_current_conversation",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::unavailable_pin_storage_does_not_stop_delivery",
+    ),
+    // These process matrices require pinned binaries outside the CI checkout.
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_interoperates_with_preceding_binaries",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_postgres_process_matrix_and_rollback",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_sqlite_process_matrix_and_rollback",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::direct::waiting_tests::waiting_delivery_large_postgres_plan",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_receives_reports_once_with_a_waiting_coordinator",
+    ),
     (
         "azami-config::credentials",
         "disposable_native_credential_round_trip",
@@ -284,6 +344,30 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami::bin/azami",
         "worker_service::tests::integrated_worker_identity_survives_log_retention",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_without_terminal_plugin",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_with_terminal_plugin",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_with_both_terminal_sources",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "stock_claude_round_trip_after_worker_restart",
+    ),
+    (
+        "azami-worker",
+        "claude::terminal::tests::live_terminal_identity_survives_foreground_process_replacement",
+    ),
+    (
+        "azami-worker",
+        "claude::plain::tests::measure_thirty_terminal_routes",
     ),
     ("azami-storage", POSTGRES_PREFLIGHT),
     (
@@ -306,6 +390,26 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::shared_entry_compat",
         "first_deployment_server_reopens_on_candidate_pg",
     ),
+    (
+        "azami::shared_entry_compat",
+        "previous_cli_accepts_existing_role_commit_without_a_seat_receipt",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "previous_worker_delivers_messages_across_direct_delivery_upgrade",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "previous_worker_receives_a_task_cancellation_body",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "current_worker_delivers_on_the_previous_server",
+    ),
+    (
+        "azami::cli_smoke",
+        "worker_connection::previous_cli_reads_team_after_role_additions",
+    ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
     (
@@ -323,6 +427,54 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-storage",
         "ledger::report_content::tests::measure_report_decoders",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_idle_message_notice_replays",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_prepared_write_replays_history_once",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::incremental_writer_trial_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::shared_history_overlap_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_trial::shared_history_overlap_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::writer_history_keeps_nine_teams_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_postgres",
     ),
     (
         "azami-plugin-herdr",

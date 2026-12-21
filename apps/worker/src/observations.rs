@@ -1,13 +1,10 @@
 use std::collections::HashMap;
 
-use azami_client::{ClientError, MemberBindingFailure};
+use azami_client::{MemberBindingFailure, NATIVE_LAUNCH_TARGET_PREFIX};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
-
-// Reserve this namespace before either source publishes, including after a process restart.
-pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
 
 fn terminal_target_allowed(id: &str) -> bool {
     if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
@@ -65,6 +62,12 @@ impl WorkerObservations {
             .is_ok_and(|updates| updates.continuity_only(target))
     }
 
+    pub(crate) fn window_layout_changed(&self) -> bool {
+        self.updates
+            .as_ref()
+            .is_ok_and(|updates| updates.window_layout_changed())
+    }
+
     pub(crate) fn qualified_foreground_process(
         &self,
         target: &TargetId,
@@ -92,8 +95,10 @@ impl WorkerObservations {
             match updates.next().await {
                 Ok(ObservationChange::PaneUpdated(pane))
                     if !terminal_target_allowed(&pane.target.0) => {}
-                Ok(ObservationChange::PaneRemoved(target))
-                    if !terminal_target_allowed(&target.0) => {}
+                Ok(
+                    ObservationChange::PaneRemoved(target)
+                    | ObservationChange::NativeWindowClosed(target),
+                ) if !terminal_target_allowed(&target.0) => {}
                 result => break result,
             }
         };
@@ -102,7 +107,10 @@ impl WorkerObservations {
                 require_native_qualification(pane, updates.as_ref());
                 self.panes.insert(pane.target.clone(), pane.clone());
             }
-            Ok(ObservationChange::PaneRemoved(target)) => {
+            Ok(
+                ObservationChange::PaneRemoved(target)
+                | ObservationChange::NativeWindowClosed(target),
+            ) => {
                 self.panes.remove(target);
             }
             Ok(_) => return self.invalidate(ContinuityLost::Gap),
@@ -141,14 +149,11 @@ pub async fn verify_local_binding(
     target: &TargetId,
     expected_session: &SessionId,
 ) -> Result<bool, HostUnavailable> {
-    if target.0.is_empty() || expected_session.0.is_empty() {
-        return Ok(false);
+    match check_local_member_binding(host, target, expected_session).await {
+        Ok(()) => Ok(true),
+        Err(MemberBindingFailure::ObservationUnavailable(_)) => Err(HostUnavailable),
+        Err(_) => Ok(false),
     }
-    Ok(host
-        .member_binding_at(target, Some(expected_session))
-        .await?
-        .as_ref()
-        == Some(expected_session))
 }
 
 /// Select a unique usable session from the local provider snapshot.
@@ -161,24 +166,22 @@ pub fn observed_member_session<'a>(
     (!session.0.is_empty() && matches.next().is_none()).then_some(session)
 }
 
-pub(crate) async fn check_local_member_binding(
+/// Verify a fresh local binding and distinguish an absent observation from a replaced session.
+pub async fn check_local_member_binding(
     host: &dyn WorkerHost,
     target: &TargetId,
     expected: &SessionId,
-) -> Result<(), ClientError> {
+) -> Result<(), MemberBindingFailure> {
+    if target.0.is_empty() || expected.0.is_empty() {
+        return Err(MemberBindingFailure::ObservationMissing);
+    }
     let session = host
         .member_binding_at(target, Some(expected))
         .await
-        .map_err(|_| {
-            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None))
-        })?;
+        .map_err(|_| MemberBindingFailure::ObservationUnavailable(None))?;
     match session.as_ref() {
         Some(session) if session == expected => Ok(()),
-        Some(_) => Err(ClientError::MemberBinding(
-            MemberBindingFailure::BindingChanged,
-        )),
-        None => Err(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationMissing,
-        )),
+        Some(_) => Err(MemberBindingFailure::BindingChanged),
+        None => Err(MemberBindingFailure::ObservationMissing),
     }
 }

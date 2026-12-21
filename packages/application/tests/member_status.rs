@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 fn binding(i: usize) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{i}"),
         session_id: format!("session-{i}"),
@@ -227,19 +228,19 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
     let run = RunId("empty".into());
-    // The retired start writer must refuse the historical actorless record.
-    let result = storage
-        .append_run_command(&[NewLedgerEvent {
+    // Legacy Runs may contain a Start before any seating Events.
+    storage
+        .append_run_event(&NewLedgerEvent {
             event_id: "legacy-start".into(),
             occurred_at: 0,
             source_at: None,
             actor: LedgerActor::default(),
             node_id: None,
-            command_id: Some("legacy-start".into()),
+            command_id: None,
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::Start(RunStart {
+                transition: RunTransition::Start(Box::new(RunStart {
                     definition: FormationDefinition::from_toml(
                         "version=1\nid='team'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
                     )
@@ -248,12 +249,11 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
                     enrolled_create: None,
-                }),
+                })),
             },
-        }])
-        .await;
-    assert!(result.is_err());
-    assert!(storage.read_run_events(&run).await.unwrap().is_empty());
+        })
+        .await
+        .unwrap();
     assert!(
         lifecycle
             .read_status(&RunPrincipal::deployment_operator(), &run)

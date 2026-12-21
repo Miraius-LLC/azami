@@ -4,15 +4,18 @@ use std::collections::HashMap;
 
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
-    Report, Run, RunId, RunTransition, SeatingChange, TaskId,
+    Report, RoleId, Run, RunId, RunTransition, SeatBinding, SeatingChange, TaskId,
 };
-use azami_storage::{LedgerError, LedgerEvent, MemberReadScope};
+use azami_storage::{
+    HistoryEvents, LedgerError, LedgerEvent, MemberReadScope, StatusHistoryTarget,
+};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
 
-const INBOX_PAGE_SIZE: usize = 50;
+const TASK_LIST_PAGE_SIZE: usize = 50;
+const REPORT_PAGE_SIZE: usize = 50;
 
 enum TaskReportSelection {
     History { after: i64, page_size: usize },
@@ -26,8 +29,8 @@ pub struct OpenTaskWaitSnapshot {
     pub history_proof: Option<[u8; 32]>,
 }
 
-fn open_wait_history(
-    events: &[LedgerEvent],
+fn open_wait_history<'a>(
+    events: impl Iterator<Item = &'a LedgerEvent>,
     sequence: i64,
     placement: &str,
     progress: bool,
@@ -37,7 +40,7 @@ fn open_wait_history(
     hash.update([u8::from(progress)]);
     hash.update((placement.len() as u64).to_be_bytes());
     hash.update(placement.as_bytes());
-    for row in events.iter().take_while(|row| row.sequence <= sequence) {
+    for row in events.take_while(|row| row.sequence <= sequence) {
         hash.update(row.sequence.to_be_bytes());
         hash.update(row.schema_version.to_be_bytes());
         hash.update(row.entry.occurred_at.to_be_bytes());
@@ -58,11 +61,16 @@ fn open_wait_history(
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
+    pub window_notices: Vec<azami_storage::messages::WindowNoticeStatus>,
     pub member_overview: crate::MemberOverview,
     pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
     pub team_name: Option<String>,
+    pub communication_tag: Option<String>,
+    pub close_ready: Option<bool>,
+    pub closure_seating_revision: Option<u64>,
+    pub close_unresolved_input: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -181,7 +189,7 @@ impl InboxPage {
     }
 }
 
-fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: &[LedgerEvent]) -> String {
+fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: HistoryEvents<'_>) -> String {
     let placement = events
         .iter()
         .rev()
@@ -189,7 +197,8 @@ fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: &[LedgerEvent]) 
             RunTransition::ChangeSeat(
                 SeatingChange::Add { member, .. } | SeatingChange::Reseat { member, .. },
             )
-            | RunTransition::SeatMember { member, .. } => member == recipient,
+            | RunTransition::SeatMember { member, .. }
+            | RunTransition::MemberRebound { member, .. } => member == recipient,
             RunTransition::ChangeSeat(SeatingChange::Transfer { successor, .. }) => {
                 successor == recipient
             }
@@ -242,14 +251,14 @@ pub struct TaskReportEntry {
     pub body: Option<String>,
 }
 
-fn report_entry(row: LedgerEvent) -> Option<(TaskId, TaskReportEntry)> {
-    let RunTransition::RecordReport { task, report } = row.entry.event.transition else {
+fn report_entry(row: &LedgerEvent) -> Option<(&TaskId, TaskReportEntry)> {
+    let RunTransition::RecordReport { task, report } = &row.entry.event.transition else {
         return None;
     };
     let entry = TaskReportEntry {
         sequence: row.sequence,
         occurred_at: row.entry.occurred_at,
-        report,
+        report: report.clone(),
         body: None,
     };
     Some((task, entry))
@@ -307,43 +316,46 @@ impl RunLifecycle {
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<RunStatus, ReadRunError> {
-        let (run, events) = self
-            .read_projection(principal, id, RunIntent::Status, entry)
-            .await?;
-        self.project_status(principal, run, events)
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        self.read_status_history(principal, StatusHistoryTarget::Team(id, entry))
+            .await?
+            .ok_or(ReadRunError::NotFound)
     }
 
-    /// Read only the current Message recipient IDs for a verified Member.
+    /// Read the current Message recipient seats for a verified Member.
     ///
     /// # Errors
     /// Rejects ended Teams, non-Member callers, and stale or foreign seats.
-    pub async fn read_message_recipient_ids(
+    pub async fn read_message_recipients(
         &self,
         principal: &RunPrincipal,
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
-    ) -> Result<Vec<String>, ReadRunError> {
+    ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
         let RunPrincipal::Member { member, role, .. } = principal else {
             return Err(denied().into());
         };
-        let (run, _) = self
-            .read_projection(principal, id, RunIntent::Status, entry)
-            .await?;
-        if run.is_ended() {
-            return Err(denied().into());
-        }
-        let coordinator = role == &run.start_facts().definition.coordinator;
-        let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
-            .allows(true, true, coordinator, member);
-        let mut ids: Vec<_> = run
-            .effective_roles()
-            .filter_map(|role| run.occupant(&role.id))
-            .filter(|id| (include_self || *id != member) && run.seat_binding(id).is_some())
-            .map(|id| id.0.clone())
-            .collect();
-        ids.sort_unstable();
-        Ok(ids)
+        self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, _| {
+            if run.is_ended() {
+                return Err(denied().into());
+            }
+            let coordinator = role == &run.start_facts().definition.coordinator;
+            let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
+                .allows(true, true, coordinator, member);
+            let mut recipients: Vec<_> = run
+                .effective_roles()
+                .filter_map(|role| {
+                    let id = run.occupant(&role.id)?;
+                    let binding = run.seat_binding(id)?;
+                    (include_self || id != member)
+                        .then(|| (id.clone(), role.id.clone(), binding.clone()))
+                })
+                .collect();
+            recipients.sort_unstable_by(|(left, _, _), (right, _, _)| left.0.cmp(&right.0));
+            Ok(recipients)
+        })
+        .await
     }
 
     /// Read a named Team in the authenticated Operator namespace.
@@ -355,20 +367,47 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         name: &azami_formation::TeamName,
     ) -> Result<RunStatus, ReadRunError> {
-        let (run, events) = self
-            .load_operator_named_team(principal, name)
-            .await?
-            .ok_or(ReadRunError::TeamNameNotFound)?;
-        self.project_status(principal, run, events)
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
+        };
+        self.read_status_history(
+            principal,
+            StatusHistoryTarget::OperatorName(operator_id, name),
+        )
+        .await?
+        .ok_or(ReadRunError::TeamNameNotFound)
+    }
+
+    async fn read_status_history(
+        &self,
+        principal: &RunPrincipal,
+        target: StatusHistoryTarget<'_>,
+    ) -> Result<Option<RunStatus>, ReadRunError> {
+        let snapshot = self
+            .storage
+            .with_status_history(target, |run, events| {
+                Self::authorize_read_projection(principal, RunIntent::Status, run)?;
+                let coordinator = &run.start_facts().definition.coordinator;
+                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
+                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
+            })
+            .await
+            .map_err(LoadRunError::from)?
+            .transpose()?;
+        Ok(snapshot.map(|(mut status, notices)| {
+            status.window_notices = notices;
+            status
+        }))
     }
 
     fn project_status(
         &self,
         principal: &RunPrincipal,
-        run: Run,
-        events: Vec<LedgerEvent>,
+        run: &Run,
+        events: HistoryEvents<'_>,
     ) -> Result<RunStatus, ReadRunError> {
-        let ledger_sequence = events.last().map_or(0, |event| event.sequence);
+        let ledger_sequence = events.iter().next_back().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
         let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
             || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
@@ -376,7 +415,7 @@ impl RunLifecycle {
         let can_see_delivery_state = can_see_deliveries && !ended_coordinator;
         let mut deferrals = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_deferral(&run, &event.entry.event.transition))
+                .then(|| delivery_deferral(run, &event.entry.event.transition))
                 .flatten()
         });
         let latest_delivery_deferral = deferrals.next_back();
@@ -384,14 +423,14 @@ impl RunLifecycle {
             usize::from(latest_delivery_deferral.is_some()) + deferrals.count();
         let mut pending = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_pending(&run, &event.entry.event.transition))
+                .then(|| delivery_pending(run, &event.entry.event.transition))
                 .flatten()
         });
         let latest_pending_delivery = pending.next_back();
         let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
         let mut abandoned = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_abandonment(&run, event))
+                .then(|| delivery_abandonment(run, event))
                 .flatten()
         });
         let latest_delivery_abandonment = abandoned.next_back();
@@ -406,7 +445,7 @@ impl RunLifecycle {
                     | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
                     _ => None,
                 })
-                .flat_map(|delivery| receipts_for_delivery(&run, delivery))
+                .flat_map(|delivery| receipts_for_delivery(run, delivery))
                 .filter(|entry| !ended_coordinator || entry.receipt.after_run_end)
                 .collect()
         } else {
@@ -437,13 +476,21 @@ impl RunLifecycle {
         if !can_see_deliveries {
             for notice in &cancellation_notices {
                 delivery_receipts.extend(receipts_for_delivery(
-                    &run,
+                    run,
                     &DeliveryId(notice.delivery_id.clone()),
                 ));
             }
         }
+        let closure = (can_see_delivery_state && !run.is_ended()).then(|| run.close_readiness());
+        let close_unresolved_input = match &closure {
+            Some(Err(azami_formation::TransitionError::DeliveryInputUnresolved { delivery })) => {
+                Some(delivery.0.clone())
+            }
+            _ => None,
+        };
         Ok(RunStatus {
-            member_overview: crate::member_status::member_overview(&run, &events, principal),
+            window_notices: Vec::new(),
+            member_overview: crate::member_status::member_overview(run, events, principal),
             cancellation_notices,
             delivery_recovery: if can_see_delivery_state {
                 run.delivery_recovery_summaries()
@@ -452,6 +499,12 @@ impl RunLifecycle {
             },
             run: run.id().clone(),
             team_name: run.name().map(|name| name.as_str().to_owned()),
+            communication_tag: run.communication_tag().map(str::to_owned),
+            closure_seating_revision: closure
+                .as_ref()
+                .and_then(|_| u64::try_from(run.seating_revision_snapshot().0).ok()),
+            close_ready: closure.map(|result| result.is_ok()),
+            close_unresolved_input,
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()
@@ -521,10 +574,24 @@ impl RunLifecycle {
         open_only: bool,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<InboxPage, ReadRunError> {
-        let (run, events) = self
-            .read_projection(principal, id, RunIntent::Inbox { recipient }, entry)
-            .await?;
-        let cursor_scope = inbox_cursor_scope(id, recipient, &events);
+        self.inspect_read_projection(
+            principal,
+            id,
+            RunIntent::Inbox { recipient },
+            entry,
+            |run, events| Self::project_inbox(run, events, recipient, cursor, open_only),
+        )
+        .await
+    }
+
+    fn project_inbox(
+        run: &Run,
+        events: HistoryEvents<'_>,
+        recipient: &MemberId,
+        cursor: Option<&str>,
+        open_only: bool,
+    ) -> Result<InboxPage, ReadRunError> {
+        let cursor_scope = inbox_cursor_scope(run.id(), recipient, events);
         let after = inbox_cursor_sequence(cursor, &cursor_scope)?;
         let coordinator =
             run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
@@ -548,18 +615,29 @@ impl RunLifecycle {
                 if open_only {
                     let (task, _, kind) = inbox_assignment(&event.entry.event.transition)?;
                     (assignments.get(task) == Some(&event.sequence))
-                        .then(|| inbox_assignment_entry(&run, event, recipient, task, kind))
+                        .then(|| inbox_assignment_entry(run, event, recipient, task, kind))
                         .flatten()
                 } else {
-                    inbox_entry(&run, event, recipient)
+                    inbox_entry(run, event, recipient)
                 }
             });
-        let mut page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
+        let mut page: Vec<_> = entries.by_ref().take(TASK_LIST_PAGE_SIZE).collect();
         let next_after = entries
             .next()
             .and_then(|_| page.last().map(|entry| entry.sequence));
-        let receipts = inbox_receipts(&run, &events, &page);
-        let recovery = run.delivery_recovery_summaries();
+        let receipts = inbox_receipts(run, events, &page);
+        let mut recovery = run.delivery_recovery_summaries();
+        if coordinator {
+            for summary in &mut recovery {
+                if summary.reason_code == "input_outcome_unknown"
+                    && run.delivery_has_current_assignment_report(&DeliveryId(
+                        summary.current_delivery_id.clone(),
+                    ))
+                {
+                    summary.reason_code = "report_recorded_input_unconfirmed".into();
+                }
+            }
+        }
         let notices = run.cancellation_notice_summaries();
         for entry in &mut page {
             if let Some(task) = run.task(&entry.task)
@@ -591,12 +669,12 @@ impl RunLifecycle {
             if let Some(deliveries) = receipts.get(&entry.sequence) {
                 entry.delivery_receipts = deliveries
                     .iter()
-                    .flat_map(|id| receipts_for_delivery(&run, id))
+                    .flat_map(|id| receipts_for_delivery(run, id))
                     .collect();
             }
             for notice in &entry.cancellation_notices {
                 entry.delivery_receipts.extend(receipts_for_delivery(
-                    &run,
+                    run,
                     &DeliveryId(notice.delivery_id.clone()),
                 ));
             }
@@ -672,60 +750,67 @@ impl RunLifecycle {
         selection: TaskReportSelection,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<TaskReportPage, ReadRunError> {
-        let TaskReportSelection::History { after, page_size } = selection else {
-            let (_, events) = self
-                .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
-                .await?;
-            let latest = events
-                .into_iter()
-                .rev()
-                .filter_map(report_entry)
-                .find_map(|(id, entry)| (&id == task).then_some(entry));
-            return self
-                .read_selected_report_bodies(
-                    principal,
-                    id,
-                    task,
-                    latest.into_iter().collect(),
-                    None,
-                    entry,
-                )
-                .await;
-        };
-        if after < 0 {
+        if matches!(selection, TaskReportSelection::History { after, .. } if after < 0) {
             return Err(ReadRunError::InvalidCursor);
         }
-        let (_, events) = self
-            .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
+        let page = self
+            .inspect_read_projection(
+                principal,
+                id,
+                RunIntent::ReadReports { task },
+                entry,
+                |_, events| Self::select_task_reports(events, task, selection),
+            )
             .await?;
-        if after > 0
-            && !events
-                .binary_search_by_key(&after, |event| event.sequence)
-                .is_ok_and(|index| {
-                    matches!(
-                        &events[index].entry.event.transition,
-                        RunTransition::RecordReport { task: recorded, .. } if recorded == task
-                    )
-                })
+        self.read_selected_report_bodies(principal, id, task, page, entry)
+            .await
+    }
+
+    fn select_task_reports(
+        events: HistoryEvents<'_>,
+        task: &TaskId,
+        selection: TaskReportSelection,
+    ) -> Result<TaskReportPage, ReadRunError> {
+        let TaskReportSelection::History { after, page_size } = selection else {
+            let latest = events
+                .iter()
+                .rev()
+                .filter_map(report_entry)
+                .find_map(|(id, entry)| (id == task).then_some(entry));
+            return Ok(TaskReportPage {
+                entries: latest.into_iter().collect(),
+                next_after: None,
+            });
+        };
+        if after < 0
+            || (after > 0
+                && !events.after(after - 1).next().is_some_and(|event| {
+                    event.sequence == after
+                        && matches!(
+                            &event.entry.event.transition,
+                            RunTransition::RecordReport { task: recorded, .. } if recorded == task
+                        )
+                }))
         {
             return Err(ReadRunError::InvalidCursor);
         }
         let mut reports = events
-            .into_iter()
-            .filter(|row| row.sequence > after)
+            .after(after)
             .filter_map(report_entry)
-            .filter_map(|(id, entry)| (&id == task).then_some(entry));
+            .filter_map(|(id, entry)| (id == task).then_some(entry));
         let limit = if page_size == 0 {
-            INBOX_PAGE_SIZE
+            REPORT_PAGE_SIZE
         } else {
-            page_size.min(INBOX_PAGE_SIZE)
+            page_size.min(REPORT_PAGE_SIZE)
         };
         let entries: Vec<_> = reports.by_ref().take(limit).collect();
         let next_after = reports
             .next()
             .and_then(|_| entries.last().map(|entry| entry.sequence));
-        self.read_selected_report_bodies(principal, id, task, entries, next_after, entry)
-            .await
+        Ok(TaskReportPage {
+            entries,
+            next_after,
+        })
     }
 
     async fn read_selected_report_bodies(
@@ -733,11 +818,10 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
         task: &TaskId,
-        mut entries: Vec<TaskReportEntry>,
-        next_after: Option<i64>,
+        mut page: TaskReportPage,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<TaskReportPage, ReadRunError> {
-        let sequences: Vec<_> = entries.iter().map(|entry| entry.sequence).collect();
+        let sequences: Vec<_> = page.entries.iter().map(|entry| entry.sequence).collect();
         let mut bodies = match entry {
             Some(scope) => {
                 self.storage
@@ -752,13 +836,10 @@ impl RunLifecycle {
             None => self.storage.read_report_bodies(id, &sequences).await,
         }
         .map_err(LoadRunError::from)?;
-        for entry in &mut entries {
+        for entry in &mut page.entries {
             entry.body = bodies.remove(&entry.sequence);
         }
-        Ok(TaskReportPage {
-            entries,
-            next_after,
-        })
+        Ok(page)
     }
 
     /// Read an authorized prefix of metadata pages in one ledger snapshot.
@@ -773,16 +854,25 @@ impl RunLifecycle {
         entry: MemberReadScope<'_>,
     ) -> Result<Vec<Result<TaskReportPage, WaitReportItemError>>, ReadRunError> {
         principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        let (run, events) = self
-            .storage
-            .read_member_entry_history(id, entry)
+        self.storage
+            .with_member_wait_history(id, entry, |run, rows| {
+                Self::wait_report_pages(principal, run, rows, visits)
+            })
             .await
-            .map_err(LoadRunError::from)?;
+            .map_err(|error| LoadRunError::from(error).into())
+    }
+
+    fn wait_report_pages(
+        principal: &RunPrincipal,
+        run: &Run,
+        rows: HistoryEvents<'_>,
+        visits: &[(TaskId, Option<i64>)],
+    ) -> Vec<Result<TaskReportPage, WaitReportItemError>> {
         let mut pages = Vec::with_capacity(visits.len());
         let mut positions = HashMap::new();
         for (task, after) in visits {
             if principal
-                .authorize(&run, RunIntent::ReadReports { task })
+                .authorize(run, RunIntent::ReadReports { task })
                 .is_err()
             {
                 pages.push(Err(WaitReportItemError::Denied));
@@ -798,19 +888,28 @@ impl RunLifecycle {
                 next_after: None,
             }));
         }
-        for (task, entry) in events.into_iter().filter_map(report_entry) {
-            if let Some(&(after, index)) = positions.get(&task)
-                && entry.sequence > after
+        let Some(first) = positions.values().map(|(after, _)| *after).min() else {
+            return pages;
+        };
+        for row in rows.after(first) {
+            if let RunTransition::RecordReport { task, report } = &row.entry.event.transition
+                && let Some(&(after, index)) = positions.get(task)
+                && row.sequence > after
                 && let Ok(page) = &mut pages[index]
             {
-                if page.entries.len() < INBOX_PAGE_SIZE {
-                    page.entries.push(entry);
+                if page.entries.len() < REPORT_PAGE_SIZE {
+                    page.entries.push(TaskReportEntry {
+                        sequence: row.sequence,
+                        occurred_at: row.entry.occurred_at,
+                        report: report.clone(),
+                        body: None,
+                    });
                 } else {
                     page.next_after = page.entries.last().map(|entry| entry.sequence);
                 }
             }
         }
-        Ok(pages)
+        pages
     }
 
     /// Select the first eligible Report and recheck its authority before reading the body.
@@ -825,49 +924,33 @@ impl RunLifecycle {
         checkpoint: Option<(i64, &[u8])>,
         scope: MemberReadScope<'_>,
     ) -> Result<OpenTaskWaitSnapshot, ReadRunError> {
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
         loop {
-            let (run, events) = self
-                .read_projection(principal, id, RunIntent::CloseTask, Some(scope))
-                .await?;
-            if !run.has_open_tasks() {
-                return Ok(OpenTaskWaitSnapshot {
-                    has_open_tasks: false,
-                    matched: None,
-                    history_proof: None,
-                });
-            }
-            let after = checkpoint.map_or(after, |(sequence, proof)| {
-                open_wait_history(&events, sequence, &scope.placement.event_id, progress)
-                    .filter(|expected| expected.as_slice() == proof)
-                    .map_or(0, |_| sequence)
-            });
-            let Some(index) = events.iter().position(|row| {
-                row.sequence > after
-                    && matches!(&row.entry.event.transition, RunTransition::RecordReport { task, report }
-                        if (progress || report.kind == azami_formation::ReportKind::Result)
-                            && run.task(task).is_some_and(|state| !state.is_closed()))
-            }) else {
-                return Ok(OpenTaskWaitSnapshot { has_open_tasks: true, matched: None, history_proof: None });
-            };
-            let history_proof = checkpoint.and_then(|_| {
-                open_wait_history(
-                    &events[..=index],
-                    events[index].sequence,
-                    &scope.placement.event_id,
-                    progress,
-                )
-            });
-            let mut prefix = events.into_iter().take(index + 1).rev();
-            let (task, mut entry) =
-                report_entry(prefix.next().expect("selected Report")).expect("selected Report");
-            let predecessor = prefix
-                .find_map(|row| match &row.entry.event.transition {
-                    RunTransition::RecordReport { task: previous, .. } if previous == &task => {
-                        Some(row.sequence)
-                    }
-                    _ => None,
+            let snapshot = self
+                .storage
+                .with_member_wait_history(id, scope, |run, rows| {
+                    principal
+                        .authorize(run, RunIntent::CloseTask)
+                        .map_err(LoadRunError::from)?;
+                    Ok::<_, LoadRunError>(Self::open_wait_snapshot(
+                        run,
+                        rows,
+                        after,
+                        progress,
+                        checkpoint,
+                        &scope.placement.event_id,
+                    ))
                 })
-                .unwrap_or(0);
+                .await
+                .map_err(LoadRunError::from)??;
+            let OpenTaskWaitSnapshot {
+                matched: Some((task, mut entry, predecessor)),
+                history_proof,
+                ..
+            } = snapshot
+            else {
+                return Ok(snapshot);
+            };
             let bodies = self
                 .storage
                 .read_member_entry_report_bodies(id, &[entry.sequence], scope, |current| {
@@ -904,41 +987,101 @@ impl RunLifecycle {
         }
     }
 
-    async fn read_projection(
+    fn open_wait_snapshot(
+        run: &Run,
+        rows: HistoryEvents<'_>,
+        after: i64,
+        progress: bool,
+        checkpoint: Option<(i64, &[u8])>,
+        placement: &str,
+    ) -> OpenTaskWaitSnapshot {
+        let mut snapshot = OpenTaskWaitSnapshot {
+            has_open_tasks: run.has_open_tasks(),
+            matched: None,
+            history_proof: None,
+        };
+        if !snapshot.has_open_tasks {
+            return snapshot;
+        }
+        let after = checkpoint.map_or(after, |(sequence, proof)| {
+            open_wait_history(rows.iter(), sequence, placement, progress)
+                .filter(|expected| expected.as_slice() == proof)
+                .map_or(0, |_| sequence)
+        });
+        let Some((row, task, report)) =
+            rows.after(after)
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::RecordReport { task, report }
+                        if (progress || report.kind == azami_formation::ReportKind::Result)
+                            && run.task(task).is_some_and(|state| !state.is_closed()) =>
+                    {
+                        Some((row, task, report))
+                    }
+                    _ => None,
+                })
+        else {
+            return snapshot;
+        };
+        snapshot.history_proof = checkpoint
+            .and_then(|_| open_wait_history(rows.iter(), row.sequence, placement, progress));
+        let predecessor = rows
+            .iter()
+            .rev()
+            .find_map(|earlier| match &earlier.entry.event.transition {
+                RunTransition::RecordReport { task: previous, .. }
+                    if earlier.sequence < row.sequence && previous == task =>
+                {
+                    Some(earlier.sequence)
+                }
+                _ => None,
+            })
+            .unwrap_or(0);
+        snapshot.matched = Some((
+            task.clone(),
+            TaskReportEntry {
+                sequence: row.sequence,
+                occurred_at: row.entry.occurred_at,
+                report: report.clone(),
+                body: None,
+            },
+            predecessor,
+        ));
+        snapshot
+    }
+
+    async fn inspect_read_projection<T: Send>(
         &self,
         principal: &RunPrincipal,
         id: &RunId,
         intent: RunIntent<'_>,
         entry: Option<MemberReadScope<'_>>,
-    ) -> Result<(Run, Vec<LedgerEvent>), ReadRunError> {
+        inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<T, ReadRunError> + Send,
+    ) -> Result<T, ReadRunError> {
         principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        let (projection, events) = match entry {
-            Some(scope) => {
-                let (run, events) = self
-                    .storage
-                    .read_member_entry_history(id, scope)
-                    .await
-                    .map_err(LoadRunError::from)?;
-                (Some(run), events)
-            }
-            None => (
-                None,
-                self.storage
-                    .read_run_events(id)
-                    .await
-                    .map_err(LoadRunError::from)?,
-            ),
+        let authorize = |run: &Run, events: HistoryEvents<'_>| {
+            Self::authorize_read_projection(principal, intent, run)?;
+            inspect(run, events)
         };
-        if events.is_empty() {
-            return Err(ReadRunError::NotFound);
+        match entry {
+            Some(scope) => self
+                .storage
+                .with_member_read_history(id, scope, authorize)
+                .await
+                .map_err(LoadRunError::from)?,
+            None => self
+                .storage
+                .with_run_history(id, authorize)
+                .await
+                .map_err(LoadRunError::from)?
+                .ok_or(ReadRunError::NotFound)?,
         }
-        let run = match projection {
-            Some(run) => run,
-            None => {
-                let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-                Run::replay(&history).map_err(LoadRunError::from)?
-            }
-        };
+    }
+
+    fn authorize_read_projection(
+        principal: &RunPrincipal,
+        intent: RunIntent<'_>,
+        run: &Run,
+    ) -> Result<(), LoadRunError> {
         let intent = if intent == RunIntent::Status
             && matches!(principal, RunPrincipal::Member { .. })
             && run.has_late_delivery_receipts()
@@ -948,9 +1091,9 @@ impl RunLifecycle {
             intent
         };
         principal
-            .authorize(&run, intent)
-            .map_err(LoadRunError::from)?;
-        Ok((run, events))
+            .authorize(run, intent)
+            .map(|_| ())
+            .map_err(LoadRunError::from)
     }
 }
 
@@ -1038,7 +1181,7 @@ fn receipts_for_delivery<'a>(
 
 fn inbox_receipts<'a>(
     run: &Run,
-    events: &'a [LedgerEvent],
+    events: HistoryEvents<'a>,
     page: &[InboxEntry],
 ) -> HashMap<i64, Vec<&'a DeliveryId>> {
     let mut receipts: HashMap<_, Vec<_>> = page
@@ -1054,7 +1197,7 @@ fn inbox_receipts<'a>(
     let mut notices = HashMap::new();
     // Registration belongs to the Task notice in effect at that point
     // in the ledger. A later handover gets its own notice and evidence.
-    for event in events {
+    for event in events.iter() {
         match &event.entry.event.transition {
             RunTransition::IssueTask { task, .. } => {
                 notices.insert(&task.id, event.sequence);
@@ -1063,7 +1206,8 @@ fn inbox_receipts<'a>(
             | RunTransition::SeatingHandover { task, .. } => {
                 notices.insert(task, event.sequence);
             }
-            RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
+            RunTransition::RegisterDeliverySuccessor { delivery, .. }
+            | RunTransition::RegisterReboundDelivery { delivery, .. } => {
                 if let Some((task, _)) = run.delivery_binding(delivery)
                     && !run.delivery_receipts(delivery).is_empty()
                     && let Some(sequence) = notices.get(task)
@@ -1100,17 +1244,14 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         _ => None,
     };
     if let Some(id) = notice_delivery
-        && let Some(notice) = run
-            .cancellation_notice_summaries()
-            .into_iter()
-            .find(|n| n.delivery_id == id.0)
-        && (is_coordinator || notice.member_id == recipient.0)
+        && let Some((task, member)) = run.cancellation_notice_target(id)
+        && (is_coordinator || member == recipient)
     {
         return Some(InboxEntry {
             cancellation_notices: Vec::new(),
             delivery_recovery: Vec::new(),
             sequence: event.sequence,
-            task: TaskId(notice.task_id),
+            task: task.clone(),
             task_details: None,
             kind: InboxKind::CancellationNotice,
             command_id: event.entry.command_id.clone(),

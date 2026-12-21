@@ -25,19 +25,50 @@ use tokio::{
 };
 
 use crate::{
-    claude::{ClaudeHookCaller, ClaudeHost, ClaudeTranscriptId, ForegroundClaudePrompt},
+    claude::ClaudeHost,
+    diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{HookClear, HookUseReport, acknowledge_use},
 };
 
-pub(crate) trait PromptEvidence: Send + Sync {
+const MAX_PENDING: usize = 8;
+const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
+const REVISION_POLL: Duration = Duration::from_millis(50);
+
+/// Trusted local process identities captured while a prompt hook was connected.
+pub(crate) struct ClaudeHookCaller {
+    pub ancestry: Vec<(u32, NonZeroU64)>,
+}
+
+/// Device, inode, creation seconds and nanoseconds for an open transcript.
+pub(crate) type ClaudeTranscriptId = [u64; 4];
+
+/// Live foreground identity and process start marker for a verified use hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ForegroundClaudePrompt {
+    pub identity: NativeSessionIdentity,
+    pub anchor_target: TargetId,
+    pub anchor_binding: SessionId,
+    pub anchor_process: (u32, NonZeroU64),
+    pub anchor_transcript: Option<ClaudeTranscriptId>,
+    pub transcript: Option<ClaudeTranscriptId>,
+    pub process_id: u32,
+    pub process_generation: NonZeroU64,
+}
+
+pub(crate) trait ContinuationHost: Send + Sync {
+    /// Capture the session marker and process ancestry while the hook is connected.
     fn capture_claude_hook_caller<'a>(
         &'a self,
-        session: &'a str,
-        peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>>;
+        _session: &'a str,
+        _peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
 
+    /// Record which observed session the caller is leaving through Claude's clear hook.
     fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
 
+    /// Record a positive SessionStart transition without treating it as prompt use.
     fn record_claude_clear<'a>(
         &'a self,
         _session: &'a str,
@@ -46,21 +77,16 @@ pub(crate) trait PromptEvidence: Send + Sync {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    /// Verify the captured hook with the foreground runtime and its lineage.
+    /// The caller bounds this observation window.
     fn verify_foreground_claude_prompt<'a>(
         &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>>;
-
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
 }
-
-const MAX_PENDING: usize = 8;
-const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
-const REVISION_POLL: Duration = Duration::from_millis(50);
 
 pub struct ContinuationIngress {
     order: AtomicI64,
@@ -87,23 +113,24 @@ impl ContinuationIngress {
         peer: UnixStream,
         provider: Arc<ClaudeHost>,
         generation: String,
-        submit: impl FnOnce(VerifiedContinuationUse) -> F + Send + 'static,
+        submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
-        self.receive_with_evidence(report, peer, provider, generation, submit);
+        self.receive_with(report, peer, provider, generation, submit);
     }
 
-    fn receive_with_evidence<F: Future<Output = ()> + Send + 'static>(
+    fn receive_with<F: Future<Output = ()> + Send + 'static>(
         &self,
         report: HookUseReport,
         mut peer: UnixStream,
-        provider: Arc<dyn PromptEvidence>,
+        provider: Arc<impl ContinuationHost + 'static>,
         generation: String,
-        submit: impl FnOnce(VerifiedContinuationUse) -> F + Send + 'static,
+        submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
         let Some(pid) = report.peer_pid(&peer) else {
             return;
         };
         let Ok(permit) = Arc::clone(&self.pending).try_acquire_owned() else {
+            report_discard(report.prompt_id(), "ingress_full");
             return;
         };
         let Ok(previous) = self
@@ -126,27 +153,36 @@ impl ContinuationIngress {
         else {
             return;
         };
-        tokio::spawn(async move {
+        tokio::spawn(inherit_sink(async move {
             let _permit = permit;
-            let Ok(Ok(Some(caller))) = timeout_at(
+            let caller = timeout_at(
                 deadline,
                 provider.capture_claude_hook_caller(report.session_id(), pid),
             )
-            .await
-            else {
+            .await;
+            if caller.is_err() {
+                report_discard(report.prompt_id(), "caller_capture_expired");
+            }
+            let Ok(Ok(Some(caller))) = caller else {
                 return;
             };
             if let Some(clear) = report.clear() {
                 match clear {
+                    HookClear::Observed => {}
                     HookClear::End => {
                         provider.record_claude_clear_end(report.session_id(), &caller)
                     }
                     HookClear::Start => {
-                        let _ = timeout_at(
+                        if timeout_at(
                             deadline,
                             provider.record_claude_clear(report.session_id(), &caller),
                         )
-                        .await;
+                        .await
+                        .is_err()
+                        {
+                            report_discard(report.prompt_id(), "clear_observation_expired");
+                            return;
+                        }
                     }
                 }
                 acknowledge_use(&mut peer).await;
@@ -154,12 +190,15 @@ impl ContinuationIngress {
             }
             acknowledge_use(&mut peer).await;
             drop(peer);
-            let Ok(Ok(Some(proof))) = timeout_at(
+            let proof = timeout_at(
                 deadline,
                 provider.verify_foreground_claude_prompt(report.session_id(), &caller),
             )
-            .await
-            else {
+            .await;
+            if proof.is_err() {
+                report_discard(report.prompt_id(), "foreground_evidence_expired");
+            }
+            let Ok(Ok(Some(proof))) = proof else {
                 return;
             };
             let Some((source_transcript, target_transcript)) =
@@ -167,7 +206,7 @@ impl ContinuationIngress {
             else {
                 return;
             };
-            submit(VerifiedContinuationUse {
+            let evidence = VerifiedContinuationUse {
                 generation,
                 order: previous + 1,
                 prompt: report.prompt_id().into(),
@@ -183,10 +222,25 @@ impl ContinuationIngress {
                 target_session: proof.identity.id,
                 target_pid: proof.process_id,
                 target_process: proof.process_generation,
-            })
-            .await;
-        });
+            };
+            submit(evidence, deadline).await;
+        }));
     }
+}
+
+/// Describe evidence that could not be used without logging the prompt body.
+pub fn report_discard(prompt_id: &str, reason: &'static str) {
+    emit(
+        Priority::Cause,
+        format_args!(
+            "{}",
+            serde_json::json!({
+                "event": "continuation_evidence_discarded",
+                "prompt_id": prompt_id,
+                "reason": reason,
+            })
+        ),
+    );
 }
 
 /// Only verified provider identities are relayed to an authenticated delivery child.
@@ -211,6 +265,21 @@ pub struct VerifiedContinuationUse {
 }
 
 impl VerifiedContinuationUse {
+    /// The local prompt ID used to diagnose continuation evidence.
+    pub fn prompt_id(&self) -> &str {
+        &self.prompt
+    }
+
+    /// Wait for the managed relay only while this observation is fresh.
+    pub async fn relay_until(self, sender: &tokio::sync::mpsc::Sender<Self>, deadline: Instant) {
+        let prompt = self.prompt.clone();
+        match timeout_at(deadline, sender.send(self)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => report_discard(&prompt, "relay_closed"),
+            Err(_) => report_discard(&prompt, "relay_wait_expired"),
+        }
+    }
+
     /// Compare the observed revision and local launch on this generation.
     /// A possibly committed action is reconciled through the read-only operation.
     pub async fn submit(self, worker: &ConnectedWorker, provider: &ClaudeHost) {
@@ -219,8 +288,10 @@ impl VerifiedContinuationUse {
         }
         let Some(remaining) = suspend_aware_now().and_then(|now| self.expires.checked_sub(now))
         else {
+            report_discard(&self.prompt, "relay_evidence_expired");
             return;
         };
+        let prompt = self.prompt.clone();
         let deadline = Instant::now() + remaining.min(OBSERVATION_WINDOW);
         let proof = ForegroundClaudePrompt {
             identity: NativeSessionIdentity {
@@ -290,6 +361,9 @@ impl VerifiedContinuationUse {
             }
         })
         .await;
+        if prepared.is_err() {
+            report_discard(&prompt, "seat_observation_expired");
+        }
         let Ok(Some(mut request)) = prepared else {
             return;
         };
@@ -326,14 +400,7 @@ mod tests {
         delayed: Notify,
     }
 
-    impl PromptEvidence for Host {
-        fn confirm_foreground_claude_prompt<'a>(
-            &'a self,
-            _: &'a ForegroundClaudePrompt,
-        ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-            unreachable!("the ingress fixture never commits a continuation")
-        }
-
+    impl ContinuationHost for Host {
         fn capture_claude_hook_caller<'a>(
             &'a self,
             _: &'a str,
@@ -396,14 +463,12 @@ mod tests {
                 HookUseReport::from_prompt(session, prompt.into(), "fixture prompt").unwrap();
             let (peer, mut hook) = UnixStream::pair().unwrap();
             let sender = sender.clone();
-            queue.receive_with_evidence(
+            queue.receive_with(
                 report,
                 peer,
                 host.clone(),
                 "generation".into(),
-                move |use_event| async move {
-                    sender.send(use_event).await.unwrap();
-                },
+                move |use_event, _| async move { sender.send(use_event).await.unwrap() },
             );
             let mut ack = [0; 6];
             hook.read_exact(&mut ack).await.unwrap();
@@ -424,14 +489,12 @@ mod tests {
         )
         .unwrap();
         let (peer, mut hook) = UnixStream::pair().unwrap();
-        queue.receive_with_evidence(
+        queue.receive_with(
             report,
             peer,
             host.clone(),
             "expired-generation".into(),
-            move |use_event| async move {
-                sender.send(use_event).await.unwrap();
-            },
+            move |use_event, _| async move { sender.send(use_event).await.unwrap() },
         );
         let mut ack = [0; 6];
         hook.read_exact(&mut ack).await.unwrap();
@@ -440,5 +503,102 @@ mod tests {
             verified.recv().await.is_none(),
             "expired evidence cannot be forwarded"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn continuation_evidence_waits_for_relay_capacity_until_its_original_deadline() {
+        let queue = ContinuationIngress::default();
+        let host = Arc::new(Host {
+            delayed: Notify::new(),
+        });
+        let (sender, mut receiver) = mpsc::channel(1);
+        for (suffix, free_capacity) in [("1", true), ("2", false)] {
+            let reserved = sender.reserve().await.unwrap();
+            let prompt = format!("20000000-0000-4000-8000-00000000000{suffix}");
+            let report = HookUseReport::from_prompt(
+                "20000000-0000-4000-8000-000000000000",
+                prompt.clone(),
+                "fixture prompt",
+            )
+            .unwrap();
+            let (peer, mut hook) = UnixStream::pair().unwrap();
+            let (diagnostics, mut logged) = mpsc::unbounded_channel::<String>();
+            let (waiting, blocked) = tokio::sync::oneshot::channel();
+            crate::diagnostics::with_sink(
+                move |_, line| {
+                    let _ = diagnostics.send(line);
+                },
+                async {
+                    let sender = sender.clone();
+                    queue.receive_with(
+                        report,
+                        peer,
+                        host.clone(),
+                        "generation".into(),
+                        |evidence, deadline| async move {
+                            waiting.send(()).unwrap();
+                            evidence.relay_until(&sender, deadline).await;
+                        },
+                    );
+                    let mut ack = [0; 6];
+                    hook.read_exact(&mut ack).await.unwrap();
+                    assert_eq!(&ack, b"heard\n");
+                    blocked.await.unwrap();
+                    assert!(receiver.try_recv().is_err());
+                    assert!(logged.try_recv().is_err());
+                    if free_capacity {
+                        drop(reserved);
+                        let evidence = receiver.recv().await.unwrap();
+                        assert_eq!(evidence.prompt_id(), prompt);
+                        assert_eq!(evidence.generation, "generation");
+                    } else {
+                        tokio::time::advance(OBSERVATION_WINDOW + Duration::from_millis(1)).await;
+                        let line = logged.recv().await.unwrap();
+                        assert!(line.contains("relay_wait_expired"));
+                        assert!(line.contains(&prompt));
+                        drop(reserved);
+                        assert!(receiver.try_recv().is_err());
+                    }
+                },
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saturated_ingress_identifies_the_unacknowledged_prompt() {
+        const PROMPT: &str = "20000000-0000-4000-8000-000000000001";
+        let queue = ContinuationIngress::default();
+        let _permits = queue.pending.try_acquire_many(MAX_PENDING as u32).unwrap();
+        let report = HookUseReport::from_prompt(
+            "20000000-0000-4000-8000-000000000000",
+            PROMPT.into(),
+            "fixture prompt",
+        )
+        .unwrap();
+        let (peer, mut hook) = UnixStream::pair().unwrap();
+        let (diagnostics, mut logged) = mpsc::unbounded_channel::<String>();
+        crate::diagnostics::with_sink(
+            move |_, line| {
+                let _ = diagnostics.send(line);
+            },
+            async {
+                queue.receive_with(
+                    report,
+                    peer,
+                    Arc::new(Host {
+                        delayed: Notify::new(),
+                    }),
+                    "generation".into(),
+                    |_, _| async { panic!("no capacity to verify") },
+                );
+                let mut ack = [0; 6];
+                assert_eq!(hook.read(&mut ack).await.unwrap(), 0);
+                let line = logged.try_recv().unwrap();
+                assert!(line.contains("ingress_full"));
+                assert!(line.contains(PROMPT));
+            },
+        )
+        .await;
     }
 }

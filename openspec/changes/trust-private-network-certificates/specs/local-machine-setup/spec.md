@@ -75,7 +75,7 @@ the confirmed origin.
 
 - **WHEN** the person confirms a loopback HTTP URL or non-interactive setup resolves one
 - **THEN** setup omits all code registration choices and commands
-- **AND** setup explains that short codes require HTTPS and points to the HTTPS SQLite trial
+- **AND** setup explains that short codes require HTTPS and points to the local SQLite trial's legacy pairing instructions
 
 #### Scenario: Select a different Server
 
@@ -92,6 +92,11 @@ without prompting. It SHALL honor each installer's own consent and
 ownership requirements. An explicit provider filter SHALL narrow both
 modes to that provider's integrations. Neither `CI` nor `--json` SHALL
 substitute for explicit consent.
+
+#### Scenario: Continue setup after terminal input is unavailable
+
+- **WHEN** setup suggests a follow-up command because terminal input is unavailable or ends
+- **THEN** the command preserves the selected provider, display language, and output format
 
 #### Scenario: Confirm a grouped checklist
 

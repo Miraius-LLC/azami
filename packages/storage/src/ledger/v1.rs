@@ -62,17 +62,6 @@ pub(super) fn fixture_start() -> RunStart {
         .into()
 }
 
-#[cfg(test)]
-/// Derive a unique, valid Team name for an isolated fixture's identifier.
-#[must_use]
-pub(super) fn fixture_team_name(id: &str) -> azami_formation::TeamName {
-    use sha2::{Digest, Sha256};
-
-    let digest = Sha256::digest(id.as_bytes());
-    azami_formation::TeamName::parse(&hex::encode(&digest[..16]))
-        .expect("fixture name is lowercase hex")
-}
-
 pub(super) fn decode_report_facts(facts: serde_json::Value) -> serde_json::Result<RunTransition> {
     let payload = serde_json::from_value::<Payload>(facts)?;
     Ok(payload.into_transition("", 0, None, false))
@@ -295,16 +284,19 @@ impl From<NonSubmission> for DeliveryNonSubmission {
 
 #[derive(Deserialize, Serialize)]
 enum Payload {
+    #[serde(rename = "start")]
+    RunStarted(Start),
     #[serde(rename = "run_ended")]
     RunEnded {},
     #[serde(rename = "run_started_with_communication")]
     RunStartedWithCommunication {
-        start: Box<Start>,
+        start: Start,
         operator_id: String,
         communication_tag: Option<String>,
         source_run_id: Option<String>,
         initial_seats: usize,
-        name: azami_formation::TeamName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<azami_formation::TeamName>,
     },
     #[serde(rename = "team_renamed")]
     TeamRenamed {
@@ -351,6 +343,12 @@ enum Payload {
         member: String,
         binding: Binding,
     },
+    #[serde(rename = "member_session_attached")]
+    MemberSessionAttached {
+        member: String,
+        window_id: String,
+        session_id: String,
+    },
     #[serde(rename = "member_rebound")]
     MemberRebound {
         member: String,
@@ -360,6 +358,8 @@ enum Payload {
         destination: Binding,
         binding_revision: String,
     },
+    #[serde(rename = "seat_member")]
+    MemberSeated { member: String, role: String },
     #[serde(rename = "issue_assignment")]
     AssignmentIssued { by: String, assignment: Work },
     #[serde(rename = "handover_assignment")]
@@ -368,6 +368,8 @@ enum Payload {
         assignment: String,
         successor: String,
     },
+    #[serde(rename = "acknowledge_assignment")]
+    AssignmentAcknowledged { by: String, assignment: String },
     #[serde(rename = "record_report")]
     // A newtype preserves the legacy object and sequence forms in a JSON Value.
     AssignmentReported(AssignmentReport),
@@ -442,6 +444,8 @@ pub(super) struct Binding {
     node_id: String,
     pane_id: String,
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_id: Option<String>,
 }
 
 impl From<&SeatBinding> for Binding {
@@ -450,6 +454,7 @@ impl From<&SeatBinding> for Binding {
             node_id: binding.node_id.clone(),
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
+            window_id: binding.window_id.clone(),
         }
     }
 }
@@ -460,6 +465,7 @@ impl From<Binding> for SeatBinding {
             node_id: binding.node_id,
             pane_id: binding.pane_id,
             session_id: binding.session_id,
+            window_id: binding.window_id,
         }
     }
 }
@@ -471,7 +477,34 @@ struct Start {
     azami_version: String,
     policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    enrolled_create: Option<azami_formation::EnrolledCreate>,
+    enrolled_create: Option<EnrolledCreateV1>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct EnrolledCreateV1 {
+    node_id: String,
+    pane_id: String,
+    intent_digest: [u8; 32],
+}
+
+impl From<&azami_formation::EnrolledCreate> for EnrolledCreateV1 {
+    fn from(create: &azami_formation::EnrolledCreate) -> Self {
+        Self {
+            node_id: create.node_id.clone(),
+            pane_id: create.pane_id.clone(),
+            intent_digest: create.intent_digest,
+        }
+    }
+}
+
+impl From<EnrolledCreateV1> for azami_formation::EnrolledCreate {
+    fn from(create: EnrolledCreateV1) -> Self {
+        Self {
+            node_id: create.node_id,
+            pane_id: create.pane_id,
+            intent_digest: create.intent_digest,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -547,7 +580,7 @@ impl From<&RunStart> for Start {
             azami_version: start.azami_version.clone(),
             policy_version: start.policy_version.clone(),
 
-            enrolled_create: start.enrolled_create.clone(),
+            enrolled_create: start.enrolled_create.as_ref().map(Into::into),
         }
     }
 }
@@ -575,7 +608,7 @@ impl From<Start> for RunStart {
             azami_version: start.azami_version,
             policy_version: start.policy_version,
 
-            enrolled_create: start.enrolled_create,
+            enrolled_create: start.enrolled_create.map(Into::into),
         }
     }
 }
@@ -598,22 +631,16 @@ impl TryFrom<&RunTransition> for Payload {
                     "Recovery requires its dedicated codec",
                 ));
             }
-            RunTransition::Start(_)
-            | RunTransition::StartWithSeating { name: None, .. }
-            | RunTransition::SeatMember { .. }
-            | RunTransition::HandoverTask { .. }
-            | RunTransition::AcknowledgeTask { .. } => {
-                return Err(serde::ser::Error::custom("Retired Ledger transition"));
-            }
+            RunTransition::Start(start) => Self::RunStarted(Start::from(start.as_ref())),
             RunTransition::StartWithSeating {
                 start,
                 operator_id,
                 communication_tag,
                 source_run,
                 seats,
-                name: Some(name),
+                name,
             } => Self::RunStartedWithCommunication {
-                start: Box::new(Start::from(start)),
+                start: Start::from(start.as_ref()),
                 operator_id: operator_id.clone(),
                 communication_tag: communication_tag.clone(),
                 source_run_id: source_run.as_ref().map(|id| id.0.clone()),
@@ -681,6 +708,15 @@ impl TryFrom<&RunTransition> for Payload {
                     binding: binding.into(),
                 },
             },
+            RunTransition::MemberSessionAttached {
+                member,
+                window_id,
+                session_id,
+            } => Self::MemberSessionAttached {
+                member: member.0.clone(),
+                window_id: window_id.clone(),
+                session_id: session_id.clone(),
+            },
             RunTransition::MemberRebound {
                 member,
                 previous_placement,
@@ -710,6 +746,10 @@ impl TryFrom<&RunTransition> for Payload {
                 },
             },
             RunTransition::End => Self::RunEnded {},
+            RunTransition::SeatMember { member, role } => Self::MemberSeated {
+                member: member.0.clone(),
+                role: role.0.clone(),
+            },
             RunTransition::IssueTask {
                 by,
                 task: assignment,
@@ -722,6 +762,22 @@ impl TryFrom<&RunTransition> for Payload {
                     touching: assignment.touching.clone(),
                     acceptance: assignment.acceptance.clone(),
                 },
+            },
+            RunTransition::HandoverTask {
+                by,
+                task: assignment,
+                successor,
+            } => Self::AssignmentHandedOver {
+                by: by.0.clone(),
+                assignment: assignment.0.clone(),
+                successor: successor.0.clone(),
+            },
+            RunTransition::AcknowledgeTask {
+                by,
+                task: assignment,
+            } => Self::AssignmentAcknowledged {
+                by: by.0.clone(),
+                assignment: assignment.0.clone(),
             },
             RunTransition::RecordReport {
                 task: assignment,
@@ -868,6 +924,7 @@ impl Payload {
 
         match self {
             Payload::MessageRecorded { by } => RecordMessage { by: MemberId(by) },
+            Payload::RunStarted(start) => Start(Box::new(start.into())),
             Payload::RunStartedWithCommunication {
                 start,
                 operator_id,
@@ -876,12 +933,12 @@ impl Payload {
                 initial_seats,
                 name,
             } => StartWithSeating {
-                start: (*start).into(),
+                start: Box::new(start.into()),
                 operator_id,
                 communication_tag,
                 source_run: source_run_id.map(RunId),
                 seats: initial_seats,
-                name: Some(name),
+                name,
             },
             Payload::TeamRenamed {
                 operator_id,
@@ -940,6 +997,15 @@ impl Payload {
                 member: MemberId(member),
                 binding: binding.into(),
             }),
+            Payload::MemberSessionAttached {
+                member,
+                window_id,
+                session_id,
+            } => MemberSessionAttached {
+                member: MemberId(member),
+                window_id,
+                session_id,
+            },
             Payload::MemberRebound {
                 member,
                 previous_placement,
@@ -962,6 +1028,10 @@ impl Payload {
                 by: None,
             },
             Payload::RunEnded {} => End,
+            Payload::MemberSeated { member, role } => SeatMember {
+                member: MemberId(member),
+                role: RoleId(role),
+            },
             Payload::AssignmentIssued { by, assignment } => IssueTask {
                 by: MemberId(by),
                 task: Task {
@@ -980,6 +1050,10 @@ impl Payload {
                 by: MemberId(by),
                 task: TaskId(assignment),
                 successor: MemberId(successor),
+            },
+            Payload::AssignmentAcknowledged { by, assignment } => AcknowledgeTask {
+                by: MemberId(by),
+                task: TaskId(assignment),
             },
             Payload::AssignmentReported(AssignmentReport { assignment, report }) => RecordReport {
                 task: TaskId(assignment),
@@ -1117,6 +1191,56 @@ impl Payload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enrolled_create_preserves_v1_start_bytes() {
+        let prefix = concat!(
+            r#"{"run_started_with_communication":{"start":{"definition":{"id":"formation-1","coordinator":"lead","#,
+            r#""roles":[{"id":"lead"}],"assignment_defaults":{"touching":[],"acceptance":[]}},"#,
+            r#""definition_digest":"definition-digest","azami_version":"0.0.2","policy_version":"1""#,
+        );
+        let enrolled = concat!(
+            r#","enrolled_create":{"node_id":"node-1","pane_id":"pane-2","intent_digest":"#,
+            "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]}",
+        );
+        let suffix = r#"},"operator_id":"operator-1","communication_tag":"ja","source_run_id":null,"initial_seats":1}}"#;
+        for (create, stored) in [
+            (None, ""),
+            (
+                Some(azami_formation::EnrolledCreate {
+                    node_id: "node-1".into(),
+                    pane_id: "pane-2".into(),
+                    intent_digest: std::array::from_fn(|index| u8::try_from(index).unwrap()),
+                }),
+                enrolled,
+            ),
+        ] {
+            let transition = RunTransition::StartWithSeating {
+                start: Box::new(RunStart {
+                    definition: FormationDefinition {
+                        id: FormationId("formation-1".into()),
+                        coordinator: RoleId("lead".into()),
+                        roles: vec![Role {
+                            id: RoleId("lead".into()),
+                        }],
+                        task_defaults: TaskDefaults::default(),
+                    },
+                    definition_digest: "definition-digest".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: create,
+                }),
+                operator_id: "operator-1".into(),
+                communication_tag: Some("ja".into()),
+                source_run: None,
+                seats: 1,
+                name: None,
+            };
+            let json = format!("{prefix}{stored}{suffix}");
+            assert_eq!(encode(&transition).unwrap(), json);
+            assert_eq!(decode(&json).unwrap(), transition);
+        }
+    }
 
     #[test]
     fn delivery_deferral_preserves_v1_payloads() {

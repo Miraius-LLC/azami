@@ -81,7 +81,8 @@ async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     );
     transport.connections.test_stock_cutover(true);
     connect(&transport, &binding.node_id, GENERATION);
@@ -206,7 +207,8 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -509,6 +511,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
             &proof,
             NAMED_ORIGIN,
             &credential,
+            &axum::http::Extensions::new(),
         )
         .await
         .unwrap();
@@ -529,7 +532,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         panic!("recovery must add the seat change and the proven unsubmitted successor");
     };
     assert!(matches!(&successor.entry.event.transition,
-        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination }
+        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination, before_admission: false }
             if delivery.0 == continued.delivery_id
                 && predecessor.0 == "delivery:retired-non-submission"
                 && destination == &replacement));
@@ -929,7 +932,8 @@ async fn verify_owned_delivery_receipt(
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     )
     .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
     let mut headers = axum::http::HeaderMap::new();
@@ -1438,7 +1442,8 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(&token);
 
@@ -1682,12 +1687,14 @@ async fn verify_order(
     } else {
         storage.pause_owned_result_before_gate()
     };
+    let extensions = axum::http::Extensions::new();
     let write = transport.execute_prepared_write(
         command(&command_id),
         &pending,
         &proof,
         NAMED_ORIGIN,
         &credential,
+        &extensions,
     );
     let invalidate = async {
         paused.await.unwrap();
@@ -1798,7 +1805,8 @@ async fn verify_order(
                 &held,
                 &held_proof,
                 NAMED_ORIGIN,
-                &credential
+                &credential,
+                &axum::http::Extensions::new(),
             )
             .await
             .is_err()

@@ -2,7 +2,7 @@
 
 ## Entry and initial draft
 
-Reuse the existing Herdr action, centered popup, tabs, and keyboard
+Reuse the existing Herdr action, tabs, and keyboard
 navigation. Read `focused_pane_id` from the Herdr launch context. Resolve
 its live agent session with the same local Worker provider used by CLI
 creation. Resolve the Server and Worker credential through the existing
@@ -77,5 +77,78 @@ Worker validates it before rendering. The popup can still show the Team name.
 
 Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process
-restarts, an editable Settings view, a Team purpose field, changes to
-existing Teams, and a coordinator on a different window are separate work.
+restarts, an editable Settings view, a Team purpose field, and a coordinator
+on a different window are separate work.
+
+
+## Location and activity
+
+The Herdr plugin uses the invocation context and one local session snapshot
+to order windows by tab and read their activity. It compares canonical Git
+common directories for the invoking workspace. The interface cycles location
+with L and refreshes the snapshot with R. The centered popup leaves focus restoration
+to Herdr.
+
+The CLI matches local display rows to the existing authenticated Worker
+picker response by Node and pane. It keeps the Server's binding revision for
+confirmation and identifies the invoking window's Teams and Roles from
+current seat rows and the placement Events that establish each Role.
+The Server checks the live observation's generation and revision when
+returning those seats. The selected Team's history is validated when
+preparing the Member credential or reading Team status. Status and the
+seating view can reuse the same validated snapshot.
+
+## Add from a seated window
+
+Discover the opening session's seats and use a Member credential bound to
+the selected Team for the roster and add-only write. Saved Operator
+credentials stay confined to the existing inspection views. The draft
+pins the Server's seating and binding revisions. The confirmation owns
+one Command ID and the same resolved changes for retry and lookup.
+
+Formation notifications are derived from the recorded seating outcome.
+The renderer returns each recipient and that seat's individual text. The
+writer reuses the recorded bindings and registers the messages before
+committing seating. The current renderer supplies only the coordinator's
+text. Window names and activity are display metadata from current
+Server observations. Each recipient has a savepoint for notification
+failure. Replay does not enqueue a second notice for any recipient.
+Confirmed input and Receipts use the existing Message path. Picker shows
+unconfirmed delivery separately. A request without a notice language
+retains the older behavior.
+
+## Close from a seated window
+
+D shows the current Coordinator the Team, seat count, and unfinished Tasks
+from an authorized status snapshot. If the snapshot is incomplete or the
+Server reports a closure blocker, the review offers refresh and no confirmation.
+
+C submits the same Team close operation as the CLI. The writer checks the
+existing closure rules before registering one localized Message for each
+current seat. The Server waits up to five seconds for the existing delivery
+path to report handoff, then runs the ordinary Close check again. The
+result lists seats whose handoff was unconfirmed. If Close is definitively
+refused, the Server records a correction for seats that had an advance
+Message. Advance and correction Messages have separate IDs derived from
+the Close command and recipient. A replay cannot register either twice.
+Window and conversation ownership remains with Herdr.
+
+The Close writer compares current placements with the placements captured
+when the advance notices were recorded. A change requires a fresh review.
+On a definite refusal, the existing Message expiry and offer withdrawal
+stop unsent advance notices. The correction goes to current Members whose
+previous notice was or might have been handed off. A recorded turn start
+counts as handoff. The result distinguishes unconfirmed corrections,
+a replay with unknown per-seat outcomes, and a Server without notices.
+
+If the same Member moves to a different window just after the correction is
+recorded, the correction can reach the new window and that seat counts as
+confirmed.
+
+## Compact terminal layout
+
+Use the existing terminal drawing and cell-width libraries. Share panel
+geometry, selected-row styling and a pinned key footer across Picker, Teams,
+Settings and Close. Keep window observations and authorization in their current
+paths. Reserve the bottom panel for the currently selected Team and leave
+unavailable information visibly unknown.

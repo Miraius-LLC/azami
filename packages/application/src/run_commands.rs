@@ -7,7 +7,8 @@ use azami_formation::{
     RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
-    LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
+    ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
+    NewLedgerEvent,
 };
 use thiserror::Error;
 
@@ -308,6 +309,7 @@ impl RunLifecycle {
             confirm_connection,
         )
         .await
+        .map(|(event, _)| event)
     }
 
     /// Revalidates the supplied Worker credential in the ledger transaction.
@@ -325,7 +327,8 @@ impl RunLifecycle {
             Option<azami_storage::DeliveryRouteCheck<'_>>,
         ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
+    ) -> Result<(String, Option<azami_formation::message::MessageEndpoint>), DeliveryReceiptError>
+    {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
             return Err(DeliveryReceiptError::InvalidCommand);
         }
@@ -733,7 +736,13 @@ impl RunLifecycle {
         entries[0].actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_role_add_with_admission(&entries, &actor, revision, admission, confirm_actor)
+            .append_role_add_with_notice(
+                &entries,
+                &actor,
+                revision,
+                admission,
+                (confirm_actor, self.formation_notice.as_deref()),
+            )
             .await?)
     }
 
@@ -801,7 +810,41 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.end_with_entry(command, principal, None).await
+        self.end_with_entry(command, principal, None, None).await
+    }
+
+    /// Register the announcement before closing.
+    ///
+    /// # Errors
+    /// Returns a typed failure from the existing Close authorization or writer checks.
+    pub async fn register_end_notices(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        confirmed_seating_revision: Option<u64>,
+        render: impl FnMut(&Run) -> Option<String> + Send,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<Option<Vec<ClosureRecipient>>, RunCommandError> {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::End)
+            .await?;
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
+        let mut entry = command.event(RunTransition::End, &actor, expected);
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
+        Ok(self
+            .storage
+            .register_run_end_notices(
+                &entry,
+                &actor,
+                expected,
+                confirmed_seating_revision,
+                render,
+                admission,
+            )
+            .await?)
     }
 
     /// Close a Team with optional prepared Member admission.
@@ -813,6 +856,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         admission: Option<MemberWriteAdmission<'_>>,
+        announced: Option<&[ClosureRecipient]>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
@@ -825,7 +869,7 @@ impl RunLifecycle {
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_run_end_with_admission(&entry, &actor, expected, admission)
+            .append_run_end_with_admission(&entry, &actor, expected, admission, announced)
             .await?)
     }
 
@@ -931,49 +975,50 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
     ) -> Result<SeatingActor, RunCommandError> {
         principal.check_run_scope(run)?;
-        let mut history = self.storage.read_run_events(run).await?;
-        if history.is_empty() {
-            return Err(RunCommandError::MissingRun);
-        }
+        self.storage
+            .with_run_history(run, |current, history| {
+                // Closure always requires the current coordinator, even for a retry.
+                if intent == RunIntent::CloseTask {
+                    return Ok(principal.authorize(current, intent)?);
+                }
+                let Some(recorded) = history
+                    .iter()
+                    .find(|record| record.entry.command_id.as_deref() == Some(command_id))
+                else {
+                    return Ok(principal.authorize(current, intent)?);
+                };
 
-        // Closure always requires the current coordinator, even for a retry.
-        let recorded = history
-            .iter()
-            .position(|record| record.entry.command_id.as_deref() == Some(command_id))
-            .filter(|_| !matches!(intent, RunIntent::CloseTask));
-
-        // A recorded seating plan can change its caller's own Role or binding.
-        // Check the identity in the state preceding that plan. The ledger still
-        // compares the stored actor and operation before returning its result.
-        if let Some(index) = recorded.filter(|&index| {
-            matches!(intent, RunIntent::Seat)
-                && matches!(
-                    history[index].entry.event.transition,
-                    RunTransition::SeatingPlanApplied { .. }
-                )
-        }) {
-            history.truncate(index);
-        } else if recorded.is_some()
-            && let Some(end) = history
-                .iter()
-                .position(|record| record.entry.event.transition == RunTransition::End)
-        {
-            // Receipt evidence may now follow End. Reauthorize retries in
-            // the last live state, without including any post-End evidence.
-            history.truncate(end);
-        }
-
-        let events: Vec<_> = history
-            .into_iter()
-            .map(|record| record.entry.event)
-            .collect();
-        let run = Run::replay(&events).map_err(LoadRunError::from)?;
-        let intent = if recorded.is_some() && intent != RunIntent::AbandonInput {
-            RunIntent::Status
-        } else {
-            intent
-        };
-        Ok(principal.authorize(&run, intent)?)
+                // A seating plan can move its caller. After End, retry checks use
+                // the last live state. The writer still compares the stored intent.
+                let before = if matches!(intent, RunIntent::Seat)
+                    && matches!(
+                        recorded.entry.event.transition,
+                        RunTransition::SeatingPlanApplied { .. }
+                    ) {
+                    Some(recorded.sequence)
+                } else {
+                    history.iter().find_map(|row| {
+                        (row.entry.event.transition == RunTransition::End).then_some(row.sequence)
+                    })
+                };
+                let intent = if intent == RunIntent::AbandonInput {
+                    intent
+                } else {
+                    RunIntent::Status
+                };
+                if let Some(sequence) = before {
+                    let events = history
+                        .iter()
+                        .take_while(|row| row.sequence < sequence)
+                        .map(|row| row.entry.event.clone())
+                        .collect::<Vec<_>>();
+                    let previous = Run::replay(&events).map_err(LoadRunError::from)?;
+                    return Ok(principal.authorize(&previous, intent)?);
+                }
+                Ok(principal.authorize(current, intent)?)
+            })
+            .await?
+            .ok_or(RunCommandError::MissingRun)?
     }
 }
 

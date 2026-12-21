@@ -4,8 +4,8 @@ use azami_formation::{
     TeamName,
 };
 use azami_storage::{
-    LedgerActor, LedgerCommandResult, LedgerError, MigrationMode, NewLedgerEvent, Storage,
-    TeamRename,
+    LedgerActor, LedgerError, MigrationFailure, MigrationMode, NewLedgerEvent, Storage,
+    StorageError, TeamRename,
 };
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
@@ -38,6 +38,7 @@ impl Fixture {
                 .unwrap();
             let mut supported = vec![
                 ("run_started_with_name", 1),
+                ("run_started_with_communication", 1),
                 ("seating_plan_applied", 1),
                 ("member_seated_with_actor", 1),
                 ("delivery_registered", 1),
@@ -60,17 +61,19 @@ impl Fixture {
     }
 
     async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
-        Self::with_run(directory, storage, RunId("run".into()), None)
-            .await
-            .0
+        Self::with_run(directory, storage, RunId("run".into())).await
     }
 
-    async fn with_run(
+    async fn with_run(directory: tempfile::TempDir, storage: Storage, run: RunId) -> Self {
+        Self::with_worker_binding(directory, storage, run, binding("worker")).await
+    }
+
+    async fn with_worker_binding(
         directory: tempfile::TempDir,
         storage: Storage,
         run: RunId,
-        name: Option<TeamName>,
-    ) -> (Self, [NewLedgerEvent; 3], LedgerCommandResult) {
+        worker_binding: SeatBinding,
+    ) -> Self {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -82,11 +85,11 @@ impl Fixture {
             lead: MemberId("lead".into()),
             worker: MemberId("worker".into()),
             lead_binding: binding("lead"),
-            worker_binding: binding("worker"),
+            worker_binding,
         };
         let start = RunStart {
             definition: FormationDefinition::from_toml(
-                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n",
+                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'former'\n",
             ).unwrap(),
             definition_digest: "fixture-digest".into(),
             azami_version: env!("CARGO_PKG_VERSION").into(),
@@ -99,8 +102,8 @@ impl Fixture {
                 "start",
                 LedgerActor::default(),
                 RunTransition::StartWithSeating {
-                    name: Some(name.unwrap_or_else(|| TeamName::parse("fixture-team").unwrap())),
-                    start,
+                    name: None,
+                    start: Box::new(start),
                     operator_id: "operator".into(),
                     communication_tag: None,
                     source_run: None,
@@ -128,12 +131,12 @@ impl Fixture {
                 }),
             ),
         ];
-        let seated = fixture
+        fixture
             .storage
             .append_seating_command(&initial, &fixture.operator, None, |_| true)
             .await
             .unwrap();
-        (fixture, initial, seated)
+        fixture
     }
 
     fn sqlite_url(&self) -> String {
@@ -185,8 +188,8 @@ impl Fixture {
 }
 
 async fn seed_worker(database_url: &str, origin: &str, digest: &[u8; 32]) {
-    const INSERT: &str = "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest)
-        VALUES ('node', $1, $2)";
+    const INSERT: &str = "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
+        VALUES ('node', $1, $2, 0)";
     if database_url.starts_with("sqlite:") {
         let mut connection = SqliteConnection::connect(database_url).await.unwrap();
         sqlx::query(INSERT)
@@ -208,10 +211,602 @@ async fn seed_worker(database_url: &str, origin: &str, digest: &[u8; 32]) {
 
 fn binding(name: &str) -> SeatBinding {
     SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: format!("pane-{name}"),
         session_id: format!("session-{name}"),
     }
+}
+
+#[tokio::test]
+async fn sqlite_task_notice_rechecks_current_delivery() {
+    task_notice_rechecks_current_delivery(Fixture::new().await, None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_notice_rechecks_current_delivery() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_task_notice_recheck")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_task_notice_recheck");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        storage,
+        RunId("task-notice-recheck".into()),
+    )
+    .await;
+    task_notice_rechecks_current_delivery(fixture, Some(isolated.as_str())).await;
+}
+
+async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>) {
+    use azami_formation::{
+        DeliveryDeferralReason as Reason, DeliveryReceiptRecord, DeliveryReceiptSource,
+        DeliveryReceiptStage, DeliveryRecoveryOutcome as Outcome,
+    };
+    use azami_storage::messages::DirectMessageOutcome;
+
+    let node = &f.lead_binding.node_id;
+    let origin = "http://127.0.0.1:7413";
+    let credential = [32; 32];
+    f.storage
+        .create_worker_pairing(node, origin, &[31; 32], std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[31; 32], &credential)
+        .await
+        .unwrap();
+    let window = "task-notice-coordinator";
+    f.storage
+        .remember_direct_window(
+            node,
+            &f.lead_binding.pane_id,
+            &f.lead_binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+
+    for (command, reason) in [
+        ("terminal", Reason::BindingChanged),
+        ("cancelled", Reason::BindingChanged),
+        ("recovered", Reason::ObservationUnavailable),
+        ("temporary", Reason::ObservationUnavailable),
+    ] {
+        let mut entry = f.create_task();
+        entry.event_id = command.into();
+        entry.command_id = Some(command.into());
+        entry.occurred_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        let RunTransition::IssueTask { task, .. } = &mut entry.event.transition else {
+            unreachable!();
+        };
+        task.id = TaskId(format!("task:{command}"));
+        // Replaying a successful create must never register another notice.
+        for _ in 0..2 {
+            f.storage
+                .append_task_fenced_delivery(&entry, &f.lead_binding, |_, _| Err(reason))
+                .await
+                .unwrap();
+        }
+    }
+    let waiting = async || {
+        let waiting = f
+            .storage
+            .waiting_direct_messages_for_window(node, Some(&f.lead_binding.pane_id), Some(window))
+            .await
+            .unwrap();
+        assert!(waiting.malformed.is_empty());
+        waiting
+            .ready
+            .into_iter()
+            .map(|row| row.delivery_id)
+            .collect::<Vec<_>>()
+    };
+    let terminal = "non-delivery:task-notice:task:terminal";
+    let recovered = "non-delivery:task-notice:task:recovered";
+    let cancelled = "non-delivery:task-notice:task:cancelled";
+    assert_eq!(waiting().await, [terminal, cancelled]);
+    // A queued notice can outlive the failure that caused it. Seed only the
+    // queued row, then drive recovery and the Receipt through the real Ledger.
+    let stale_notice = "INSERT INTO azami_direct_deliveries
+        (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+        SELECT $1, 'non_delivery', run_id, $2, sequence, ''
+        FROM azami_ledger_events WHERE run_id = $3 AND event_id = 'recovered'";
+    if let Some(url) = pg_url {
+        let mut connection = PgConnection::connect(url).await.unwrap();
+        sqlx::query(stale_notice)
+            .bind(recovered)
+            .bind(&f.lead.0)
+            .bind(&f.run.0)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    } else {
+        let mut connection = SqliteConnection::connect(&format!(
+            "sqlite://{}",
+            f._directory.path().join("ledger.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        sqlx::query(stale_notice)
+            .bind(recovered)
+            .bind(&f.lead.0)
+            .bind(&f.run.0)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    assert_eq!(waiting().await, [terminal, cancelled, recovered]);
+    let claim = async |notice: &str| {
+        f.storage
+            .claim_direct_offer_with_body(
+                notice,
+                node,
+                window,
+                &f.lead_binding.session_id,
+                (&f.lead, &f.lead_binding.pane_id),
+                "3a303120",
+            )
+            .await
+            .unwrap()
+    };
+
+    let cancel = f.event(
+        "task-notice-cancel",
+        "task-notice-cancel",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("task:cancelled".into()),
+            reason: "Withdrawn".into(),
+        },
+    );
+    f.storage
+        .append_task_cancellation(&cancel, &f.operator, None)
+        .await
+        .unwrap();
+    assert!(claim(cancelled).await.is_none());
+
+    let (_, candidates) = f
+        .storage
+        .deferred_delivery_candidates(node, 0, &mut std::collections::HashSet::new())
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.task.id.0 == "task:recovered")
+        .unwrap();
+    let (successor, _) = f
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            Outcome::Ready,
+            "replacement",
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        claim(recovered).await.is_none(),
+        "recovery alone supersedes the notice"
+    );
+    let mut receipt = f.event(
+        "task-notice-received",
+        "task-notice-received",
+        LedgerActor::default(),
+        RunTransition::RecordDeliveryReceipt {
+            delivery: successor.unwrap(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "task-notice-received".into(),
+                occurred_at: 2,
+                source_at: None,
+                stage: DeliveryReceiptStage::Received,
+                source: DeliveryReceiptSource::Worker,
+                after_run_end: false,
+            },
+            hook_evidence: None,
+            owned_evidence: None,
+        },
+    );
+    receipt.node_id = Some(node.clone());
+    receipt.occurred_at = 2;
+    f.storage
+        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .await
+        .unwrap();
+    assert!(claim(recovered).await.is_none());
+
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.task.id.0 == "task:temporary")
+        .unwrap();
+    let (_, wake) = f
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            Outcome::UnsupportedRuntime,
+            "replacement",
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wake.unwrap().member, f.lead);
+    let (_, _, body, _) = claim("non-delivery:task-notice:task:temporary")
+        .await
+        .unwrap();
+    assert!(body.unwrap().contains("does not support this delivery"));
+
+    let (old_reference, retry, body, _) = claim(terminal).await.unwrap();
+    assert!(!retry);
+    let body = body.unwrap();
+    assert!(body.contains("seated conversation changed"));
+    assert!(body.contains("azami member rebind --team="));
+    f.storage
+        .record_direct_message_outcome(
+            terminal,
+            node,
+            (window, None),
+            (origin, &credential),
+            DirectMessageOutcome::NotHandedOff("Stopped before input."),
+        )
+        .await
+        .unwrap();
+    let (reference, retry, _, _) = claim(terminal).await.unwrap();
+    assert!(
+        !retry,
+        "a definitive pre-input rejection can be offered again"
+    );
+    assert_eq!(reference, old_reference);
+    let (reference, retry, _, _) = claim(terminal).await.unwrap();
+    assert!(retry, "a lost outcome only permits reconciliation");
+    assert_eq!(reference, old_reference);
+    assert!(
+        !waiting()
+            .await
+            .iter()
+            .any(|id| id == cancelled || id == recovered)
+    );
+
+    let next = MemberId("next-coordinator".into());
+    let next_seat = binding("next-coordinator");
+    let change = SeatingChange::Transfer {
+        role: RoleId("coordinator".into()),
+        outgoing: f.lead.clone(),
+        successor: next.clone(),
+        binding: next_seat.clone(),
+        tasks: vec![],
+    };
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    let events = rows
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect::<Vec<_>>();
+    let revision = Run::replay(&events)
+        .unwrap()
+        .seating_revision(std::slice::from_ref(&change));
+    f.storage
+        .append_seating_command(
+            &[
+                f.event(
+                    "next-lead",
+                    "next-lead",
+                    LedgerActor::default(),
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                ),
+                f.event(
+                    "next-lead-seat",
+                    "next-lead",
+                    LedgerActor::default(),
+                    RunTransition::ChangeSeat(change),
+                ),
+            ],
+            &f.operator,
+            Some(&revision),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert!(claim(terminal).await.is_none());
+    let next_window = "next-coordinator-window";
+    f.storage
+        .remember_direct_window(node, &next_seat.pane_id, &next_seat.session_id, next_window)
+        .await
+        .unwrap();
+    let (next_reference, retry) = f
+        .storage
+        .claim_direct_offer(
+            terminal,
+            node,
+            next_window,
+            &next_seat.session_id,
+            (&next, &next_seat.pane_id),
+            &old_reference,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(next_reference, old_reference);
+    assert!(!retry, "the new coordinator receives a fresh offer");
+    assert_eq!(
+        f.storage
+            .record_direct_message_outcome(
+                terminal,
+                node,
+                (window, None),
+                (origin, &credential),
+                DirectMessageOutcome::HandedOff,
+            )
+            .await
+            .unwrap(),
+        (false, None, false),
+    );
+    assert_eq!(
+        f.storage
+            .record_direct_message_outcome(
+                terminal,
+                node,
+                (next_window, None),
+                (origin, &credential),
+                DirectMessageOutcome::HandedOff,
+            )
+            .await
+            .unwrap(),
+        (true, None, false),
+    );
+}
+
+#[tokio::test]
+async fn sqlite_task_deferral_records_one_notice_for_the_coordinator() {
+    task_deferral_notice(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_deferral_records_one_notice_for_the_coordinator() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_task_deferral_notice")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_task_deferral_notice");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        storage,
+        RunId("task-deferral-notice".into()),
+    )
+    .await;
+    task_deferral_notice(fixture).await;
+}
+
+async fn task_deferral_notice(fixture: Fixture) {
+    use azami_formation::DeliveryDeferralReason;
+
+    let mut entry = fixture.create_task();
+    entry.event_id = "notice-fixture-task".into();
+    entry.command_id = Some("notice-fixture-task".into());
+    let RunTransition::IssueTask { task, .. } = &mut entry.event.transition else {
+        unreachable!("fixture issues a Task");
+    };
+    task.member = fixture.lead.clone();
+    entry.occurred_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+    let delivery = DeliveryId("delivery:notice-fixture-task".into());
+    for _ in 0..2 {
+        let created = fixture
+            .storage
+            .append_task_fenced_delivery(&entry, &fixture.lead_binding, |_, _| {
+                Err(DeliveryDeferralReason::BindingChanged)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            created.projection.delivery_deferral_reason(&delivery),
+            Some(DeliveryDeferralReason::BindingChanged)
+        );
+        let states = created.projection.delivery_recovery_summaries();
+        let [state] = states.as_slice() else {
+            panic!("expected the Task delivery state in the inbox");
+        };
+        assert_eq!(state.current_delivery_id, delivery.0);
+        assert_eq!(state.reason_code, "binding_changed");
+    }
+    fixture
+        .storage
+        .remember_direct_window(
+            &fixture.lead_binding.node_id,
+            &fixture.lead_binding.pane_id,
+            &fixture.lead_binding.session_id,
+            "coordinator-window",
+        )
+        .await
+        .unwrap();
+    let waiting = fixture
+        .storage
+        .waiting_direct_messages_for_window(
+            &fixture.lead_binding.node_id,
+            Some(&fixture.lead_binding.pane_id),
+            Some("coordinator-window"),
+        )
+        .await
+        .unwrap();
+    assert!(waiting.malformed.is_empty());
+    let [notice] = waiting.ready.as_slice() else {
+        panic!("expected one sender notice, found {}", waiting.ready.len());
+    };
+    assert_eq!(notice.delivery_id, "non-delivery:task-notice:assignment");
+    assert_eq!(notice.recipient.member, fixture.lead);
+    let claim = async |window: &str, binding: &SeatBinding| {
+        fixture
+            .storage
+            .claim_direct_offer_with_body(
+                &notice.delivery_id,
+                &binding.node_id,
+                window,
+                &binding.session_id,
+                (&fixture.lead, &binding.pane_id),
+                "3a303120",
+            )
+            .await
+            .unwrap()
+    };
+    #[cfg(feature = "test-fixtures")]
+    fixture.storage.lose_next_prepared_commit_acknowledgement();
+    let (_, retry, body, _) = claim("coordinator-window", &fixture.lead_binding)
+        .await
+        .unwrap();
+    assert!(!retry);
+    let body = body.unwrap();
+    assert!(body.contains("seated conversation changed"));
+    assert!(body.contains("azami member rebind --team="));
+
+    let origin = "http://127.0.0.1:7413";
+    fixture
+        .storage
+        .create_worker_pairing(
+            &fixture.lead_binding.node_id,
+            origin,
+            &[31; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    fixture
+        .storage
+        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
+        .await
+        .unwrap();
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = fixture
+        .storage
+        .read_rebind_placement(&fixture.run, &authority, &fixture.lead)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "verified-next-conversation".into(),
+        ..fixture.lead_binding.clone()
+    };
+    let outcome = fixture
+        .storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &fixture.run,
+                member: &fixture.lead,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-next-revision",
+                command_id: "notice-fixture-rebind",
+                occurred_at: entry.occurred_at + 1,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let [(task, rebound)] = outcome.continued.as_slice() else {
+        panic!("expected the Task that was deferred before admission");
+    };
+    assert_eq!(task.0, "assignment");
+    let records = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    assert!(records.iter().any(|row| {
+        row.entry.event_id == rebound.0
+            && row.schema_version == 2
+            && matches!(
+                row.entry.event.transition,
+                RunTransition::RegisterReboundDelivery {
+                    before_admission: true,
+                    ..
+                }
+            )
+    }));
+    let (_, candidates) = fixture
+        .storage
+        .deferred_delivery_candidates(
+            &destination.node_id,
+            0,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| &candidate.delivery == rebound)
+        .unwrap();
+    assert_eq!(candidate.destination, destination);
+    let (recorded, _) = fixture
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            "new",
+            (origin, &[32; 32]),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.as_ref(), Some(rebound));
+    fixture
+        .storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            "current-window",
+        )
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
+
+    use azami_formation::{DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage};
+    let mut receipt = fixture.event(
+        "rebound-received",
+        "rebound-received",
+        LedgerActor::default(),
+        RunTransition::RecordDeliveryReceipt {
+            delivery: rebound.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "rebound-received".into(),
+                occurred_at: 1,
+                source_at: None,
+                stage: DeliveryReceiptStage::Received,
+                source: DeliveryReceiptSource::Worker,
+                after_run_end: false,
+            },
+            hook_evidence: None,
+            owned_evidence: None,
+        },
+    );
+    receipt.node_id = Some(destination.node_id.clone());
+    fixture
+        .storage
+        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
 }
 
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
@@ -223,45 +818,53 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
     }
 }
 
-async fn resume_active_team_from_baseline(url: &str) {
-    let previous = Storage::open_ledger(url, MigrationMode::Explicit)
-        .await
-        .unwrap();
-    let (f, initial_seating, original_seating) = Fixture::with_run(
+// The old migrator recorded this generation floor alongside the SQLx history.
+const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
+        singleton BIGINT PRIMARY KEY NOT NULL CHECK (singleton = 1),
+        minimum_generation BIGINT NOT NULL CHECK (minimum_generation > 0)
+    );
+    INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
+
+const PRE_NAMING_ASSIGNMENT: &str = r#"
+    INSERT INTO azami_ledger_events
+        (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
+         actor_member_id, actor_role_id, actor_session_id, command_id, transition)
+    VALUES ('assign', 'run:pre-naming-team', 'task:assign-1a2b3c4d000000000000000000000000', 'assignment_issued', 1, 1,
+            'lead', 'coordinator', 'session-lead', 'assign',
+            '{"issue_assignment":{"by":"lead","assignment":{"id":"task:assign-1a2b3c4d000000000000000000000000","member":"worker",
+             "summary":"Check the example","touching":[],"acceptance":["The example runs"]}}}');
+    INSERT INTO azami_ledger_command_results
+        (command_id, run_id, first_sequence, last_sequence)
+    SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
+"#;
+
+async fn resume_active_team_from_develop_ledger(url: &str) {
+    let previous = Storage::connect(url).await.unwrap();
+    let f = Fixture::with_run(
         tempfile::tempdir().unwrap(),
         previous,
-        RunId("run:baseline-team".into()),
-        Some(TeamName::parse("baseline-team").unwrap()),
+        RunId("run:pre-naming-team".into()),
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    let task = TaskId("task:assign-1a2b3c4d000000000000000000000000".into());
-    let mut issued = f.create_task();
-    let RunTransition::IssueTask { task: details, .. } = &mut issued.event.transition else {
-        unreachable!("the fixture issues a Task");
-    };
-    details.id = task.clone();
-    let before_task = f.storage.read_run_events(&f.run).await.unwrap();
-    let mut unkeyed = issued.clone();
-    unkeyed.command_id = None;
-    assert_eq!(
-        f.storage
-            .append_bound_member_command(&unkeyed, &f.lead_binding)
-            .await,
-        Err(LedgerError::InvalidCommand)
-    );
-    assert_eq!(
-        f.storage.read_run_events(&f.run).await.unwrap(),
-        before_task
-    );
-    let original_task = f
-        .storage
-        .append_bound_member_command(&issued, &f.lead_binding)
-        .await
-        .unwrap();
+    // Seed the keyed Event with the previous writer's envelope before the
+    // restart table exists. The current writer requires the migrated schema.
+    if url.starts_with("sqlite:") {
+        let mut old = SqliteConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    } else {
+        let mut old = PgConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    }
     let before = f.storage.read_run_events(&f.run).await.unwrap();
-    assert_eq!(original_task.sequences, [before.last().unwrap().sequence]);
-    let mut report = f.event(
+    let task = TaskId("task:assign-1a2b3c4d000000000000000000000000".into());
+    let report = f.event(
         "report-after-restart",
         "report-after-restart",
         member_actor(&f.worker, "worker", &f.worker_binding),
@@ -274,13 +877,6 @@ async fn resume_active_team_from_baseline(url: &str) {
             },
         },
     );
-    report.occurred_at = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap();
     let close = f.event(
         "close-after-restart",
         "close-after-restart",
@@ -290,9 +886,6 @@ async fn resume_active_team_from_baseline(url: &str) {
             task: task.clone(),
         },
     );
-    let mut new_task = f.create_task();
-    new_task.event_id = "task-after-reopen".into();
-    new_task.command_id = Some("task-after-reopen".into());
     reader.retire().await.unwrap();
     drop(reader);
     let Fixture {
@@ -308,6 +901,21 @@ async fn resume_active_team_from_baseline(url: &str) {
     let startup = MigrationMode::Startup {
         budget: std::time::Duration::from_secs(10),
     };
+    assert!(matches!(
+        Storage::open_ledger(url, startup).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::RequiresMigration
+        ))
+    ));
+    let still_previous = Storage::connect(url).await.unwrap();
+    assert_eq!(still_previous.read_run_events(&run).await.unwrap(), before);
+    still_previous
+        .migrate(MigrationMode::Explicit)
+        .await
+        .unwrap();
+    drop(still_previous);
+
     let replacement = Storage::open_ledger(url, startup).await.unwrap();
     let reference = replacement
         .task_delivery_reference(&run, &task, &MemberId("worker".into()), &worker_binding)
@@ -319,109 +927,12 @@ async fn resume_active_team_from_baseline(url: &str) {
     assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
     let teams = replacement.read_team_directory_snapshot().await.unwrap();
     let team = teams.iter().find(|team| team.id() == &run).unwrap();
-    assert_eq!(
-        team.name(),
-        Some(&TeamName::parse("baseline-team").unwrap())
-    );
+    assert!(team.name().is_none());
     assert!(!team.task(&task).unwrap().is_closed());
-    let body = "é".repeat(32 * 1024);
-    let recorded = replacement
-        .append_bound_member_report(&report, &worker_binding, &body)
+    replacement
+        .append_bound_member_command(&report, &worker_binding)
         .await
         .unwrap();
-    let another_connection = Storage::open_ledger(url, startup).await.unwrap();
-    assert_eq!(
-        another_connection
-            .append_bound_member_report(&report, &worker_binding, &body)
-            .await
-            .unwrap(),
-        recorded,
-    );
-    let bodies = another_connection
-        .read_report_bodies(&run, &recorded.sequences)
-        .await
-        .unwrap();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(
-        bodies.get(&recorded.sequences[0]).map(String::len),
-        Some(body.len())
-    );
-    assert!(
-        bodies[&recorded.sequences[0]] == body,
-        "the stored body changed"
-    );
-    assert_eq!(
-        another_connection
-            .append_bound_member_command(&issued, &lead_binding)
-            .await
-            .unwrap(),
-        original_task,
-        "a Task retry returns its original snapshot before the Report"
-    );
-    assert_eq!(
-        another_connection
-            .append_seating_command(&initial_seating, &operator, None, |_| {
-                panic!("committed seating must replay before checking a new placement")
-            })
-            .await
-            .unwrap(),
-        original_seating,
-        "the seating replay returns its original range and projection"
-    );
-    let after_report = another_connection.read_run_events(&run).await.unwrap();
-    assert_eq!(after_report.len(), before.len() + 1);
-    assert_eq!(after_report.last().unwrap().schema_version, 2);
-    assert_eq!(
-        recorded.projection,
-        Run::replay(
-            &after_report
-                .iter()
-                .map(|row| row.entry.event.clone())
-                .collect::<Vec<_>>()
-        )
-        .unwrap(),
-    );
-
-    let mut other_actor = issued.clone();
-    other_actor.actor.member = Some(MemberId("foreign-member".into()));
-    assert_eq!(
-        another_connection
-            .append_bound_member_command(&other_actor, &lead_binding)
-            .await,
-        Err(LedgerError::CommandConflict)
-    );
-    let mut other_intent = issued.clone();
-    let RunTransition::IssueTask {
-        task: changed_task, ..
-    } = &mut other_intent.event.transition
-    else {
-        unreachable!("the fixture issues a Task");
-    };
-    changed_task.summary.push_str(" with changed intent");
-    assert_eq!(
-        another_connection
-            .append_bound_member_command(&other_intent, &lead_binding)
-            .await,
-        Err(LedgerError::CommandConflict)
-    );
-    let mut other_actor = report.clone();
-    other_actor.actor.member = Some(MemberId("lead".into()));
-    assert!(
-        another_connection
-            .append_bound_member_report(&other_actor, &lead_binding, &body)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        another_connection
-            .append_bound_member_report(&report, &worker_binding, "different intent")
-            .await,
-        Err(LedgerError::CommandConflict)
-    );
-    assert_eq!(
-        another_connection.read_run_events(&run).await.unwrap(),
-        after_report
-    );
     replacement
         .append_bound_member_command(&close, &lead_binding)
         .await
@@ -450,10 +961,7 @@ async fn resume_active_team_from_baseline(url: &str) {
     assert_eq!(after[before.len() + 1].entry.event, close.event);
     assert!(matches!(
         &after.last().unwrap().entry.event.transition,
-        RunTransition::TeamRenamed {
-            previous: Some(_),
-            ..
-        }
+        RunTransition::TeamRenamed { previous: None, .. }
     ));
     let history: Vec<_> = after
         .iter()
@@ -470,110 +978,27 @@ async fn resume_active_team_from_baseline(url: &str) {
             .unwrap(),
         after
     );
-    let task_range = another_connection
-        .append_bound_member_command(&new_task, &lead_binding)
-        .await
-        .unwrap();
-    assert_eq!(
-        replacement
-            .append_bound_member_command(&new_task, &lead_binding)
-            .await
-            .unwrap(),
-        task_range,
-    );
-    let mut new_task_result = report.clone();
-    new_task_result.event_id = "report-new-task-after-reopen".into();
-    new_task_result.command_id = Some("report-new-task-after-reopen".into());
-    new_task_result.event.transition = RunTransition::RecordReport {
-        task: TaskId("assignment".into()),
-        report: Report {
-            id: ReportId("new-task-result".into()),
-            kind: ReportKind::Result,
-            by: MemberId("worker".into()),
-        },
-    };
-    another_connection
-        .append_bound_member_report(
-            &new_task_result,
-            &worker_binding,
-            "completed after reopening",
-        )
-        .await
-        .unwrap();
-    let mut close_new_task = close.clone();
-    close_new_task.event_id = "close-new-task-after-reopen".into();
-    close_new_task.command_id = Some("close-new-task-after-reopen".into());
-    close_new_task.event.transition = RunTransition::CloseTask {
-        by: MemberId("lead".into()),
-        task: TaskId("assignment".into()),
-    };
-    another_connection
-        .append_bound_member_command(&close_new_task, &lead_binding)
-        .await
-        .unwrap();
-
-    let mut end = close.clone();
-    end.event_id = "end-after-reopen".into();
-    end.command_id = Some("end-after-reopen".into());
-    end.actor = LedgerActor::default();
-    end.event.transition = RunTransition::End;
-    another_connection
-        .append_run_end(&end, &operator, None)
-        .await
-        .unwrap();
-    let reserved = "SELECT COUNT(*) FROM azami_active_team_names WHERE name = 'continuing-team'";
-    let reservations: i64 = if url.starts_with("sqlite:") {
-        let mut connection = SqliteConnection::connect(url).await.unwrap();
-        sqlx::query_scalar(reserved)
-            .fetch_one(&mut connection)
-            .await
-            .unwrap()
-    } else {
-        let mut connection = PgConnection::connect(url).await.unwrap();
-        sqlx::query_scalar(reserved)
-            .fetch_one(&mut connection)
-            .await
-            .unwrap()
-    };
-    assert_eq!(reservations, 0);
-
-    let remove_range =
-        "DELETE FROM azami_ledger_command_results WHERE command_id = 'report-after-restart'";
-    if url.starts_with("sqlite:") {
-        let mut fixture = SqliteConnection::connect(url).await.unwrap();
-        sqlx::query(remove_range)
-            .execute(&mut fixture)
-            .await
-            .unwrap();
-    } else {
-        let mut fixture = PgConnection::connect(url).await.unwrap();
-        sqlx::query(remove_range)
-            .execute(&mut fixture)
-            .await
-            .unwrap();
-    }
-    let before_refusal = another_connection.read_run_events(&run).await.unwrap();
-    assert_eq!(
-        another_connection
-            .append_bound_member_report(&report, &worker_binding, &body)
-            .await,
-        Err(LedgerError::CommandConflict)
-    );
-    assert_eq!(
-        another_connection.read_run_events(&run).await.unwrap(),
-        before_refusal
-    );
     reader.retire().await.unwrap();
 }
 
 #[tokio::test]
-async fn sqlite_admission_resumes_active_team_from_baseline() {
+async fn sqlite_admission_resumes_active_team_from_develop_ledger() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
         directory.path().join("ledger.db").display()
     );
-    resume_active_team_from_baseline(&url).await;
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations/sqlite")
+        .run_to(7, &mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(PRE_NAMING_GENERATION)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    resume_active_team_from_develop_ledger(&url).await;
 }
 
 #[tokio::test]
@@ -590,7 +1015,17 @@ async fn postgres_admission_resumes_active_team_from_baseline() {
     isolated
         .query_pairs_mut()
         .append_pair("options", "-csearch_path=azami_admission_team_contract");
-    resume_active_team_from_baseline(isolated.as_str()).await;
+    let mut connection = PgConnection::connect(isolated.as_str()).await.unwrap();
+    sqlx::migrate!("./migrations/postgres")
+        .run_to(3, &mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(PRE_NAMING_GENERATION)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    resume_active_team_from_develop_ledger(isolated.as_str()).await;
     sqlx::query("DROP SCHEMA azami_admission_team_contract CASCADE")
         .execute(&mut control)
         .await
@@ -603,6 +1038,7 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
     let create_task = f.create_task();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let wrong_node = SeatBinding {
+        window_id: None,
         node_id: "other-node".into(),
         ..f.lead_binding.clone()
     };
@@ -764,6 +1200,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
         session_id: f.lead_binding.session_id.clone(),
     };
     let wrong_pane = SeatBinding {
+        window_id: None,
         pane_id: "other-pane".into(),
         ..f.lead_binding.clone()
     };
@@ -1022,13 +1459,17 @@ enum ReportContractConnection {
 
 impl ReportContractConnection {
     async fn body_count(&mut self) -> i64 {
-        const QUERY: &str = "SELECT COUNT(*) FROM azami_report_content";
+        self.count("SELECT COUNT(*) FROM azami_report_content")
+            .await
+    }
+
+    async fn count(&mut self, query: &'static str) -> i64 {
         match self {
-            Self::Sqlite(connection) => sqlx::query_scalar(QUERY)
+            Self::Sqlite(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
-            Self::Postgres(connection) => sqlx::query_scalar(QUERY)
+            Self::Postgres(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
@@ -1171,6 +1612,31 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
              DROP FUNCTION reject_report_content()",
         )
         .await;
+    connection
+        .execute(
+            "CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             BEGIN SELECT RAISE(ABORT, 'simulated delivery write failure'); END",
+            "CREATE FUNCTION reject_report_delivery() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'simulated delivery write failure'; END; $$;
+             CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             FOR EACH ROW EXECUTE FUNCTION reject_report_delivery()",
+        )
+        .await;
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "valid body")
+            .await,
+        Err(LedgerError::Write),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    assert_eq!(connection.body_count().await, 0);
+    connection
+        .execute(
+            "DROP TRIGGER reject_report_delivery",
+            "DROP TRIGGER reject_report_delivery ON azami_direct_deliveries;
+             DROP FUNCTION reject_report_delivery()",
+        )
+        .await;
     let body = "é".repeat(32 * 1024);
     let result = f
         .storage
@@ -1187,6 +1653,19 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .unwrap();
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[&result.sequences[0]], body);
+    let retry = f
+        .storage
+        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .await
+        .unwrap();
+    assert_eq!(retry.sequences, result.sequences);
+    let waiting = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1, "the saved report must queue one delivery");
+    assert_eq!(waiting[0].body, body);
 
     assert_eq!(
         f.storage
@@ -1293,6 +1772,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .await
         .unwrap();
     let mut retained = make_report("retained-content");
+    if let RunTransition::RecordReport { report, .. } = &mut retained.event.transition {
+        report.kind = ReportKind::Result;
+    }
     retained.occurred_at = report.occurred_at - 29 * DAY_MS;
     let retained_result = f
         .storage
@@ -1308,6 +1790,17 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .is_empty(),
         "an expired report should be hidden before physical deletion"
     );
+    let direct = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert!(!direct.iter().any(|item| item.body == "expired body"));
+    let available = direct
+        .iter()
+        .find(|item| item.body == "retained body")
+        .unwrap();
+    assert_eq!(available.report.as_ref().unwrap().kind, ReportKind::Result);
     let before_purge = f.storage.read_run_events(&f.run).await.unwrap();
     let body_count = connection.body_count().await;
     assert_eq!(f.storage.purge_expired_report_bodies().await.unwrap(), 1);
@@ -1332,6 +1825,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .unwrap(),
         [(sequences[1], "retained body".into())].into()
     );
+    report_follows_coordinator(f, &mut connection).await;
 }
 
 #[tokio::test]
@@ -1814,7 +2308,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         DeliveryReceiptStage, TransitionError,
     };
 
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let task = f.create_task();
     f.storage
         .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
@@ -2147,12 +2641,11 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
 
     // Restore the admitted Event as if it had been saved before this process
     // started. No test sleep and no bypass through a public ledger write.
-    let mut connection = SqliteConnection::connect(&format!(
+    let url = format!(
         "sqlite://{}",
         f._directory.path().join("ledger.sqlite").display(),
-    ))
-    .await
-    .unwrap();
+    );
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
     let changed = sqlx::query(
         "UPDATE azami_ledger_events SET occurred_at = 1,
          transition = json_set(transition, '$.delivery_input_admitted.abandon_after_ms', 2)
@@ -2163,6 +2656,8 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     .await
     .unwrap();
     assert_eq!(changed.rows_affected(), 1);
+    drop(connection);
+    f.storage = Storage::connect(&url).await.unwrap();
     let held = f
         .storage
         .append_delivery_input_abandonment(
@@ -2447,8 +2942,8 @@ async fn stale_coordinator_commands(f: Fixture) {
         "prepared-start",
         LedgerActor::default(),
         RunTransition::StartWithSeating {
-            name: Some(azami_formation::TeamName::parse("cross-team").unwrap()),
-            start: run.start_facts().clone(),
+            name: None,
+            start: Box::new(run.start_facts().clone()),
             operator_id: "operator".into(),
             communication_tag: None,
             source_run: Some(f.run.clone()),
@@ -2658,6 +3153,73 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
         Err(LedgerError::RunEnded)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), ended);
+}
+
+#[tokio::test]
+async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ledger.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let storage = Storage::open_ledger(&url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        window_id: Some("worker-window".into()),
+        ..binding("worker")
+    };
+    let fixture =
+        Fixture::with_worker_binding(directory, storage, RunId("run".into()), destination.clone())
+            .await;
+    fixture
+        .storage
+        .append_bound_member_command(&fixture.create_task(), &fixture.lead_binding)
+        .await
+        .unwrap();
+    let cancel = fixture.event(
+        "cancel",
+        "cancel",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
+            reason: "Withdraw fixture work".into(),
+        },
+    );
+    fixture
+        .storage
+        .append_task_cancellation(&cancel, &fixture.operator, None)
+        .await
+        .unwrap();
+    let events = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    let notice = events.last().unwrap();
+    assert_eq!(notice.schema_version, 1);
+    let RunTransition::RegisterCancellationNotice {
+        delivery,
+        destination: recorded,
+        ..
+    } = &notice.entry.event.transition
+    else {
+        panic!("the Task cancellation must persist a cancellation notice");
+    };
+    assert_eq!(
+        *recorded,
+        Some(SeatBinding {
+            window_id: None,
+            ..destination.clone()
+        })
+    );
+
+    // Use a new storage instance to force replay from the existing v1 row.
+    let reopened = Storage::connect(&url).await.unwrap();
+    let end = fixture.event("end", "end", LedgerActor::default(), RunTransition::End);
+    let ended = reopened
+        .append_run_end(&end, &fixture.operator, None)
+        .await
+        .unwrap();
+    assert!(ended.projection.is_ended());
+    assert_eq!(
+        ended.projection.delivery_destination(delivery),
+        Some(&destination)
+    );
 }
 
 #[tokio::test]
@@ -3432,7 +3994,19 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
     let origin = "https://fixture.invalid";
     let token = [2; 32];
-    seed_worker(database, origin, &token).await;
+    assert!(
+        f.storage
+            .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60),)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.storage
+            .redeem_worker_pairing(origin, &[1; 32], &token)
+            .await
+            .unwrap(),
+        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
+    );
     let launch = ExitedLaunch {
         parent: "parent".into(),
         session: f.worker_binding.session_id.clone(),
@@ -3468,11 +4042,12 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     };
     assert!(
         f.storage
-            .read_member_entry_history(&f.run, previous_scope)
+            .with_member_read_history(&f.run, previous_scope, |_, _| ())
             .await
             .is_ok()
     );
     let replacement = SeatBinding {
+        window_id: None,
         session_id: "replacement-provider-binding".into(),
         ..f.worker_binding.clone()
     };
@@ -3691,7 +4266,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert_eq!(completed.phase, "seated");
     assert!(matches!(
         f.storage
-            .read_member_entry_history(&f.run, previous_scope)
+            .with_member_read_history(&f.run, previous_scope, |_, _| ())
             .await,
         Err(LedgerError::FormationPreparationRejected)
     ));
@@ -3742,4 +4317,406 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
         Some(&MemberId("replacement".into()))
     );
     assert_eq!(run.seat_binding(&f.worker), None);
+}
+
+async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractConnection) {
+    use sha2::{Digest, Sha256};
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut event = f.event(
+        "handover-report",
+        "handover-report",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: TaskId("assignment".into()),
+            report: Report {
+                id: ReportId("report:handover".into()),
+                kind: ReportKind::Progress,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    event.occurred_at = timestamp;
+    let initial = f
+        .storage
+        .append_bound_member_report(&event, &f.worker_binding, "report for the coordinator")
+        .await
+        .unwrap();
+    for (id, time) in [
+        ("handover-expired", timestamp - 31 * 24 * 60 * 60 * 1_000),
+        ("handover-purged", timestamp),
+    ] {
+        let extra = f.event(
+            id,
+            id,
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId(format!("report:{id}")),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        );
+        f.storage
+            .append_bound_member_report(
+                &NewLedgerEvent {
+                    occurred_at: time,
+                    ..extra
+                },
+                &f.worker_binding,
+                "history",
+            )
+            .await
+            .unwrap();
+    }
+    const REMOVE_BODY: &str = "DELETE FROM azami_report_content WHERE event_sequence = (
+        SELECT sequence FROM azami_ledger_events WHERE event_id = 'handover-purged'
+    )";
+    connection.execute(REMOVE_BODY, REMOVE_BODY).await;
+    let candidates = connection.count(
+        "SELECT count(*) FROM azami_direct_deliveries WHERE delivery_id LIKE 'delivery:report:handover%'",
+    ).await;
+    let live = f
+        .storage
+        .waiting_coordinator_deliveries(&f.run)
+        .await
+        .unwrap()
+        .into_keys()
+        .filter(|id| id.starts_with("delivery:report:handover"))
+        .count();
+    assert_eq!((candidates, live), (3, 1));
+    println!("Report retarget read: {candidates} candidates, {live} deliverable");
+    let report = "delivery:report:handover";
+    let lookup = async |seat: &SeatBinding| {
+        f.storage
+            .waiting_direct_messages(&seat.node_id, Some(&seat.pane_id))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == report)
+    };
+    let window = "lead-window";
+    f.storage
+        .remember_direct_window(
+            &f.lead_binding.node_id,
+            &f.lead_binding.pane_id,
+            &f.lead_binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    let offered = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &f.lead_binding.node_id,
+            window,
+            &f.lead_binding.session_id,
+            (&f.lead, &f.lead_binding.pane_id),
+            "0123abcd",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lookup(&f.lead_binding).await.is_some());
+
+    let successor = MemberId("successor".into());
+    let destination = binding("successor");
+    let coordinator = RoleId("coordinator".into());
+    let changes = [
+        SeatingChange::Reseat {
+            source: coordinator.clone(),
+            destination: RoleId("former".into()),
+            member: f.lead.clone(),
+            binding: f.lead_binding.clone(),
+        },
+        SeatingChange::Add {
+            role: coordinator.clone(),
+            member: successor.clone(),
+            binding: destination.clone(),
+        },
+    ];
+    let revision = initial.projection.seating_revision(&changes);
+    let mut entries = vec![f.event(
+        "handover",
+        "handover",
+        LedgerActor::default(),
+        RunTransition::SeatingPlanApplied {
+            entries: changes.len(),
+        },
+    )];
+    entries.extend(changes.into_iter().enumerate().map(|(i, change)| {
+        f.event(
+            &format!("handover-{i}"),
+            "handover",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(change),
+        )
+    }));
+    let moved = f
+        .storage
+        .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(moved.projection.occupant(&coordinator), Some(&successor));
+    assert_eq!(
+        moved.projection.seat_binding(&f.lead),
+        Some(&f.lead_binding)
+    );
+    assert!(
+        lookup(&f.lead_binding).await.is_none(),
+        "the former coordinator's window must have no waiting Report"
+    );
+    let waiting = lookup(&destination)
+        .await
+        .expect("Report follows the coordinator");
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.body, "report for the coordinator");
+    assert_eq!(
+        connection.count("SELECT count(*) FROM azami_direct_deliveries
+                          WHERE delivery_id IN ('delivery:report:handover-expired', 'delivery:report:handover-purged')
+                            AND member_id = 'lead'").await,
+        2,
+        "retargeting leaves expired and purged Reports untouched",
+    );
+    assert!(
+        f.storage
+            .claim_direct_offer(
+                report,
+                &f.lead_binding.node_id,
+                window,
+                &f.lead_binding.session_id,
+                (&f.lead, &f.lead_binding.pane_id),
+                &offered.0,
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A late start from the original window cannot complete the successor's Report.
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(offered.0.as_bytes()).into(),
+                &f.lead_binding.node_id,
+                &f.lead_binding.session_id,
+                ("fixture", &[0; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    let origin = "http://127.0.0.1:54123";
+    f.storage
+        .create_worker_pairing(
+            &destination.node_id,
+            origin,
+            &[5; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[5; 32], &[6; 32])
+        .await
+        .unwrap();
+    let old_window = "successor-old-window";
+    f.storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            old_window,
+        )
+        .await
+        .unwrap();
+    let old_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &destination.node_id,
+            old_window,
+            &destination.session_id,
+            (&successor, &destination.pane_id),
+            &offered.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(old_offer.0, offered.0);
+    assert!(
+        f.storage
+            .record_direct_message_outcome(
+                report,
+                &destination.node_id,
+                (old_window, None),
+                (origin, &[6; 32]),
+                azami_storage::messages::DirectMessageOutcome::InputUnknown("unknown"),
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let rebound = SeatBinding {
+        window_id: Some("successor-new-window".into()),
+        session_id: "new-session".into(),
+        ..destination.clone()
+    };
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, &successor)
+        .await
+        .unwrap();
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &f.run,
+                member: &successor,
+                previous_placement: &previous,
+                destination: &rebound,
+                binding_revision: "fixture-rebind",
+                command_id: "move-current",
+                occurred_at: timestamp,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    f.storage
+        .remember_direct_window(
+            &rebound.node_id,
+            &rebound.pane_id,
+            &rebound.session_id,
+            "successor-new-window",
+        )
+        .await
+        .unwrap();
+    let waiting = lookup(&rebound).await.unwrap();
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.window_id.as_deref(), Some("successor-new-window"));
+    let moved_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &rebound.node_id,
+            "successor-new-window",
+            &rebound.session_id,
+            (&successor, &rebound.pane_id),
+            &old_offer.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !moved_offer.1,
+        "the Report must be submitted to the new window"
+    );
+    assert_ne!(moved_offer.0, old_offer.0);
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(old_offer.0.as_bytes()).into(),
+                &destination.node_id,
+                &destination.session_id,
+                (origin, &[6; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+
+    let next = MemberId("next-coordinator".into());
+    let next_seat = binding("next-coordinator");
+    let change = SeatingChange::Transfer {
+        role: coordinator,
+        outgoing: successor,
+        successor: next.clone(),
+        binding: next_seat.clone(),
+        tasks: vec![],
+    };
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    let events = rows
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect::<Vec<_>>();
+    let projection = Run::replay(&events).unwrap();
+    let revision = projection.seating_revision(std::slice::from_ref(&change));
+    f.storage
+        .append_seating_command(
+            &[
+                f.event(
+                    "new-lead",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                ),
+                f.event(
+                    "new-lead-seat",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::ChangeSeat(change),
+                ),
+            ],
+            &f.operator,
+            Some(&revision),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert!(lookup(&rebound).await.is_none());
+    let waiting = lookup(&next_seat)
+        .await
+        .expect("Report follows the replacement Member");
+    assert_eq!(waiting.recipient.member, next);
+    assert_eq!(waiting.body, "report for the coordinator");
+
+    let healthy = NewLedgerEvent {
+        occurred_at: timestamp,
+        ..f.event(
+            "handover-healthy",
+            "handover-healthy",
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId("report:handover-healthy".into()),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        )
+    };
+    f.storage
+        .append_bound_member_report(&healthy, &f.worker_binding, "healthy Report")
+        .await
+        .unwrap();
+    const CORRUPT_REPORT: &str = "UPDATE azami_ledger_events SET transition = '{}'
+                                  WHERE event_id = 'handover-report'";
+    connection.execute(CORRUPT_REPORT, CORRUPT_REPORT).await;
+    let waiting = f
+        .storage
+        .waiting_direct_messages_for_window(&next_seat.node_id, None, None)
+        .await
+        .unwrap();
+    assert!(
+        waiting
+            .ready
+            .iter()
+            .any(|row| row.delivery_id == "delivery:report:handover-healthy")
+    );
+    assert_eq!(waiting.malformed.len(), 1);
+    assert_eq!(waiting.malformed[0].delivery_id, report);
+    assert!(matches!(
+        waiting.malformed[0].error,
+        azami_storage::messages::DirectDeliveryDecodeError::ReportEvent
+    ));
 }

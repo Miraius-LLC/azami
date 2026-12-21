@@ -1,6 +1,10 @@
+use std::ffi::OsString;
+
 use std::cell::Cell;
 
-use azami_cli::{Failure, RunSubcommand, operator_client, write_run_end_result};
+use azami_cli::{
+    Failure, RunSubcommand, operator_client, write_run_end_notice_result, write_run_end_result,
+};
 use azami_client::ClientError;
 #[cfg(unix)]
 use azami_config::CredentialScope;
@@ -30,7 +34,9 @@ fn missing_formation_server_origin_uses_the_display_language() {
     let invocation = Invocation::default();
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
     let store = CredentialStore::new(None, NoKeyring);
-    let failure = operator_client(&settings, &store).err().unwrap();
+    let failure = operator_client(&settings, &store, None, None, true)
+        .err()
+        .unwrap();
     let english = failure.report();
     let japanese = failure.terminal_report(Language::Japanese);
     assert_eq!(english.code, "invalid_configuration");
@@ -75,7 +81,9 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
         }
     }
 
-    let failure = operator_client(&settings, &store).err().unwrap();
+    let failure = operator_client(&settings, &store, None, None, cfg!(unix))
+        .err()
+        .unwrap();
     let failure = failure.report();
     assert_eq!(failure.code, "client_authentication_failed");
     assert!(!failure.retry_safe);
@@ -93,8 +101,55 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
         store
             .save_enrollment(&target, Ok(SecretString::from("fixture-operator")))
             .unwrap();
-        assert!(operator_client(&settings, &store).is_ok());
+        assert!(operator_client(&settings, &store, None, None, true).is_ok());
     }
+    #[cfg(not(unix))]
+    {
+        let failure = operator_client(&settings, &store, None, None, true)
+            .err()
+            .unwrap();
+        let failure = failure.report();
+        assert_eq!(failure.code, "local_protected_state_unsupported");
+        assert_eq!(failure.exit_code, 69);
+        assert!(!failure.retry_safe);
+        assert!(!directory.path().join("credentials").exists());
+    }
+}
+
+#[test]
+fn reads_explicit_input_before_the_environment_and_never_falls_back_after_rejection() {
+    let environment = Environment::default();
+    let invocation = Invocation {
+        server_url: Some("https://operator.example.test".into()),
+        ..Invocation::default()
+    };
+    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+    let store = CredentialStore::new(None, NoKeyring);
+    let mut valid = b"fixture-stdin\n".as_slice();
+    assert!(
+        operator_client(
+            &settings,
+            &store,
+            Some(&mut valid),
+            Some(OsString::new()),
+            false
+        )
+        .is_ok()
+    );
+
+    let mut invalid = b"private fixture value\n".as_slice();
+    let failure = operator_client(
+        &settings,
+        &store,
+        Some(&mut invalid),
+        Some("fixture-environment".into()),
+        true,
+    )
+    .err()
+    .unwrap();
+    let failure = failure.report();
+    assert_eq!(failure.code, "invalid_configuration");
+    assert!(!failure.message.contains("private fixture value"));
 }
 
 #[test]
@@ -116,7 +171,9 @@ fn missing_endpoint_rejects_before_looking_up_credentials() {
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
     let reads = Cell::new(0);
     let store = CredentialStore::new(None, ReadCounter(&reads));
-    let failure = operator_client(&settings, &store).err().unwrap();
+    let failure = operator_client(&settings, &store, None, None, true)
+        .err()
+        .unwrap();
     let failure = failure.report();
     assert_eq!(failure.code, "invalid_configuration");
     assert_eq!(reads.get(), 0);
@@ -305,8 +362,9 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     let command = "azami team close --team='run-1' --command-id='end-1'";
     let status = "azami team show --team='run-1'";
     let failure = Failure::RunEnd {
+        unconfirmed_correction_roles: Vec::new(),
         command_id: "end-1".into(),
-        error: ClientError::OutcomeUnknown,
+        error: Box::new(ClientError::OutcomeUnknown),
         inspect_command: status.into(),
         retry_command: command.into(),
     };
@@ -338,8 +396,9 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
         (ClientError::Unavailable, 8),
     ] {
         let failure = Failure::RunEnd {
+            unconfirmed_correction_roles: Vec::new(),
             command_id: "end-1".into(),
-            error,
+            error: Box::new(error),
             inspect_command: "azami team show --team='run-1'".into(),
             retry_command: command.into(),
         };
@@ -379,4 +438,48 @@ fn run_end_success_localizes_terminal_output_and_preserves_json() {
     let result: serde_json::Value = serde_json::from_slice(&results[0]).unwrap();
     assert_eq!(result["result"]["team_id"], "run-1");
     assert_eq!(result["result"]["command_id"], "end-1");
+}
+
+#[test]
+fn closure_without_a_fresh_notice_result_explains_why() {
+    for (reported, state, text) in [
+        (
+            None,
+            "unsupported",
+            "この Server は席への知らせに対応していないため、知らせていません",
+        ),
+        (
+            Some(false),
+            "replayed",
+            "解散は済みました。席ごとの知らせの結果は分かりません",
+        ),
+    ] {
+        let response = azami_client::EndRunResponse {
+            run_id: "run:fixture".into(),
+            closure_notices_reported: reported,
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        write_run_end_notice_result(
+            &mut output,
+            &response,
+            "end-fixture",
+            false,
+            Language::Japanese,
+        )
+        .unwrap();
+        assert!(String::from_utf8(output).unwrap().contains(text));
+        let mut output = Vec::new();
+        write_run_end_notice_result(
+            &mut output,
+            &response,
+            "end-fixture",
+            true,
+            Language::Japanese,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["result"]["closure_notice_status"], state);
+        assert!(report["result"].get("unconfirmed_notice_roles").is_none());
+    }
 }

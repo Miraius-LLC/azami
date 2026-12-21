@@ -317,6 +317,21 @@ concatenated in lane order.
 | Worker trace | `4782a3b68954fc06b53fcf80686b36c4101a8ab5ed62358d2c1a00c2be28515c` | `93e0d3e9c57c8ee6bec3b01b2f9fe6ed2f6bde91f2a957dec264e507dc7e27a7` |
 | Worker probe lanes | `49382b7edb926eb4018a11516f680c1802e507b3c0c726a8b3b75ed3a04e5ce4` | `970d8f5a31e3d9aed7aac4c48f38843a5e34c6c94a55779d1137fd63f3521ba7` |
 
+### Later read-only replacement
+
+On 2026-12-21, a development deployment switched to `d93b459b`. The
+Server used a live backup and reported 295 ms from confirmed stop to
+readiness. The probe returned exit 0 on all 106 baseline and 375
+replacement-window reads. A separate sequential replacement of three
+Workers returned exit 0 on all 43 reads. The slowest commands in the
+two replacement windows took 1.863 s and 0.706 s respectively.
+
+These traces establish read continuity for those replacements. They do
+not establish the Task and Report write outcomes, the two Receipt
+boundaries, normal TLS verification, or the exact fallback on a
+post-switch copy. Those checks remain unobserved in this run. It does not
+count as a passing operational cycle.
+
 ## Decision
 
 Keep criterion 3 open. Cycle 1 failed during Worker replacement.

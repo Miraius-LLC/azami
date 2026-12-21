@@ -1,11 +1,9 @@
 # Upgrade to v0.0.3
 
-The v0.0.3 cutover starts with a fresh Ledger and matching server, Worker,
-and CLI builds in both public and daily development deployments. Keep the v0.0.2 Ledger with its matching deployment. Use the
+Public v0.0.3 starts with a fresh Ledger and matching server, Worker, and CLI
+builds. Keep the v0.0.2 Ledger with its matching deployment. Use the
 [development replacement procedure](#replace-a-development-build) for a
-build that supports reusing its Ledger. Merging baseline support does not
-authorize replacing the daily deployment. Approve the cutover window,
-effective destination, and rollback point before switching it.
+build with a separate decision about reusing its Ledger.
 [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
 
 ## 1. Prepare the server and every client machine
@@ -56,9 +54,6 @@ executable, configuration, working directory and Herdr socket. Use the
 old executable to run `azami worker uninstall` and `azami worker status`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
-After cutover, use the [endpoint inspection](inspect-endpoints-after-cutover.md)
-before retiring old local Worker, hook, or configuration paths.
-
 ### Back up the Ledger for every cutover or replacement
 
 Create a backup and verify it by restoring to a separate disposable
@@ -137,13 +132,6 @@ On the server host, copy the deployment configuration for v0.0.3 and
 select a **different, empty database** explicitly. Preserve the old
 configuration and database for v0.0.2.
 
-If this deployment starts on the first fresh-Ledger build, wait for that
-Server to report Ready on the empty database. Before installing its
-replacement, verify a backup and stop the first Server cleanly. Start the
-replacement on the same baseline and verify readiness and an authenticated
-read. Keep the reader activation metadata written by the first startup
-with the Ledger.
-
 Give the public v0.0.3 deployment a different server origin. Before
 selecting credentials, compare the effective old and new scheme, host,
 and port, including configuration and environment overrides. Hostname
@@ -165,9 +153,8 @@ deployment and origin continues to use its existing credentials.
   override in the service or container. Resolve relative paths in that
   process's working directory. Compare the effective destination with
   the archived deployment and stop if the destinations match. A v0.0.2
-  Ledger is refused by the v0.0.3 baseline. A different deployment can
-  still have a matching v0.0.3 baseline. Verify the destination separately
-  from readiness.
+  Ledger can pass startup checks when its migration versions and checksums
+  match. Readiness alone cannot verify this separation.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
@@ -213,13 +200,6 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 ## 5. Start the server, then clients
 
-Use matching builds with code-only enrollment. Use a separate effective
-configuration and data profile for the new origin. Keep the old pending
-registration state with its original profile.
-
-Prepare the [code-only Server configuration](server.md#prepare-the-code-only-server-configuration)
-for the new HTTPS origin.
-
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
 
@@ -236,24 +216,25 @@ artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
-Worker configuration, and launch environment for rollback. In the new
-profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
-requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
+Worker configuration, and launch environment for rollback.
 
-1. Once the new Server is Ready, verify the new HTTPS name and port and
-   import trust for its private CA if required. Request the first Client
-   enrollment code at that origin. A local administrator on the Server
-   approves the request. Complete enrollment and save the Client credential.
-2. Run `azami --json config explain` in the Operator terminal. Confirm
-   that `server_url` is the new origin and `credential_source` is
-   `keyring` or `protected_file`. Then run `azami team list --operator` to
-   verify an authenticated read.
-3. Enroll the Workers at the new HTTPS origin using code approval.
-   Verify each Worker context uses the new origin. Review the previous
-   Worker enrollment and seating before changing the client context.
-   Keep the old Node registrations and credentials for rollback. Keep the
-   old Workers stopped and defer revoking the old Nodes until the rollback
-   window closes.
+1. For code enrollment over HTTPS, follow the
+   [Server enrollment procedure](server.md#connect-a-worker-on-another-machine).
+   Use the deployment Operator token for approval.
+2. For HTTP loopback, a Server without code enrollment, or a Worker moving
+   from a different saved origin, use the
+   [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).
+   Use the new deployment's Operator token on standard input for pairing,
+   and use the fresh pairing input for the new origin. If you use a
+   bootstrap token for ordinary Operator commands, set `AZAMI_TOKEN` to
+   the new deployment's token. Review the previous Worker enrollment and
+   its seats before confirming a replacement. Keep the old Node
+   registration and its credential for rollback. Stop the old Worker and
+   defer revoking its Node until the rollback window closes.
+3. Run `azami --json config explain` in each CLI context. Verify the new
+   `server_url` and, in the Operator terminal, `credential_source`. Check
+   the protected input source for commands that read a token from stdin,
+   including legacy pairing and Worker revocation, separately.
 4. Run `azami setup` in each client account to refresh the local agent
    integrations. Select managed service installation in setup for a
    Worker using the default service settings. For a managed Worker with
@@ -294,48 +275,51 @@ read on that deployment to verify the CLI before resuming agent commands.
 ## Replace a development build
 
 Verify that the new build is approved to reuse the Ledger before switching.
+A retained-history build refuses a Ledger initialized by the fresh-baseline
+build at revision `451bfe41`. Point the replacement at an approved Ledger
+with matching migration versions and checksums. See
+[ADR 0013](../adr/0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover).
+
 If no decision exists or the Ledger is incompatible, follow the
 [backup procedure](#back-up-the-ledger-for-every-cutover-or-replacement)
 and select a separate empty database as in step 4. Keep the prior
 deployment and Ledger available for recovery.
 
-Resolve uncertain commands with the original binary. For the
-`5ad5c2d4` baseline-only Ledger, follow the
-[code-only authentication migration](server.md#code-only-authentication-migration)
-for stopped backup, restore verification, startup, and rollback. For
-other approved replacements, keep a verified backup, stop the old
-processes, and point the staged components at the approved Ledger.
-Prepare a verified fallback for the resulting Ledger before switching.
+For verified reuse, resolve uncertain commands with the original binary,
+keep a verified backup, and stop the old processes before switching the
+components. Point the replacement at the approved database. Preserve its
+configuration, Worker enrollments, and saved Receipts. After readiness,
+check the existing Teams, seats, and outstanding Tasks using their actual
+IDs, including historical prefixes. Refresh installed skills and correct
+stale agent instructions without resending Deliveries. Resolve any failed
+checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
 
-Preserve Worker enrollments and saved Receipts. After readiness, check
-the existing Teams, seats, and outstanding Tasks using their actual IDs,
-including historical prefixes. Refresh installed skills and correct
-stale agent instructions without resending Deliveries. Resolve any
-failed checks before resuming agents.
+For a staggered replacement that adds read-only direct-delivery
+reconciliation, start the new Server before reconnecting Workers that
+implement it. The Server holds reconciliation offers for connected Workers
+that lack the new capability, and can still send ordinary first offers.
+New Workers rely on the updated Server to distinguish an uncertain
+submission from a confirmed pre-input refusal. When rolling back the Server,
+stop those new Workers first and reconnect matching Workers.
 
 When an older Worker build must use an explicit Worker deployment file,
 remove `[worker].display_name` from that file before starting the build.
 Older Workers ignore the default name file and preserve any name already
-stored by the Server. A pre-baseline Server cannot open the v0.0.3
-baseline, and the baseline Server refuses the preceding migration history.
-Use the verified compatible Ledger during rollback.
+stored by the Server. An older Server needs both the applied migration
+history and support for all active Event versions. For example, an owned
+Codex Delivery can use new Event versions that activate during reader
+registration, even before readiness or the first Task. If the previous
+build cannot open the Ledger, restore a verified pre-activation backup to a
+separate database and account for writes made after that backup.
 
 ## Roll back deliberately
 
-Pause new commands and settle uncertain operations with their originating
-build and Command IDs. If any outcome stays unknown, retain its original
-deployment context and obtain acceptance before reverting. Verify the
-v0.0.3 Workers, Server, and automatic restarts have stopped. Preserve the
-v0.0.3 database and client state separately for inspection.
+Pause commands and settle any uncertain operations with their originating
+build. Stop the v0.0.3 Workers and server. Preserve the v0.0.3 database and
+client state separately for later inspection.
 
-Read archived Ledgers with their corresponding Server build. Keep their
-Event rows out of the fresh Ledger. The current baseline reader rejects
-older standalone Report and seating records.
-
-To return to the preceding deployment, use its saved configuration,
-saved Client and Worker credential and pending enrollment state, service
-definitions and restart policy, Ledger, and matching Server, Worker, and CLI
-builds. Restore its verified backup into a separate
+To return to v0.0.2, use its saved configuration, Ledger, and matching
+server, Workers, and CLI. Restore its verified backup into a separate
 destination if the original Ledger is unavailable. Verify the recovery
 cutoff and obtain acceptance of any records lost since that backup before
 restoring. Start the old server on its original origin and check readiness

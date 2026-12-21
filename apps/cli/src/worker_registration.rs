@@ -6,24 +6,6 @@ use azami_i18n::MessageValue;
 
 use crate::Language;
 
-/// Confirm that the existing enrollment was verified and its server origin saved.
-///
-/// # Errors
-/// Returns an error if the confirmation cannot be written.
-pub fn write_worker_recovery(
-    mut output: impl Write,
-    language: Language,
-    origin: &str,
-) -> io::Result<()> {
-    let origin = origin.escape_debug().to_string();
-    let message = crate::diagnostics::render(
-        language,
-        "cli-worker-recovered",
-        &[("origin", MessageValue::Text(&origin))],
-    );
-    writeln!(output, "{message}")
-}
-
 /// Write the confirmed revocation using only public identifiers.
 ///
 /// # Errors

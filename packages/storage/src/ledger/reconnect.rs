@@ -54,6 +54,9 @@ impl Storage {
             let inspect = |rows: &mut Vec<LedgerEvent>| {
                 let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
                 let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                if run.is_ended() {
+                    return Ok(());
+                }
                 for role in run.effective_roles() {
                     let Some(member) = run.occupant(&role.id) else {
                         continue;
@@ -86,7 +89,7 @@ impl Storage {
                 request.destination,
                 request.team,
                 None,
-                true,
+                false,
                 inspect,
             )
             .await?;
@@ -165,7 +168,7 @@ impl Storage {
                 },
                 &mut run,
                 &rows,
-                (rebind::RebindDelivery::Native, true),
+                (rebind::RebindDelivery::Native, true, None),
             )
             .await?;
             let (guard, checked) = confirm().await;

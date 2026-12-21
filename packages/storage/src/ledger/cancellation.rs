@@ -39,6 +39,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
         destination: notice
             .destination
             .map(|(node_id, pane_id, session_id)| SeatBinding {
+                window_id: None,
                 node_id,
                 pane_id,
                 session_id,
@@ -60,7 +61,10 @@ pub(super) fn registration(
         .task()
         .member
         .clone();
-    let destination = run.seat_binding(&member).cloned();
+    let destination = run.seat_binding(&member).map(|seat| SeatBinding {
+        window_id: None,
+        ..seat.clone()
+    });
     let delivery = DeliveryId(format!("delivery:cancel:{command}"));
     Ok(NewLedgerEvent {
         event_id: delivery.0.clone(),

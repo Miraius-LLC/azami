@@ -1,13 +1,17 @@
 //! Server state for the pane observations reported by one Node.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::SystemTime,
+};
 
 use azami_formation::SeatBinding;
-use std::time::SystemTime;
+use azami_protocol::owned_session::NATIVE_LAUNCH_TARGET_PREFIX;
 use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
@@ -25,6 +29,8 @@ impl SessionObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub pane_id: String,
+    pub window_id: Option<String>,
+    pub workspace_id: Option<Box<str>>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
     // Keep owned evidence out of legacy Member credentials and Delivery.
@@ -63,6 +69,17 @@ impl PaneObservation {
         })
     }
 
+    fn is_independent_launch(&self) -> bool {
+        self.owned_launch.as_ref().is_some_and(|launch| {
+            self.pane_id.strip_prefix(NATIVE_LAUNCH_TARGET_PREFIX) == Some(launch.id.as_str())
+        })
+    }
+
+    // An independent launch is not a pane where a terminal window can reappear.
+    fn may_hide_window(&self) -> bool {
+        self.window_id.is_none() && !self.is_independent_launch()
+    }
+
     fn session_id(&self) -> Option<&str> {
         self.session
             .as_ref()
@@ -77,6 +94,7 @@ impl PaneObservation {
 
     fn is_valid(&self) -> bool {
         !self.pane_id.is_empty()
+            && self.window_id.as_ref().is_none_or(|id| id.len() <= 256)
             && self.session_id().is_none_or(|id| !id.is_empty())
             && self.foreground_launch().is_none_or(|launch| {
                 launch.len() == 64 && launch.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -89,6 +107,7 @@ pub enum ObservationReport {
     Snapshot(Vec<PaneObservation>),
     PaneUpdated(PaneObservation),
     PaneRemoved(String),
+    NativeWindowClosed(String),
     ContinuityLost,
 }
 
@@ -103,6 +122,7 @@ impl ObservationReport {
             }
             Self::PaneUpdated(pane) => pane.is_valid(),
             Self::PaneRemoved(pane_id) => !pane_id.is_empty(),
+            Self::NativeWindowClosed(window) => window.starts_with("tty:") && window.len() <= 256,
             Self::ContinuityLost => true,
         }
     }
@@ -172,6 +192,10 @@ pub struct ObservationProjection {
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
+    snapshot_windows: HashSet<String>,
+    window_notices: HashMap<String, u64>,
+    native_windows: HashSet<String>,
+    native_loss_retries: HashSet<String>,
     foreground_history: VecDeque<(SeatBinding, String)>,
 }
 
@@ -186,6 +210,10 @@ impl ObservationProjection {
             current: false,
             last: None,
             panes: HashMap::new(),
+            snapshot_windows: HashSet::new(),
+            window_notices: HashMap::new(),
+            native_windows: HashSet::new(),
+            native_loss_retries: HashSet::new(),
             foreground_history: VecDeque::new(),
         }
     }
@@ -202,6 +230,7 @@ impl ObservationProjection {
             self.current = false;
             self.last = None;
             self.foreground_history.clear();
+            self.clear_window_history();
         }
     }
 
@@ -210,6 +239,7 @@ impl ObservationProjection {
         if generation == self.generation {
             self.active = false;
             self.current = false;
+            self.clear_window_history();
         }
     }
 
@@ -229,11 +259,122 @@ impl ObservationProjection {
         self.current
     }
 
+    fn clear_window_history(&mut self) {
+        self.snapshot_windows.clear();
+        self.window_notices.clear();
+        self.native_windows.clear();
+        self.native_loss_retries.clear();
+    }
+
+    /// Compare complete views. Keep the latest visible windows so a newly
+    /// seated window can qualify at its next disappearance; retain older
+    /// missing windows only while they still have a seat.
+    pub(crate) fn snapshot_may_lose_window<'a>(
+        &self,
+        present: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        if !self.native_loss_retries.is_empty() {
+            return true;
+        }
+        if self.snapshot_windows.is_empty() {
+            return false;
+        }
+        let present: HashSet<_> = present.collect();
+        self.snapshot_windows
+            .iter()
+            .any(|window| !present.contains(window.as_str()))
+    }
+
+    /// Compare observed windows with current seats. Only a complete view can
+    /// reconsider native closures whose seating read or notice write failed.
+    pub(crate) fn reconcile_window_report(
+        &mut self,
+        sequence: u64,
+        seated: Option<&HashSet<String>>,
+    ) -> Vec<String> {
+        let Some(last) = self.last.as_ref().filter(|last| last.sequence == sequence) else {
+            return Vec::new();
+        };
+        if let ObservationReport::NativeWindowClosed(window) = &last.report {
+            if seated.is_some_and(|seats| seats.contains(window))
+                && self.window_still_absent(sequence, window) == Some(true)
+            {
+                return vec![window.clone()];
+            }
+            let window = window.clone();
+            self.finish_window_loss(sequence, &window, seated.is_none());
+            return Vec::new();
+        }
+        let Some(seated) = seated.filter(|_| matches!(last.report, ObservationReport::Snapshot(_)))
+        else {
+            return Vec::new();
+        };
+        let present: HashSet<_> = self
+            .panes()
+            .filter_map(|pane| pane.observation.window_id.clone())
+            .collect();
+        self.snapshot_windows
+            .retain(|window| seated.contains(window));
+        self.window_notices
+            .retain(|window, _| seated.contains(window));
+        for window in self.native_loss_retries.drain() {
+            if seated.contains(&window) && !present.contains(&window) {
+                self.window_notices.insert(window, sequence);
+            }
+        }
+        let mut absent = if self.panes().any(|pane| pane.observation.may_hide_window()) {
+            Vec::new()
+        } else {
+            self.snapshot_windows
+                .difference(&present)
+                .filter(|window| !window.starts_with("tty:"))
+                .filter_map(|window| {
+                    let std::collections::hash_map::Entry::Vacant(entry) =
+                        self.window_notices.entry(window.clone())
+                    else {
+                        return None;
+                    };
+                    entry.insert(sequence);
+                    Some(window.clone())
+                })
+                .collect()
+        };
+        self.snapshot_windows.extend(present);
+        absent.extend(self.window_notices.iter().filter_map(|(window, report)| {
+            (*report == sequence && window.starts_with("tty:")).then_some(window.clone())
+        }));
+        absent
+    }
+
+    /// None means a pane still needs an identity within the same observation view.
+    pub(crate) fn window_still_absent(&self, sequence: u64, window: &str) -> Option<bool> {
+        if !self.current
+            || self.window_notices.get(window) != Some(&sequence)
+            || self
+                .panes()
+                .any(|pane| pane.observation.window_id.as_deref() == Some(window))
+        {
+            return Some(false);
+        }
+        (window.starts_with("tty:") || self.panes().all(|pane| !pane.observation.may_hide_window()))
+            .then_some(true)
+    }
+
+    pub(crate) fn finish_window_loss(&mut self, sequence: u64, window: &str, keep_candidate: bool) {
+        if self.window_notices.get(window) == Some(&sequence) {
+            self.window_notices.remove(window);
+            if keep_candidate && window.starts_with("tty:") {
+                self.native_loss_retries.insert(window.to_owned());
+            } else if !keep_candidate {
+                self.snapshot_windows.remove(window);
+            }
+        }
+    }
+
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
-        !self.current
-            || matches!(self.pane(pane_id), PaneView::Current(pane)
-            if pane.observation.owned_launch.is_none()
-                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only))
+        !matches!(self.pane(pane_id), PaneView::Current(pane)
+            if pane.observation.owned_launch.is_some()
+                || pane.observation.can_seat_or_deliver(self.stock_codex_retired))
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
@@ -349,6 +490,7 @@ impl ObservationProjection {
                 .is_some_and(|last| last.sequence.checked_add(1) != Some(sequence))
         {
             self.current = false;
+            self.clear_window_history();
             ReportOutcome::SnapshotRequired
         } else {
             self.apply(sequence, &report, received_at, received_tick)
@@ -370,6 +512,9 @@ impl ObservationProjection {
     ) -> ReportOutcome {
         match report {
             ObservationReport::Snapshot(panes) => {
+                if !self.current {
+                    self.clear_window_history();
+                }
                 self.panes = panes
                     .iter()
                     .map(|pane| {
@@ -390,11 +535,20 @@ impl ObservationProjection {
             ObservationReport::PaneRemoved(pane_id) if self.current => {
                 self.panes.remove(pane_id);
             }
+            ObservationReport::NativeWindowClosed(window) if self.current => {
+                self.panes.remove(window);
+                if self.native_windows.remove(window) {
+                    self.window_notices.insert(window.clone(), sequence);
+                }
+            }
             ObservationReport::ContinuityLost => {
                 self.current = false;
+                self.clear_window_history();
                 return ReportOutcome::SnapshotRequired;
             }
-            ObservationReport::PaneUpdated(_) | ObservationReport::PaneRemoved(_) => {
+            ObservationReport::PaneUpdated(_)
+            | ObservationReport::PaneRemoved(_)
+            | ObservationReport::NativeWindowClosed(_) => {
                 return ReportOutcome::SnapshotRequired;
             }
         }
@@ -404,12 +558,22 @@ impl ObservationProjection {
             _ => &[],
         };
         for pane in changed {
+            // A later sighting invalidates a queued notice, even if another
+            // removal delta arrives before that notice gets the writer.
+            if let Some(window) = &pane.window_id {
+                self.window_notices.remove(window);
+                self.native_loss_retries.remove(window);
+                if window.starts_with("tty:") && pane.pane_id == *window {
+                    self.native_windows.insert(window.clone());
+                }
+            }
             if let Some(launch) = pane.foreground_launch()
                 && let Some(session) = pane.session_id()
                 && pane.can_seat_or_deliver(self.stock_codex_retired)
             {
                 let entry = (
                     SeatBinding {
+                        window_id: None,
                         node_id: self.node_id.clone(),
                         pane_id: pane.pane_id.clone(),
                         session_id: session.into(),
@@ -450,9 +614,18 @@ impl ObservationProjection {
         received_at: SystemTime,
         received_tick: Instant,
     ) -> ProjectedPane {
+        // The fresh snapshot re-verifies independent launches after a terminal
+        // gap. Keep their revision only when that verification still matches.
+        let refreshing_terminal_gap = pane.is_independent_launch()
+            && self.last.as_ref().is_some_and(|last| {
+                last.sequence.checked_add(1) == Some(sequence)
+                    && matches!(last.report, ObservationReport::ContinuityLost)
+            });
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
-            self.current
+            (self.current || refreshing_terminal_gap)
+                && previous.revision.generation == self.generation
                 && previous.observation.session_id() == pane.session_id()
+                && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
                 && previous.observation.owned_launch == pane.owned_launch
         });
@@ -484,9 +657,12 @@ mod tests {
     fn observed_pane(session_id: &str) -> PaneObservation {
         PaneObservation {
             pane_id: PANE.into(),
+            window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 continuity_only: false,
                 foreground_launch: None,
                 session_id: session_id.into(),
@@ -511,9 +687,293 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_pane_is_pending_until_a_conversation_is_observed() {
+        let mut projection = current_projection();
+        assert!(!projection.input_observation_pending(PANE));
+        projection.report(NODE, GENERATION, 2, ObservationReport::Snapshot(vec![]));
+        assert!(projection.input_observation_pending(PANE));
+        projection.report(
+            NODE,
+            GENERATION,
+            3,
+            ObservationReport::Snapshot(vec![observed_pane("another-session")]),
+        );
+        assert!(!projection.input_observation_pending(PANE));
+        assert!(
+            projection
+                .current_input_binding_revision(NODE, PANE, SESSION)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn only_current_native_hangup_qualifies_as_window_loss() {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let window = "tty:boot:8801:a:44";
+        let seated = HashSet::from([window.to_owned()]);
+        let mut pane = observed_pane(SESSION);
+        pane.pane_id = window.into();
+        pane.window_id = Some(window.into());
+        let mut push = |sequence, report| {
+            let outcome = projection.report(NODE, GENERATION, sequence, report);
+            (
+                outcome,
+                projection.reconcile_window_report(sequence, Some(&seated)),
+            )
+        };
+        assert_eq!(
+            push(1, ObservationReport::Snapshot(vec![pane.clone()])),
+            (ReportOutcome::Accepted, vec![])
+        );
+        // A conversation disappearing or a new layout is insufficient.
+        assert_eq!(
+            push(2, ObservationReport::PaneRemoved(window.into())),
+            (ReportOutcome::Accepted, vec![])
+        );
+        assert_eq!(
+            push(3, ObservationReport::Snapshot(vec![])),
+            (ReportOutcome::Accepted, vec![])
+        );
+        assert_eq!(
+            push(4, ObservationReport::ContinuityLost),
+            (ReportOutcome::SnapshotRequired, vec![])
+        );
+        assert_eq!(
+            push(5, ObservationReport::Snapshot(vec![])),
+            (ReportOutcome::Accepted, vec![])
+        );
+        assert_eq!(
+            push(6, ObservationReport::NativeWindowClosed(window.into())),
+            (ReportOutcome::Accepted, vec![])
+        );
+        assert_eq!(
+            push(7, ObservationReport::PaneUpdated(pane)),
+            (ReportOutcome::Accepted, vec![])
+        );
+        assert_eq!(
+            push(8, ObservationReport::NativeWindowClosed(window.into())),
+            (ReportOutcome::Accepted, vec![window.into()])
+        );
+        assert_eq!(projection.window_still_absent(8, window), Some(true));
+        projection.finish_window_loss(8, window, true);
+        assert_eq!(
+            projection.report(NODE, GENERATION, 9, ObservationReport::Snapshot(vec![])),
+            ReportOutcome::Accepted,
+        );
+        assert_eq!(
+            projection.reconcile_window_report(9, Some(&seated)),
+            vec![window]
+        );
+        assert_eq!(projection.window_still_absent(9, window), Some(true));
+        projection.finish_window_loss(9, window, false);
+        assert!(
+            projection
+                .reconcile_window_report(9, Some(&seated))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_native_close_with_unavailable_seats_waits_for_a_snapshot_or_a_new_sighting() {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let window = "tty:boot:8801:a:44";
+        let other = "tty:boot:8802:b:55";
+        let native = |window: &str| {
+            let mut pane = observed_pane(SESSION);
+            pane.pane_id = window.into();
+            pane.window_id = Some(window.into());
+            pane
+        };
+        let seated = HashSet::from([window.to_owned(), other.to_owned()]);
+        let mut advance = |sequence, report, seats| {
+            assert_eq!(
+                projection.report(NODE, GENERATION, sequence, report),
+                ReportOutcome::Accepted
+            );
+            projection.reconcile_window_report(sequence, seats)
+        };
+        assert!(
+            advance(
+                1,
+                ObservationReport::Snapshot(vec![native(window), native(other)]),
+                Some(&seated)
+            )
+            .is_empty()
+        );
+        assert!(
+            advance(
+                2,
+                ObservationReport::NativeWindowClosed(window.into()),
+                None
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            advance(
+                3,
+                ObservationReport::NativeWindowClosed(other.into()),
+                Some(&seated)
+            ),
+            [other]
+        );
+        assert!(
+            advance(
+                4,
+                ObservationReport::PaneUpdated(native(window)),
+                Some(&seated)
+            )
+            .is_empty()
+        );
+        assert!(
+            advance(
+                5,
+                ObservationReport::PaneRemoved(window.into()),
+                Some(&seated)
+            )
+            .is_empty()
+        );
+        assert!(advance(6, ObservationReport::Snapshot(vec![]), Some(&seated)).is_empty());
+    }
+
+    #[test]
+    fn a_window_loss_stays_pending_if_a_pane_becomes_unidentified_before_the_write() {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let mut lost = observed_pane(SESSION);
+        lost.window_id = Some("lost-window".into());
+        let mut other = observed_pane("other-session");
+        other.pane_id = "other-pane".into();
+        other.window_id = Some("other-window".into());
+        let advance = |projection: &mut ObservationProjection, sequence, report| {
+            assert_eq!(
+                projection.report(NODE, GENERATION, sequence, report),
+                ReportOutcome::Accepted
+            );
+        };
+        advance(
+            &mut projection,
+            1,
+            ObservationReport::Snapshot(vec![lost, other.clone()]),
+        );
+        let seated = HashSet::from(["lost-window".into()]);
+        assert!(!projection.snapshot_may_lose_window(std::iter::empty()));
+        assert!(
+            projection
+                .reconcile_window_report(1, Some(&seated))
+                .is_empty()
+        );
+        assert!(!projection.snapshot_may_lose_window(["lost-window", "other-window"].into_iter()));
+        assert!(projection.snapshot_may_lose_window(["different-window"].into_iter()));
+        advance(
+            &mut projection,
+            2,
+            ObservationReport::Snapshot(vec![other.clone()]),
+        );
+        assert_eq!(
+            projection.reconcile_window_report(2, Some(&seated)),
+            ["lost-window"]
+        );
+
+        let mut unidentified = other.clone();
+        unidentified.window_id = None;
+        advance(
+            &mut projection,
+            3,
+            ObservationReport::PaneUpdated(unidentified),
+        );
+        assert_eq!(projection.window_still_absent(2, "lost-window"), None);
+        projection.finish_window_loss(2, "lost-window", true);
+        advance(
+            &mut projection,
+            4,
+            ObservationReport::Snapshot(vec![other.clone()]),
+        );
+        assert_eq!(
+            projection.reconcile_window_report(4, Some(&seated)),
+            ["lost-window"]
+        );
+        assert_eq!(projection.window_still_absent(4, "lost-window"), Some(true));
+
+        // A later sighting invalidates the earlier decision even when a
+        // removal arrives before the next complete snapshot.
+        let mut seen_again = observed_pane(SESSION);
+        seen_again.window_id = Some("lost-window".into());
+        let pane = seen_again.pane_id.clone();
+        advance(
+            &mut projection,
+            5,
+            ObservationReport::PaneUpdated(seen_again),
+        );
+        advance(&mut projection, 6, ObservationReport::PaneRemoved(pane));
+        assert_eq!(
+            projection.window_still_absent(4, "lost-window"),
+            Some(false)
+        );
+        advance(
+            &mut projection,
+            7,
+            ObservationReport::Snapshot(vec![other.clone()]),
+        );
+        assert_eq!(
+            projection.reconcile_window_report(7, Some(&seated)),
+            ["lost-window"]
+        );
+        projection.finish_window_loss(4, "lost-window", false);
+        assert_eq!(projection.window_still_absent(7, "lost-window"), Some(true));
+        projection.finish_window_loss(7, "lost-window", false);
+        advance(&mut projection, 8, ObservationReport::Snapshot(vec![other]));
+        assert!(
+            projection
+                .reconcile_window_report(8, Some(&seated))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unidentified_panes_retain_only_seated_missing_windows() {
+        let mut projection = current_projection();
+        let mut seated_pane = observed_pane(SESSION);
+        seated_pane.window_id = Some("seated".into());
+        let mut unidentified = observed_pane("another");
+        unidentified.pane_id = "unidentified".into();
+        let seats = HashSet::from(["seated".into()]);
+        let snapshot = |projection: &mut ObservationProjection, sequence, panes| {
+            assert_eq!(
+                projection.report(
+                    NODE,
+                    GENERATION,
+                    sequence,
+                    ObservationReport::Snapshot(panes)
+                ),
+                ReportOutcome::Accepted
+            );
+            projection.reconcile_window_report(sequence, Some(&seats))
+        };
+        assert!(snapshot(&mut projection, 2, vec![seated_pane, unidentified.clone()]).is_empty());
+        for index in 0..200 {
+            let mut transient = observed_pane("transient");
+            transient.window_id = Some(format!("unseated-{index}"));
+            assert!(
+                snapshot(
+                    &mut projection,
+                    3 + index,
+                    vec![transient, unidentified.clone()]
+                )
+                .is_empty()
+            );
+        }
+        assert_eq!(projection.snapshot_windows.len(), 2);
+        unidentified.window_id = Some("known".into());
+        assert_eq!(
+            snapshot(&mut projection, 203, vec![unidentified]),
+            ["seated"]
+        );
+    }
+
+    #[test]
     fn continuation_anchor_requires_a_foreground_observation_of_the_exact_launch() {
         let mut projection = current_projection();
         let mut anchor = SeatBinding {
+            window_id: None,
             node_id: NODE.into(),
             pane_id: PANE.into(),
             session_id: SESSION.into(),
@@ -727,6 +1187,8 @@ mod receipt_time_tests {
         let wall = UNIX_EPOCH + Duration::from_secs(100);
         let pane = |id: &str| PaneObservation {
             pane_id: id.into(),
+            window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: None,

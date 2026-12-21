@@ -1,14 +1,10 @@
-//! Inspection and fault injection for disposable storage fixtures.
+//! Fault injection for disposable storage fixtures.
 
-use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
-
-use crate::{
-    LedgerActor, LedgerError, NewLedgerEvent, Storage,
-    ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
-};
+use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
+    static COLD_SNAPSHOT_REPLAYS: std::cell::Cell<(usize, usize)>;
 }
 
 /// Count complete Run history reads and Event rows returned in this future.
@@ -28,11 +24,31 @@ pub(crate) fn record_run_event_read(rows: usize) {
     });
 }
 
+/// Count complete cold snapshot replays and their Event rows in this future.
+pub async fn count_cold_snapshot_replays<T>(
+    operation: impl Future<Output = T>,
+) -> (T, (usize, usize)) {
+    COLD_SNAPSHOT_REPLAYS
+        .scope(std::cell::Cell::new((0, 0)), async {
+            let result = operation.await;
+            (result, COLD_SNAPSHOT_REPLAYS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+#[cfg(feature = "test-fixtures")]
+pub(crate) fn record_cold_snapshot_replay(rows: usize) {
+    let _ = COLD_SNAPSHOT_REPLAYS.try_with(|count| {
+        let (replays, previous_rows) = count.get();
+        count.set((replays + 1, previous_rows + rows));
+    });
+}
+
 /// Add 20,000 synthetic Message Events to a disposable Run.
 /// # Errors
 /// Returns an error if the fixture cannot append the Events.
 pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     const SQL: &str = "WITH RECURSIVE ordinal(n) AS (
                             VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 20000
                         )
@@ -51,99 +67,187 @@ pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Resul
     tx.finish(result).await
 }
 
-/// Seed a fixed Node for tests of post-enrollment behavior. Router tests
-/// that exercise registration itself use the actual enrollment transaction.
-/// # Errors
-/// Returns an error if the fixture cannot insert the registered Node.
-pub async fn seed_enrolled_worker(
-    storage: &Storage,
-    node: &str,
-    origin: &str,
-    digest: &[u8; 32],
-) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
-    let inserted = async {
-        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
-        crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await
-    }
-    .await;
-    tx.finish(inserted).await
+use crate::{
+    LedgerActor, LedgerError, NewLedgerEvent, Storage,
+    ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
+    postgres::direct_delivery_fixture_url,
+};
+
+/// Create an isolated PostgreSQL Ledger for direct delivery row-count assertions.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn direct_delivery_outcomes_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_delivery_outcomes_fixture",
+        "CREATE SCHEMA azami_direct_delivery_outcomes_fixture",
+    )
+    .await
 }
 
-/// Seed a registered Client for tests of post-enrollment behavior.
-/// # Errors
-/// Returns an error if the fixture cannot insert the registered credential.
-pub async fn seed_enrolled_client(
-    storage: &Storage,
-    client_id: &str,
-    origin: &str,
-    digest: &[u8; 32],
-) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
-    let inserted = async {
-        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
-        crate::code_enrollment::insert_enrolled_client(&mut tx, client_id, origin, digest).await
-    }
-    .await;
-    tx.finish(inserted).await
+/// Create the direct-delivery fault fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn direct_delivery_fault_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_delivery_fault_fixture",
+        "CREATE SCHEMA azami_direct_delivery_fault_fixture",
+    )
+    .await
 }
 
-/// Read SQLx migration versions, checksums, and success flags without migrating.
+/// Create the Codex hold fixture in its own disposable PostgreSQL schema.
+pub async fn direct_codex_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_codex_fixture",
+        "CREATE SCHEMA azami_direct_codex_fixture",
+    )
+    .await
+}
+
+/// Create the direct Report fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn direct_report_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_report_fixture",
+        "CREATE SCHEMA azami_direct_report_fixture",
+    )
+    .await
+}
+
+/// Create the Task offer fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn task_offer_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_task_offer_fixture",
+        "CREATE SCHEMA azami_task_offer_fixture",
+    )
+    .await
+}
+
+/// Expire a fixture Message and return its previous deadline.
 ///
 /// # Errors
-/// Returns a Ledger error if the selected fixture has unreadable migration history.
-pub async fn fixture_migration_history(
+/// Returns a storage error if the fixture cannot be expired.
+pub async fn expire_fixture_message(storage: &Storage, delivery: &str) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let deadline = crate::ledger::database_time_ms(&mut tx).await? - 1;
+    let select = "SELECT m.expires_ms FROM azami_messages m
+        JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence WHERE d.delivery_id = $1";
+    let update = "UPDATE azami_messages SET expires_ms = $2 WHERE sequence =
+        (SELECT message_sequence FROM azami_direct_deliveries WHERE delivery_id = $1)";
+    let result = async {
+        macro_rules! update_expiry {
+            ($conn:expr) => {{
+                let previous = sqlx::query_scalar::<_, i64>(select)
+                    .bind(delivery)
+                    .fetch_one(&mut *$conn)
+                    .await?;
+                sqlx::query(update)
+                    .bind(delivery)
+                    .bind(deadline)
+                    .execute(&mut *$conn)
+                    .await?;
+                Ok(previous)
+            }};
+        }
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => update_expiry!(conn),
+            LedgerConnection::Postgres(conn) => update_expiry!(conn),
+        }
+    }
+    .await
+    .map_err(|_: sqlx::Error| LedgerError::Write);
+    tx.finish(result).await
+}
+
+/// Replace the body of a fixture Message with invalid UTF-8.
+///
+/// # Errors
+/// Returns an error if exactly one fixture body cannot be updated.
+pub async fn corrupt_fixture_message_body(
     storage: &Storage,
-) -> Result<Vec<(i64, Vec<u8>, bool)>, LedgerError> {
-    match &storage.pool {
-        crate::Pool::Sqlite(pool) => {
-            sqlx::query_as(crate::sqlite::MIGRATION_HISTORY_QUERY)
-                .fetch_all(pool)
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let sql = "UPDATE azami_message_bodies SET body = $2 WHERE sequence =
+               (SELECT message_sequence FROM azami_direct_deliveries WHERE delivery_id = $1)";
+    let invalid = [0xff_u8];
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .bind(&invalid[..])
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .bind(&invalid[..])
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+    };
+    let result = result.map_err(|_| LedgerError::Write).and_then(|rows| {
+        if rows == 1 {
+            Ok(())
+        } else {
+            Err(LedgerError::InvalidEvent)
+        }
+    });
+    tx.finish(result).await
+}
+
+/// Persist the early refusal that a previous Server could write before a local retry.
+/// # Errors
+/// Returns an error if the fixture delivery does not exist or cannot be updated.
+pub async fn save_legacy_direct_refusal(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let sql = "UPDATE azami_direct_deliveries SET input_unknown = 0, outcome_ms = 1,
+               reason = 'The endpoint rejected input before accepting it.'
+               WHERE delivery_id = $1 RETURNING delivery_id";
+    let updated = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar::<_, String>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
                 .await
         }
-        crate::Pool::Postgres(pool) => {
-            sqlx::query_as(crate::postgres::MIGRATION_HISTORY_QUERY)
-                .fetch_all(pool)
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar::<_, String>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
                 .await
         }
-    }
-    .map_err(|_| LedgerError::Read)
+    };
+    tx.finish(updated.map(|_| ()).map_err(|_| LedgerError::Write))
+        .await
 }
 
-/// Read the ordered activation pairs persisted by a Server in a fixture Ledger.
-///
+/// Read the stored evidence and the previous Server's interpretation of it.
 /// # Errors
-/// Returns a Ledger error if the activation rows cannot be read.
-pub async fn fixture_active_event_versions(
+/// Returns an error if the fixture delivery cannot be read.
+pub async fn direct_input_evidence(
     storage: &Storage,
-) -> Result<Vec<(String, i64)>, LedgerError> {
-    const SQL: &str = "SELECT event_type, schema_version
-        FROM azami_ledger_active_events ORDER BY event_type, schema_version";
-    match &storage.pool {
-        crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
-        crate::Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
-    }
-    .map_err(|_| LedgerError::Read)
-}
-
-/// Seed an unkeyed Event in a disposable Ledger without replaying its history.
-///
-/// Use this for malformed-history tests or a measured write workload
-/// that intentionally omits command replay. Normal tests use a command writer.
-///
-/// # Errors
-///
-/// Returns an error if the Event is keyed or its row cannot be written.
-pub async fn seed_unkeyed_event(
-    storage: &Storage,
-    entry: &NewLedgerEvent,
-) -> Result<(), LedgerError> {
-    if entry.command_id.is_some() {
-        return Err(LedgerError::InvalidCommand);
-    }
-    let mut tx = storage.begin_ledger_write().await?;
-    let outcome = append_worker_event_in_write(&mut tx, entry).await;
-    tx.finish(outcome.map(|_| ())).await
+    delivery: &str,
+) -> Result<(i32, bool, Option<String>), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT input_unknown, input_unknown <> 0, offer_route FROM azami_direct_deliveries
+               WHERE delivery_id = $1";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).bind(delivery).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as(sql).bind(delivery).fetch_one(conn).await
+        }
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
 /// Expire a fixture reference and return its Command ID after the production sweep.
@@ -154,7 +258,7 @@ pub async fn expire_and_sweep_rebind_reference(
     storage: &Storage,
     reference: &str,
 ) -> Result<Option<String>, LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         let expire = "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1";
         let read = "SELECT target, command_id FROM azami_rebind_references WHERE reference = $1";
@@ -200,7 +304,7 @@ pub async fn fill_fixture_notice_capacity(
     team: &RunId,
     member: &MemberId,
 ) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     let result = async {
         let events = read_run_events_through(tx.connection(), team, i64::MAX).await?;
         let history = events.into_iter().map(|row| row.entry.event).collect::<Vec<_>>();
@@ -299,6 +403,70 @@ pub async fn fixture_pending_notice_counts(storage: &Storage) -> Result<(i64, i6
     tx.finish(result).await
 }
 
+/// Count direct delivery rows and Events in a disposable Ledger.
+/// # Errors
+/// Returns a Ledger error if either count cannot be read.
+pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT (SELECT COUNT(*) FROM azami_direct_deliveries),
+                      (SELECT COUNT(*) FROM azami_ledger_events)";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
+/// Count Events and recorded Command results in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if either count cannot be read.
+pub async fn fixture_ledger_write_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let query = "SELECT (SELECT COUNT(*) FROM azami_ledger_events),
+                        (SELECT COUNT(*) FROM azami_ledger_command_results)";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(query).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(query).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
+/// Place a direct notice sender on another Node in a disposable fixture.
+/// # Errors
+/// Returns a Ledger error if the fixture projection cannot be updated.
+pub async fn place_direct_notice_sender(
+    storage: &Storage,
+    team: &str,
+    member: &str,
+    seat: &SeatBinding,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let sql = "UPDATE azami_delivery_seats
+               SET node_id = $1, pane_id = $2, session_id = $3, window_id = $4
+               WHERE team_id = $5 AND member_id = $6";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(sql)
+                .bind(&seat.node_id)
+                .bind(&seat.pane_id)
+                .bind(&seat.session_id)
+                .bind(&seat.window_id)
+                .bind(team)
+                .bind(member)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let changed = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    };
+    assert_eq!(changed.map_err(|_| LedgerError::Write)?, 1);
+    tx.finish(Ok(())).await
+}
+
 /// Replace the first Event's schema version in a disposable Team and return its prior value.
 ///
 /// # Errors
@@ -308,7 +476,7 @@ pub async fn replace_first_event_schema(
     team: &RunId,
     version: i64,
 ) -> Result<i64, LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         match tx.connection() {
             LedgerConnection::Sqlite(connection) => {
@@ -358,7 +526,7 @@ pub async fn replace_first_event_schema(
 /// # Errors
 /// Returns a storage error if the SQLite fixture cannot change the trigger.
 pub async fn reject_delivery_reoffer(storage: &Storage, reject: bool) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         let LedgerConnection::Sqlite(connection) = tx.connection() else {
             return Err(LedgerError::InvalidCommand);
@@ -382,12 +550,96 @@ pub async fn reject_delivery_reoffer(storage: &Storage, reject: bool) -> Result<
     tx.finish(outcome).await
 }
 
+/// Toggle a SQLite fault while a pending window's conversation is being attached.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot change the trigger.
+pub async fn reject_window_session_attachment(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let statement = if reject {
+            "CREATE TRIGGER reject_fixture_window_session AFTER INSERT ON azami_ledger_events
+             WHEN NEW.event_type = 'member_session_attached'
+             BEGIN SELECT RAISE(FAIL, 'fixture rejects window session'); END"
+        } else {
+            "DROP TRIGGER reject_fixture_window_session"
+        };
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        Ok(())
+    }
+    .await;
+    tx.finish(result).await
+}
+
+/// Temporarily hide the seating projection in a disposable SQLite fixture.
+///
+/// # Panics
+/// Panics if the fixture is not SQLite or the projection cannot be renamed.
+pub async fn hide_fixture_seated_windows(storage: &Storage, hide: bool) {
+    let mut tx = crate::ledger::ledger_write!(storage).await.unwrap();
+    let LedgerConnection::Sqlite(connection) = tx.connection() else {
+        panic!("expected SQLite seating fixture");
+    };
+    let statement = if hide {
+        "ALTER TABLE azami_delivery_seats RENAME TO fixture_hidden_seats"
+    } else {
+        "ALTER TABLE fixture_hidden_seats RENAME TO azami_delivery_seats"
+    };
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(connection)
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+}
+
+/// Inject a failure after insertion of an automatic rebind in the SQLite fixture.
+pub async fn reject_fixture_observed_rebind(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        if reject {
+            sqlx::query(
+                "CREATE TRIGGER reject_fixture_observed_rebind BEFORE INSERT ON azami_ledger_events
+                 WHEN NEW.event_type = 'member_rebound'
+                 BEGIN SELECT RAISE(ABORT, 'fixture rejects window rebind'); END",
+            )
+            .execute(connection)
+            .await
+        } else {
+            sqlx::query("DROP TRIGGER reject_fixture_observed_rebind")
+                .execute(connection)
+                .await
+        }
+        .map_err(|error| {
+            eprintln!("could not change the window rebind fixture: {error}");
+            LedgerError::Write
+        })?;
+        Ok(())
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Expire the fixture's reader and make its subsequent explicit retirement fail.
 ///
 /// # Errors
 /// Returns a storage error if the SQLite fixture cannot install the fault.
 pub async fn expire_reader_and_reject_retirement(storage: &Storage) -> Result<(), LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
     let outcome = async {
         let LedgerConnection::Sqlite(connection) = tx.connection() else {
             return Err(LedgerError::InvalidCommand);
@@ -421,7 +673,7 @@ pub async fn with_fixture_writer_lock<T>(
     storage: &Storage,
     check: impl std::future::Future<Output = T>,
 ) -> Result<T, LedgerError> {
-    let transaction = storage.begin_ledger_write().await?;
+    let transaction = crate::ledger::ledger_write!(storage).await?;
     let result = check.await;
     transaction.finish(Ok(())).await?;
     Ok(result)
@@ -440,7 +692,7 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
             .fetch_all(pool)
             .await
             .map_err(|_| LedgerError::Read)?;
-    let mut migrations = crate::sqlite::BASELINE_MIGRATIONS.iter();
+    let mut migrations = crate::sqlite::MIGRATIONS.iter();
     let complete = history.iter().all(|(version, checksum, success)| {
         migrations.next().is_some_and(|migration| {
             *success
@@ -448,11 +700,16 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
                 && checksum.as_slice() == migration.checksum.as_ref()
         })
     }) && migrations.next().is_none();
-    let schema: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_schema
-         WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers', 'azami_report_content')",
-    ).fetch_one(pool).await.map_err(|_| LedgerError::Read)?;
-    Ok(complete && schema == 3)
+    let (minimum, schema): (i64, i64) = sqlx::query_as(
+        "SELECT minimum_generation,
+            (SELECT COUNT(*) FROM sqlite_schema
+             WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers'))
+         FROM azami_ledger_compatibility WHERE singleton = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| LedgerError::Read)?;
+    Ok(complete && minimum == 1 && schema == 2)
 }
 
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.
@@ -577,4 +834,115 @@ pub async fn with_rejected_fixture_display_name_write<T>(
         .await
         .map_err(|_| LedgerError::Write)?;
     Ok(result)
+}
+
+/// Seed a fixed Node for tests of post-enrollment behavior. Router tests
+/// that exercise registration itself use the actual enrollment transaction.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered Node.
+pub async fn seed_enrolled_worker(
+    storage: &Storage,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Seed a registered Client for tests of post-enrollment behavior.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered credential.
+pub async fn seed_enrolled_client(
+    storage: &Storage,
+    client_id: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::code_enrollment::db::insert_enrolled_client(&mut tx, client_id, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Read SQLx migration versions, checksums, and success flags without migrating.
+///
+/// # Errors
+/// Returns a Ledger error if the selected fixture has unreadable migration history.
+pub async fn fixture_migration_history(
+    storage: &Storage,
+) -> Result<Vec<(i64, Vec<u8>, bool)>, LedgerError> {
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => {
+            sqlx::query_as(
+                "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
+            )
+            .fetch_all(pool)
+            .await
+        }
+        crate::Pool::Postgres(pool) => {
+            sqlx::query_as(
+                "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
+            )
+            .fetch_all(pool)
+            .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Read the ordered activation pairs persisted by a Server in a fixture Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the activation rows cannot be read.
+pub async fn fixture_active_event_versions(
+    storage: &Storage,
+) -> Result<Vec<(String, i64)>, LedgerError> {
+    const SQL: &str = "SELECT event_type, schema_version
+        FROM azami_ledger_active_events ORDER BY event_type, schema_version";
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+        crate::Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Seed an unkeyed Event in a disposable Ledger without replaying its history.
+///
+/// Use this for malformed-history tests or a measured write workload
+/// that intentionally omits command replay. Normal tests use a command writer.
+///
+/// # Errors
+///
+/// Returns an error if the Event is keyed or its row cannot be written.
+pub async fn seed_unkeyed_event(
+    storage: &Storage,
+    entry: &NewLedgerEvent,
+) -> Result<(), LedgerError> {
+    if entry.command_id.is_some() {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let outcome = append_worker_event_in_write(&mut tx, entry).await;
+    tx.finish(outcome.map(|_| ())).await
+}
+
+/// Create the automatic window rebind fixture in an isolated PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn observed_window_rebind_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_observed_window_rebind_fixture",
+        "CREATE SCHEMA azami_observed_window_rebind_fixture",
+    )
+    .await
 }

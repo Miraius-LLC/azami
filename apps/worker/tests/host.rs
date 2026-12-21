@@ -43,8 +43,11 @@ impl WorkerHost for Host {
             initial: ObservationSnapshot {
                 panes: vec![PaneObservation {
                     target: TargetId("pane".into()),
+                    window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
+                        window_rebind_verified: false,
                         id: SessionId(format!("session-{number}")),
                         agent_label: None,
                         activity: None,

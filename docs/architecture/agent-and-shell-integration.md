@@ -62,8 +62,10 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ### Manual Tasks in an owned Codex conversation
 
-On Linux, macOS, and Windows, run `azami agent run codex` in a dedicated
-Herdr pane with a connected, enrolled Worker. On Windows 11 x64, run
+Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
+and macOS, select the owned conversation with
+`azami agent run codex --team TEAM-ID`. On Windows, run
+`azami agent run codex`. On Windows 11 x64, start the Worker with
 `azami worker start` as a standard user in a separate pane in the same Herdr
 session. When the pane reports that the conversation is ready, use the
 Formation picker from a separate coordinator seat on Linux or macOS to
@@ -71,9 +73,11 @@ seat it as a Member.
 
 The conversation can list its assigned Tasks and submit a Result through
 its two tools. The coordinator reads the Result and closes the Task from
-their seat. Ask for the tools from within the conversation. This pane uses
-manual Task handling. Automatic Delivery and turn-start Receipts remain
-outside this workflow.
+their seat. Ask for the tools from within the conversation. This walkthrough
+uses manual Task handling. A matching Linux or macOS
+Worker and an eligible owned launch can also receive Tasks automatically and
+record a turn-start Receipt. Windows continues to use the manual tools. See
+the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
 If the pane has more than one Member placement, launch it with
 `azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that
@@ -82,18 +86,24 @@ A restarted conversation needs a fresh seating selection.
 
 #### Try the installed Windows Worker
 
-Use the Windows x64 Azami candidate with the matching Server and coordinator
-builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
-standard user's PATH. The Codex CLI needs its own login for normal conversation
-use.
+Use a Windows x64 build from the same commit as the Server and coordinator.
+On Windows 11 x64, follow the
+[native Windows toolchain setup](../development.md#verify-on-native-windows),
+then run `cargo build --locked --package azami` in the checkout. Put the
+absolute `target\debug` directory, native Herdr and the Codex CLI on the
+standard user's PATH. Compare the commit from `azami --version` across the
+builds before enrolling. The Codex CLI needs its own login for normal
+conversation use. The [current release workflow](../release.md#release-assets)
+publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
    the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
 2. Replace `https://server.example.com:7420` in both commands with your
-   Server's verified HTTPS origin. If `AZAMI_TOKEN` is set, unset it in both
-   the requesting and approval terminals. Run
+   Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
+   requesting terminal. The approving terminal uses the authority configured
+   for that HTTPS origin. Run
    `azami worker join https://server.example.com:7420 --code`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
@@ -130,6 +140,22 @@ Delivery Receipts. See the
 [Windows acceptance checks](../../openspec/changes/support-native-windows-worker/tasks.md)
 and the
 [common owned-conversation checks](../../openspec/changes/own-member-sessions/tasks.md).
+
+## Codex Messages during a turn
+
+The Worker sends Codex input through App Server requests, using `turn/steer`
+for Messages during an active turn on the shared server and `thread/queue/add`
+for queued input. For the process-argument exposure in the v0.0.2 route,
+see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
+
+An ordinary Codex launch can discover the daemon
+for the same Codex home. A window launched with --no-daemon runs its own
+embedded server and receives Messages through the queue after its current
+turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports
+queue acceptance for an active conversation. When the App Server has not
+confirmed an active conversation, pickup stays unconfirmed until a matching
+Receipt or conversation history confirms it. The prompt submission hook
+confirms “Started reading.”
 
 ## Delivery receipt hooks
 
@@ -333,6 +359,17 @@ foreground attachment before using a prompt.
 [Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
 
 
+## Start Codex with a dedicated App Server
+
+On macOS or Linux, run `azami agent run codex` in a Herdr pane.
+Use `azami agent run codex -- resume THREAD_ID` to reopen a conversation
+in any foreground terminal.
+Azami starts a private listener and closes it with the terminal session.
+Herdr is optional for launch. Azami currently uses Herdr observation to
+route Messages to this listener, including while a Codex turn is active.
+If an external `SIGSTOP` leaves Codex's display or input modes active, run
+`reset` when you return to the shell.
+
 ## Start a fresh Claude Code conversation in the same terminal
 
 Start the terminal with `azami agent run claude`, or use the Azami Herdr
@@ -366,19 +403,22 @@ Run `azami setup` to select local skills, receipt hooks, the Herdr plugin,
 and the Worker service. Follow [Getting started](../getting-started.md) for
 the end-to-end flow. The [CLI conventions](../conventions/cli.md#installation-and-updates)
 describe non-interactive setup and provider selection.
+See the [Herdr walkthrough](../../plugins/herdr/README.md) for seating and
+exchanging work through the plugin.
 
 ## Herdr Formation picker
 
-The Herdr Formation picker opens in a centered popup and prepares initial
-seating from the server's Worker observations. Teams and Settings show
-authorized Team data and
+The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
+uses a centered Herdr popup. Picker prepares initial seating from the server's
+Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
-With the manifest linked in a development Herdr session, use
-`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
+With the manifest linked, open a workspace and select the source pane.
+Run `herdr plugin action invoke azami.open` in that context. Use Tab, Shift+Tab, or the Left
+and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
@@ -396,20 +436,37 @@ The picker relies on that rule for the origin of keystrokes.
 ### Create a Team from Picker
 
 Open Picker from a vacant agent window on a machine with an active Worker
-enrollment. Picker uses that window for the coordinator. If the invoking
+enrollment. Picker uses that window for the coordinator. The default list
+shows windows in the same workspace and repository, including linked
+worktrees, in tab order. Press L to cycle through other locations and R
+to refresh activity and available seats. Opening from a seated window
+shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name
-the Team. Use Up and Down to select windows and Left and Right to assign
-Roles. Press Enter to review the seating and C to create. The result shows
+the Team. Use Up and Down to select a window and `e` to cycle through Roles
+(`E` cycles backward). Press Enter to review the seating and C to create. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-After creation commits, the Worker delivers a short guide to the original
-coordinator session. From that window, use
-`azami member show` to verify the seat and `azami skills show coordinator`
-to read the guide. If the guide is absent, ask the agent in that window to
-run those commands.
+The committed initial seats are sent to the coordinator as one Message.
+If an existing coordinator opens Picker, use Space to select vacant windows,
+the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
+batch with Enter and confirm it with C. The notice for an addition lists
+only the added seats. The preview uses the same format as the Message.
+An Operator running `azami member add --operator` also sends one notice.
+A seated coordinator running `azami member add` sees the result directly
+in the terminal.
+
+Formation notices use the Team's recorded communication language. Set
+`language.communication` before creating a Team to choose its language
+independently of the Picker or CLI display. Earlier Teams without a recorded
+language use the caller's display language. An unavailable translation
+falls back to English.
+
+Press R on the result screen to check Message delivery. A failed delivery
+leaves the Team and its seats in place. The coordinator can read
+`azami skills show coordinator` directly.
 
 ### Auto Title coexistence
 
@@ -432,7 +489,7 @@ Receipts are recorded by the existing Worker and agent hook path.
 
 Top-level `azami --help` explains Task reporting and links to the optional
 role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [first Task walkthrough](../getting-started.md#create-write-read-and-close-a-task)
+a verified seat. See the [first Task walkthrough](../../plugins/herdr/README.md#create-write-read-and-close-a-task)
 for the receiving pane's steps.
 
 ## Bundled role skills
@@ -469,6 +526,9 @@ even if the provider executable is no longer present.
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
 default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
+If skill setup reports that `CODEX_HOME` cannot be used, point it to the
+existing Codex directory you want to use, or unset it to use the default.
+Check the resulting layout with `azami skills status`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
@@ -503,48 +563,18 @@ directories. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
-The bundled guides use the current Team, Member, and Task commands. Verify
-provider discovery, explicit skill activation, and the seated workflow in
-disposable provider sessions alongside filesystem and CLI checks.
-[ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md) assigns check
-scheduling, CI, integration, and shipping to repositories and their tools.
-
-### Read a role guide in Antigravity CLI
-
-With `azami` on your PATH, run `azami skills show member` or
-`azami skills show coordinator` directly in a regular shell. Both commands
-read the bundled guide offline. You can also ask Antigravity CLI to run one
-and summarize it. Reading a guide grants no seat or credentials.
-
-The planned manual Member workflow targets the macOS standalone Antigravity
-CLI TUI and covers Task reads and Report writes.
-
-If you want a reusable slash command, create
-`.agents/skills/azami-member-guide/SKILL.md` in your workspace with this
-content:
-
-```markdown
----
-name: azami-member-guide
-description: Read the Azami Member role guide on request.
----
-
-When the user invokes this skill, run `azami skills show member` and
-summarize the guide. Stop after explaining it. Do not claim a seat, run a
-Team command, or request credentials.
-```
-
-Run `/skills reload` in Antigravity CLI and invoke `/azami-member-guide`.
-Use the direct command above for the coordinator guide. See
-[Antigravity CLI skill discovery](https://antigravity.google/docs/skills/#antigravity-cli).
+The bundled skills use the current Team and Task commands and expect a verified
+Member seat for seated operations. Filesystem and CLI checks cover installation
+and command discovery. Use separate disposable-provider trials for provider
+discovery, explicit activation, and seated workflow acceptance.
 
 ## Automatic recovery of deferred Task handoffs
 
 For a compatible server and Worker, transient pre-input deferrals (capacity,
 Worker availability, observation and a temporarily missing native endpoint)
 are checked automatically. The original Task stays open. Each actual retry
-has a new Delivery ID linked to the original Message; no retry command is
-required. The Worker uses the existing native Codex queue or Claude Code socket.
+has a new Delivery ID linked to the original Task Delivery. The Worker retries
+automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
 Use `azami team show --team <team> --json` or the corresponding

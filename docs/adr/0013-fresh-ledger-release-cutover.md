@@ -32,22 +32,25 @@ part of the historical record.
 
 ### Baselines at the cutover
 
-At the v0.0.3 cutover, the daily development deployment also starts on a
-separate empty Ledger. SQLite starts at 0020 and PostgreSQL at 0016. Each
-baseline commits its schema, initial rows, and matching SQLx history
-together. Both startup and explicit migration refuse earlier Ledgers
-without changing their schema, rows, or history. Reopen those Ledgers
-with their original builds.
+A fresh baseline and retirement of legacy credentials are release cutover
+work. A compatible development replacement retains PostgreSQL migrations
+0001–0019 and SQLite migrations 0001–0023, including the matching SQLx
+history. Those numbers belong to the retained history and cannot be reused
+for a new baseline. Choose and verify the release baseline separately.
 
-The code-only authentication cutover adds SQLite 0021 and PostgreSQL
-0017 after these frozen baselines. Fresh initialization applies the
-baseline and successor in the same transaction. A baseline-only Ledger
-requires an explicit migration after verification of its backup. Earlier
-Ledgers still use their matching builds.
+The development Ledger initialized by revision `451bfe41` uses the fresh
+baseline. Its migration history starts at PostgreSQL `0016_v003_baseline`
+or SQLite `0020_v003_baseline`. A retained-history replacement expects
+the applied versions and checksums to match a prefix of its own migration
+history, so it refuses that database at startup. Deploy the retained-history
+build against the approved Ledger with the retained history. Keep the
+fresh-baseline database paired with its matching build.
 
-Mainline integration and daily deployment are separate decisions. Obtain
-maintainer approval before replacing the daily Ledger and retain the
-original build, configuration, and verified backup for rollback.
+Obtain maintainer approval before replacing the development Ledger and
+keep the original build, effective configuration, and verified backup
+together for rollback. A replacement can activate Event versions that the
+original build cannot read, even when the migration history matches.
+Restore the pre-replacement backup before restarting that build.
 
 ## Alternatives
 

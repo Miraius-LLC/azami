@@ -5,6 +5,20 @@ Member, open work, and evidence of earlier Delivery attempts.
 
 ## ADDED Requirements
 
+### Requirement: Resolve the rebind Member selector within the selected Team
+
+For a fresh preview or confirmation, the CLI SHALL select an exact seated
+Member ID before trying an exact occupied Role ID in the authorized Team.
+It SHALL report an unresolved target separately from a preview with no
+eligible replacement. Preview and recovery commands SHALL show the resolved
+Member ID. Read-only reconciliation SHALL use the original Member ID.
+
+#### Scenario: A Role differs from the Member ID
+
+- **WHEN** a coordinator previews a rebind using an occupied Role ID
+- **THEN** the preview identifies the Member holding that Role and uses its exact Member ID in the confirmation command
+- **AND** a confirmation reference cannot retarget the placement if the Role occupant changes
+
 ### Requirement: Explicitly confirm one replacement placement
 
 An authenticated coordinator of an active Team SHALL confirm an exact
@@ -121,3 +135,27 @@ NOT acknowledge a successor or authorize another submission.
 
 - **WHEN** Receipt evidence contradicts definitive non-submission or fails the original admission correlation
 - **THEN** the existing rejection and diagnosis apply without changing any successor
+
+### Requirement: Rank verified replacement candidates by context
+
+The preview SHALL rank the verified previous window first, then an exact
+Role label or the previous target when no window is stored, then same-Team
+workspaces and remaining candidates. Workspace grouping and other same-owner
+Team seat annotations SHALL require the recorded window, or a matching
+target and session for older seats. This context affects only the preview.
+
+#### Scenario: Another Team has a seat in a verified replacement window
+
+- **WHEN** the coordinator previews a rebind and a verified candidate already has a seat in another active Team of the same owner
+- **THEN** the preview retains the candidate, ranks it by window, Role label and workspace evidence, and identifies the other Team and Member
+- **AND** it does not identify seats belonging to another owner or change the existing reference and commit checks
+
+#### Scenario: A host supplies no workspace evidence
+
+- **WHEN** a candidate neither matches the previous window or Role label nor has a workspace observed for the selected Team
+- **THEN** the preview shows it with the remaining candidates
+
+#### Scenario: A legacy target now belongs to another session
+
+- **WHEN** a seat recorded only a target and session, and the host reports that target with a different session
+- **THEN** that seat does not establish a Team workspace or appear as a current occupant of the new window

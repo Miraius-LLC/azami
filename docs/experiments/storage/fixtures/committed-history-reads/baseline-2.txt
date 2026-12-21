@@ -1,0 +1,167 @@
+CPU_SEED teams=9 rows=80000 primary=37700 registrations_per_node=64 digest=c7c9c247f5c0add5b5ab9581cb49842c48d88a6d86ca63a318bcaa1242462885
+CPU_MILESTONE ready_ms=23
+CPU_MILESTONE worker=1 subscribed_ms=31
+CPU_MILESTONE worker=2 subscribed_ms=35
+CPU_MILESTONE worker=3 subscribed_ms=37
+CPU_FOREGROUND cold progress 3066721 0
+CPU_FOREGROUND cold team-show 999608 0
+CPU_FOREGROUND cold task-list 1489515 0
+CPU_FOREGROUND cold task-list 1670006 0
+CPU_FOREGROUND cold team-list 1669224 0
+CPU_FOREGROUND cold team-list 1668402 0
+CPU_FOREGROUND cold team-list 1670214 0
+CPU_FOREGROUND cold team-list 1908249 0
+CPU_FOREGROUND cold task-list 2063493 0
+CPU_FOREGROUND cold team-show 2155164 0
+CPU_FOREGROUND cold team-list 2463458 0
+CPU_FOREGROUND cold task-list 2465997 0
+CPU_FOREGROUND cold team-show 2504262 0
+CPU_FOREGROUND cold team-list 2577194 0
+CPU_FOREGROUND cold task-read 2572645 0
+CPU_FOREGROUND cold task-list 2848236 0
+CPU_FOREGROUND cold task-read 2840609 0
+CPU_FOREGROUND cold task-read 2840752 0
+CPU_FOREGROUND cold task-list 2962815 0
+CPU_FOREGROUND cold task-list 2444572 0
+CPU_FOREGROUND cold task-list 2673731 0
+CPU_FOREGROUND cold task-list 3156767 0
+CPU_FOREGROUND cold team-list 3151177 0
+CPU_FOREGROUND cold team-list 3364222 0
+CPU_FOREGROUND cold team-list 3457128 0
+CPU_FOREGROUND cold team-list 3449879 0
+CPU_FOREGROUND cold team-show 3528356 0
+CPU_FOREGROUND cold task-list 3809098 0
+CPU_FOREGROUND cold team-show 3893308 0
+CPU_FOREGROUND cold team-list 4147648 0
+CPU_FOREGROUND cold task-read 4152884 0
+CPU_FOREGROUND cold team-list 4463469 0
+CPU_FOREGROUND cold task-list 4482042 0
+CPU_FOREGROUND cold task-list 4604720 0
+CPU_FOREGROUND cold task-read 4626766 0
+CPU_FOREGROUND cold team-show 4628440 0
+CPU_FOREGROUND cold task-read 4628873 0
+CPU_FOREGROUND cold task-list 1475690 0
+CPU_FOREGROUND cold team-list 2246995 0
+CPU_FOREGROUND cold team-list 2279552 0
+CPU_FOREGROUND cold team-list 2282028 0
+CPU_FOREGROUND cold team-list 2288889 0
+CPU_FOREGROUND cold task-list 3098391 0
+CPU_FOREGROUND cold team-list 3379440 0
+CPU_FOREGROUND cold team-show 3499090 0
+CPU_FOREGROUND cold team-show 3529178 0
+CPU_FOREGROUND cold task-list 3665355 0
+CPU_FOREGROUND cold task-read 3664211 0
+CPU_FOREGROUND cold team-show 3782429 0
+CPU_FOREGROUND cold team-list 3891814 0
+CPU_FOREGROUND cold task-read 4009401 0
+CPU_FOREGROUND cold task-list 4150296 0
+CPU_FOREGROUND cold task-read 4228487 0
+CPU_FOREGROUND cold task-list 4345491 0
+CPU_FOREGROUND cold task-list 4792424 0
+CPU_WINDOW cold wall_ns=36000787262 process_ns=48519115528 foreground_calls=54 foreground_failures=0
+CPU_ENTRY cold ExecuteFormationEntry 139 0 0 0 0 33630014
+CPU_ENTRY cold Handshake 3 0 0 0 0 536036
+CPU_ENTRY cold PrepareFormationEntry 67 0 0 0 0 14293450
+CPU_ENTRY cold ReportObservations 3 0 0 0 0 410537
+CPU_ENTRY cold SubscribeDeliveries 3 0 0 0 0 920194
+CPU_ENTRY cold WorkerHeartbeat 108 0 0 0 0 27168138
+CPU_ENTRY cold cancellation-scan 48 120 904917 24 904821 3955671773
+CPU_ENTRY cold deferred-scan 72 192 1811181 48 1809645 7228343802
+CPU_ENTRY cold execute-report-reader 12 36 452412 12 452400 1147037808
+CPU_ENTRY cold execute-task-list 18 72 678654 18 678618 3073335364
+CPU_ENTRY cold execute-task-read 9 54 678636 18 678618 2979636398
+CPU_ENTRY cold execute-task-wait 72 252 3166956 84 3166872 13442191926
+CPU_ENTRY cold execute-task-write 1 10 37704 1 37700 121182989
+CPU_ENTRY cold execute-team-list 18 54 1440036 162 1440018 4162847864
+CPU_ENTRY cold execute-team-show 9 36 339318 9 339309 2118014066
+CPU_ENTRY cold message-notice-scan 48 96 0 0 0 11021066
+CPU_ENTRY cold ordinary-reoffer 72 153 113175 3 113100 306442444
+CPU_ENTRY cold prepare-10 18 72 678654 18 678618 2906087339
+CPU_ENTRY cold prepare-2 1 4 37702 1 37700 118730764
+CPU_ENTRY cold prepare-3 9 36 339327 9 339309 1477310080
+CPU_ENTRY cold prepare-4 12 48 452424 12 452400 1158153114
+CPU_ENTRY cold prepare-5 18 90 55 1 1 345856420
+CPU_ENTRY cold prepare-7 9 36 339327 9 339309 1615072208
+CPU_ENTRY cold reader-renewal 3 18 6 0 0 1786500
+CPU_ENTRY cold unattributed 0 173 252 0 0 0
+CPU_FOREGROUND warm progress 4328366 0
+CPU_FOREGROUND warm task-list 1913854 0
+CPU_FOREGROUND warm team-list 2283546 0
+CPU_FOREGROUND warm task-list 2503082 0
+CPU_FOREGROUND warm team-list 2623608 0
+CPU_FOREGROUND warm task-list 3102172 0
+CPU_FOREGROUND warm team-list 3147239 0
+CPU_FOREGROUND warm team-show 3153088 0
+CPU_FOREGROUND warm team-list 3147323 0
+CPU_FOREGROUND warm team-show 3175753 0
+CPU_FOREGROUND warm task-list 3529197 0
+CPU_FOREGROUND warm team-show 3776375 0
+CPU_FOREGROUND warm team-list 3879664 0
+CPU_FOREGROUND warm team-list 4080385 0
+CPU_FOREGROUND warm task-list 4498913 0
+CPU_FOREGROUND warm task-read 5119588 0
+CPU_FOREGROUND warm task-read 5117889 0
+CPU_FOREGROUND warm task-list 5237156 0
+CPU_FOREGROUND warm task-read 6853853 0
+CPU_FOREGROUND warm task-list 1605838 0
+CPU_FOREGROUND warm team-list 1767405 0
+CPU_FOREGROUND warm team-list 1767545 0
+CPU_FOREGROUND warm task-list 2130028 0
+CPU_FOREGROUND warm task-list 2620373 0
+CPU_FOREGROUND warm team-list 2889503 0
+CPU_FOREGROUND warm task-list 3139552 0
+CPU_FOREGROUND warm team-show 3379187 0
+CPU_FOREGROUND warm task-list 3613371 0
+CPU_FOREGROUND warm task-read 3765162 0
+CPU_FOREGROUND warm team-list 3765315 0
+CPU_FOREGROUND warm team-list 3917908 0
+CPU_FOREGROUND warm task-list 4267801 0
+CPU_FOREGROUND warm task-read 4278940 0
+CPU_FOREGROUND warm team-show 4356467 0
+CPU_FOREGROUND warm task-read 4361403 0
+CPU_FOREGROUND warm team-show 4363698 0
+CPU_FOREGROUND warm team-list 4362982 0
+CPU_FOREGROUND warm task-list 2531309 0
+CPU_FOREGROUND warm team-list 2591690 0
+CPU_FOREGROUND warm team-list 2591225 0
+CPU_FOREGROUND warm task-list 3302672 0
+CPU_FOREGROUND warm team-list 3267756 0
+CPU_FOREGROUND warm team-list 3266287 0
+CPU_FOREGROUND warm team-list 3299202 0
+CPU_FOREGROUND warm team-list 3784620 0
+CPU_FOREGROUND warm task-list 4031611 0
+CPU_FOREGROUND warm team-show 4026616 0
+CPU_FOREGROUND warm task-read 4026147 0
+CPU_FOREGROUND warm task-list 4558288 0
+CPU_FOREGROUND warm team-show 4644155 0
+CPU_FOREGROUND warm team-show 4678599 0
+CPU_FOREGROUND warm task-list 4681613 0
+CPU_FOREGROUND warm task-list 5113757 0
+CPU_FOREGROUND warm task-read 5130510 0
+CPU_FOREGROUND warm task-read 5407634 0
+CPU_WINDOW warm wall_ns=36091034905 process_ns=52361630545 foreground_calls=54 foreground_failures=0
+CPU_ENTRY warm ExecuteFormationEntry 139 0 0 0 0 37541758
+CPU_ENTRY warm PrepareFormationEntry 67 0 0 0 0 14399376
+CPU_ENTRY warm WorkerHeartbeat 78 0 0 0 0 20657043
+CPU_ENTRY warm cancellation-scan 35 89 716411 19 716335 3286218289
+CPU_ENTRY warm deferred-scan 54 147 1433889 38 1432673 6064057749
+CPU_ENTRY warm execute-report-reader 12 36 452424 12 452412 2111725691
+CPU_ENTRY warm execute-task-list 18 72 678672 18 678636 3460732703
+CPU_ENTRY warm execute-task-read 9 54 678654 18 678636 3455650761
+CPU_ENTRY warm execute-task-wait 72 252 3167042 84 3166958 16932433744
+CPU_ENTRY warm execute-task-write 1 10 4 0 0 66403212
+CPU_ENTRY warm execute-team-list 18 54 1440054 162 1440036 4424690077
+CPU_ENTRY warm execute-team-show 9 36 339327 9 339318 2235728275
+CPU_ENTRY warm message-notice-scan 37 74 0 0 0 7437419
+CPU_ENTRY warm ordinary-reoffer 55 113 55 0 0 11562715
+CPU_ENTRY warm prepare-10 18 72 678672 18 678636 2829864888
+CPU_ENTRY warm prepare-2 1 4 37703 1 37701 95351494
+CPU_ENTRY warm prepare-3 9 36 339336 9 339318 1411486579
+CPU_ENTRY warm prepare-4 12 48 452436 12 452412 1948739621
+CPU_ENTRY warm prepare-5 18 90 55 1 1 347841174
+CPU_ENTRY warm prepare-7 9 36 339336 9 339318 1556126471
+CPU_ENTRY warm reader-renewal 3 18 6 0 0 2024820
+CPU_ENTRY warm report-purge 1 3 1 0 0 451759
+CPU_ENTRY warm unattributed 0 90 81 0 0 0
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 135 filtered out; finished in 80.10s
+EXIT 101

@@ -1,11 +1,12 @@
 //! Two-step Formation command entry over the enrolled Worker's connection.
 
 use azami_protocol::{
-    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
-    FORMATION_REPORT_READER_HEADER, FORMATION_REPORT_READER_TTL_HEADER,
+    EXACT_MESSAGE_RECIPIENT_CAPABILITY, FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER,
+    FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
+    FORMATION_REPORT_READER_TTL_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
-        execute_formation_entry_response::Result as WireResult,
+        execute_formation_entry_response::Result as WireResult, prepare_team_message::Destination,
     },
     formation_entry::{OWNED_PLACEMENT_READ_VERSION, Route},
 };
@@ -115,6 +116,23 @@ impl Client {
         mut candidates: impl FnMut(Vec<String>) + Send,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
+        if request.message_write.as_option().is_some_and(|draft| {
+            matches!(draft.destination, Some(Destination::OwnExactMemberId(_)))
+        }) {
+            let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+            retry_unavailable(deadline, async |deadline| {
+                self.negotiate(
+                    &handshake,
+                    &bearer,
+                    deadline,
+                    Some(EXACT_MESSAGE_RECIPIENT_CAPABILITY),
+                    None,
+                    &[MEMBER_CREDENTIAL_CAPABILITY],
+                )
+                .await
+            })
+            .await?;
+        }
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
         let route = u8::try_from(request.route.to_i32())
             .ok()
@@ -187,7 +205,7 @@ impl Client {
             // An earlier shared peer used this refusal for the unknown wait route.
             // Keep the typed failure without changing the requested wait mode.
             Err(error)
-                if route == Some(Route::TaskWaitOpen)
+                if matches!(route, Some(Route::TaskWaitOpen | Route::MessageSent))
                     && error.code == ErrorCode::InvalidArgument
                     && error.message.as_deref() == Some("Invalid Formation command scope") =>
             {
@@ -200,12 +218,15 @@ impl Client {
                 if matches!(
                     error.message.as_deref(),
                     Some(
-                        "team_name_ambiguous"
+                        "message_audience_empty"
+                            | "team_name_ambiguous"
                             | "member_selection_ambiguous"
                             | "task_selection_ambiguous"
                     )
                 ) {
-                    use azami_protocol::azami::v1::{ReadSelectionCandidates, TeamNameCandidates};
+                    use azami_protocol::azami::v1::{
+                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates, TeamNameCandidates,
+                    };
                     use buffa::Message as _;
                     if let Some(found) = error.details.iter().find_map(|detail| {
                         use base64::Engine as _;
@@ -215,6 +236,13 @@ impl Client {
                             .or_else(|_| base64::engine::general_purpose::STANDARD.decode(value))
                             .ok()?;
                         match detail.type_url.rsplit('/').next()? {
+                            "azami.v1.CoordinatorAnnouncementReceipt"
+                                if error.message.as_deref() == Some("message_audience_empty") =>
+                            {
+                                CoordinatorAnnouncementReceipt::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(|found| found.skipped_unseated_teams)
+                            }
                             "azami.v1.TeamNameCandidates" => {
                                 TeamNameCandidates::decode_from_slice(&raw)
                                     .ok()
@@ -424,8 +452,23 @@ impl PreparedFormationEntry {
     /// # Errors
     /// Returns a typed failure or an unknown outcome after a possible write.
     pub async fn execute(self, command: Command) -> Result<WireResult, ClientError> {
-        let (_, result) = self.send(command, &mut None).await?;
+        let (_, result) = self.send(command, &mut None, &mut Vec::new()).await?;
         Ok(result)
+    }
+
+    /// Dispatch the prepared closure and retain correction notice details on refusal.
+    pub async fn execute_team_close(
+        self,
+        command: Command,
+    ) -> Result<WireResult, super::TeamCloseError> {
+        let mut roles = Vec::new();
+        let result = self.send(command, &mut None, &mut roles).await;
+        result
+            .map(|(_, reply)| reply)
+            .map_err(|error| super::TeamCloseError {
+                error,
+                unconfirmed_correction_roles: roles,
+            })
     }
 
     /// Dispatch one owned operation with no transport replay.
@@ -475,7 +518,7 @@ impl PreparedFormationEntry {
         command: Command,
     ) -> Result<WireResult, super::TaskCompletionError> {
         let mut delivery = None;
-        match self.send(command, &mut delivery).await {
+        match self.send(command, &mut delivery, &mut Vec::new()).await {
             Ok((_, result)) => Ok(result),
             Err(error) => match delivery {
                 Some(delivery_id) => {
@@ -512,7 +555,7 @@ impl PreparedFormationEntry {
             || Command::from(OpenPreparedReportReader::default()),
             Command::from,
         );
-        let (headers, result) = self.send(command, &mut None).await?;
+        let (headers, result) = self.send(command, &mut None, &mut Vec::new()).await?;
         let first = match result {
             WireResult::OpenWait(first) if read_open => {
                 if first.report.as_option().is_some() {
@@ -556,9 +599,11 @@ impl PreparedFormationEntry {
         &self,
         command: Command,
         unresolved: &mut Option<String>,
+        corrections: &mut Vec<String>,
     ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
         let completion = matches!(command, Command::CloseTask(_) | Command::CancelTask(_));
+        let closure = matches!(command, Command::CloseTeam(_));
         let message_submit = matches!(command, Command::SubmitMessage(_));
         let opens_wait_reader = matches!(
             command,
@@ -615,16 +660,58 @@ impl PreparedFormationEntry {
             }
         })?;
         let response = reply.map_err(|error| {
-            if opens_wait_reader && error.code == ErrorCode::Unimplemented {
-                return ClientError::ProtocolIncompatible;
+            // An explicit observation refusal from Execute proves admission
+            // stopped. A missing response still needs reconciliation.
+            if write
+                && error.code == ErrorCode::Unavailable
+                && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+            {
+                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    Some(MemberObservationStage::ServerExecute),
+                ));
             }
-            self.classify_execute_failure(
-                error,
-                write,
-                report,
-                message_submit,
-                completion.then_some(unresolved),
-            )
+            if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
+                return failure;
+            }
+            if error.message.as_deref() == Some("formation_outcome_unknown") {
+                return ClientError::OutcomeUnknown;
+            }
+            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+                return if write {
+                    ClientError::OutcomeUnknown
+                } else {
+                    ClientError::Unavailable
+                };
+            }
+            let unsent = connect_failed_before_dispatch(&error);
+            if completion {
+                *unresolved = super::unresolved_delivery(&error);
+            }
+            if closure {
+                *corrections = super::closure_notice_refusal(&error);
+            }
+            let failure = if message_submit {
+                super::team_messages::shared_rejection(&error)
+                    .unwrap_or_else(|| self.owner.classify_rpc_error(error))
+            } else if write {
+                self.owner.classify_ledger_write_rpc_error(error, report)
+            } else {
+                self.owner.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerExecute),
+                )
+            };
+            // A typed Run rejection is a definite refusal, even if the
+            // caller can repeat the command after the lease expires.
+            if write
+                && !unsent
+                && !matches!(failure, ClientError::RunRejected(_))
+                && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
+            {
+                ClientError::OutcomeUnknown
+            } else {
+                failure
+            }
         })?;
         let (headers, body, _) = response.into_owned_parts();
         let result = body.result.ok_or(if write {
@@ -634,7 +721,6 @@ impl PreparedFormationEntry {
         })?;
         Ok((headers, result))
     }
-
     fn classify_execute_failure(
         &self,
         error: ConnectError,
@@ -881,6 +967,34 @@ mod tests {
     use azami_protocol::azami::v1::SubmitReportRequest;
 
     #[tokio::test]
+    async fn old_server_scope_refusal_is_incompatible_for_sent_list() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    [("content-type", "application/json")],
+                    r#"{"code":"invalid_argument","message":"Invalid Formation command scope"}"#,
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client =
+            Client::new(&origin, 2_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let error = client
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                route: i32::from(Route::MessageSent as u8).into(),
+                ..Default::default()
+            })
+            .await
+            .err();
+        assert_eq!(error, Some(ClientError::ProtocolIncompatible));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn message_submit_keeps_the_write_dispatch_boundary() {
         use axum::{body::Body, response::Response};
 
@@ -1039,61 +1153,6 @@ mod tests {
         ));
         assert_eq!(calls, 2);
         assert_eq!(Instant::now(), deadline);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn preparation_rpc_deadline_preserves_an_observed_refusal() {
-        let worker = Client::new(
-            "http://127.0.0.1:1",
-            500,
-            Credential::Worker("fixture-worker".into()),
-        )
-        .unwrap();
-        let bearer = HeaderValue::from_static("Bearer fixture");
-        let observation = azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE;
-        for (first, expected) in [
-            (
-                Some(observation),
-                Some(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable(Some(
-                        MemberObservationStage::ServerPrepare,
-                    )),
-                )),
-            ),
-            (
-                Some(azami_protocol::LEDGER_READER_UNAVAILABLE),
-                Some(ClientError::LedgerReaderDeadlineExceeded),
-            ),
-            (None, Some(ClientError::DeadlineExceeded)),
-            (Some(observation), None),
-        ] {
-            let deadline = Instant::now() + Duration::from_millis(500);
-            let mut calls = 0;
-            let result = worker
-                .retry_preparation(&bearer, deadline, async |_| {
-                    calls += 1;
-                    assert!(Instant::now() < deadline);
-                    Err::<(), _>(match (calls, first, expected) {
-                        (1, Some(reason), _) => ConnectError::unavailable(reason),
-                        (_, _, None) => ConnectError::permission_denied("explicit refusal"),
-                        _ => ConnectError::new(ErrorCode::DeadlineExceeded, "RPC deadline expired"),
-                    })
-                })
-                .await;
-            if first.is_none() {
-                assert_eq!(
-                    result.unwrap().unwrap_err().code,
-                    ErrorCode::DeadlineExceeded
-                );
-            } else if let Some(expected) = expected {
-                assert_eq!(result.unwrap_err(), expected);
-            } else {
-                let refusal = result.unwrap().unwrap_err();
-                assert_eq!(refusal.code, ErrorCode::PermissionDenied);
-                assert_eq!(refusal.message.as_deref(), Some("explicit refusal"));
-            }
-            assert_eq!(calls, if first.is_some() { 2 } else { 1 });
-        }
     }
 
     #[tokio::test]

@@ -4,9 +4,9 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
     MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
     NewLedgerEvent, RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage,
-    check_new_ids, check_sender_recipient_rate, close_submission, database_time_ms, encode, finish,
-    intent_digest, load_team, message_id, message_notices, message_savepoint, new_command_id,
-    placement, preparation, record_message, recorded, recorded_range, reserve_preparation, source,
+    check_new_ids, close_submission, database_time_ms, direct, encode, finish, intent_digest,
+    load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
+    preparation, record_message, recorded, recorded_range, reserve_preparation, source,
     validate_message_body,
 };
 use azami_formation::SeatingActor;
@@ -66,11 +66,18 @@ impl AnnouncementScope<'_> {
     }
 }
 
+/// Bounds and current seat evidence for a broadcast.
+pub struct AnnouncementAudience<'a> {
+    pub response_limit: usize,
+    pub seat_absent: &'a (dyn Fn(&SeatBinding) -> bool + Sync),
+}
+
 /// Recorded Messages and their current notice states.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AnnouncementReceipt {
     pub command_id: String,
     pub recipients: Vec<AnnouncementRecipient>,
+    pub skipped_unseated_teams: Vec<String>,
 }
 
 /// A private Message's recipient and independent notice evidence.
@@ -85,6 +92,8 @@ struct Intent {
     sender: Sender,
     digest: [u8; 32],
     recipients: Vec<MessagePlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped_unseated_teams: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<String>,
 }
@@ -107,56 +116,80 @@ async fn active_candidates(
     tx: &mut LedgerTransaction,
     owner: &str,
 ) -> Result<Vec<String>, MessageError> {
-    const CANDIDATES: &str = "SELECT run_id FROM azami_active_team_names
-        WHERE operator_id = $1 ORDER BY run_id LIMIT $2";
-    let limit = i64::try_from(CANDIDATE_LIMIT + 1).map_err(|_| MessageError::Storage)?;
-    let teams: Vec<String> = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_scalar(CANDIDATES)
-                .bind(owner)
-                .bind(limit)
-                .fetch_all(conn)
-                .await
-        }
-        LedgerConnection::Postgres(conn) => {
-            sqlx::query_scalar(CANDIDATES)
-                .bind(owner)
-                .bind(limit)
-                .fetch_all(conn)
-                .await
-        }
+    macro_rules! candidates_sql {
+        ($owner:literal $(,)?) => {
+            concat!(
+                "SELECT run_id FROM azami_active_team_names WHERE operator_id = $1
+        UNION
+        SELECT started.run_id FROM azami_ledger_events started
+        WHERE started.event_type = 'run_started_with_communication'
+        AND ",
+                $owner,
+                " = $1
+        AND NOT EXISTS (SELECT 1 FROM azami_ledger_events ended
+            WHERE ended.run_id = started.run_id AND ended.event_type = 'run_ended')
+        ORDER BY run_id LIMIT $2"
+            )
+        };
     }
-    .map_err(|_| MessageError::Storage)?;
+    let limit = i64::try_from(CANDIDATE_LIMIT + 1).map_err(|_| MessageError::Storage)?;
+    let teams: Vec<String> =
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query_scalar(candidates_sql!(
+                "json_extract(started.transition, '$.run_started_with_communication.operator_id')",
+            ))
+            .bind(owner)
+            .bind(limit)
+            .fetch_all(conn)
+            .await,
+            LedgerConnection::Postgres(conn) => sqlx::query_scalar(candidates_sql!(
+                "started.transition::jsonb -> 'run_started_with_communication' ->> 'operator_id'",
+            ))
+            .bind(owner)
+            .bind(limit)
+            .fetch_all(conn)
+            .await,
+        }
+        .map_err(|_| MessageError::Storage)?;
     if teams.len() > CANDIDATE_LIMIT {
         return Err(MessageError::AudienceLimit);
     }
     Ok(teams)
 }
 
+enum CoordinatorSeat {
+    OutsideAudience,
+    Vacant,
+    Occupied(MessagePlacement, SeatBinding),
+}
+
 async fn coordinator(
     tx: &mut LedgerTransaction,
     team: &RunId,
     owner: &str,
-) -> Result<Option<(MessagePlacement, SeatBinding)>, MessageError> {
+) -> Result<CoordinatorSeat, MessageError> {
     let Some((state, history)) = load_team(tx, team).await? else {
-        return Ok(None);
+        return Ok(CoordinatorSeat::OutsideAudience);
     };
     if state.is_ended() || state.operator_id() != Some(owner) {
-        return Ok(None);
+        return Ok(CoordinatorSeat::OutsideAudience);
     }
     let role = &state.start_facts().definition.coordinator;
-    let Some(member) = state.occupant(role) else {
-        return Ok(None);
-    };
-    Ok(placement(&state, &history, member).zip(state.seat_binding(member).cloned()))
+    let seat = state.occupant(role).and_then(|member| {
+        placement(&state, &history, member).zip(state.seat_binding(member).cloned())
+    });
+    Ok(
+        seat.map_or(CoordinatorSeat::Vacant, |(placement, binding)| {
+            CoordinatorSeat::Occupied(placement, binding)
+        }),
+    )
 }
 
 async fn registered_nodes(
     tx: &mut LedgerTransaction,
-    seats: &[(MessagePlacement, SeatBinding)],
+    seats: impl Iterator<Item = &SeatBinding>,
 ) -> Result<std::collections::HashSet<String>, MessageError> {
-    let nodes: std::collections::BTreeSet<_> =
-        seats.iter().map(|(_, seat)| &seat.node_id).collect();
+    let nodes: std::collections::BTreeSet<_> = seats.map(|seat| &seat.node_id).collect();
     let nodes = encode(&nodes)?;
     macro_rules! nodes_sql {
         ($nodes:literal) => {
@@ -194,26 +227,33 @@ pub(super) async fn reserve(
     owner: &str,
     sender_binding: Option<&SeatBinding>,
     body: [u8; 32],
-    response_limit: usize,
+    audience: AnnouncementAudience<'_>,
 ) -> Result<String, MessageError> {
     let candidates = active_candidates(&mut tx.0, owner).await?;
     let mut seats = Vec::new();
+    let mut skipped_unseated_teams = Vec::new();
     for team in candidates {
         let team = RunId(team);
-        if !matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team)
-            && let Some(seat) = coordinator(&mut tx.0, &team, owner).await?
-            && sender_binding != Some(&seat.1)
-        {
-            seats.push(seat);
+        if matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team) {
+            continue;
+        }
+        match coordinator(&mut tx.0, &team, owner).await? {
+            CoordinatorSeat::Occupied(_, binding) if sender_binding == Some(&binding) => {}
+            CoordinatorSeat::Occupied(_, binding) if (audience.seat_absent)(&binding) => {
+                skipped_unseated_teams.push(team.0);
+            }
+            CoordinatorSeat::Occupied(placement, binding) => seats.push((placement, binding)),
+            CoordinatorSeat::Vacant => skipped_unseated_teams.push(team.0),
+            CoordinatorSeat::OutsideAudience => {}
         }
     }
-    let registered = registered_nodes(&mut tx.0, &seats).await?;
+    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat)| seat)).await?;
     let recipients: Vec<_> = seats
         .into_iter()
         .filter_map(|(placement, seat)| registered.contains(&seat.node_id).then_some(placement))
         .collect();
     if recipients.is_empty() {
-        return Err(MessageError::EmptyAudience);
+        return Err(MessageError::EmptyAudience(skipped_unseated_teams));
     }
     if recipients.len() > RECIPIENT_LIMIT {
         return Err(MessageError::AudienceLimit);
@@ -225,7 +265,12 @@ pub(super) async fn reserve(
             .saturating_add(recipient.endpoint.team.0.len())
             .saturating_add(recipient.endpoint.member.0.len())
     });
-    if response_size > response_limit {
+    let response_size = skipped_unseated_teams
+        .iter()
+        .fold(response_size, |bytes, team| {
+            bytes.saturating_add(8).saturating_add(team.len())
+        });
+    if response_size > audience.response_limit {
         return Err(MessageError::AnnouncementResponseTooLarge);
     }
     let (id, _) = reserve_preparation(tx, sender.columns(), ROOT, |id| {
@@ -233,6 +278,7 @@ pub(super) async fn reserve(
             digest: intent_digest(id, body),
             sender: sender.clone(),
             recipients,
+            skipped_unseated_teams,
             children: Vec::new(),
         })
     })
@@ -287,6 +333,7 @@ async fn receipt(
     Ok(AnnouncementReceipt {
         command_id: id.into(),
         recipients,
+        skipped_unseated_teams: intent.skipped_unseated_teams,
     })
 }
 
@@ -334,7 +381,7 @@ impl Storage {
         operator: &str,
         command: Option<&str>,
         body: [u8; 32],
-        response_limit: usize,
+        audience: AnnouncementAudience<'_>,
         issue: impl FnOnce(String) -> Result<T, E> + Send,
     ) -> Result<Result<T, E>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -345,7 +392,7 @@ impl Storage {
             }
             command.to_owned()
         } else {
-            reserve(&mut tx, sender, operator, None, body, response_limit).await?
+            reserve(&mut tx, sender, operator, None, body, audience).await?
         };
         let issued = issue(id);
         tx.0.complete(issued.is_ok()).await?;
@@ -365,7 +412,17 @@ impl Storage {
         let sender = Sender::Operator(operator.into());
         let outcome = super::lookup_outcome(&mut tx, command, &sender).await;
         tx.complete(outcome.is_ok()).await?;
-        outcome
+        let outcome = outcome?;
+        if outcome != MessageOutcome::NotRecorded {
+            return Ok(outcome);
+        }
+        let mut write = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let outcome = super::lookup_outcome(&mut write.0, command, &sender).await?;
+            super::settle_lookup(&mut write, command, outcome).await
+        }
+        .await;
+        finish(write, result, false).await
     }
 
     /// Consume admission under the writer fence and record the pinned audience.
@@ -385,12 +442,49 @@ impl Storage {
         .await
     }
 
+    /// Record an announcement for each recipient and deliver it once per window.
+    ///
+    /// # Errors
+    /// Returns authority, validation or commit failures.
+    pub async fn submit_direct_announcement(
+        &self,
+        scope: AnnouncementScope<'_>,
+        id: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
+    ) -> Result<AnnouncementReceipt, MessageError> {
+        self.submit_announcement_route(
+            scope,
+            id,
+            body,
+            consume,
+            Some(legacy),
+            async |tx, deadline| Ok(database_time_ms(tx).await? >= deadline),
+        )
+        .await
+    }
+
     pub(super) async fn submit_announcement_with_expiry(
         &self,
         scope: AnnouncementScope<'_>,
         id: &str,
         body: &[u8],
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
+        + Send,
+    ) -> Result<AnnouncementReceipt, MessageError> {
+        self.submit_announcement_route(scope, id, body, consume, None, expired_after_recording)
+            .await
+    }
+
+    async fn submit_announcement_route(
+        &self,
+        scope: AnnouncementScope<'_>,
+        id: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
         expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
         + Send,
     ) -> Result<AnnouncementReceipt, MessageError> {
@@ -414,9 +508,13 @@ impl Storage {
                 scope.confirm(&sender)?;
                 return Ok(Ok(recorded));
             }
-            let row = preparation(&mut tx.0, id)
-                .await?
-                .ok_or(MessageError::OutcomeUnavailable)?;
+            let Some(row) = preparation(&mut tx.0, id).await? else {
+                if super::close_unrecorded(&mut tx, id).await? {
+                    scope.confirm(&sender)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
+                return Err(MessageError::OutcomeUnavailable);
+            };
             if row.announcement != ROOT {
                 return Err(MessageError::OutcomeUnavailable);
             }
@@ -424,11 +522,28 @@ impl Storage {
             if intent.sender != sender {
                 return Err(MessageError::OutcomeUnavailable);
             }
+            if database_time_ms(&mut tx).await? >= row.deadline_ms {
+                if super::close_unrecorded(&mut tx, id).await? {
+                    scope.confirm(&sender)?;
+                    return Ok(Err(MessageError::NotRecorded));
+                }
+                return Err(MessageError::OutcomeUnavailable);
+            }
             if intent.digest != digest {
                 return Err(MessageError::Conflict);
             }
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
-            let recorded = write(&mut tx, scope, &owner, id, intent, body, row.deadline_ms).await;
+            let recorded = write(
+                &mut tx,
+                scope,
+                &owner,
+                id,
+                intent,
+                body,
+                row.deadline_ms,
+                legacy,
+            )
+            .await;
             let recorded = match recorded {
                 Ok(receipt) => match expired_after_recording(&mut tx, row.deadline_ms).await {
                     Ok(false) => Ok(receipt),
@@ -441,10 +556,21 @@ impl Storage {
             Ok(recorded)
         }
         .await;
-        finish(tx, result, true).await?
+        self.finish_message_submission(tx, result, |receipt| {
+            receipt
+                .recipients
+                .into_iter()
+                .filter(|recipient| {
+                    !matches!(recipient.notice, MessageNotice::State("not_registered"))
+                })
+                .map(|recipient| recipient.endpoint)
+                .collect()
+        })
+        .await
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write(
     tx: &mut LedgerWriteTx,
     scope: AnnouncementScope<'_>,
@@ -453,6 +579,7 @@ async fn write(
     mut intent: Intent,
     body: &[u8],
     deadline: i64,
+    legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
 ) -> Result<AnnouncementReceipt, MessageError> {
     let now = database_time_ms(tx).await?;
     if now >= deadline {
@@ -461,27 +588,28 @@ async fn write(
     validate_message_body(body)?;
     let mut seats = Vec::new();
     for pinned in &intent.recipients {
-        let seat = coordinator(&mut tx.0, &pinned.endpoint.team, owner)
-            .await?
-            .ok_or(MessageError::DestinationChanged)?;
-        if &seat.0 != pinned
-            || matches!(scope, AnnouncementScope::Member(source) if source.binding == &seat.1)
+        let CoordinatorSeat::Occupied(placement, binding) =
+            coordinator(&mut tx.0, &pinned.endpoint.team, owner).await?
+        else {
+            return Err(MessageError::DestinationChanged);
+        };
+        if &placement != pinned
+            || matches!(scope, AnnouncementScope::Member(source) if source.binding == &binding)
         {
             return Err(MessageError::DestinationChanged);
         }
-        seats.push(seat);
+        let window = direct::window(tx, &pinned.endpoint).await?;
+        let legacy_route = legacy.is_none_or(|legacy| legacy(&binding)) || window.is_none();
+        seats.push((placement, binding, window, legacy_route));
     }
-    let registered = registered_nodes(&mut tx.0, &seats).await?;
+    let registered = registered_nodes(&mut tx.0, seats.iter().map(|(_, seat, _, _)| seat)).await?;
     if seats
         .iter()
-        .any(|(_, seat)| !registered.contains(&seat.node_id))
+        .any(|(_, seat, _, _)| !registered.contains(&seat.node_id))
     {
         return Err(MessageError::DestinationChanged);
     }
     let sender = intent.sender.columns();
-    for (placement, _) in &seats {
-        check_sender_recipient_rate(tx, sender, &placement.endpoint, now).await?;
-    }
     if recorded_range(tx.connection(), id).await?.is_some() {
         return Err(MessageError::Conflict);
     }
@@ -496,10 +624,10 @@ async fn write(
         check_new_ids(&mut tx.0, &intent.children).await?;
     }
     let encoded = encode(&intent)?;
-    let mut notice_slots = message_notices::NoticeSlots::load(tx, now).await?;
     let mut notified_bindings = HashSet::new();
+    let mut notified_windows = HashSet::new();
     let mut recipients = Vec::with_capacity(seats.len());
-    for ((placement, binding), (index, command)) in seats.into_iter().zip(
+    for ((placement, binding, window, legacy_route), (index, command)) in seats.into_iter().zip(
         std::iter::once(id)
             .chain(intent.children.iter().map(String::as_str))
             .enumerate(),
@@ -543,7 +671,7 @@ async fn write(
             causation_id: (index != 0).then(|| message_id(id)),
             event: RunEvent { run, transition },
         };
-        record_message(
+        let sequence = record_message(
             tx,
             &event,
             event_actor.as_ref(),
@@ -558,21 +686,33 @@ async fn write(
             },
         )
         .await?;
-        let notice = if notified_bindings.contains(&binding) {
-            MessageNotice::State("not_registered")
+        // Keep each inbox entry. Only the first recipient in the existing
+        // audience order gets a delivery, including the legacy fallback row.
+        let shared_binding = !notified_bindings.insert(binding.clone());
+        let shared_window = window
+            .is_some_and(|window| !notified_windows.insert((binding.node_id.clone(), window)));
+        if shared_binding || shared_window {
+            recipients.push(AnnouncementRecipient {
+                endpoint,
+                notice: MessageNotice::State("not_registered"),
+            });
+            continue;
+        }
+        let direct_notice = if legacy.is_some() {
+            Some(direct::register(tx, sequence, command, &endpoint).await?)
         } else {
-            let has_capacity = notice_slots.take(&endpoint);
-            if has_capacity {
-                notified_bindings.insert(binding.clone());
-            }
-            message_notices::register_with_capacity(
+            None
+        };
+        let notice = if !legacy_route {
+            direct_notice.expect("the direct route recorded a row")
+        } else {
+            message_notices::register(
                 tx,
                 command,
                 message_notices::NoticeKind::Message(&event.event_id),
                 &endpoint,
                 binding,
                 now,
-                has_capacity,
             )
             .await?
         };
@@ -582,5 +722,6 @@ async fn write(
     Ok(AnnouncementReceipt {
         command_id: id.into(),
         recipients,
+        skipped_unseated_teams: intent.skipped_unseated_teams,
     })
 }

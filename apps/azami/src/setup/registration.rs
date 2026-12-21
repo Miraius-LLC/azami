@@ -7,7 +7,9 @@ use std::{
 };
 
 use azami_cli::{EnrollmentFailure, Failure, Language, setup_message};
-use azami_config::{CredentialScope, CredentialStore, CredentialTarget, Invocation, resolve};
+use azami_config::{
+    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Invocation, resolve,
+};
 
 use crate::code_enrollment::{self, Scopes};
 
@@ -251,13 +253,27 @@ fn canonical_origin(value: &str) -> Result<String, Failure> {
 
 async fn operator_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
     let (local, environment) = crate::operator_configuration()?;
+    // An environment bearer belongs to the resolved Operator origin, not
+    // the origin typed into this registration prompt or a saved Worker origin.
+    let configured = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(crate::formation_configuration_failure)?;
+    let token = configured
+        .server_url
+        .filter(|configured| configured.value.origin().ascii_serialization() == origin)
+        .and_then(|_| std::env::var_os(CLIENT_TOKEN_ENV));
     let invocation = Invocation {
         server_url: Some(origin.into()),
         ..Invocation::default()
     };
     let settings = resolve(local.inputs(), &environment, &invocation)
         .map_err(crate::formation_configuration_failure)?;
-    match azami_cli::operator_client(&settings, &CredentialStore::from_environment()) {
+    match azami_cli::operator_client(
+        &settings,
+        &CredentialStore::from_environment(),
+        None,
+        token,
+        true,
+    ) {
         Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
         Ok(client) => client
             .connect()
@@ -306,7 +322,7 @@ fn write_terminal(text: fmt::Arguments<'_>) -> Result<(), Failure> {
     output
         .write_fmt(text)
         .and_then(|()| output.flush())
-        .map_err(super::input_failure)
+        .map_err(|error| super::input_failure(error, None))
 }
 
 fn prompt(label: &str) -> Result<String, Failure> {
@@ -314,9 +330,9 @@ fn prompt(label: &str) -> Result<String, Failure> {
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)
-        .map_err(super::input_failure)?;
+        .map_err(|error| super::input_failure(error, None))?;
     if !line.ends_with('\n') {
-        return Err(Failure::SetupInputClosed);
+        return Err(Failure::SetupInputClosed { next: None });
     }
     Ok(line.trim().to_owned())
 }

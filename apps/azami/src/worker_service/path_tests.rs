@@ -28,7 +28,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         executable: "/bin/sh".into(),
         config: None,
         working_directory: home.clone(),
-        provider_socket: home.join("herdr.sock"),
+        provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
@@ -153,7 +153,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     // available for a repeated install.
     plan.config = Some(paths.home.join("missing config.toml"));
     plan.working_directory = paths.home.join("old working directory");
-    plan.provider_socket = paths.home.join("unavailable/herdr.sock");
+    plan.provider_socket = Some(paths.home.join("unavailable/herdr.sock"));
     plan.environment
         .insert("PATH".into(), "/saved/cli path".into());
     {
@@ -318,6 +318,7 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
         for running in [false, true] {
             let (_temp, mut paths, mut plan) = fixture();
             paths.platform = platform;
+            set_adapter(&mut plan, None, "default").unwrap();
             plan.config = Some(paths.home.join("saved.toml"));
             plan.environment.insert(
                 "XDG_RUNTIME_DIR".into(),
@@ -364,7 +365,14 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
             let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
             interrupted.write_all(b"{").unwrap();
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                load_host_plan(
+                    &paths,
+                    |key| plan.environment.get(key).map(Into::into),
+                    |_| panic!("adapter should keep its settings"),
+                )
+                .await
+                .unwrap()
+                .environment,
                 plan.environment
             );
 
@@ -376,7 +384,14 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
             assert_eq!(result.plan, Some(plan.clone()));
             assert_eq!(
-                load_host_plan(&paths).unwrap().environment,
+                load_host_plan(
+                    &paths,
+                    |key| plan.environment.get(key).map(Into::into),
+                    |_| panic!("adapter should keep its settings"),
+                )
+                .await
+                .unwrap()
+                .environment,
                 plan.environment
             );
 
@@ -389,5 +404,108 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
             assert_eq!(fs::read(paths.manifest()).unwrap(), published);
             assert_eq!(fs::read(&paths.plist).unwrap(), definition);
         }
+    }
+}
+
+#[tokio::test]
+async fn install_recovers_missing_definition_with_saved_adapter() {
+    struct RecoveryManager<'a> {
+        paths: &'a Paths,
+        job: std::cell::RefCell<Option<Job>>,
+    }
+
+    impl Manager for RecoveryManager<'_> {
+        fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+            Ok(self.job.borrow().clone())
+        }
+
+        fn action(&self, args: &[String]) -> Result<(), Error> {
+            let running = match args[0].as_str() {
+                "daemon-reload" => false,
+                "start" => true,
+                action => panic!("unexpected manager action: {action}"),
+            };
+            let saved = read_manifest(self.paths)?.unwrap();
+            *self.job.borrow_mut() = Some(Job {
+                path: self.paths.plist.clone(),
+                arguments: arguments(self.paths, &saved.plan)?,
+                pid: running.then_some(std::process::id()),
+                state: if running { "running" } else { "stopped" }.into(),
+            });
+            Ok(())
+        }
+    }
+
+    for (had_socket, install_path) in [
+        (false, MINIMAL_PATH),
+        (true, MINIMAL_PATH),
+        (true, "/new/bin:/usr/bin"),
+    ] {
+        let (_temp, paths, mut previous) = fixture();
+        previous.environment.insert(
+            "XDG_RUNTIME_DIR".into(),
+            string(&paths.home.join("runtime")).unwrap(),
+        );
+        let endpoint = if had_socket {
+            previous.provider_socket.clone()
+        } else {
+            None
+        };
+        set_adapter(&mut previous, endpoint, "plugin").unwrap();
+        {
+            let _lock = lock(&paths).unwrap();
+            prepare_files(&paths, &previous).unwrap();
+        }
+        fs::remove_file(&paths.plist).unwrap();
+        let manager = RecoveryManager {
+            paths: &paths,
+            job: std::cell::RefCell::new(None),
+        };
+        let result = apply_action(
+            &paths,
+            &manager,
+            None,
+            &WorkerCommand::Install {
+                executable: None,
+                working_directory: None,
+            },
+            None,
+            Some(OsStr::new(install_path)),
+        )
+        .await;
+        if had_socket && cfg!(feature = "bundled-herdr") {
+            assert!(matches!(
+                result,
+                Err(Failure::Service(Error::ProviderUnavailable))
+            ));
+            assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, previous);
+            assert!(!paths.plist.exists());
+            assert!(manager.job.borrow().is_none());
+            continue;
+        }
+
+        let result = result.unwrap();
+        let saved = read_manifest(&paths).unwrap().unwrap();
+        assert_eq!(result.plan.as_ref(), Some(&saved.worker_plan()));
+        assert_eq!(saved.plan.provider_socket, None);
+        assert!(
+            !saved
+                .plan
+                .environment
+                .contains_key(WORKER_PROVIDER_SOCKET_ENV)
+        );
+        assert_eq!(saved.plan.environment.get(ADAPTER_DISABLED).unwrap(), "1");
+        assert_eq!(saved.plan.environment["PATH"], MINIMAL_PATH);
+        assert_eq!(
+            saved.worker_path.as_deref(),
+            (install_path != MINIMAL_PATH).then_some(install_path)
+        );
+        assert_eq!(saved.plan.executable, previous.executable);
+        assert_eq!(saved.plan.working_directory, previous.working_directory);
+        assert_eq!(
+            fs::read(&paths.plist).unwrap(),
+            plist(&paths, &saved.plan).unwrap()
+        );
+        assert_eq!(result.pid, Some(std::process::id()));
     }
 }

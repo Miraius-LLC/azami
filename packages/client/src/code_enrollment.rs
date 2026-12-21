@@ -13,11 +13,11 @@ pub use azami_protocol::azami::v1::{
 use std::time::Duration;
 
 use azami_protocol::{
-    CODE_ENROLLMENT_CAPABILITY, WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
+    CODE_ENROLLMENT_CAPABILITY, ENROLLMENT_CAPABILITY, WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
     azami::v1::{
         CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentServiceClient,
-        HandshakeRequest, HandshakeResponse, HandshakeServiceClient, PeerCompatibility,
-        code_enrollment_response, preview_code_enrollment_response, start_code_enrollment_response,
+        HandshakeRequest, HandshakeServiceClient, PeerCompatibility, code_enrollment_response,
+        preview_code_enrollment_response, start_code_enrollment_response,
     },
 };
 use connectrpc::{
@@ -338,7 +338,43 @@ impl CodeEnrollmentClient {
 
     async fn check_peer(&self, deadline: tokio::time::Instant) -> Result<(), CodeEnrollmentError> {
         let handshake = HandshakeServiceClient::new(self.transport.clone(), self.config.clone());
-        let peer = discover_code_peer(&handshake, deadline).await?;
+        let request = HandshakeRequest {
+            peer: PeerCompatibility {
+                version: HIGHEST_WIRE_VERSION,
+                minimum_supported_version: MINIMUM_WIRE_VERSION,
+                // Older servers use the legacy marker to admit anonymous handshakes.
+                // Only the new capability authorizes the short-code RPCs.
+                capabilities: vec![
+                    ENROLLMENT_CAPABILITY.into(),
+                    CODE_ENROLLMENT_CAPABILITY.into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let peer = timeout_at(
+            deadline,
+            handshake.handshake_with_options(
+                request,
+                CallOptions::default()
+                    .with_timeout(deadline.saturating_duration_since(tokio::time::Instant::now())),
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| rpc_error(error, false))?
+        .into_owned();
+        negotiated_version(&peer)?;
+        if !peer
+            .peer
+            .capabilities
+            .iter()
+            .any(|id| id == CODE_ENROLLMENT_CAPABILITY)
+        {
+            return Err(CodeEnrollmentError::Unsupported);
+        }
+
         if self.worker_inspection_required
             && !peer
                 .peer
@@ -422,10 +458,41 @@ fn refusal(rejection: &CodeEnrollmentRejection) -> CodeEnrollmentError {
     }
 }
 
+fn rpc_error(error: ConnectError, writes: bool) -> CodeEnrollmentError {
+    use std::error::Error as _;
+    if let Some(failure) = error.source().and_then(transport_failure) {
+        return failure.into();
+    }
+    if error.code == ErrorCode::PermissionDenied {
+        return CodeEnrollmentError::Refused {
+            reason: Refusal::AuthorityRejected,
+            retry_after_ms: None,
+        };
+    }
+    let failure = match error.code {
+        ErrorCode::Unauthenticated => ClientError::RemoteAuthenticationRejected,
+        ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
+        ErrorCode::Unavailable => ClientError::Unavailable,
+        ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
+        _ => ClientError::ServerErrorUnknown,
+    };
+    if writes
+        && !connect_failed_before_dispatch(&error)
+        && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
+    {
+        ClientError::OutcomeUnknown.into()
+    } else {
+        failure.into()
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
 pub(super) async fn discover_code_peer(
     handshake: &HandshakeServiceClient<OriginTransport>,
     deadline: tokio::time::Instant,
-) -> Result<HandshakeResponse, CodeEnrollmentError> {
+) -> Result<azami_protocol::azami::v1::HandshakeResponse, CodeEnrollmentError> {
     let request = HandshakeRequest {
         peer: PeerCompatibility {
             version: HIGHEST_WIRE_VERSION,
@@ -460,34 +527,3 @@ pub(super) async fn discover_code_peer(
 
     Ok(peer)
 }
-
-fn rpc_error(error: ConnectError, writes: bool) -> CodeEnrollmentError {
-    use std::error::Error as _;
-    if let Some(failure) = error.source().and_then(transport_failure) {
-        return failure.into();
-    }
-    if error.code == ErrorCode::PermissionDenied {
-        return CodeEnrollmentError::Refused {
-            reason: Refusal::AuthorityRejected,
-            retry_after_ms: None,
-        };
-    }
-    let failure = match error.code {
-        ErrorCode::Unauthenticated => ClientError::RemoteAuthenticationRejected,
-        ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
-        ErrorCode::Unavailable => ClientError::Unavailable,
-        ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
-        _ => ClientError::ServerErrorUnknown,
-    };
-    if writes
-        && !connect_failed_before_dispatch(&error)
-        && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
-    {
-        ClientError::OutcomeUnknown.into()
-    } else {
-        failure.into()
-    }
-}
-
-#[cfg(test)]
-mod tests;

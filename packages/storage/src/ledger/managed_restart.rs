@@ -47,6 +47,7 @@ impl RestartReservation {
 
     fn binding(&self, session_id: String) -> SeatBinding {
         SeatBinding {
+            window_id: None,
             node_id: self.node_id.clone(),
             pane_id: self.pane_id.clone(),
             session_id,
@@ -74,12 +75,13 @@ async fn load_run(
     run: &RunId,
 ) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
     let rows = read_run_events_through(tx.connection(), run, i64::MAX).await?;
-    let projection = replay_delivery_projection(
+    let projection = Run::replay(
         &rows
             .iter()
             .map(|row| row.entry.event.clone())
             .collect::<Vec<_>>(),
-    )?;
+    )
+    .map_err(|_| LedgerError::InvalidEvent)?;
     Ok((projection, rows))
 }
 
@@ -383,6 +385,7 @@ impl Storage {
                 &entries[0],
                 command,
                 CommandWrite::Seating(SeatingPreconditions {
+                    notice: None,
                     actor: &actor,
                     expected_revision: Some(&revision),
                     intent_digest: None,
@@ -474,51 +477,6 @@ macro_rules! hold_filter {
     };
 }
 
-pub(super) async fn history_with_holds(
-    tx: &mut LedgerWriteTx,
-    run: &RunId,
-    subject: HoldSubject<'_>,
-) -> Result<(Vec<LedgerEvent>, Vec<RestartHold>), LedgerError> {
-    // Routine commands keep the same round trip. Read typed hold rows only
-    // when the writer already has a pending restart for this seat.
-    const HISTORY: &str =
-        super::read_range!(concat!(
-        ", CASE WHEN sequence = (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = $1)
-                 THEN EXISTS (SELECT 1", hold_filter!("$4", "$5"), ") END AS has_restart_hold"
-    ));
-    let (member, session) = match subject {
-        HoldSubject::Member(member) => (Some(member.0.as_str()), None),
-        HoldSubject::Session(session) => (None, Some(session)),
-    };
-    let (rows, has_hold) = in_ledger!(tx.connection(), |db| async {
-        let rows = sqlx::query(HISTORY)
-            .bind(&run.0)
-            .bind(i64::MIN)
-            .bind(i64::MAX)
-            .bind(member)
-            .bind(session)
-            .fetch_all(db)
-            .await?;
-        let has_hold = rows
-            .first()
-            .map(|row| row.try_get::<bool, _>("has_restart_hold"))
-            .transpose()?
-            .unwrap_or(false);
-        let events = rows
-            .iter()
-            .map(EventRow::from_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok::<_, sqlx::Error>((events, has_hold))
-    })
-    .map_err(|_| LedgerError::Read)?;
-    let holds = if has_hold {
-        read_holds(tx, run, subject).await?
-    } else {
-        Vec::new()
-    };
-    Ok((decode_history(rows)?, holds))
-}
-
 pub(super) async fn read_holds(
     tx: &mut LedgerWriteTx,
     run: &RunId,
@@ -546,7 +504,7 @@ pub(super) async fn read_holds(
 pub(super) async fn reject_held_delivery(
     tx: &mut LedgerWriteTx,
     run: &Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     delivery: &DeliveryId,
     holds: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
@@ -566,7 +524,7 @@ pub(super) async fn reject_held_delivery(
 pub(super) async fn reject_held_seat(
     tx: &mut LedgerWriteTx,
     run: &Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     member: &MemberId,
     reservations: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
@@ -574,13 +532,13 @@ pub(super) async fn reject_held_seat(
         return Ok(());
     }
     for reservation in reservations {
-        if placement_event_id(rows, member) == Some(reservation.placement.as_str())
+        if member_entry::placement_event_id_in(rows, member) == Some(reservation.placement.as_str())
             && (reservation.phase == "claimed"
                 || run
                     .occupant(&run.start_facts().definition.coordinator)
                     .is_some_and(|coordinator| {
                         coordinator.0 == reservation.coordinator_id
-                            && placement_event_id(rows, coordinator)
+                            && member_entry::placement_event_id_in(rows, coordinator)
                                 == Some(reservation.coordinator_placement.as_str())
                     })
                     && database_time_ms(tx).await? < reservation.expires_at)

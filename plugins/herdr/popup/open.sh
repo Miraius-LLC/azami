@@ -6,6 +6,6 @@ if ! command -v azami >/dev/null 2>&1; then
 fi
 
 if ! "${HERDR_BIN_PATH:-herdr}" plugin pane open --plugin azami --entrypoint picker; then
-    printf '%s\n' 'Herdr could not open the Azami popup. If a modal is active, close it and invoke azami.open again.' >&2
+    printf '%s\n' 'Herdr could not open the Azami popup. Open a workspace and select a pane. Close any active modal, then invoke azami.open again.' >&2
     exit 1
 fi

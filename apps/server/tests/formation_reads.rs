@@ -30,6 +30,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let role = RoleId("lead".into());
     let member = MemberId("member".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -38,7 +39,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         operator_id: "operator".into(),
     };
     lifecycle
-        .start_with_seating(
+        .start_named_with_seating(
             &SeatingCommand {
                 run: &run,
                 command_id: "start",
@@ -65,6 +66,8 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     binding: binding.clone(),
                 }],
             },
+            azami_formation::TeamName::parse("formation-read-fixture").unwrap(),
+            None,
             |_| true,
         )
         .await
@@ -82,6 +85,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         member: member.clone(),
         role,
         binding: SeatBinding {
+            window_id: None,
             session_id: "stale-session".into(),
             ..binding.clone()
         },
@@ -193,7 +197,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         assert_eq!(page.teams.len(), 1);
         assert_eq!(page.teams[0].team_id, "run");
         assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
-        assert!(page.teams[0].team_name.is_some());
+        assert_eq!(
+            page.teams[0].team_name.as_deref(),
+            Some("formation-read-fixture")
+        );
         assert!(page.teams[0].formation_display_name.is_none());
         assert!(page.teams[0].coordinator_node_name.is_none());
     }
@@ -248,6 +255,11 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             run_id: "run".into(),
             message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
                 member_ids: vec!["member".into()],
+                recipients: vec![azami_protocol::azami::v1::MessageRecipient {
+                    member_id: "member".into(),
+                    role_id: "lead".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             })
             .into(),

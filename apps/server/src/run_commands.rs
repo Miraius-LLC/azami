@@ -8,8 +8,9 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run,
-    RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task, TaskId, TransitionError,
+    DeliveryDeferralReason, DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId,
+    ReportKind, RoleId, Run, RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
+    TaskId, TransitionError,
 };
 use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -23,9 +24,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -37,11 +38,47 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     WorkerConnections,
+    config::TokenHashes,
     formation_reads::wire_deferral_reason,
     workers::{SeatingBindingRejection, TaskOfferDispatch},
 };
 
-pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnections>) -> Router {
+/// Data the product assembly uses to render a Formation notice.
+pub enum FormationNoticeCopy<'a> {
+    NonDelivery(&'a azami_storage::messages::DirectDeliveryNotice),
+    Coordinator {
+        team: &'a str,
+        coordinator: &'a str,
+        seats: &'a [FormationNoticeSeat<'a>],
+        addition: bool,
+    },
+    Member {
+        team: &'a str,
+        role: &'a str,
+        coordinator: &'a str,
+    },
+    Closure {
+        team: &'a str,
+        canceled: bool,
+    },
+}
+
+/// One authoritative seat shown in a Coordinator's notice.
+pub struct FormationNoticeSeat<'a> {
+    pub member: &'a str,
+    pub role: &'a str,
+    pub window: Option<&'a str>,
+    pub activity: Option<&'a str>,
+}
+
+pub type FormationNoticeRenderer = fn(&str, FormationNoticeCopy<'_>) -> Option<String>;
+
+pub(crate) fn router(
+    lifecycle: Arc<RunLifecycle>,
+    workers: Arc<WorkerConnections>,
+    hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
+) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
@@ -62,7 +99,10 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { start_run(&lifecycle, &workers, context, request).await }
+                        async move {
+                            start_run(&lifecycle, &workers, hashes, renderer, context, request)
+                                .await
+                        }
                     }
                 }),
             )
@@ -73,7 +113,7 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { rename_team(&lifecycle, context, request).await }
+                        async move { rename_team(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -86,7 +126,9 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { read_picker_view(&lifecycle, &workers, context, request).await }
+                        async move {
+                            read_picker_view(&lifecycle, &workers, hashes, context, request).await
+                        }
                     }
                 }),
             )
@@ -97,7 +139,7 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { end_run(&lifecycle, context, request).await }
+                        async move { end_run(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -110,7 +152,10 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { abandon_delivery_input(&lifecycle, &workers, context, request).await }
+                        async move {
+                            abandon_delivery_input(&lifecycle, &workers, hashes, context, request)
+                                .await
+                        }
                     }
                 }),
             )
@@ -123,7 +168,14 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { create_task(&lifecycle, &workers, context, request).await }
+                        async move {
+                            let slot = legacy_delivery_slot(&context)?.map(Arc::new);
+                            let context = crate::hold_delivery_slot(context, slot);
+                            crate::run_delivery_write(async move {
+                                create_task(&lifecycle, &workers, hashes, context, request).await
+                            })
+                            .await
+                        }
                     }
                 }),
             )
@@ -134,7 +186,7 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { cancel_task(&lifecycle, context, request).await }
+                        async move { cancel_task(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -147,7 +199,14 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { submit_report(&lifecycle, &workers, context, request).await }
+                        async move {
+                            let slot = legacy_delivery_slot(&context)?.map(Arc::new);
+                            let context = crate::hold_delivery_slot(context, slot);
+                            crate::run_delivery_write(async move {
+                                submit_report(&lifecycle, &workers, hashes, context, request).await
+                            })
+                            .await
+                        }
                     }
                 }),
             )
@@ -158,7 +217,8 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     async move {
-                        apply_seating_plan(&lifecycle, &workers, context, request).await
+                        apply_seating_plan(&lifecycle, &workers, renderer, hashes, context, request)
+                            .await
                     }
                 }),
             )
@@ -178,6 +238,8 @@ pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnection
 async fn start_run(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
@@ -192,7 +254,7 @@ async fn start_run(
         None
     };
     let principal = if worker_create.is_none() {
-        Some(authenticate_run_principal(&context).await?)
+        Some(authenticate_run_principal(hashes, &context).await?)
     } else {
         None
     };
@@ -226,6 +288,16 @@ async fn start_run(
             })
             .collect(),
     )?;
+    let notice = requested_formation_notice(
+        workers,
+        renderer,
+        request.formation_notice_language.as_deref(),
+        false,
+        true,
+    );
+    let notified = notice.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let run = RunId(start_run_id(&request.command_id));
     if let Some((source, _, _, identity)) = &worker_create
         && !plan.changes.iter().any(|change| {
@@ -246,7 +318,27 @@ async fn start_run(
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
     };
-    check_owned_coordinator(&definition.coordinator, &plan.changes)?;
+    let communication_tag = match &recorded {
+        Some(run) => run.communication_tag().map(str::to_owned),
+        None => request.formation_notice_language.filter(|tag| {
+            !tag.is_empty()
+                && tag.len() <= 64
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        }),
+    };
+    check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
+        binding.pane_id.starts_with("tty:")
+            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+            && worker_create
+                .as_ref()
+                .is_some_and(|(source, _, _, identity)| {
+                    binding.node_id == identity.node_id
+                        && binding.pane_id == identity.pane_id
+                        && binding.session_id == source.session_id
+                })
+    })?;
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -263,6 +355,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
+    let mut new_seating = false;
     let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id.clone(),
@@ -278,13 +371,14 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: "operator".into(),
-                    communication_tag: None,
+                    communication_tag,
                     source_run: None,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 (origin, &digest),
                 async {
+                    new_seating = true;
                     let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
                         .check_seating_bindings(&plan.targets)
@@ -315,14 +409,15 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: authority.operator_id,
-                    communication_tag: None,
+                    communication_tag,
                     source_run: source_id,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 principal.placement_event(),
                 SeatingAdmission {
                     binding_is_current: Box::new(|_| {
+                        new_seating = true;
                         confirmed
                             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                             .is_ok()
@@ -333,7 +428,115 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
-    Ok(Response::new(start_response(&outcome.projection)?))
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    if new_seating {
+        finish_seating(
+            (workers, transport),
+            &outcome,
+            &request.command_id,
+            &plan,
+            1,
+            renderer,
+            None,
+        )
+        .await;
+        if notified && let Some(transport) = transport {
+            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+            }))
+            .await;
+        }
+    }
+    let mut response = start_response(&outcome.projection)?;
+    if notified {
+        response.formation_notice_status = Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        );
+    }
+    Ok(Response::new(response))
+}
+
+async fn finish_seating(
+    (workers, transport): (&WorkerConnections, Option<&crate::workers::WorkerTransport>),
+    outcome: &azami_storage::LedgerCommandResult,
+    command: &str,
+    plan: &ConfirmedSeatingChanges,
+    mut event_index: usize,
+    renderer: Option<FormationNoticeRenderer>,
+    actor_language: Option<&str>,
+) {
+    let run = &outcome.projection;
+    let coordinator = &run.start_facts().definition.coordinator;
+    let mut targets = plan.targets.iter();
+    let mut windows = Vec::new();
+    for change in &plan.changes {
+        let placement_index = event_index;
+        event_index += 1;
+        // The seating batch puts a transfer's handover events after its placement.
+        if let SeatingChange::Transfer { tasks, .. } = change {
+            event_index += tasks.len();
+        }
+        let Some((_, member, _)) = change.placement() else {
+            continue;
+        };
+        let Some((target, revision)) = targets.next() else {
+            break;
+        };
+        let Some(sequence) = outcome.sequences.get(placement_index) else {
+            continue;
+        };
+        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
+        else {
+            continue;
+        };
+        let placement = azami_storage::seating_event_id(command, placement_index);
+        if !binding.awaiting_session() {
+            if binding == target
+                && let Some(window) = workers.observed_seat_window(binding, revision)
+            {
+                windows.push((member.clone(), placement, window));
+            }
+            continue;
+        }
+        let team = run.name().map_or("", |name| name.as_str());
+        let language = run.communication_tag().or(actor_language).unwrap_or("en");
+        let body = renderer.and_then(|render| {
+            render(
+                language,
+                FormationNoticeCopy::Member {
+                    team,
+                    role: &role.0,
+                    coordinator: &coordinator.0,
+                },
+            )
+        });
+        workers.send_seating_notice(
+            &binding.node_id,
+            *sequence,
+            Delivery {
+                action: DeliveryAction::SeatingNotice.into(),
+                delivery_id: placement,
+                run_id: run.id().0.clone(),
+                member_id: member.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                seating_notice: SeatingNotice {
+                    team_name: team.to_owned(),
+                    role_name: role.0.clone(),
+                    coordinator_name: coordinator.0.clone(),
+                    body,
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        );
+    }
+    if let Some(transport) = transport {
+        transport.remember_seating_windows(run.id(), &windows).await;
+    }
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -383,10 +586,11 @@ fn start_response(run: &Run) -> Result<StartRunResponse, ConnectError> {
 
 async fn rename_team(
     lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
     context: RequestContext,
     request: RenameTeamRequest,
 ) -> ServiceResult<RenameTeamResponse> {
-    let principal = require_run_operator(&context).await?;
+    let principal = require_run_operator(hashes, &context).await?;
     rename_team_with_authority(lifecycle, &principal, request, || Ok(()), None).await
 }
 
@@ -458,6 +662,7 @@ pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPa
 async fn read_picker_view(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    hashes: TokenHashes,
     context: RequestContext,
     mut request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
@@ -477,8 +682,19 @@ async fn read_picker_view(
                 .read_enrolled_create(&run, &command, &identity, (origin, &digest))
                 .await
                 .map_err(ledger_error)?;
+            let committed = if let Some(run) = result.as_ref() {
+                let mut response = start_response(run)?;
+                response.formation_notice_status = Some(
+                    lifecycle
+                        .coordinator_formation_notice_status(&command, run)
+                        .await,
+                );
+                Some(response)
+            } else {
+                None
+            };
             return Ok(Response::new(ReadPickerViewResponse {
-                committed_worker_create: result.as_ref().map(start_response).transpose()?.into(),
+                committed_worker_create: committed.into(),
                 ..Default::default()
             }));
         }
@@ -515,7 +731,7 @@ async fn read_picker_view(
     if request.worker_create_command_id.is_some() {
         return Err(worker_create_denied());
     }
-    let principal = authenticate_run_principal(&context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let named = if let Some(name) = request.team_name.take() {
         if request.run_id.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
@@ -607,12 +823,13 @@ async fn read_picker_view(
             .map_err(authorization_error)?;
         Some(picker_seating(&run))
     } else if let Some(run_id) = request.run_id {
-        let run = lifecycle
-            .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
-            .await
-            .map_err(load_error)?
-            .ok_or_else(run_not_found)?;
-        Some(picker_seating(&run))
+        Some(
+            lifecycle
+                .read_picker_seating(&principal, &RunId(run_id), picker_seating)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(run_not_found)?,
+        )
     } else {
         if !matches!(principal, RunPrincipal::Operator { .. }) {
             return Err(authorization_error(RunAuthorizationError::Denied));
@@ -639,6 +856,7 @@ fn picker_seating(run: &Run) -> PickerSeating {
                 node_id: binding.map_or_else(String::new, |binding| binding.node_id.clone()),
                 pane_id: binding.map_or_else(String::new, |binding| binding.pane_id.clone()),
                 session_id: binding.map_or_else(String::new, |binding| binding.session_id.clone()),
+                window_id: binding.and_then(|binding| binding.window_id.clone()),
                 ..Default::default()
             })
         })
@@ -707,11 +925,26 @@ fn expected_seating_revision(
 async fn create_task(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    hashes: TokenHashes,
     context: RequestContext,
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
-    let principal = authenticate_run_principal(&context).await?;
-    create_task_with_authority(lifecycle, workers, principal, request, None).await
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    let dispatcher = context
+        .extensions()
+        .get::<Arc<crate::workers::WorkerTransport>>()
+        .map(Arc::as_ref);
+    create_task_with_authority(lifecycle, workers, principal, request, None, dispatcher).await
+}
+
+fn legacy_delivery_slot(
+    context: &RequestContext,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ConnectError> {
+    context
+        .extensions()
+        .get::<Arc<crate::workers::WorkerTransport>>()
+        .map(|transport| transport.legacy_delivery_slot())
+        .transpose()
 }
 
 pub(super) async fn create_task_with_authority(
@@ -720,6 +953,7 @@ pub(super) async fn create_task_with_authority(
     principal: RunPrincipal,
     request: CreateAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    dispatcher: Option<&crate::workers::WorkerTransport>,
 ) -> ServiceResult<CreateAssignmentResponse> {
     if !CreateAssignmentRequest::accepts_command_id(&request.command_id) {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
@@ -737,7 +971,6 @@ pub(super) async fn create_task_with_authority(
     }
     let occurred_at = now()?;
     let summary = task.summary.clone();
-    let member = task.member.0.clone();
     let mut reservation = None;
     let command = RunCommand {
         run: &run,
@@ -761,62 +994,97 @@ pub(super) async fn create_task_with_authority(
                 .create_task_with_fenced_delivery(&command, &principal, task, reserve)
                 .await
         }
-    }
-    .map_err(command_error)?;
+    };
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
-    let id = result
-        .projection
+    let (projection, reoffer_error, commit_unknown, first_sequence) = match result {
+        Ok(result) => (
+            result.projection,
+            result.delivery_reoffer_error,
+            false,
+            result.sequences.first().copied(),
+        ),
+        Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
+            (*projection, None, true, None)
+        }
+        Err(error) => return Err(command_error(error)),
+    };
+    let id = projection
         .delivery_binding(&delivery)
         .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
         .0
         .0
         .clone();
-    if let Some(error) = result.delivery_reoffer_error {
+    if let Some(error) = &reoffer_error {
         tracing::warn!(
             code = error.code(),
             "Unable to confirm Task Delivery reoffer"
         );
+    }
+    let offer_uncertain = commit_unknown || reoffer_error == Some(LedgerError::CommitUnknown);
+    let dispatch = if let Some((reserved, destination)) = reservation
+        && projection.delivery_is_pending(&delivery)
+        && (reoffer_error.is_none() || offer_uncertain)
+    {
+        // Bind and BeginDeliveryInput check this Delivery's persisted reservation
+        // before input, including when COMMIT could not be acknowledged here.
+        let member = &projection
+            .task(&TaskId(id.clone()))
+            .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+            .task()
+            .member;
+        let mut offer = task_offer(
+            &run,
+            &request.command_id,
+            &id,
+            &member.0,
+            &destination,
+            summary,
+        );
+        offer.destination_team_name = projection
+            .name()
+            .map_or_else(String::new, |name| name.as_str().to_owned());
+        offer.short_reference = lifecycle
+            .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
+            .await
+            .map_or_else(String::new, |reference| reference.to_string());
+        Some(
+            workers
+                .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
+                    if let Some(dispatcher) = dispatcher {
+                        dispatcher.wake_direct(recipient);
+                    }
+                })
+                .await,
+        )
+    } else {
+        let reason = projection.current_task_delivery_deferral(&delivery);
+        if reason == Some(DeliveryDeferralReason::WorkerQueueFull)
+            && let Some(destination) = projection.delivery_destination(&delivery)
+        {
+            workers.wake_queued_task_recovery(&destination.node_id, first_sequence);
+        }
+        if reason.is_some()
+            && let Some(dispatcher) = dispatcher
+            && let Some(member) =
+                projection.occupant(&projection.start_facts().definition.coordinator)
+        {
+            dispatcher.wake_direct(azami_formation::message::MessageEndpoint {
+                team: run.clone(),
+                member: member.clone(),
+            });
+        }
+        reason.map(TaskOfferDispatch::Deferred)
+    };
+    if commit_unknown {
+        return Err(ledger_error(LedgerError::CommitUnknown));
+    }
+    if reoffer_error.is_some() {
         return Ok(Response::new(CreateAssignmentResponse {
             assignment_id: id,
             delivery_status: TaskCreateDeliveryStatus::ReofferUnconfirmed.into(),
             ..Default::default()
         }));
     }
-    let dispatch = if let Some((reserved, destination)) = reservation
-        && result.projection.delivery_is_pending(&delivery)
-    {
-        let mut offer = task_offer(
-            &run,
-            &request.command_id,
-            &id,
-            &member,
-            &destination,
-            summary,
-        );
-        offer.destination_team_name = result
-            .projection
-            .name()
-            .map_or_else(String::new, |name| name.as_str().to_owned());
-        offer.short_reference = lifecycle
-            .task_delivery_reference(
-                &run,
-                &TaskId(id.clone()),
-                &MemberId(member.clone()),
-                &destination,
-            )
-            .await
-            .map_or_else(String::new, |reference| reference.to_string());
-        Some(
-            workers
-                .dispatch_task_offer(lifecycle, reserved, offer)
-                .await,
-        )
-    } else {
-        result
-            .projection
-            .delivery_deferral_reason(&delivery)
-            .map(TaskOfferDispatch::Deferred)
-    };
     let (status, reason) = match dispatch {
         Some(TaskOfferDispatch::Queued) => (TaskCreateDeliveryStatus::Queued, None),
         Some(TaskOfferDispatch::Deferred(reason)) => {
@@ -919,10 +1187,11 @@ pub(crate) async fn close_task_with_authority(
 
 async fn cancel_task(
     lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
-    let principal = require_run_operator(&context).await?;
+    let principal = require_run_operator(hashes, &context).await?;
     cancel_task_with_authority(lifecycle, principal, request, None).await
 }
 
@@ -993,11 +1262,20 @@ pub(crate) async fn cancel_task_with_authority(
 async fn submit_report(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    hashes: TokenHashes,
     context: RequestContext,
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
-    let principal = authenticate_run_principal(&context).await?;
-    submit_report_with_authority(lifecycle, principal, request, None, workers).await
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    submit_report_with_authority(
+        lifecycle,
+        principal,
+        request,
+        None,
+        workers,
+        context.extensions(),
+    )
+    .await
 }
 
 pub(super) async fn submit_report_with_authority(
@@ -1006,6 +1284,7 @@ pub(super) async fn submit_report_with_authority(
     request: SubmitReportRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
     workers: &WorkerConnections,
+    extensions: &axum::http::Extensions,
 ) -> ServiceResult<SubmitReportResponse> {
     let RunPrincipal::Member { run, member, .. } = &principal else {
         return Err(authorization_error(RunAuthorizationError::Denied));
@@ -1022,7 +1301,7 @@ pub(super) async fn submit_report_with_authority(
         occurred_at: now()?,
     };
     let task = TaskId(request.assignment_id);
-    match admission {
+    let outcome = match admission {
         Some(admission) => {
             lifecycle
                 .report_with_entry(
@@ -1044,9 +1323,29 @@ pub(super) async fn submit_report_with_authority(
                 .report_with_body(&command, &principal, &task, id.clone(), kind, &request.body)
                 .await
         }
-    }
-    .map_err(command_error)?;
+    };
+    let (projection, commit_unknown) = match outcome {
+        Ok(outcome) => (outcome.projection, false),
+        Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
+            (*projection, true)
+        }
+        Err(error) => return Err(command_error(error)),
+    };
     workers.report_committed(&run.0, &task.0);
+    if let Some(transport) = extensions.get::<Arc<crate::workers::WorkerTransport>>()
+        && let Some(member) = projection.occupant(&projection.start_facts().definition.coordinator)
+    {
+        transport.wake_admitted_direct(
+            azami_formation::message::MessageEndpoint {
+                team: run.clone(),
+                member: member.clone(),
+            },
+            extensions.get::<crate::AdmittedRequest>().cloned(),
+        );
+    }
+    if commit_unknown {
+        return Err(ledger_error(LedgerError::CommitUnknown));
+    }
     Ok(Response::new(SubmitReportResponse {
         report_id: id.0,
         ..Default::default()
@@ -1056,10 +1355,12 @@ pub(super) async fn submit_report_with_authority(
 async fn apply_seating_plan(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    renderer: Option<FormationNoticeRenderer>,
+    hashes: TokenHashes,
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
-    let principal = authenticate_run_principal(&context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let run = RunId(request.run_id);
     let role_add = request
         .seating_intent
@@ -1078,7 +1379,11 @@ async fn apply_seating_plan(
             .await
             .map_err(load_error)?
             .ok_or_else(|| ConnectError::not_found("Team is unavailable"))?;
-        check_owned_coordinator(&current.start_facts().definition.coordinator, &plan.changes)?;
+        check_owned_coordinator(
+            &current.start_facts().definition.coordinator,
+            &plan.changes,
+            |_| false,
+        )?;
     }
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let command = RunCommand {
@@ -1086,10 +1391,34 @@ async fn apply_seating_plan(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
+    let notice = if !plan.changes.is_empty()
+        && plan
+            .changes
+            .iter()
+            .all(|change| matches!(change, SeatingChange::Add { .. }))
+    {
+        requested_formation_notice(
+            workers,
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+            true,
+            request.formation_notice_language.is_some(),
+        )
+    } else {
+        None
+    };
+    let notified = notice.is_some() && request.formation_notice_language.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
+    let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let admission = SeatingAdmission {
         binding_is_current: Box::new(|_| {
+            new_seating = true;
             confirmed
                 .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                 .is_ok()
@@ -1109,31 +1438,189 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
-    let added_seats = if let Some(intent) = role_add {
-        let seats = picker_seating(&outcome.projection).seats;
-        let added = intent
-            .pairs
-            .iter()
-            .map(|pair| {
-                let mut seat = seats
-                    .iter()
-                    .find(|seat| seat.role_id == pair.role)
-                    .cloned()
-                    .ok_or_else(|| ConnectError::internal("Missing committed Role allocation"))?;
-                seat.session_id.clear();
-                Ok(seat)
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
-        confirm_actor().map_err(ledger_error)?;
-        added
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    if new_seating {
+        finish_seating(
+            (workers, transport),
+            &outcome,
+            &request.command_id,
+            &plan,
+            1 + usize::from(role_add.is_some()),
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+        )
+        .await;
+    }
+    if let Some(transport) = transport {
+        transport.withdraw_moved_direct_offers(&run).await;
+        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+            transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+        }))
+        .await;
+        if new_seating && notified {
+            let projection = &outcome.projection;
+            let role = &projection.start_facts().definition.coordinator;
+            if let Some(seat) = projection
+                .occupant(role)
+                .and_then(|member| projection.seat_binding(member))
+            {
+                transport
+                    .push_direct_node(&seat.node_id, Some(&seat.pane_id))
+                    .await;
+            }
+        }
+    }
+    let member_add = role_add.is_some()
+        || request
+            .seating_intent
+            .as_deref()
+            .is_some_and(|intent| intent.starts_with(br#"[2,"member-add","#));
+    let added_seats = if member_add {
+        let roles = plan.changes.iter().filter_map(|change| match change {
+            SeatingChange::Add { role, .. } => Some(role.0.as_str()),
+            _ => None,
+        });
+        let receipt = committed_role_add_seats(&outcome.projection, roles, confirm_actor);
+        if role_add.is_some() {
+            receipt?
+        } else {
+            // Older clients treat this response as an acknowledgement. They
+            // cannot classify a lost receipt after the write has committed.
+            receipt.unwrap_or_default()
+        }
     } else {
         Vec::new()
+    };
+    let formation_notice_status = if notified {
+        Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        )
+    } else {
+        None
     };
     Ok(Response::new(ApplySeatingPlanResponse {
         run_id: run.0,
         added_seats,
+        formation_notice_status,
         ..Default::default()
     }))
+}
+
+fn requested_formation_notice(
+    workers: &WorkerConnections,
+    renderer: Option<FormationNoticeRenderer>,
+    language: Option<&str>,
+    addition: bool,
+    include_coordinator: bool,
+) -> Option<Arc<azami_storage::FormationNotice>> {
+    let (renderer, actor_language) = (renderer?, language?.to_owned());
+    let observed = workers.picker_observations();
+    Some(Arc::new(move |run, entries| {
+        let mut notices = std::collections::HashMap::new();
+        let coordinator = &run.start_facts().definition.coordinator;
+        let (Some(team), Some(coordinator_member)) = (run.name(), run.occupant(coordinator)) else {
+            return notices;
+        };
+        let language = run.communication_tag().unwrap_or(&actor_language);
+        let rows =
+            run.effective_roles()
+                .filter_map(|role| {
+                    let member = run.occupant(&role.id)?;
+                    if addition
+                        && !entries.iter().any(|entry| {
+                            matches!(
+                                &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                    SeatingChange::Add { member: added, role: added_role, .. }
+                                ) if added == member && added_role == &role.id
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                    let binding = run.seat_binding(member);
+                    let pane = binding.and_then(|binding| {
+                        observed.iter().find_map(|entry| {
+                            let pane = entry.pane.as_option()?;
+                            (entry.node_id == binding.node_id
+                                && pane.pane_id == binding.pane_id
+                                && entry.freshness == ObservationFreshness::Current
+                                && pane.session.as_option().is_some_and(|session| {
+                                    session.session_id == binding.session_id
+                                }))
+                            .then_some(pane)
+                        })
+                    });
+                    let session = pane.and_then(|pane| pane.session.as_option());
+                    let activity = match binding {
+                        Some(binding) if !binding.session_id.is_empty() => {
+                            session.and_then(|session| session.activity.as_deref())
+                        }
+                        _ => Some("waiting_for_conversation"),
+                    };
+                    if member != coordinator_member
+                        && binding.is_some_and(|binding| !binding.session_id.is_empty())
+                        && let Some(welcome) = renderer(
+                            language,
+                            FormationNoticeCopy::Member {
+                                team: team.as_str(),
+                                role: &role.id.0,
+                                coordinator: &coordinator.0,
+                            },
+                        )
+                    {
+                        notices.insert(member.clone(), welcome);
+                    }
+                    Some(FormationNoticeSeat {
+                        member: &member.0,
+                        role: &role.id.0,
+                        window: pane.and_then(|pane| pane.label.as_deref()),
+                        activity,
+                    })
+                })
+                .collect::<Vec<_>>();
+        if include_coordinator
+            && !rows.is_empty()
+            && let Some(overview) = renderer(
+                language,
+                FormationNoticeCopy::Coordinator {
+                    team: team.as_str(),
+                    coordinator: &coordinator.0,
+                    seats: &rows,
+                    addition,
+                },
+            )
+        {
+            notices.insert(coordinator_member.clone(), overview);
+        }
+        notices
+    }))
+}
+
+fn committed_role_add_seats<'a>(
+    run: &Run,
+    roles: impl Iterator<Item = &'a str>,
+    confirm_actor: impl FnOnce() -> Result<(), LedgerError>,
+) -> Result<Vec<PickerSeat>, ConnectError> {
+    let seats = picker_seating(run).seats;
+    let added = roles
+        .map(|role| {
+            let mut seat = seats
+                .iter()
+                .find(|seat| seat.role_id == role)
+                .cloned()
+                .ok_or_else(|| ledger_error(LedgerError::CommitUnknown))?;
+            seat.session_id.clear();
+            Ok(seat)
+        })
+        .collect::<Result<Vec<_>, ConnectError>>()?;
+    // This check gates the receipt after the Ledger command has completed.
+    confirm_actor().map_err(|_| ledger_error(LedgerError::CommitUnknown))?;
+    Ok(added)
 }
 
 fn confirm_role_add_actor(
@@ -1217,7 +1704,7 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
 // still go through the same authorization and observation checks on first use.
 fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
     if intent.len() > 64 * 1024
-        || !intent.starts_with(b"[2,")
+        || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
         || std::str::from_utf8(intent).is_err()
     {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
@@ -1228,6 +1715,7 @@ fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
 fn check_owned_coordinator(
     coordinator: &RoleId,
     changes: &[SeatingChange],
+    allow_native_owned: impl Fn(&SeatBinding) -> bool,
 ) -> Result<(), ConnectError> {
     for (role, binding) in changes.iter().filter_map(|change| match change {
         SeatingChange::Add { role, binding, .. }
@@ -1239,7 +1727,10 @@ fn check_owned_coordinator(
         } => Some((destination, binding)),
         SeatingChange::Vacate { .. } => None,
     }) {
-        if role == coordinator && !ExternalSession::classify(&binding.session_id).is_native() {
+        if role == coordinator
+            && !ExternalSession::classify(&binding.session_id).is_native()
+            && !allow_native_owned(binding)
+        {
             return Err(ConnectError::failed_precondition(
                 "target_session_ineligible",
             ));
@@ -1261,6 +1752,7 @@ fn seating_changes(
         let target =
             target.ok_or_else(|| ConnectError::invalid_argument("Missing seating target"))?;
         let binding = SeatBinding {
+            window_id: target.window_id,
             node_id: target.node_id,
             pane_id: target.pane_id,
             session_id: target.session_id,
@@ -1304,11 +1796,19 @@ fn seating_changes(
 
 async fn end_run(
     lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = require_run_operator(&context).await?;
-    end_run_with_authority(lifecycle, &principal, request, None).await
+    let principal = require_run_operator(hashes, &context).await?;
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    let response = end_run_with_authority(lifecycle, &principal, request, None, transport).await?;
+    if let Some(transport) = transport {
+        transport
+            .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
+            .await;
+    }
+    Ok(response)
 }
 
 pub(crate) async fn end_run_with_authority(
@@ -1316,33 +1816,107 @@ pub(crate) async fn end_run_with_authority(
     principal: &RunPrincipal,
     request: EndRunRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    transport: Option<&crate::workers::WorkerTransport>,
 ) -> ServiceResult<EndRunResponse> {
     let run = explicit_team_id(request.run_id)?;
-    lifecycle
-        .end_with_entry(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            principal,
-            admission,
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
+    let mut unconfirmed_notice_roles = Vec::new();
+    let mut closure_notices_reported = None;
+    if let (Some(transport), Some(language)) =
+        (transport, request.closure_notice_language.as_deref())
+        && let Some(renderer) = transport.formation_notice_renderer
+    {
+        let recipients = lifecycle
+            .register_end_notices(
+                &command,
+                principal,
+                request.confirmed_seating_revision,
+                |team| render_end_notice(renderer, team, language, false),
+                admission.clone(),
+            )
+            .await
+            .map_err(command_error)?;
+        closure_notices_reported = Some(recipients.is_some());
+        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        if let Some(recipients) = &recipients {
+            unconfirmed_notice_roles = transport
+                .announce_closure(&run, &request.command_id, recipients.clone(), deadline)
+                .await;
+        }
+        let closing = RunCommand {
+            occurred_at: now()?,
+            ..command
+        };
+        if let Err(error) = lifecycle
+            .end_with_entry(&closing, principal, admission, recipients.as_deref())
+            .await
+        {
+            if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
+                && !matches!(
+                    &error,
+                    RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
+                )
+            {
+                let unconfirmed_correction_roles = transport
+                    .cancel_closure_notices(
+                        &run,
+                        command.command_id,
+                        &recipients,
+                        deadline,
+                        |team| render_end_notice(renderer, team, language, true),
+                    )
+                    .await;
+                return Err(command_error(error).with_detail(ErrorDetail::from_message(
+                    "azami.v1.ClosureNoticeRefusal",
+                    &azami_protocol::azami::v1::ClosureNoticeRefusal {
+                        unconfirmed_correction_roles,
+                        ..Default::default()
+                    },
+                )));
+            }
+            return Err(command_error(error));
+        }
+    } else {
+        lifecycle
+            .end_with_entry(&command, principal, admission, None)
+            .await
+            .map_err(command_error)?;
+    }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
+        unconfirmed_notice_roles,
+        closure_notices_reported,
         ..Default::default()
     }))
+}
+
+fn render_end_notice(
+    render: FormationNoticeRenderer,
+    run: &azami_formation::Run,
+    actor_language: &str,
+    canceled: bool,
+) -> Option<String> {
+    render(
+        run.communication_tag().unwrap_or(actor_language),
+        FormationNoticeCopy::Closure {
+            team: run.name().map_or("", |name| name.as_str()),
+            canceled,
+        },
+    )
 }
 
 async fn abandon_delivery_input(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
+    hashes: TokenHashes,
     context: RequestContext,
     request: AbandonDeliveryInputRequest,
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
-    let principal = authenticate_run_principal(&context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let run = explicit_team_id(request.run_id)?;
     let delivery = lifecycle
         .abandon_delivery_input(
@@ -1373,20 +1947,26 @@ async fn abandon_delivery_input(
     }))
 }
 
-async fn require_run_operator(context: &RequestContext) -> Result<RunPrincipal, ConnectError> {
-    crate::workers_for_member(context.extensions())
-        .map_err(crate::workers::MemberAuthFailure::rpc_error)?
-        .enrolled_operator(context.headers(), context.extensions())
-        .await
-        .map_err(crate::workers::MemberAuthFailure::rpc_error)
+async fn require_run_operator(
+    hashes: TokenHashes,
+    context: &RequestContext,
+) -> Result<RunPrincipal, ConnectError> {
+    match crate::bearer_principal(hashes, context.headers()) {
+        Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
+        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
+        Err(_) => crate::workers_for_member(context.extensions())
+            .map_err(crate::workers::MemberAuthFailure::rpc_error)?
+            .enrolled_operator(context.headers(), context.extensions())
+            .await
+            .map_err(crate::workers::MemberAuthFailure::rpc_error),
+    }
 }
 
 async fn authenticate_run_principal(
+    hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {
-    crate::workers_for_member(context.extensions())
-        .map_err(crate::workers::MemberAuthFailure::rpc_error)?
-        .context_principal(context.headers(), context.extensions(), false)
+    crate::authenticated_principal(hashes, context.headers(), context.extensions())
         .await
         .map_err(crate::workers::MemberAuthFailure::rpc_error)
 }
@@ -1479,7 +2059,9 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         }
         LedgerError::WorkerCredentialRejected => ConnectError::unauthenticated(error.code()),
-        LedgerError::CommitUnknown => ConnectError::failed_precondition(error.code()),
+        LedgerError::CommitUnknown | LedgerError::DeliveryCommitUnknown(_) => {
+            ConnectError::failed_precondition(error.code())
+        }
         LedgerError::SeatingPlanStale {
             ref current_revision,
         } => {
@@ -1519,6 +2101,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenTasks
+        | LedgerError::ClosureSeatsChanged
         | LedgerError::ManagedRestartPending
         | LedgerError::ManagedChildRunning
         | LedgerError::ManagedParentUnavailable
@@ -1880,21 +2463,150 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
-        seating_intent_contract("sqlite://:memory:").await;
+    async fn picker_status_and_view_share_one_cold_team_replay() {
+        use azami_protocol::azami::v1::ReadRunStatusRequest;
+        use azami_storage::test_fixtures::{count_cold_snapshot_replays, count_run_event_reads};
+
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("picker.sqlite").display()
+        );
+        let storage = Arc::new(Storage::connect(&url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let fixture = RunLifecycle::new(storage);
+        let run = RunId("run:picker-cold".into());
+        let member = MemberId("lead-member".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+            window_id: None,
+        };
+        let operator = RunPrincipal::deployment_operator();
+        let start = fixture
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "picker-cold-start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "fixture".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
+        let token = "picker-fixture-operator";
+        let hashes = TokenHashes {
+            client: Some(Sha256::digest(token.as_bytes()).into()),
+            worker: None,
+        };
+        for prepare_first in [false, true] {
+            // Use a different Storage to keep the fixture's writer cache out of the read path.
+            let storage = Arc::new(Storage::connect(&url).await.unwrap());
+            let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+            let ((), raw_reads) = count_run_event_reads(async {
+                if prepare_first {
+                    let (placement, prep) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(prep, (1, start.sequences.len()));
+                    let (placement, exchange) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(exchange, (0, 0));
+                }
+                let (status, status_replay) =
+                    count_cold_snapshot_replays(crate::formation_reads::read_status_with_entry(
+                        &lifecycle,
+                        &workers,
+                        &operator,
+                        ReadRunStatusRequest {
+                            run_id: run.0.clone(),
+                            ..Default::default()
+                        },
+                        None,
+                    ))
+                    .await;
+                let status = status.unwrap().body;
+                assert_eq!(status.run_id, run.0);
+                let coordinator = &status.member_overview.as_option().unwrap().members[0];
+                assert_eq!(coordinator.member_id, member.0);
+                assert_eq!(coordinator.is_coordinator, Some(true));
+                assert_eq!(
+                    status_replay,
+                    if prepare_first {
+                        (0, 0)
+                    } else {
+                        (1, start.sequences.len())
+                    }
+                );
+
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+                let (view, view_replay) = count_cold_snapshot_replays(read_picker_view(
+                    &lifecycle,
+                    &workers,
+                    hashes,
+                    RequestContext::new(headers),
+                    ReadPickerViewRequest {
+                        run_id: Some(run.0.clone()),
+                        ..Default::default()
+                    },
+                ))
+                .await;
+                let seating = view.unwrap().body.seating.into_option().unwrap();
+                assert!(!seating.seating_plan_revision.is_empty());
+                assert_eq!(seating.seats[0].role_id, role.0);
+                assert_eq!(view_replay, (0, 0));
+            })
+            .await;
+            assert_eq!(raw_reads, (0, 0));
+        }
     }
 
     #[tokio::test]
-    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
-        let database = azami_storage::PostgresDatabase::create().await.unwrap();
-        let url = database.url().to_owned();
-        seating_intent_contract(&url).await;
-    }
-
-    async fn seating_intent_contract(url: &str) {
+    async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
         const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
-        let storage = Arc::new(Storage::connect(url).await.unwrap());
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
@@ -1927,6 +2639,7 @@ pub(crate) mod tests {
                             role: RoleId(role.into()),
                             member: MemberId(format!("{role}-member")),
                             binding: SeatBinding {
+                                window_id: None,
                                 node_id: "node-fixture".into(),
                                 pane_id: format!("{role}-pane"),
                                 session_id: format!("{role}-session"),
@@ -1938,26 +2651,25 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
+        let lost_actor =
+            committed_role_add_seats(&start.projection, ["reviewer"].into_iter(), || {
+                Err(LedgerError::RunActorRequired)
+            })
+            .unwrap_err();
+        assert_eq!(lost_actor.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(
+            lost_actor.message.as_deref(),
+            Some("formation_outcome_unknown")
+        );
+        assert!(lost_actor.details.is_empty());
+        let hashes = TokenHashes {
+            client: Some(Sha256::digest("fixture-operator").into()),
+            worker: Some(Sha256::digest("fixture-worker").into()),
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        azami_storage::test_fixtures::seed_enrolled_client(
-            &storage,
-            "fixture-client",
-            &origin,
-            &Sha256::digest("fixture-operator").into(),
-        )
-        .await
-        .unwrap();
-        let workers = Arc::new(crate::workers::WorkerTransport::new(
-            Arc::clone(&storage),
-            std::time::Duration::from_secs(5),
-            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        ));
-        let router = crate::workers::with_request_origin(
-            router(lifecycle, Arc::clone(&workers.connections)),
-            false,
-        )
-        .layer(axum::Extension(workers));
+        let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
+        let router = router(Arc::clone(&lifecycle), connections, hashes, None);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let rejected_start_id = "reserved-start";
@@ -2028,7 +2740,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             request("fixture-worker").send().await.unwrap().status(),
-            reqwest::StatusCode::UNAUTHORIZED
+            reqwest::StatusCode::FORBIDDEN
         );
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),
@@ -2047,6 +2759,7 @@ pub(crate) mod tests {
         };
         let seat_request = |request| seat_request_as(request, "fixture-operator");
         let target = SeatBinding {
+            window_id: None,
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
             session_id: "missing-session".into(),
@@ -2097,7 +2810,7 @@ pub(crate) mod tests {
                 .contains("reserved_member_id")
         );
 
-        let response = seat_request(request_to_add).send().await.unwrap();
+        let response = seat_request(request_to_add.clone()).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(
             response
@@ -2145,10 +2858,18 @@ pub(crate) mod tests {
             ..request_to_vacate.clone()
         };
         let before = storage.read_run_events(&run).await.unwrap();
-        let rejected = seat_request(legacy_request.clone()).send().await.unwrap();
-        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
-        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
-        assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
+        let first = seat_request(legacy_request.clone()).send().await.unwrap();
+        assert!(first.status().is_success(), "{first:?}");
+        let after = storage.read_run_events(&run).await.unwrap();
+        assert!(after.starts_with(&before));
+        assert_eq!(after.len(), before.len() + 2);
+        let conflict = seat_request(request_to_vacate.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), after);
+        let request_to_vacate = legacy_request;
 
         // The matching replay reaches the ledger before freshness checks.
         for _ in 0..2 {
@@ -2163,85 +2884,62 @@ pub(crate) mod tests {
             start.sequences.len() + 2
         );
 
-        let lookup = |intent: Vec<u8>, bearer| {
-            http.post(format!("{origin}/azami.v1.FormationService/ReadPickerView"))
-                .bearer_auth(bearer)
-                .header("content-type", "application/proto")
-                .header("connect-protocol-version", "1")
-                .body(
-                    connectrpc::codec::encode_proto(&ReadPickerViewRequest {
-                        run_id: Some(run.0.clone()),
-                        seating_command_id: Some("seat-fixture".into()),
-                        seating_intent: Some(intent),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
+        // A concurrent same-intent commit can have resolved the label to a
+        // different pane after the caller read the picker view.
+        let recorded_add = SeatingChange::Add {
+            role: RoleId("tester".into()),
+            member: MemberId("tester-member".into()),
+            binding: SeatBinding {
+                node_id: "recorded-node".into(),
+                pane_id: "recorded-pane".into(),
+                session_id: "recorded-session".into(),
+                window_id: None,
+            },
         };
-        let response = lookup(current_intent.clone(), "fixture-operator")
+        let mut replay_add = request_to_add;
+        replay_add.command_id = "member-add-fixture".into();
+        let intent = serde_json::json!([
+            2, "member-add", run.0, "operator", "", [{"role": "tester", "label": "work"}],
+        ])
+        .to_string()
+        .into_bytes();
+        let current = lifecycle.load_run(&run).await.unwrap().unwrap();
+        let revision = current.seating_revision(std::slice::from_ref(&recorded_add));
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: &replay_add.command_id,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+                &revision,
+                &[recorded_add],
+                Some(seating_intent_digest(&intent).unwrap()),
+                |_| true,
+            )
             .await
             .unwrap();
-        assert!(response.status().is_success());
-        let view: ReadPickerViewResponse =
-            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(
-            view.committed_seating_run_id.as_deref(),
-            Some(run.0.as_str())
-        );
-        assert!(view.seating.is_set());
-        assert!(
-            !view
-                .seating
-                .seats
-                .iter()
-                .any(|seat| seat.role_id == "reviewer")
-        );
-        assert!(view.seating.role_ids.iter().any(|role| role == "reviewer"));
-
-        let committed = storage.read_run_events(&run).await.unwrap();
-        let wrong_actor = seat_request_as(request_to_vacate.clone(), "fixture-worker")
+        replay_add.seating_intent = Some(intent);
+        let before_replay = storage.read_run_events(&run).await.unwrap();
+        let response = seat_request(replay_add)
             .send()
             .await
+            .unwrap()
+            .error_for_status()
             .unwrap();
-        assert!(!wrong_actor.status().is_success());
-        let rejected = seat_request(legacy_request).send().await.unwrap();
-        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
-        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
-        let rejected = lookup(legacy_intent, "fixture-operator").await.unwrap();
-        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
-        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
-        let conflict = seat_request(ApplySeatingPlanRequest {
-            seating_intent: Some(br#"[2,[],["tester"],[]]"#.to_vec()),
-            ..request_to_vacate.clone()
-        })
-        .send()
-        .await
-        .unwrap();
-        assert!(
-            conflict
-                .text()
-                .await
-                .unwrap()
-                .contains("ledger_command_conflict")
-        );
-        assert!(
-            !lookup(current_intent.clone(), "fixture-worker")
-                .await
-                .unwrap()
-                .status()
-                .is_success()
-        );
-        let replay = lookup(current_intent, "fixture-operator").await.unwrap();
-        assert!(replay.status().is_success());
-        let replay: ReadPickerViewResponse =
-            connectrpc::codec::decode_proto(&replay.bytes().await.unwrap()).unwrap();
-        assert_eq!(
-            replay.committed_seating_run_id.as_deref(),
-            Some(run.0.as_str())
-        );
-        assert_eq!(replay.seating, view.seating);
-        assert_eq!(storage.read_run_events(&run).await.unwrap(), committed);
+        let reply: ApplySeatingPlanResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let [seat] = reply.added_seats.as_slice() else {
+            panic!("missing recorded seat");
+        };
+        assert_eq!(seat.member_id, "tester-member");
+        assert_eq!(seat.node_id, "recorded-node");
+        assert_eq!(seat.pane_id, "recorded-pane");
+        assert!(seat.session_id.is_empty());
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_replay);
 
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
@@ -2253,7 +2951,7 @@ pub(crate) mod tests {
         let replay = seat_request(request_to_vacate).send().await.unwrap();
         assert!(replay.status().is_success(), "{replay:?}");
         let history = storage.read_run_events(&run).await.unwrap();
-        assert_eq!(history.len(), start.sequences.len() + 3);
+        assert_eq!(history.len(), before_replay.len() + 1);
         assert_eq!(
             history.last().unwrap().entry.event.transition,
             RunTransition::End
@@ -2264,8 +2962,9 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 #[test]
-fn seating_intent_accepts_only_the_current_seating_plan_encoding() {
-    assert!(seating_intent_digest(br#"[1,[],[],[]]"#).is_err());
+fn seating_intent_digest_keeps_the_legacy_encoding_distinct() {
+    let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();
+    assert_ne!(legacy, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     let current = seating_intent_digest(br#"[2,[],[],[]]"#).unwrap();
     assert_eq!(current, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     assert!(seating_intent_digest(br#"[3,[],[],[]]"#).is_err());

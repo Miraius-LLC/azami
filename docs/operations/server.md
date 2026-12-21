@@ -23,13 +23,10 @@ For the public v0.0.3 [upgrade](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
 Reuse a development Ledger only when the replacement build explicitly supports it.
 Verify a backup before switching and use a separate empty database if
-reuse is uncertain. Startup checks the migration version, checksum, and
-required baseline schema before opening an existing Ledger.
+reuse is uncertain. Startup recognizes existing Ledgers from their migration
+versions and checksums.
 
-For a baseline-only Ledger created by `5ad5c2d4`, follow the
-[code-only authentication migration](#code-only-authentication-migration)
-for backup, migration, and rollback. For other approved development
-Server-only replacements:
+For a development Server-only replacement with approved Ledger reuse:
 
 1. Keep Teams open and leave Workers and agent sessions running. Stage the
    pinned replacement at the existing origin and use an already verified
@@ -68,42 +65,39 @@ For the historical in-place upgrade and restore policy, use the
 
 ### Startup migrations
 
-The v0.0.3 Server initializes SQLite baseline 0020 or PostgreSQL baseline
-0016 on a separate empty destination. Startup and explicit migration
-verify the current baseline before opening it. An earlier, unrelated or
-incomplete database is refused without altering its schema or records.
-See the [Ledger cutover decision](../adr/0013-fresh-ledger-release-cutover.md)
-before replacing an existing deployment.
+Startup can apply declared, bounded additive migrations, such as new tables
+or nullable columns. Preserve existing Ledger records. Stop incompatible
+writers before applying a contract change. Use an explicit migration when
+required by the new build, and verify the backup before that operation.
+See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
+[migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
-Startup uses one 11-second deadline for database connection, locks,
-checks, and baseline SQL. PostgreSQL checks that its baseline estimate
-fits the remaining time and applies the remaining time to lock and
-statement timeouts. SQLite inspects the destination after
-`BEGIN IMMEDIATE` and uses the remaining time for inspection and SQL.
-Explicit migration performs the same locked checks without the startup
-deadline.
+The Server sets an 11-second deadline for database connection, lock waits,
+migration checks, and migration SQL. PostgreSQL applies the remaining time to
+lock and statement timeouts. SQLite applies it to busy waits. Both backends
+use the time remaining to initialize a destination with no migration history,
+compatibility metadata, or other user schema object. They check the destination
+under their migration and writer locks. Existing Ledgers still use the combined
+estimate. Explicit migration keeps its existing policy.
 
-If the deadline expires before commit begins, startup awaits rollback,
-reports `ledger_migration_timeout`, and stays unready. Once commit or
-rollback begins, the Server awaits the result outside the deadline. If
-a commit acknowledgment is lost, the Server checks the same destination
-under the migration lock on a new connection or the next invocation.
-Follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately)
-to return to the previous Ledger and its original build.
-
+If the deadline expires before commit begins, or a plan subject to the
+combined estimate cannot fit, startup logs `ledger_migration_timeout` and
+stays unready. The Server awaits rollback after a pre-commit failure. Once
+commit begins, the Server waits for its result and uses that result to
+decide whether startup can continue. These waits finish outside the startup
+deadline. Check database availability and contention before retrying startup.
+For rollback, use the approved Ledger for that build and follow the
+[cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
 When startup or explicit migration reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 For `ledger_unrecognized`, check the configured file or schema and preserve
 the existing data. To start a fresh Ledger, select a new SQLite file path
-or an empty PostgreSQL schema. PostgreSQL pins the selected schema for
-initialization and runtime. In the standard default search path an
-accessible same-named role schema takes precedence over `public`. If an
-explicitly selected schema is missing or inaccessible, correct the
-connection settings before retrying.
-For `ledger_generation_incompatible`, open the old Ledger with the Server
-release that wrote it. Select a separate empty destination for v0.0.3. For `ledger_history_invalid`, verify the database setting and
+or an empty PostgreSQL schema. PostgreSQL uses the current schema from the
+configured search path.
+For `ledger_generation_incompatible`, use the Server release that wrote the
+newer history. For `ledger_history_invalid`, verify the database setting and
 recover from a verified backup if the history has changed. SQLite performs
 normal journal recovery when opening a database.
 
@@ -116,60 +110,7 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
-### Code-only authentication migration
-
-A fresh Ledger applies SQLite 0020 and 0021 or PostgreSQL 0016 and 0017.
-Use these steps when reusing a Ledger initialized by `5ad5c2d4` with
-only SQLite 0020 or PostgreSQL 0016. Startup requires an explicit
-migration for this Ledger. SQLite 0021 and PostgreSQL 0017 remove the
-pairing columns and the static Worker setting from the registry. They
-preserve Team data, registered credentials, and retired bootstrap history.
-
-1. Pause new writes. Stop the source Server and every other Ledger
-   writer and confirm they have exited. Keep the source stopped.
-2. Take the [final backup after shutdown and restore it to an isolated
-   destination](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
-   Start the `5ad5c2d4` Server with a copy of its original launch
-   configuration pointed at that restore. Use isolated listener and
-   runtime paths and keep Workers disconnected. Require
-   `server check-ready` to succeed with the old build, then stop the
-   verification Server. Keep that same backup for rollback.
-3. Retain the source build and its original configuration, including
-   service or container environment and mounts. Apply the
-   [configuration changes below](#prepare-the-code-only-server-configuration)
-   to a separate copy for the candidate. Keep the same HTTPS origin,
-   local enrollment bootstrap, and existing Client and Worker registrations.
-4. Run one-off `azami server migrate --config server.toml` with the
-   candidate build and the exact configuration and Ledger selected for
-   startup. For containers, use the one-off command under
-   [Docker Compose](#docker-compose-reference) or
-   [Build and run from source](#build-and-run-from-source) with the same
-   candidate image, environment, and mounts as the Server. Point this
-   migration at the approved deployment Ledger. After it succeeds,
-   start the candidate and verify readiness and authenticated access.
-
-Follow [Restore a Ledger backup](#restore-a-ledger-backup) for the
-entire rollback. Stop the candidate Server and Workers and suspend
-automatic restarts before restoring the final pre-migration backup.
-Keep Workers disconnected while checking readiness with the old build
-and its original launch configuration on the restored Ledger. Compare
-Command IDs and receiver-side evidence for writes after the backup cutoff.
-Reconnect Workers only after the restore procedure's conditions are met.
-
-#### Prepare the code-only Server configuration
-
-Remove `client_token_sha256`, `worker_token_sha256`, and
-`worker_pairing_link_ttl_ms` from the candidate Server configuration.
-Unset `AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256` in the
-candidate service or container environment. Use
-[local enrollment administration](#local-enrollment-administration)
-for the configured HTTPS origin.
-
-### Coordinator guide migrations in earlier development builds
-
-Use the following procedure with the original development build and its
-Ledger. From v0.0.3, initialize the baseline at a separate empty
-destination.
+### Apply coordinator guide migrations
 
 SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
 migration 0012 replaces its Message foreign key with a command-result
@@ -180,7 +121,7 @@ before restarting the Server. Workers that have not advertised coordinator
 guide support still receive ordinary Deliveries. The Picker shows the
 manual skill command when the guide is unavailable.
 
-The [migration verification record](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
+The [migration verification record](https://github.com/Miraius-LLC/azami/blob/77e45d7dbdaa5d049b5de35cdb2e7162a142b999/docs/operations/server.md#rehearse-coordinator-guide-migrations)
 covers one run on each backend. Both preserved existing Events, command
 results, and notices; SQLite also passed integrity and foreign-key checks.
 An older server that rejects the migrated Ledger needs a verified
@@ -302,58 +243,12 @@ at startup would prevent existing deployments without the matching CA
 and certificate name from starting. Configure verification explicitly
 for remote databases before deploying.
 
-Configure [local enrollment administration](#local-enrollment-administration)
-in the same Server configuration before enrolling Workers or using the
+Add the [Operator token digest](../getting-started.md#start-a-local-server)
+to the same server configuration before enrolling Workers or using the
 Formation CLI. Start with `azami server start --config server.toml`, then run
 `azami server check-ready --config server.toml` on the server host.
 If the log requests an explicit migration, follow the backup and
 migration steps above.
-
-### Diagnose a slow Ledger writer
-
-The Server logs `ledger_writer_slow` for acquisition waits and holds of at least one second on SQLite and PostgreSQL. Compare `entry`, `phase` and `elapsed_ms` across records using `timestamp_unix_ms`, the time the interval ended.
-An acknowledged hold ends with `commit` or `rollback`. When `elapsed_lower_bound` is true, the Server could not observe that boundary. The diagnostic omits database values and can be dropped if the log queue is full.
-
-For each record, the observed interval runs from approximately
-`timestamp_unix_ms - elapsed_ms` through `timestamp_unix_ms`.
-A system clock adjustment during the interval can shift the start.
-A `hold` from 10,000 to 11,500 ms overlaps an `acquire` from 10,200
-to 11,550 ms, so the hold's `entry` is a candidate for that wait.
-Compare records from the same Ledger. Successive short holds,
-holds without an observed end, and missing records can leave the
-holder unknown. Confirmed timestamps reflect when the Server received
-the database response.
-The timers cover SQLite `BEGIN IMMEDIATE` and PostgreSQL's transaction
-advisory lock. Pool checkout, PostgreSQL's migration session lock,
-and implicit writes such as a Worker display-name update are outside
-these timers.
-
-When native Delivery runs out of time before input, find
-`native_delivery_deadline` in the Worker log by `delivery_id`. Its
-`stage` is the last step reached. `before_adapter` means the Worker
-received Begin's acknowledgement and timed out before calling the input
-adapter. A `permit_remaining_ms_at_ack` of zero means less than one
-millisecond remained. If the record says `admission_unconfirmed`, follow
-its check command before resending. A macOS Claude foreground retry that
-exhausts its own budget appears in the selection diagnostic while time
-remains in the overall Delivery budget.
-
-For each Bind or Begin interval, add `bind_start_offset_ms` or
-`begin_start_offset_ms` to `started_at_unix_ms`, then add `bind_ms` or
-`begin_ms` to get the end. The durations include the RPC round trip.
-Begin also includes any existing admission retries. Compare each interval
-with Server `ledger_writer_slow` entries of the matching operation. For
-example, a Begin from 10,120 to 11,920 ms overlaps a Server interval
-from 10,300 to 11,700 ms with `phase=acquire` and an `entry` ending in
-`::append_delivery_input_with_guard`. That entry is a candidate for the
-wait. Bind uses the shared `append_command_with_admission` entry.
-The Server records have no Delivery ID, so
-concurrent requests can overlap. Only use the overlap to narrow candidates
-when the clock difference is known and materially smaller than the
-overlap. A missing writer record leaves the cause open because waits
-under one second and dropped records are absent. A null Worker timing
-means the step or acknowledgement was absent. The Worker diagnostic
-omits input text, credentials, and pane contents.
 
 ## Configuration files
 
@@ -361,7 +256,7 @@ Server startup and migration read `/etc/azami/config.toml`, then
 `azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
 `$HOME/.config`. These files contribute listener settings from the
 version 1 `[server]` table. Existing unversioned server-only files
-remain readable. See [global TOML migration](../configuration.md#migrate-unversioned-global-toml)
+remain readable. See [user-file migration](../configuration.md#migrate-unversioned-global-toml)
 to convert an existing file to the shared format.
 
 ```toml
@@ -385,12 +280,11 @@ pass its path to both startup and migration. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
 
-The optional server setting `formation_entry_capacity` sets the maximum
-number of outstanding shared-entry proofs and the maximum number of
-open report readers, each counted separately per Server. It defaults
-to 1024 for each. Tune it for concurrent CLI work and available memory.
-A full group returns a temporary failure. Expired entries free space
-on subsequent issuance, and this setting does not extend their lifetime.
+The optional server setting `formation_entry_capacity` sets a separate limit
+per Server for outstanding delivery-write proofs, other shared-entry proofs,
+open report readers, and running delivery writes including their wake retries.
+Each limit defaults to 1024. A full group returns a temporary failure for
+that group. Expired proofs free space on subsequent issuance.
 
 ## Metrics
 
@@ -414,60 +308,21 @@ Install matching Azami builds on the Server and for each OS account
 that will request or approve enrollment or connect to the Server.
 
 1. On the Server host, set the reachable API address and port in `listen`,
-   and the certificate and private key paths in `tls_cert` and `tls_key`.
-   Set `database_url` explicitly and configure
-   [local enrollment administration](#local-enrollment-administration). Start the Server and
+   the certificate and private key paths in `tls_cert` and `tls_key`, and
+   the [SHA-256 digest of the initial Operator token](../getting-started.md#start-a-local-server)
+   in `client_token_sha256`. Set `database_url` explicitly. Start the Server and
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
 2. For a certificate issued by a trusted public CA, continue to enrollment.
-   For a private CA, set `tls_ca` to the PEM file containing the CA
-   certificate in the Server deployment configuration. On the Server host,
-   export the CA certificate with the canonical HTTPS origin.
-
-   ```sh
-   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
-   ```
-
-   Transfer the export over a trusted channel. Import it as each OS
-   account requesting or approving enrollment or connecting to the
-   Server, including the Worker service account.
-
-   ```sh
-   azami worker trust-import azami-trust.json
-   ```
-3. Prepare [the agent and Herdr](../getting-started.md). To register a Worker,
-   start code enrollment in a terminal for its own account.
-
-   ```sh
-   azami worker join https://server.example.com:7420 --code
-   ```
-
-   For an Operator Client, use `azami login https://server.example.com:7420`.
-   Keep any old launch environment for rollback. In the new profile's shell,
-   first run `unset AZAMI_TOKEN` or, in PowerShell,
-   `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
-   Add `--with-worker` when the same OS account needs both credentials.
-
-   For the first Operator, and for any request that includes Client
-   access, use [local enrollment administration](#local-enrollment-administration)
-   on the Server host. Once the Operator has enrolled, that Operator can
-   approve a Worker-only request from a client terminal.
-
-   ```sh
-   azami approve https://server.example.com:7420
-   ```
-
-   Enter the code, review the origin and each requested effect, then read
-   the verification phrase from the live screen of the verified requesting
-   terminal and enter it at the approval prompt. Confirm the approval and
-   let the requester finish registration.
-4. Start the registered Worker using one foreground or
+   For a private CA, [export and import the trust bundle](#provision-private-ca-trust).
+3. Follow [live approval-code registration](../getting-started.md#register-with-a-live-approval-code)
+   to request and approve access for the chosen account. Use the Worker
+   request command listed there when enrolling separately from setup.
+4. If setup has not started the Worker, use one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
-   same origin. Run `azami --json config explain` and confirm that
-   `server_url` is that origin and `credential_source` is `keyring` or
-   `protected_file`. Then check the observed panes.
+   same origin and check the observed panes.
 
    ```sh
    AZAMI_SERVER_URL=https://server.example.com:7420 azami --json pane list --operator
@@ -477,10 +332,30 @@ that will request or approve enrollment or connect to the Server.
    [Worker logs](#read-worker-logs) if the expected pane does not appear.
 
 For TLS failures, check the DNS name, certificate validity, certificate
-chain, and private CA import for the exact origin.
+chain, and private CA import for the exact origin. For supported legacy
+pairing paths, see the
+[CLI conventions](../conventions/cli.md#legacy-worker-pairing).
 
 After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
 so coordinators can identify the machine from an authorized Member seat.
+
+#### Provision private CA trust
+
+Set `tls_ca` to the PEM file containing the public CA certificate in the
+Server deployment configuration. On the Server host, export the
+certificate for the exact HTTPS origin, including any nondefault port.
+
+```sh
+azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
+```
+
+Transfer the bundle over a trusted channel. In each OS account requesting
+or approving enrollment or connecting to the Server, including the Worker
+service account, import it before starting enrollment.
+
+```sh
+azami worker trust-import azami-trust.json
+```
 
 #### Worker connection notices
 
@@ -572,10 +447,17 @@ mounted above. For example, put `postgres-ca.pem` there and set
 the database host name consistent with its certificate and grant the
 container user read access to the CA certificate.
 
-Before first startup, configure the
-[local enrollment administration endpoint](#local-enrollment-administration).
-Give its runtime directory to the container's service UID and publish only
-the HTTPS API port.
+Before first startup, set `operator_token_file` to an unused path in
+an existing protected directory. Generate the first Operator's Client
+token, then print its SHA-256 digest.
+
+```sh
+(umask 077; set -C; openssl rand -hex 32 > "$operator_token_file") &&
+  printf '%s' "$(cat "$operator_token_file")" | openssl dgst -sha256 -r
+```
+
+Put the digest (the first field) in `client_token_sha256` in the
+deployment TOML. Give the Operator the token through a protected channel.
 
 For both startup paths below, follow the server log in a separate
 terminal. Wait for `Server listening` from the current startup, then
@@ -603,23 +485,21 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
-In the new profile's Operator shell, run `unset AZAMI_TOKEN` before
-`azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
-for rollback. Approve through the local administration endpoint inside the
-running container. Run `azami --json config explain` and confirm that
-`server_url` matches the configured HTTPS origin and `credential_source` is
-`keyring` or `protected_file`. Then check an authenticated read.
+On the Operator machine, set `operator_token_file` to the private file
+containing the initial Operator token. Verify authenticated access before
+approving the first registration.
 
 ```sh
-azami --json team list --operator </dev/null
+AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator
 ```
+
+An empty pane list is expected before enrolling a Worker.
 
 ### Docker Compose reference
 
 Use [deploy/compose.yaml](../../deploy/compose.yaml) with the published
 release image. Obtain the version tag and SHA-256 registry digest
-from the release image reference. Set `enrollment_admin.runtime_directory`
-to `/run/azami/admin` for this Compose service. While a published image is pending,
+from the release image reference. While a published image is pending,
 follow [Build and run from source](#build-and-run-from-source).
 
 Set these values in a Compose interpolation file, such as `deployment.env`.
@@ -704,43 +584,6 @@ fresh deployment for work known to be needed. Avoid replaying unresolved
 Commands or Deliveries.
 After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
 
-### Local enrollment administration
-
-On Linux or macOS, create a canonical, absolute runtime directory with
-mode `0700`, owned by the account that runs the Server. Add the
-`enrollment_admin` table to the protected explicit deployment file.
-Set `runtime_directory` to that directory, `https_origin` to the public
-HTTPS origin used by requesters, and `bootstrap_sha256` to the 64-digit
-hexadecimal SHA-256 digest of a separate bootstrap credential. Keep the
-bootstrap configuration on the Server.
-
-Use the same Server account and deployment file when administering
-enrollment. An incorrect UID, deployment file, instance, or origin
-cannot administer the registry. Local processes with the same effective
-UID share this authority. Separate service UIDs are required where
-deployments need an OS-enforced account boundary.
-
-```sh
-azami server admin approve --config server.toml
-```
-
-For the release container, give UID and GID 10001 a private writable
-runtime directory, such as a tmpfs mounted with
-`uid=10001,gid=10001,mode=0700`. Keep the deployment file and TLS mounts
-read-only and use `docker exec --user 10001:10001` to run the local
-administration command inside that container. Publish only the regular
-HTTPS API. The Server fails before Ready if the private endpoint cannot
-be established.
-
-An enrolled Operator can run `azami operator revoke-self` to revoke the
-selected Client credential. If dispatch succeeded but the response could
-not be confirmed, retain the reported HTTPS origin and Client credential
-ID. The Server administrator runs
-`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`
-under the same Server account. The result gives the current active,
-revoked, or unknown status. Use `azami server admin revoke-client` to
-revoke another Client by its ID.
-
 ### Enrollment after Server replacement or restore
 
 Enrollment by approval code requires verified TLS and an Operator who can
@@ -767,17 +610,24 @@ recovery mode until the reset has completed. Running multiple Servers
 against a shared Ledger is outside the scope of the initial release.
 
 1. Set `enrollment_recovery_required = true` in the protected deployment
-   file before starting the replacement. Set a fresh
-   `enrollment_admin.bootstrap_sha256`. Keep Workers stopped.
-2. Run `azami server admin reset --config server.toml` locally. A
-   confirmed response means the reset committed. A matching retry after
-   a lost reply confirms that same reset. The reset revokes restored
-   Client and Worker registrations and closes pending approvals. Team history remains in the Ledger.
-3. Clear `enrollment_recovery_required` and restart with the same
-   replacement bootstrap configuration. Startup refuses to reopen a
-   registry awaiting reset. Verify that a restored credential is refused
-   and record the result before re-enrolling devices. Previously retired
-   bootstrap authorities are refused on subsequent resets.
+   file before starting the replacement. Configure a fresh static
+   Operator credential and remove any static Worker credential. Keep
+   Workers stopped. The recovery deployment serves only the reset API.
+2. Over verified HTTPS, authenticate with the fresh Operator bearer and
+   send `POST /enrollment/recovery-reset`. A confirmed HTTP 204 means the
+   reset committed. A matching retry after a lost reply also returns 204.
+   The reset revokes restored Client and Worker registrations, consumes
+   pre-issued pairing inputs, and closes pending approvals. Team history
+   remains in the Ledger.
+3. Clear `enrollment_recovery_required` and restart with the same fresh
+   Operator. Startup refuses to reopen a registry awaiting reset.
+   Verify that a restored credential is refused and record the result
+   before re-enrolling devices. Provide a fresh static Worker token only
+   if the deployment still needs one.
+
+A deployment Operator can revoke a Client registration by sending
+`DELETE /enrollment/clients/{credential_id}` to its exact origin.
+Use the existing Worker revocation API for Worker Nodes.
 
 ### Build and run from source
 
@@ -812,8 +662,8 @@ Transfer the archive and checksum to a protected directory on the Docker
 host over an authenticated channel such as SSH. Send the commit ID,
 image ID, and archive checksum in the deployment record so the receiving
 operator can verify the transfer. The archive contains the image layers.
-Keep the deployment TOML and PEM files out of the build context and
-transfer them separately through protected configuration.
+Keep the deployment TOML, PEM files, and Operator token out of the build
+context and transfer them separately through protected configuration.
 
 On the deployment host, change to the directory containing the archive
 and checksum file. Compare the received checksum with the deployment
@@ -835,8 +685,6 @@ commit with `docker run --rm --pull=never --entrypoint azami IMAGE_ID --version`
 A stable version prints only its version number.
 Set `image_id` to the verified image ID, including the `sha256:` prefix.
 Set `config_path` and `tls_dir` to the absolute paths prepared above.
-Set `enrollment_admin.runtime_directory` in the Server TOML to
-`/run/azami/admin`, the private runtime mount used below.
 Set `api_host` to the host IP reachable by authorized clients and
 `published_port` and `api_port` to the host and container API ports.
 Choose a unique `container_name` for this replacement so the previous
@@ -847,7 +695,6 @@ run_local_image() {
   docker run --pull=never --platform linux/amd64 \
     --env AZAMI_CONFIG=/run/azami/server.toml \
     --env "PORT=$api_port" \
-    --tmpfs /run/azami/admin:uid=10001,gid=10001,mode=0700 \
     --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
     --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" "$@"
 }
@@ -888,19 +735,15 @@ docker exec "$container_name" azami server check-ready
    procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client
      shutdown, archive, and fresh Ledger steps.
-   - For a `5ad5c2d4` baseline-only Ledger, use the
-     [code-only authentication migration](#code-only-authentication-migration)
-     as the complete replacement and rollback procedure.
-   - For other [approved development Ledger reuse](#replace-the-server),
-     keep Teams open, leave Workers and agents running, and use an already
+   - For [approved development Ledger reuse](#replace-the-server), keep
+     Teams open, leave Workers and agents running, and use an already
      verified backup. If you need a new backup, stop the source Server and
      other Ledger writers for [the backup capture](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
      Prepare and test the fallback reader before switching.
 2. Stop the source container with `compose_server stop server` or
    `docker stop "$old_container_name"` and confirm it exited. Start the
-   staged image at the intended HTTPS origin with the approved database
-   and [code-only Server configuration](#prepare-the-code-only-server-configuration).
-   Follow the [startup migration policy](#startup-migrations).
+   staged image at the intended origin with the approved database and
+   Operator token digest. Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
 3. Check container readiness and authenticated Operator access. For a fresh
@@ -909,13 +752,11 @@ docker exec "$container_name" azami server check-ready
    Worker state.
 4. If the replacement fails, capture its logs and stop it. For the
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
-   using the preserved Ledger and matching deployment. For the code-only
-   migration, restore the pre-migration backup and the old build and
-   configuration as described in the
-   [migration procedure](#code-only-authentication-migration).
-   For other development replacements, start the verified fallback reader
-   for the current Ledger at the same origin. For Compose, pin that
-   fallback's image tag and digest. For a local image, start the verified fallback image with the
+   using the preserved Ledger and matching deployment. For development
+   builds, start the verified fallback reader for the current Ledger at
+   the same origin. An older Server may submit waiting Messages a second time.
+   For Compose, pin that fallback's image tag and
+   digest. For a local image, start the verified fallback image with the
    matching deployment configuration. If recovery requires a backup
    restore, follow the approved restore procedure for that backup.
 

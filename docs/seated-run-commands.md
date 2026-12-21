@@ -40,7 +40,9 @@ The command fills vacant Roles and returns the generated Member IDs. It does
 not create Roles, replace occupants, start agents or install hooks. Duplicate,
 occupied, stale or ambiguous selections reject the entire batch. Repeated
 `--add ROLE@LABEL` is equivalent; conflicting positional/flag lists fail.
-Use the returned Member IDs for Task recipients, never derive them yourself.
+For Tasks and same-Team Messages, address a recipient by exact Role or
+Member ID. Use the returned IDs when a command requires an explicit
+Member ID.
 From each new pane, verify with `azami member show` and `azami task list`.
 
 ## Create Roles and seat their first Members

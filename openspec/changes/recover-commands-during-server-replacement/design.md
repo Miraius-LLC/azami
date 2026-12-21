@@ -20,7 +20,7 @@ their expiration records.
 | --- | --- |
 | Proven unsent request or typed transient refusal before execution | Retry within the original deadline with the same authority, input and Command ID. A generic 503 or lost reply does not establish that a write was unsent. |
 | Transient failure or lost reply from a read | Resume at the same authority, target and first unconfirmed cursor. Keep accepted pages and completed targets. A replacement reader must not cause a duplicate page, skip an unseen item, or reset a wait. |
-| Write with a possibly lost result | For create/write, use existing Formation Entry reconcile-only preparation and execution to read and validate the recorded command. Return the matching result. Conflict remains a conflict, and an empty or inaccessible record remains uncertain. Never turn a lookup miss into a fresh write. Other writes keep their existing authoritative lookup if available, otherwise report uncertainty. |
+| Write with a possibly lost result | For create/write, use existing Formation Entry reconcile-only preparation and execution to read and validate the recorded command. Return the matching result. Conflict remains a conflict, and an empty or inaccessible record remains uncertain. A lookup-only invocation stays read-only. Follow settle-unknown-writes for an exact repeat of an eligible write already attempted in this invocation. Other writes keep their existing authoritative lookup if available, otherwise report uncertainty. |
 | Authority, binding, configuration, TLS verification or protocol refusal | Fail immediately and preserve the existing diagnostic. |
 
 Apply this boundary to every Formation dispatch entry. Cover shared

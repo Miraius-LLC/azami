@@ -58,9 +58,15 @@ SHALL identify the necessary existing operation or configuration source.
 
 #### Scenario: Restart applies an approved managed Worker plan
 
-- **WHEN** an approved adapter change is pending and the user restarts the managed Worker
+- **WHEN** an approved adapter change can be applied and the user restarts the managed Worker
 - **THEN** the existing restart flow updates the managed service definition and matching manifest before starting the replacement
 - **AND** status reports applied only after the current delivery child reports the approved effective endpoint or confirms the adapter is absent
+
+#### Scenario: Restart a stopped Worker while the approved adapter is unavailable
+
+- **WHEN** the managed Worker is stopped and the approved adapter endpoint cannot be resolved or reached
+- **THEN** restart starts the Worker from its verified saved definition
+- **AND** status reports the adapter settings as pending
 
 #### Scenario: Both endpoints respond while the old Worker is running
 

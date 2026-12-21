@@ -11,7 +11,7 @@ disable-model-invocation: true
 - Run `azami member show` in the intended pane to confirm its active seat.
   Check the Team and Member before acting. A pane label selects a target and
   does not establish your identity.
-- Open the picker from the intended source pane with `herdr plugin action invoke azami.open`, then leave review and confirmation to the person using the screen.
+- Open a workspace and select the intended source pane. Run `herdr plugin action invoke azami.open`, then leave review and confirmation to the person using the screen.
 - If the intended pane is missing or ambiguous, check the Worker connection
   and the current conversation before retrying.
 - Use Azami Tasks and Messages to reach other agents. Use Herdr pane controls
@@ -20,3 +20,9 @@ disable-model-invocation: true
   again. A visible pane can still show an earlier observation. Use the
   recovery instructions returned by Azami and keep the original Command ID
   when checking whether a prior action completed.
+- Run `azami worker status` and compare the saved adapter socket with the
+  socket of the Herdr session containing the pane. For a first installation,
+  set `AZAMI_WORKER_PROVIDER_SOCKET` to the intended socket when running
+  `azami worker install`. To change the socket saved by an existing service,
+  run `azami worker uninstall` first, then install with the new socket.
+  Enrollment and receipts are retained.

@@ -30,6 +30,7 @@ impl WorkerTransport {
             node_id: node,
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
+            window_id: None,
         };
         let generation = &request.connection_generation;
         if !bounded(generation)
