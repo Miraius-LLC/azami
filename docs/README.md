@@ -6,7 +6,7 @@
 | --- | --- |
 | Install Azami and set up agent integrations | [Getting started](getting-started.md) |
 | Start a Worker automatically at login | [macOS](worker-service.md) · [Linux](worker-service-linux.md) |
-| Register a machine and start a Formation Team | [HTTPS registration](getting-started.md#register-with-a-live-approval-code) · [Local SQLite trial](getting-started.md#try-a-local-sqlite-server) · [First Team](getting-started.md#create-a-team) |
+| Register a machine and start a Formation Team | [HTTPS registration](getting-started.md#register-with-a-live-approval-code) · [Local SQLite trial](getting-started.md#try-a-local-sqlite-server) · [First Team](getting-started.md#start-a-team-with-herdr) |
 | Upgrade from v0.0.2 or an older 0.0.3-dev | [Coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |

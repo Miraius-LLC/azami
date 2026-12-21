@@ -30,7 +30,7 @@ maintenance interval before considering the migration for a retained Ledger.
 
 The baseline schema is the retained Ledger at `a31f0daa` through PostgreSQL
 0018. The candidate is migration
-[`0019_direct_report_delivery.sql`](../../../packages/storage/migrations/postgres/0019_direct_report_delivery.sql).
+`0019_direct_report_delivery.sql`.
 The candidate SQL SHA-256 is
 `8d27d2e5ca3ecc332b907236904d1e0cd0372cba5baa83519f4a188e9a9a3caa`.
 The production adapter entry point is `packages/storage/src/postgres.rs:343`.

@@ -171,7 +171,7 @@ These December 6–7 development entries describe the
   command that reads its body from standard input. The header also gives
   the `azami inbox` command for that Run and Member. In the terminal, the
   inbox shows the Assignment's recorded allowed paths and acceptance
-  conditions. See [the first Run guide](docs/getting-started.md#start-a-formation-run).
+  conditions. See [the first Team guide](docs/getting-started.md#start-a-team-with-herdr).
 - `azami assign` rejects a new command ID that is blank or contains
   control characters, such as a line break, before saving the Assignment.
   If such an ID was stored earlier, the Worker defers that Delivery with
@@ -291,7 +291,7 @@ These December 6–7 development entries describe the
   HTTPS origin or an HTTP origin with a loopback IP literal.
 - The release guidance points to the CLI for Run setup and seating
   while the Herdr Formation picker is unavailable. See
-  [starting a Formation Run](docs/getting-started.md#start-a-formation-run).
+  [the current Team setup guide](docs/getting-started.md#start-a-team-with-herdr).
 - Formation help shows Member status with `--as-member`, Assignment
   summaries and repeatable acceptance conditions, report lookup, and
   command ID examples for recovering uncertain results.
