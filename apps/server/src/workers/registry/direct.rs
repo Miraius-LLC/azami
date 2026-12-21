@@ -665,10 +665,13 @@ impl WorkerConnections {
                 if pane.is_some_and(|pane| pane != offer.pane) || waiting.contains(id.as_str()) {
                     return true;
                 }
+                // Expiry rules out a new offer, but an active attempt may still
+                // report a handoff for input submitted before the deadline.
                 if id.starts_with("delivery:message:")
                     && offer
                         .expires_ms
                         .is_some_and(|deadline| deadline <= as_of_ms)
+                    && (offer.withdrawn || offer.handed_off.is_some())
                 {
                     offer.withdraw(id, &direct.sender);
                     return false;

@@ -774,10 +774,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let confirmed = "delivery:report:retention-fixture";
         let expired = "delivery:message:expired-retention-fixture";
         let live = "delivery:message:live-retention-fixture";
+        let crossing_deadline = "delivery:message:in-flight-at-expiry";
         for (id, deadline) in [
             (confirmed, None),
             (expired, Some(1)),
             (live, Some(i64::MAX)),
+            (crossing_deadline, Some(1)),
         ] {
             transport.connections.send_direct(
                 "node",
@@ -797,6 +799,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             );
             assert_eq!(next(&mut subscription).await.delivery_id, id);
         }
+        transport.connections.finish_direct_offer(
+            "node",
+            generation,
+            expired,
+            "sender-window",
+            (true, None, false),
+        );
         transport
             .withdraw_confirmed_direct_offer(confirmed, true)
             .await;
@@ -808,12 +817,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         assert_eq!(
             transport.connections.direct_offer_count("node", generation),
-            3
+            4
         );
         transport.push_direct_node("node", None).await;
         assert_eq!(
             transport.connections.direct_offer_count("node", generation),
-            1
+            2,
+            "an in-flight offer can still report a handoff across its deadline"
         );
         let withdrawal = next(&mut subscription).await;
         assert_eq!(withdrawal.delivery_id, expired);
@@ -821,13 +831,15 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             withdrawal.action.as_known(),
             Some(DeliveryAction::WithdrawDirect)
         );
-        assert!(
-            transport
-                .connections
-                .direct_offer_placement("node", generation, live, "sender-window", None)
-                .unwrap()
-                .is_some()
-        );
+        for id in [live, crossing_deadline] {
+            assert!(
+                transport
+                    .connections
+                    .direct_offer_placement("node", generation, id, "sender-window", None)
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
     let mut first = connect("generation");
     observe("generation", 1, "run:b", "run:b", "recipient-window").await;
