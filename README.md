@@ -17,8 +17,9 @@
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
 coordinating Claude Code and Codex agents across machines. A coordinator
 assigns bounded work through one self-hosted server, with a Worker on each
-machine. Agents run in panes in Herdr, a terminal workspace manager. A
-reusable Formation file defines team roles and work defaults.
+machine. A reusable Formation file defines team roles and work defaults.
+Use the CLI directly or add the optional [Herdr integration](plugins/herdr/README.md)
+for terminal workspaces and the Formation picker.
 
 <a id="try-it"></a>
 
@@ -58,7 +59,7 @@ or production environments, or divide a large project across machines.
 A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-On each machine, the Worker observes the agent sessions in Herdr panes.
+On each machine, the Worker verifies eligible local agent sessions.
 It sends Messages directly to eligible Codex and Claude Code sessions and
 records the reason when it detects a condition that prevents Delivery. In
 stock Claude Code, a switch can leave the earlier seat visible, and that

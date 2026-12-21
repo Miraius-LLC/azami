@@ -316,7 +316,8 @@ that will request or approve enrollment or connect to the Server.
    machines. The commands below use `https://server.example.com:7420`.
 2. For a certificate issued by a trusted public CA, continue to enrollment.
    For a private CA, [export and import the trust bundle](#provision-private-ca-trust).
-3. Prepare [the agent and Herdr](../getting-started.md). Clear any inherited
+3. [Set up the agent](../getting-started.md). Select the Herdr plugin if you
+   use Herdr and want its picker. Clear any inherited
    `AZAMI_TOKEN` in the requesting terminal before enrollment so an
    Operator login can select the newly enrolled credential. To register a
    Worker, start code enrollment in a terminal for its account.
