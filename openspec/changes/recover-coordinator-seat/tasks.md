@@ -7,7 +7,7 @@
 
 ## 2. Move the seat and resume delivery
 
-- [ ] 2.0 Use the integration line with the existing window-bearing `MemberRebound`, its durable delivery-seat projection and the direct Delivery claim path. Verify the window survives replay on SQLite and PostgreSQL before implementing address-only recovery.
+- [x] 2.0 Use the integration line with the existing window-bearing `MemberRebound`, its durable delivery-seat projection and the direct Delivery claim path. Verify the window survives replay on SQLite and PostgreSQL before implementing address-only recovery.
 
 - [ ] 2.1 On SQLite and PostgreSQL, advance one placement in the shared writer. Test an address-only change with the same session, changed generation or revision, occupied target, closed Team, old proof fencing, concurrent claims, repeated Command ID and lost reply. After restart or replay, require the new window to remain stored and the original Command ID to resolve only from the current destination and its freshly verified revision. On the same Node, pane and session, reject old Prepare and prevent a returning old window from obtaining fresh Prepare or input. Preserve Member, Role and work for a Member and a coordinator.
 - [ ] 2.2 On both SQLite and PostgreSQL, arrange the two writer orders. With the old direct claim committed first and no outcome, require zero body offers to the new window even if the old offer is delayed. With the seat commit first, require the old claim to fail and exactly one offer to the new window with the original Delivery ID. Cover legacy admission first, late Receipts tied to the old Delivery, and same-Command-ID lookup without a second offer or notice slot.
