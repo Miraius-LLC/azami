@@ -65,6 +65,27 @@ Originals:
 - [Limit-only plan extract](fixtures/sent-message-receipt-lookup/limit-only-plan.json),
   SHA-256 `a89827ca2ccd650365f81622a7616f82c3e2f577ef6e961fc1f5946571c4e874`.
 
+## Release integration
+
+Repeated the same work-count comparison on release integration baseline
+`dfd883285de72ef5da804cf3f930cece5e0fd34f` and candidate
+`d3ff29c90dec99b14af4593f78e114ca129bba92`. This branch also projects the
+Node that may still report an outcome. The query preserved that field.
+Both history sizes gave the same counts.
+
+| View | SQLite VM steps, before → after (median) | PostgreSQL local blocks hit or read, before → after |
+| --- | ---: | ---: |
+| Recent | 5,087 → 5,142 | 14 → 19 |
+| Unresolved | 8,400 → 7,616 | 101 → 106 |
+
+The warmed baseline samples were identical in both backends. PostgreSQL
+again examined about 117 rows across two bounded fallback lookups per
+read. The shared classification regression passed on SQLite and on
+disposable PostgreSQL 19.
+
+[Release work counts](fixtures/sent-message-receipt-lookup/release-work.tsv)
+SHA-256 `89792ebd74488006143977db3eea78fe3f4000b157666b3ca107eab3af7e2375`.
+
 ## Decision
 
 Use the existing exact Event ID lookup first. When it misses an admitted
