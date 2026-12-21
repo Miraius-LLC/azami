@@ -3367,11 +3367,11 @@ pub mod native_input {
                     }
                 };
             if let Some(turn) = active_turn {
+                if !verify_conversation(&mut connection).await {
+                    return Err(before_input().into());
+                }
                 verify_window().await?;
-                if !verify_conversation(&mut connection).await
-                    || Instant::now() >= request.deadline
-                    || permit_expired()
-                {
+                if Instant::now() >= request.deadline || permit_expired() {
                     return Err(before_input().into());
                 }
                 let steer = serde_json::json!({
@@ -3444,11 +3444,11 @@ pub mod native_input {
             },
         })
         .to_string();
+        if !verify_conversation(&mut connection).await {
+            return Err(before_input().into());
+        }
         verify_window().await?;
-        if !verify_conversation(&mut connection).await
-            || Instant::now() >= request.deadline
-            || permit_expired()
-        {
+        if Instant::now() >= request.deadline || permit_expired() {
             return Err(before_input().into());
         }
         let reply = until(request.deadline, async {
