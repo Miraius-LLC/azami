@@ -2264,6 +2264,7 @@ mod tests {
             Ok(true),
             "an eligible Message scan must wake the stream"
         );
+        assert!(Instant::now() >= recovery.next_message_scan);
     }
 
     #[test]
