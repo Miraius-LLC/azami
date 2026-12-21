@@ -76,7 +76,7 @@ impl PaneObservation {
     }
 
     // An independent launch is not a pane where a terminal window can reappear.
-    fn may_hide_window(&self) -> bool {
+    pub(crate) fn may_hide_window(&self) -> bool {
         self.window_id.is_none() && !self.is_independent_launch()
     }
 

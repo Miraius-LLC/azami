@@ -25,6 +25,11 @@ coordinator identity without recreating the Team or its Tasks.
   Verify recovery after a real Claude Code Remote Control switch
   before shipping.
 
+An enrolled Worker can also start a separate Team from its verified
+source pane after the old window disappears. Creating that Team preserves
+the original seat. A reused pane number establishes no continuity for
+self-reconnect. The existing authorized rebind workflow remains available.
+
 ## Capabilities
 
 ### New Capabilities

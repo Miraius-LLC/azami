@@ -1595,6 +1595,45 @@ impl WorkerConnections {
         .unwrap_or(false)
     }
 
+    pub(crate) fn observed_create_source(
+        &self,
+        node: &str,
+        pane: &str,
+        session: &str,
+    ) -> Option<azami_storage::ObservedCreateSource> {
+        self.with_active_projection(node, |_, projection| {
+            if !projection.is_current() {
+                return None;
+            }
+            let PaneView::Current(current) = projection.pane(pane) else {
+                return None;
+            };
+            current.observation.foreground_launch()?;
+            projection.current_input_binding_revision(node, pane, session)?;
+            let window = unique_seating_window(projection, pane)?;
+            if projection
+                .panes()
+                .any(|pane| pane.observation.may_hide_window())
+            {
+                return None;
+            }
+            let current_windows = projection
+                .panes()
+                .filter_map(|pane| pane.observation.window_id.clone())
+                .collect();
+            Some(azami_storage::ObservedCreateSource {
+                binding: SeatBinding {
+                    node_id: node.into(),
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    window_id: Some(window),
+                },
+                current_windows,
+            })
+        })
+        .flatten()
+    }
+
     pub(super) fn observed_seat_identity(
         &self,
         binding: &SeatBinding,

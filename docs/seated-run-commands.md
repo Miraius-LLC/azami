@@ -121,8 +121,15 @@ If the command gives an uncertain result, use
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
-read the Team's open Tasks. For lost Worker history, unsupported providers,
-or a changed Herdr instance, follow the authorized recovery steps below.
+read the Team's open Tasks.
+
+If Herdr restarts and the Worker cannot connect the old seat to the new
+foreground, ask the current coordinator to [rebind the Member's seat](#restore-a-members-seat).
+For a coordinator seat, ask the owning Operator to [restore the coordinator](#restore-the-coordinators-seat).
+
+To start a separate Team from that pane, run `azami team create` with the
+registered Worker. The new Team uses the verified current conversation.
+The old Team keeps its seat, Tasks, and Messages.
 
 ## Restore a Member's seat
 
