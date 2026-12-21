@@ -104,3 +104,51 @@ if a confirmed case falls outside it. Compare the same two views on a
 dense recipient Team with the corresponding Receipt distance and preserve
 the indexed bound. Reopen the limit-only approach only if both backends
 bound visited rows before sorting on that fixture.
+
+## Dense legacy outbox follow-up
+
+### Preregistration
+
+Hold recipient Ledger history at 2,048 contiguous Events in one Team and
+vary the sender's admitted legacy notice count through 32, 128 and 512.
+Every eighth notice has a matching compact Receipt; the rest have no
+Receipt. Compare the exact-ID baseline to the candidate on the recent
+and unresolved views. Use SQLite VM steps and a separate instrumented query
+to count fallbacks. Use PostgreSQL plan loops, rows visited and local
+buffers. Repeat each condition three times. Check the returned unresolved
+total, including when only the first 20 entries are returned. The
+per-notice sequence cap must hold even in the dense case. Report
+request cost growth across candidate counts without implying a fixed
+request-level ceiling.
+
+### Results
+
+The dense follow-up used the same SQLite 3.55.0 and disposable PostgreSQL
+19.0 setup as the earlier comparison. It uses release boundary-test
+revision `2fe9a68a3`, with the same production SQL as the prior
+candidate. All three samples in every cohort agreed on query results,
+fallback counts and PostgreSQL buffer counts. SQLite step counts varied
+slightly with statement preparation. Timings were not measured.
+
+| Legacy notices | Unresolved SQLite VM steps, before → after (median) | Unresolved PostgreSQL local blocks, before → after | Candidate fallback calls / approximate PostgreSQL rows visited | Unresolved total, before → after |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 12,226 → 206,727 | 161 → 588 | 32 / 32,772 | 32 → 28 |
+| 128 | 45,271 → 823,005 | 1,026 → 2,704 | 128 / 131,087 | 128 → 112 |
+| 512 | 178,519 → 3,289,053 | 4,122 → 12,211 | 512 / 524,349 | 512 → 448 |
+
+The recent view made 20 fallbacks in every candidate cohort on both
+backends. At 512 legacy notices, its SQLite VM steps were 14,337 → 137,210
+and PostgreSQL visited approximately 20,483 rows across those lookups.
+The unresolved view still returns at most 20 rows but counts each
+unresolved candidate. Each fallback search covers at most 1,024 sequence
+positions. This bounds the lookup for one notice, while total read work
+grows with admitted legacy notices missing an exact-ID Receipt. The
+PostgreSQL visit counts use rounded per-loop plan statistics.
+
+The shared regression accepts a compact Receipt at offset 1,024,
+keeps a Receipt at offset 1,025 unconfirmed, and prefers the exact-ID
+Receipt when both forms exist. The offsets use global Ledger sequence
+positions. Historical incident offsets were unavailable to this seat.
+
+[Dense work counts](fixtures/sent-message-receipt-lookup/dense-work.tsv),
+SHA-256 `289b22ed864446d463941f64a5852cc46b6ed67cd99d2c9b46f339baab84bdf3`.
