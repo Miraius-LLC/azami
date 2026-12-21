@@ -138,6 +138,7 @@ struct Choices {
     // aliases currently backed by the native terminal instead of the plugin
     fallback: HashMap<TargetId, TargetId>,
     hidden: HashSet<TargetId>,
+    ttys_published_during_ambiguity: HashSet<TargetId>,
     native_pins: HashMap<Process, TargetId>,
 }
 
@@ -177,7 +178,11 @@ impl Windows {
                     return Some(identity);
                 };
                 let observation = &choice.observation;
-                if observation.target == identity.target {
+                if observation.target == identity.target
+                    || choices
+                        .ttys_published_during_ambiguity
+                        .contains(&identity.target)
+                {
                     return Some(identity);
                 }
                 let proof = choice.alias.as_ref().filter(|alias| {
@@ -203,19 +208,13 @@ impl Windows {
         evidence: impl Fn(&TargetId) -> Option<(Leader, ProcessConversation)>,
     ) -> Panes {
         let mut choices = self.choices.lock().expect("window choices");
-        choices.canonical.retain(|target, choice| {
-            let observation = &choice.observation;
-            native.contains_key(target)
-                || plugin
-                    .get(&observation.target)
-                    .is_some_and(|pane| pane.observation.window_id == observation.window_id)
-        });
         choices.native_pins.retain(|process, terminal| {
             native.contains_key(terminal)
                 || plugin.values().any(|pane| pane.process == Some(*process))
         });
         choices.fallback.clear();
         choices.hidden.clear();
+        choices.ttys_published_during_ambiguity.clear();
         let mut current: Panes = plugin
             .iter()
             .filter(|(target, _)| !target.0.starts_with("tty:"))
@@ -233,14 +232,33 @@ impl Windows {
                     .or_insert(Some(pane));
             }
         }
+        let ambiguous = |process: Option<Process>| {
+            process.is_some_and(|process| matches!(counterparts.get(&process), Some(None)))
+        };
         current.retain(|target, pane| {
-            let ambiguous = pane
-                .process
-                .is_some_and(|process| counterparts.get(&process) == Some(&None));
-            if ambiguous {
+            if ambiguous(pane.process) {
                 choices.hidden.insert(target.clone());
+                false
+            } else {
+                true
             }
-            !ambiguous
+        });
+        let Choices {
+            canonical, hidden, ..
+        } = &mut *choices;
+        canonical.retain(|target, choice| {
+            let observation = &choice.observation;
+            if let Some(alias) = &choice.alias
+                && ambiguous(Some(alias.process))
+            {
+                current.remove(&observation.target);
+                hidden.insert(observation.target.clone());
+                return true;
+            }
+            native.contains_key(target)
+                || plugin
+                    .get(&observation.target)
+                    .is_some_and(|pane| pane.observation.window_id == observation.window_id)
         });
 
         // An adapter-only view cannot make the old native window look gone.
@@ -341,6 +359,28 @@ impl Windows {
                     entry.insert(chosen)
                 }
             };
+            if ambiguous(local.process)
+                || choice
+                    .alias
+                    .as_ref()
+                    .is_some_and(|alias| ambiguous(Some(alias.process)))
+            {
+                // Keep the saved choice for recovery, but publish only the
+                // independently verified TTY while the plugin claims conflict.
+                let alias_target = choice.observation.target.clone();
+                if alias_target != *target {
+                    choices.hidden.insert(alias_target.clone());
+                    choices.fallback.remove(&alias_target);
+                    current.remove(&alias_target);
+                }
+                if evidence.is_some() {
+                    current.insert(target.clone(), local.clone());
+                    choices
+                        .ttys_published_during_ambiguity
+                        .insert(target.clone());
+                }
+                continue;
+            }
             if choice.observation.target == *target && choice.process != local.process {
                 if let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
                     && self.publishes_observations

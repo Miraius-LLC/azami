@@ -1347,6 +1347,7 @@ mod tests {
         UnreadablePin,
         UnavailableDirectory,
         AmbiguousPlugin,
+        SavedAlias { still_reported: bool },
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1371,6 +1372,26 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported() {
+        check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
+            still_reported: true,
+        })
+        .await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent() {
+        check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
+            still_reported: false,
+        })
+        .await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_claude_pin_delivery(fixture: ClaudePinFixture) {
         use std::{
             io::{BufRead as _, BufReader, Read as _, Write as _},
@@ -1387,9 +1408,10 @@ mod tests {
 
         use crate::claude::ClaudeHost;
 
-        const DUPLICATES: [&str; 2] = ["plugin-a", "plugin-b"];
-
-        struct Terminal(Option<(u32, std::num::NonZeroU64)>);
+        struct Terminal {
+            process: (u32, std::num::NonZeroU64),
+            panes: &'static [&'static str],
+        }
 
         impl ObservationUpdates for Terminal {
             fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -1400,17 +1422,20 @@ mod tests {
                 &self,
                 _: &TargetId,
             ) -> Option<(u32, std::num::NonZeroU64)> {
-                self.0
+                Some(self.process)
+            }
+
+            fn foreground_claude_conversation(&self, _: &TargetId) -> Option<&str> {
+                Some("broken")
             }
         }
 
         impl WorkerHost for Terminal {
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-                let Some(process) = self.0 else {
-                    return Box::pin(std::future::ready(Err(HostUnavailable)));
-                };
-                let panes = DUPLICATES
-                    .into_iter()
+                let panes = self
+                    .panes
+                    .iter()
+                    .copied()
                     .map(|id| PaneObservation {
                         target: TargetId(id.into()),
                         window_id: Some(id.into()),
@@ -1425,7 +1450,10 @@ mod tests {
                     .collect();
                 Box::pin(std::future::ready(Ok(ObservationSubscription {
                     initial: ObservationSnapshot { panes },
-                    updates: Box::new(Terminal(Some(process))),
+                    updates: Box::new(Terminal {
+                        process: self.process,
+                        panes: self.panes,
+                    }),
                 })))
             }
 
@@ -1511,14 +1539,18 @@ while True:
             terminals.push((terminal, output));
         }
 
-        let host = |process| {
-            ClaudeHost::new(Some(Arc::new(Terminal(process))))
+        let host = |panes: &'static [&'static str]| {
+            let terminal = Arc::new(Terminal {
+                process: broken_process.unwrap(),
+                panes,
+            });
+            ClaudeHost::new(Some(terminal))
                 .with_window_pins(pins.clone(), true)
                 .with_test_config(root.path().to_owned())
         };
-        let original = host(None);
-        drop(original.observe().await.unwrap());
-        let identities = original.native_sessions().await.unwrap();
+        let plain = ClaudeHost::new(None).with_test_config(root.path().to_owned());
+        drop(plain.observe().await.unwrap());
+        let identities = plain.native_sessions().await.unwrap();
         let target = |session| {
             identities
                 .iter()
@@ -1543,9 +1575,23 @@ while True:
             offer
         };
         let issued = offer(&broken, "1234abcd");
+        let saved_alias = matches!(fixture, ClaudePinFixture::SavedAlias { .. });
+        let original = host(if saved_alias { &["plugin-a"] } else { &[] });
+        let published = original.observe().await.unwrap().initial;
         let pin = pins.join(hex::encode(Sha256::digest(&broken.0)));
-        assert!(pin.is_file());
-        if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
+        let saved = std::fs::read(&pin).unwrap();
+        if saved_alias {
+            assert!(
+                published
+                    .panes
+                    .iter()
+                    .any(|pane| pane.target.0 == "plugin-a")
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["alias"]["target"],
+                "plugin-a"
+            );
+        } else if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
             std::fs::rename(&pins, root.path().join("saved-windows")).unwrap();
             std::fs::write(&pins, b"not a directory").unwrap();
         } else {
@@ -1555,17 +1601,46 @@ while True:
             let path = entry.unwrap().path();
             let mut registration: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            if registration["sessionId"] == "broken" {
+            if !saved_alias && registration["sessionId"] == "broken" {
                 registration["sessionId"] = "replacement-conversation".into();
                 std::fs::write(path, registration.to_string()).unwrap();
             }
         }
 
-        let duplicates = matches!(fixture, ClaudePinFixture::AmbiguousPlugin);
-        let replacement = Arc::new(host(if duplicates { broken_process } else { None }));
+        let (plugin_panes, blocked): (&[_], &[_]) = match fixture {
+            ClaudePinFixture::AmbiguousPlugin
+            | ClaudePinFixture::SavedAlias {
+                still_reported: true,
+            } => (&["plugin-a", "plugin-b"], &["plugin-a", "plugin-b"]),
+            ClaudePinFixture::SavedAlias {
+                still_reported: false,
+            } => (
+                &["plugin-b", "plugin-c"],
+                &["plugin-a", "plugin-b", "plugin-c"],
+            ),
+            _ => (&[], &[]),
+        };
+        let replacement = Arc::new(host(plugin_panes));
         let subscription = replacement.observe().await.unwrap();
         let published = &subscription.initial;
-        assert_eq!(published.panes.len(), 2);
+        let mut published_targets: Vec<_> = published
+            .panes
+            .iter()
+            .map(|pane| pane.target.0.as_str())
+            .collect();
+        published_targets.sort_unstable();
+        let mut expected = [broken.0.as_str(), healthy.0.as_str()];
+        expected.sort_unstable();
+        assert_eq!(published_targets, expected);
+        let mut projected: Vec<_> = replacement
+            .native_sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|identity| identity.target.0)
+            .collect();
+        projected.sort_unstable();
+        assert_eq!(projected, expected);
 
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
@@ -1581,7 +1656,7 @@ while True:
             "application/proto",
             Vec::new(),
         );
-        let attempts = if duplicates { 4 } else { 2 };
+        let attempts = 2 + blocked.len();
         let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
             vec![outcome_ack; attempts],
             &capabilities,
@@ -1607,12 +1682,10 @@ while True:
         deliveries.push(issued.clone(), &send);
         deliveries.push(issued, &send);
         deliveries.push(offer(&healthy, "abcd1234"), &send);
-        if duplicates {
-            for (target, reference) in DUPLICATES.into_iter().zip(["aa11aa11", "bb22bb22"]) {
-                let mut denied = offer(&TargetId(target.into()), reference);
-                denied.message.get_or_insert_default().body = "Ambiguous offer body".into();
-                deliveries.push(denied, &send);
-            }
+        for (&target, reference) in blocked.iter().zip(["aa11aa11", "bb22bb22", "cc33cc33"]) {
+            let mut denied = offer(&TargetId(target.into()), reference);
+            denied.message.get_or_insert_default().body = "Ambiguous offer body".into();
+            deliveries.push(denied, &send);
         }
         for _ in 0..attempts {
             tokio::time::timeout(Duration::from_secs(5), deliveries.advance(&send))
@@ -1620,19 +1693,25 @@ while True:
                 .unwrap()
                 .unwrap();
         }
-        if !duplicates {
+        if blocked.is_empty() {
             assert!(deliveries.events.is_empty());
         }
         assert_eq!(server.await.unwrap().len(), attempts);
-        if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
+        if saved_alias {
+            assert_eq!(std::fs::read(pin).unwrap(), saved);
+        } else if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
             assert_eq!(std::fs::read(pins).unwrap(), b"not a directory");
         } else {
             assert_eq!(std::fs::read(pin).unwrap(), b"invalid pin");
         }
 
-        for ((mut terminal, mut output), session) in terminals
-            .into_iter()
-            .zip(["replacement-conversation", "healthy"])
+        let conversation = if saved_alias {
+            "broken"
+        } else {
+            "replacement-conversation"
+        };
+        for ((mut terminal, mut output), session) in
+            terminals.into_iter().zip([conversation, "healthy"])
         {
             terminal.stdin.take().unwrap().write_all(b"\n").unwrap();
             let mut bytes = Vec::new();
