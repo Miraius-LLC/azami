@@ -300,9 +300,12 @@ stop those new Workers first and reconnect matching Workers.
 When an older Worker build must use an explicit Worker deployment file,
 remove `[worker].display_name` from that file before starting the build.
 Older Workers ignore the default name file and preserve any name already
-stored by the Server. An older Server cannot open a Ledger migrated by a
-build with a newer migration history. Use the verified compatible Ledger
-during rollback.
+stored by the Server. An older Server needs both the applied migration
+history and support for all active Event versions. For example, an owned
+Codex Delivery can use new Event versions that activate during reader
+registration, even before readiness or the first Task. If the previous
+build cannot open the Ledger, restore a verified pre-activation backup to a
+separate database and account for writes made after that backup.
 
 ## Roll back deliberately
 
