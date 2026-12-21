@@ -102,13 +102,23 @@ impl ClaudeLaunches {
     }
 
     fn record(&self, panes: &Panes, evidence: &BTreeMap<String, ClaudeEvidence>) {
-        let mut observed = self.observed.lock().expect("observed Claude sessions");
-        observed.retain(|target, _| {
-            evidence
-                .get(target)
-                .is_some_and(|stamp| !stamp.continuity_only)
-                && panes.get(target).is_some_and(|pane| pane.session.is_some())
-        });
+        {
+            let mut observed = self.observed.lock().expect("observed Claude sessions");
+            observed.retain(|target, _| {
+                evidence
+                    .get(target)
+                    .is_some_and(|stamp| !stamp.continuity_only)
+                    && panes.get(target).is_some_and(|pane| pane.session.is_some())
+            });
+            for (target, stamp) in evidence {
+                if !stamp.continuity_only
+                    && let Some(session) = panes.get(target).and_then(|pane| pane.session.as_ref())
+                    && observed.get(target) != Some(&session.id)
+                {
+                    observed.insert(target.clone(), session.id.clone());
+                }
+            }
+        }
         const MAX_LAUNCHES: usize = 512;
         let mut history = self.history.lock().expect("Claude launches");
         for (pane, stamp) in evidence {
@@ -116,9 +126,6 @@ impl ClaudeLaunches {
                 continue;
             }
             if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
-                if observed.get(pane) != Some(&session.id) {
-                    observed.insert(pane.clone(), session.id.clone());
-                }
                 let seen = history.launches.iter().position(|seen| {
                     seen.target.0 == *pane
                         && seen.binding == session.id
@@ -501,6 +508,41 @@ impl PaneQualifier for Qualification {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_current_qualified_session_can_skip_a_startup_probe() {
+        let launches = ClaudeLaunches::default();
+        let target = TargetId("fixture-pane".into());
+        let name = target.0.clone();
+        let proof = ClaudeEvidence {
+            process: (std::process::id(), std::num::NonZeroU64::MIN),
+            terminal_peer: None,
+            continuity_only: false,
+        };
+        let pane = |session: &str| PaneObservation {
+            target: target.clone(),
+            label: None,
+            session: Some(SessionObservation {
+                id: claude_identity(&target, session.into()).binding,
+                agent_label: Some("claude".into()),
+                activity: None,
+            }),
+        };
+        launches.record(
+            &Panes::from([(name.clone(), pane("first"))]),
+            &BTreeMap::from([(name.clone(), proof)]),
+        );
+        assert!(launches.observes(&target, "first"));
+        assert!(!launches.observes(&TargetId("other".into()), "first"));
+        launches.record(
+            &Panes::from([(name.clone(), pane("next"))]),
+            &BTreeMap::from([(name, proof)]),
+        );
+        assert!(!launches.observes(&target, "first"));
+        assert!(launches.observes(&target, "next"));
+        launches.record(&Panes::new(), &BTreeMap::new());
+        assert!(!launches.observes(&target, "next"));
+    }
+
     use super::super::{claude_identity, process_stamp, worker_effective_uid};
     use super::*;
     use azami_plugin::ObservationChange;
