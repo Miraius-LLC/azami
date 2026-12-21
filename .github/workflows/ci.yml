@@ -95,6 +95,7 @@ jobs:
             exit 1
           fi
           cargo run --quiet --locked -p azami --no-default-features -- team --help
+          cargo check --locked -p azami --no-default-features --tests
           cargo test --locked -p azami --no-default-features --bin azami install_recovers_missing_definition_with_saved_adapter
       - name: Run workspace checks
         shell: bash
