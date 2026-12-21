@@ -8,8 +8,12 @@
    choose the skills and receipt hooks for your agent. Leave the Herdr
    plugin unselected to run without it.
 3. For a managed Worker, run `azami worker status`. If you enrolled as an
-   Operator, run `azami team list --operator` to check your connection.
-   From a verified Member seat, run `azami member show` and `azami task list`.
+   Operator, run `azami team list --operator` from your Operator terminal to
+   check the Server connection.
+4. If you are joining an existing Team, ask its coordinator to seat your
+   agent. For the first Team in the Herdr walkthrough, follow the seating
+   steps below. Once seated, run `azami member show` and `azami task list`
+   from the agent pane.
 
 Use the [Herdr plugin walkthrough](../plugins/herdr/README.md) to seat two
 Codex panes and exchange a Task and Result.
