@@ -215,7 +215,8 @@ Install refuses a PATH with no usable absolute entries.
 Install/status show the Codex executable found with the saved environment
 and working directory, using delivery's `codex queue --help` capability check.
 JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
-`codex_repair_commands`; null executable/unavailable means Codex-window
-delivery cannot work, although registration may proceed. A ready executable
-is not proof of a live session or successful delivery. Confirm actual delivery
-from the registered Worker before relying on the service.
+`codex_repair_commands`. A null executable and unavailable status mean this
+saved-PATH check found no usable executable. Delivery through an already
+running [dedicated App Server](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server)
+uses separate live checks. Confirm delivery to the intended window from the
+registered Worker before relying on the service.
