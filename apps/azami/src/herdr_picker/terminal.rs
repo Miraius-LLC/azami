@@ -61,7 +61,7 @@ impl view::Session for Session<'_> {
     }
 
     fn confirm_fits(&self, width: u16, height: u16) -> bool {
-        review_fits(self.popup, width, height)
+        review_fits(self.popup, self.catalog, width, height)
     }
 
     async fn key(&mut self, key: KeyCode) -> bool {
@@ -89,7 +89,7 @@ fn body_height(height: u16) -> usize {
     usize::from(height.saturating_sub(10))
 }
 
-fn review_fits(popup: &Popup, width: u16, height: u16) -> bool {
+fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> bool {
     const MIN_REVIEW_WIDTH: u16 = 40;
     popup.tab != Tab::Picker
         || (popup.addition.as_ref().is_none_or(|addition| {
@@ -99,8 +99,14 @@ fn review_fits(popup: &Popup, width: u16, height: u16) -> bool {
                 && intent.formation.roles.len() + intent.seats.len()
                     <= body_height(height).saturating_sub(2)
         }) && popup.closure.as_ref().is_none_or(|closure| {
-            !matches!(closure, Closure::Review(review) if review.can_close())
-                || (width >= MIN_REVIEW_WIDTH && body_height(height) >= 9)
+            let Closure::Review(review) = closure else {
+                return true;
+            };
+            !review.can_close()
+                || (width >= MIN_REVIEW_WIDTH
+                    && body_height(height) >= 9
+                    && closure_team_heading(review, &|key| label(catalog, key), width - 8).len()
+                        < body_height(height))
         }))
 }
 
@@ -240,7 +246,7 @@ pub(super) fn draw(
                 Some(Closure::Review(_)) => Some("herdr-picker-close-blocked"),
                 _ => None,
             },
-            fits: review_fits(popup, width, height),
+            fits: review_fits(popup, catalog, width, height),
             scroll: popup.review_scroll,
             editing: popup.edit.is_some(),
             show_message: popup.closure.is_none(),
@@ -353,6 +359,16 @@ fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
     format!("    {row}{} / {}", compact(node), compact(pane))
 }
 
+fn closure_team_heading(
+    review: &super::seats::ClosureReview,
+    t: &impl Fn(&str) -> String,
+    width: u16,
+) -> Vec<String> {
+    let status = &review.status;
+    let name = status.team_name.as_deref().unwrap_or(&status.run_id);
+    wrap(&format!("{}  {name}", t("herdr-picker-name")), width)
+}
+
 fn review(
     popup: &Popup,
     t: &impl Fn(&str) -> String,
@@ -360,16 +376,12 @@ fn review(
     width: u16,
 ) -> Option<(Vec<String>, String)> {
     if let Some(closure) = &popup.closure {
+        let mut heading = Vec::new();
         let mut lines = Vec::new();
         let controls = match closure {
             Closure::Review(review) => {
                 let status = &review.status;
-                lines.push(t("herdr-picker-close-review"));
-                lines.push(format!(
-                    "{}  {}",
-                    t("herdr-picker-name"),
-                    status.team_name.as_deref().unwrap_or(&status.run_id)
-                ));
+                heading = closure_team_heading(review, t, width);
                 lines.push(format!(
                     "{}  {}",
                     t("herdr-picker-close-seats"),
@@ -469,10 +481,9 @@ fn review(
             .into_iter()
             .flat_map(|line| wrap(&line, width))
             .collect();
-        return Some((
-            review_window(lines, popup.review_scroll, height),
-            t(controls),
-        ));
+        let scroll_height = height.saturating_sub(heading.len());
+        heading.extend(review_window(lines, popup.review_scroll, scroll_height));
+        return Some((heading, t(controls)));
     }
     if let Some(outcome) = &popup.outcome {
         return Some(match outcome {
@@ -661,4 +672,32 @@ fn append_preview(
 fn review_window(lines: Vec<String>, scroll: usize, height: usize) -> Vec<String> {
     let offset = scroll.min(lines.len().saturating_sub(height));
     lines.into_iter().skip(offset).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scrolled_close_review_keeps_the_team_name_visible() {
+        let mut popup = Popup::start(Err(crate::Failure::InvalidArguments));
+        let team = "release-team";
+        popup.closure = Some(Closure::Review(Box::new(
+            super::super::seats::ClosureReview {
+                status: azami_client::ReadRunStatusResponse {
+                    team_name: Some(team.into()),
+                    ..Default::default()
+                },
+                command: "close-fixture".into(),
+                previous_correction: None,
+            },
+        )));
+        let catalog = super::super::product_catalog(Language::English).unwrap();
+        let text = |key: &str| label(&catalog, key);
+        let (first, _) = review(&popup, &text, 6, 32).unwrap();
+        popup.review_scroll = usize::MAX;
+        let (last, _) = review(&popup, &text, 6, 32).unwrap();
+        assert_ne!(first[..6], last[..6]);
+        assert!(last[..6].iter().any(|row| row.contains(team)), "{last:?}");
+    }
 }
