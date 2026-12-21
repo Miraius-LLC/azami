@@ -1538,6 +1538,7 @@ fn picker_host(
     });
     HerdrWorkerProvider::default()
         .host(socket)
+        .map(crate::configure_herdr_host)
         .map_err(|_| failed)
 }
 

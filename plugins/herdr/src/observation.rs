@@ -1,3 +1,4 @@
+use crate::worker::CodexThreadProbe;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     os::unix::{
@@ -215,14 +216,15 @@ struct ClaudeReconciliation {
 
 #[cfg(test)]
 async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    observe_with_launches(socket, Arc::default()).await
+    observe_with_launches(socket, Arc::default(), None).await
 }
 
 pub(crate) async fn observe_with_launches(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket, launches)
+    subscribe(socket, launches, codex_thread)
         .await
         .map(Updates::into_subscription)
 }
@@ -230,6 +232,7 @@ pub(crate) async fn observe_with_launches(
 async fn subscribe(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -254,11 +257,20 @@ async fn subscribe(
         (claude, continuity_only)
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    verify_window_rebinds(&socket, &mut current, &claude.evidence, deadline).await;
+    verify_window_rebinds(
+        &socket,
+        &mut current,
+        &claude.evidence,
+        deadline,
+        codex_thread,
+    )
+    .await;
 
     Ok(Updates {
         socket,
         launches,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        codex_thread,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_continuity: continuity_only.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -285,10 +297,11 @@ async fn verify_window_rebinds(
     current: &mut Panes,
     claude: &BTreeMap<String, ClaudeEvidence>,
     deadline: Instant,
+    codex_thread: Option<CodexThreadProbe>,
 ) {
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
-        reconcile_window_session(socket, pane, claude.get(id), limit).await;
+        reconcile_window_session(socket, pane, claude.get(id), limit, codex_thread).await;
     }
 }
 
@@ -298,8 +311,59 @@ async fn reconcile_window_session(
     pane: &mut PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
+    codex_thread: Option<CodexThreadProbe>,
 ) {
-    let Some(owner) = prove_window_session(socket, pane, claude, deadline).await else {
+    if let Some(probe) = codex_thread
+        && pane
+            .session
+            .as_ref()
+            .is_none_or(|session| session.agent_label.as_deref() == Some("codex"))
+        && let Some(window) = pane.window_id.as_deref()
+    {
+        let identity = NativeSessionIdentity {
+            target: pane.target.clone(),
+            binding: SessionId(String::new()),
+            agent_label: "codex".into(),
+            id: String::new(),
+        };
+        let discover = || crate::worker::window_codex_socket(socket, &identity, window, true);
+        let dedicated = tokio::time::timeout_at(deadline, async {
+            let Some(listener) = discover().await.map_err(|_| HostUnavailable)? else {
+                return Ok::<_, HostUnavailable>(None);
+            };
+            let id = probe(&listener).await.ok_or(HostUnavailable)?;
+            if window_id_at(socket, &pane.target).await?.as_deref() != Some(window)
+                || discover().await.map_err(|_| HostUnavailable)?.as_ref() != Some(&listener)
+            {
+                return Err(HostUnavailable);
+            }
+            Ok(Some(id))
+        })
+        .await;
+        match dedicated {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(id))) => {
+                pane.session = Some(SessionObservation {
+                    id: session_binding("herdr:codex", "codex", &id),
+                    agent_label: Some("codex".into()),
+                    activity: pane
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.activity.clone()),
+                    window_rebind_verified: false,
+                });
+                return;
+            }
+            Ok(Err(_)) => {
+                pane.session = None;
+                return;
+            }
+            Err(_) => return,
+        }
+    }
+
+    let stock_deadline = deadline.min(Instant::now() + Duration::from_millis(150));
+    let Some(owner) = prove_window_session(socket, pane, claude, stock_deadline).await else {
         return;
     };
     if let Some(session) = &mut pane.session {
@@ -580,6 +644,8 @@ fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
 struct Updates {
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    codex_thread: Option<CodexThreadProbe>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -637,6 +703,7 @@ impl Updates {
                 &mut refreshed,
                 &self.claude.evidence,
                 deadline,
+                self.codex_thread,
             )
             .await;
             self.pending = differences(&self.current, &refreshed);
@@ -941,6 +1008,7 @@ pub(crate) async fn session_at(
     socket: &Path,
     target: &TargetId,
     expected: Option<&SessionId>,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<Option<PaneObservation>, HostUnavailable> {
     let mut events = subscribe_lifecycle(socket)
         .await
@@ -951,12 +1019,17 @@ pub(crate) async fn session_at(
         .remove(&target.0);
     if let Some(pane) = &mut pane {
         resolve_claude_pane(socket, pane, expected).await;
-        if pane.session.is_none() {
+        if pane
+            .session
+            .as_ref()
+            .is_none_or(|session| session.agent_label.as_deref() == Some("codex"))
+        {
             reconcile_window_session(
                 socket,
                 pane,
                 None,
-                Instant::now() + Duration::from_millis(150),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+                codex_thread,
             )
             .await;
         }
@@ -1214,6 +1287,7 @@ pub(crate) async fn native_sessions(
 pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
     let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(mut pane) = panes.remove(&target.0) {
@@ -1222,7 +1296,8 @@ pub(crate) async fn native_sessions_at(
             socket,
             &mut pane,
             None,
-            Instant::now() + Duration::from_millis(150),
+            Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
+            codex_thread,
         )
         .await;
         if let Some(session) = pane.session
@@ -2327,6 +2402,7 @@ mod tests {
                     &mut panes,
                     &BTreeMap::new(),
                     Instant::now() + Duration::from_secs(2),
+                    None,
                 )
                 .await;
                 let observed = panes.remove(&target.0).unwrap().session.unwrap();
@@ -2335,7 +2411,7 @@ mod tests {
                     session_binding("herdr:codex", "codex", foreground)
                 );
                 assert_eq!(observed.window_rebind_verified, !has_report);
-                let native = native_sessions_at(&socket, &target).await.unwrap();
+                let native = native_sessions_at(&socket, &target, None).await.unwrap();
                 assert_eq!(native.len(), 1);
                 assert_eq!(native[0].id, foreground);
                 assert_eq!(native[0].binding, observed.id);

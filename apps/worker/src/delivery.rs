@@ -1611,13 +1611,26 @@ pub mod native_input {
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => match find_codex(&identity.id, deadline).await {
-                    Ok(executable) => Some(Endpoint::Codex(executable)),
-                    Err(reason) => {
-                        rejection = reason;
-                        None
+                NativeRoute::SessionQueue => {
+                    match legacy_codex_listener(host, &offer, &identity, deadline).await {
+                        Ok(Some(window)) => Some(Endpoint::Codex(CodexQueue {
+                            executable: PathBuf::new(),
+                            socket: Some(window.path.clone()),
+                            window: Some(window),
+                        })),
+                        Ok(None) => match find_codex(&identity.id, deadline).await {
+                            Ok(executable) => Some(Endpoint::Codex(executable)),
+                            Err(reason) => {
+                                rejection = reason;
+                                None
+                            }
+                        },
+                        Err(reason) => {
+                            rejection = reason;
+                            None
+                        }
                     }
-                },
+                }
             };
             endpoint.is_some()
         })
@@ -2290,6 +2303,31 @@ pub mod native_input {
         window: Option<azami_plugin::worker::NativeSocket>,
     }
 
+    async fn legacy_codex_listener(
+        host: &dyn WorkerHost,
+        offer: &Delivery,
+        identity: &NativeSessionIdentity,
+        deadline: Instant,
+    ) -> Result<Option<azami_plugin::worker::NativeSocket>, NativeRouteRejection> {
+        until(deadline, async {
+            let window = host
+                .window_id_at(&identity.target)
+                .await
+                .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+            if offer
+                .window_id
+                .as_ref()
+                .is_some_and(|expected| window.as_ref() != Some(expected))
+            {
+                return Err(NativeRouteRejection::ForegroundMismatch);
+            }
+            host.native_socket_for_window(identity, window.as_deref().unwrap_or_default())
+                .await
+        })
+        .await
+        .ok_or(NativeRouteRejection::DeadlineExpired)?
+    }
+
     async fn codex_executable(
         session: &str,
         deadline: Instant,
@@ -2439,12 +2477,24 @@ pub mod native_input {
                 }
                 match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
+                        let deadline = request.deadline;
                         submit_legacy_codex(
                             executable,
                             &self.identity.id,
                             &self.offer.delivery_id,
                             request,
                             expired,
+                            async || match legacy_codex_listener(
+                                self.host,
+                                self.offer,
+                                &self.identity,
+                                deadline,
+                            )
+                            .await
+                            {
+                                Ok(current) if current == executable.window => Ok(()),
+                                _ => Err(NonSubmissionReason::RejectedBeforeInput),
+                            },
                         )
                         .await
                     }
@@ -2522,6 +2572,55 @@ pub mod native_input {
         })
         .await
         .flatten()
+    }
+
+    /// Read the sole selectable thread from a verified dedicated listener.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn codex_loaded_conversation(
+        socket: &azami_plugin::worker::NativeSocket,
+    ) -> HostFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
+                    .await
+                    .ok()?;
+            connection.initialize().await?;
+            connection
+                .send(r#"{"id":2,"method":"thread/loaded/list","params":{"limit":4}}"#)
+                .await?;
+            let response = connection.reply(2).await?;
+            let result = response.get("result")?;
+            if !result
+                .get("nextCursor")
+                .is_none_or(serde_json::Value::is_null)
+            {
+                return None;
+            }
+            let ids = result.get("data")?.as_array()?;
+            let mut conversation = None;
+            for (offset, id) in ids.iter().enumerate() {
+                let id = id.as_str().filter(|id| uuid_shape(id))?;
+                let request_id = 3 + offset as u64;
+                connection
+                    .send(
+                        &serde_json::json!({
+                            "id": request_id, "method": "thread/read",
+                            "params": {"threadId": id, "includeTurns": false}
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                let reply = connection.reply(request_id).await?;
+                let thread = &reply["result"]["thread"];
+                if thread["id"].as_str() != Some(id) {
+                    return None;
+                }
+                if thread["threadSource"] != "thread_title" && conversation.replace(id).is_some() {
+                    return None;
+                }
+            }
+            conversation.map(str::to_owned)
+        })
     }
 
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
@@ -2731,12 +2830,13 @@ pub mod native_input {
         }
     }
 
-    async fn submit_legacy_codex(
+    async fn submit_legacy_codex<F: Future<Output = Result<(), NonSubmissionReason>>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        verify_window: impl Fn() -> F,
     ) -> SubmissionOutcome {
         match submit_codex(
             endpoint,
@@ -2747,13 +2847,16 @@ pub mod native_input {
             request,
             (
                 permit_expired,
-                async || Ok(()),
+                verify_window,
                 None,
                 (false, std::future::ready(Ok(false))),
             ),
         )
         .await
         {
+            Ok(codex::QueueReply::NotLoaded) if endpoint.window.is_some() => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput)
+            }
             Ok(_) => SubmissionOutcome::Uncertain,
             Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
@@ -6023,7 +6126,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     SESSION,
                     "delivery",
                     request,
-                    || finished.is_file()
+                    || finished.is_file(),
+                    async || Ok(()),
                 )
                 .await,
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)

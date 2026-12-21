@@ -2520,7 +2520,17 @@ fn member_host(
                 .as_ref()
                 .map(|socket| socket.value.as_path()),
         )
+        .map(configure_herdr_host)
         .map_err(formation_configuration_failure)
+}
+
+#[cfg(unix)]
+fn configure_herdr_host(
+    host: azami_plugin_herdr::HerdrWorkerHost,
+) -> azami_plugin_herdr::HerdrWorkerHost {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let host = host.with_codex_thread_probe(azami_worker::native_input::codex_loaded_conversation);
+    host
 }
 
 #[cfg(not(unix))]
@@ -2867,6 +2877,7 @@ async fn run_worker(
                     .map(|socket| socket.value.as_path());
                 let host = azami_plugin_herdr::HerdrWorkerProvider::default()
                     .host(socket)
+                    .map(configure_herdr_host)
                     .map_err(|error| Failure::InvalidConfiguration {
                         diagnostic: error.to_string(),
                     })?;

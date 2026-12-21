@@ -23,3 +23,5 @@ That separate-watcher prototype preceded the opt-in command below.
 
 See the [launch and delivery record](../../../docs/experiments/worker/codex-window-launch.md)
 for the real macOS results and the retained footprints.
+
+- [x] Verify a pending Task reaches a fresh dedicated window once without typing in the recipient pane. The isolated macOS fixture used Herdr 0.9.5, Codex 0.179.0 and a local model endpoint.

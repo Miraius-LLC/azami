@@ -12,6 +12,13 @@ thread agree. The existing Member authority and input checks SHALL apply.
 - **THEN** the Worker sends the Message through that window's listener using the existing steer rules
 - **AND** another window receives no copy
 
+#### Scenario: A pending Task reaches a newly launched dedicated window
+
+- **WHEN** a Member seat is waiting for a conversation and the same Herdr window starts a verified dedicated Codex launch
+- **AND** that listener exposes one selectable loaded thread before its first turn
+- **THEN** the Worker publishes that thread for the existing seat and sends the pending Task through the verified listener
+- **AND** the Worker does not switch listeners or type into the pane to start the Task
+
 #### Scenario: A window uses existing delivery
 
 - **WHEN** the verified window uses no dedicated launcher

@@ -851,6 +851,29 @@ mod tests {
                     change_session: case == "changed",
                     observations: AtomicUsize::new(0),
                 };
+                if case == "active" {
+                    let identity = NativeSessionIdentity {
+                        target: TargetId(offer.pane_id.clone()),
+                        binding: SessionId(BINDING.into()),
+                        agent_label: "codex".into(),
+                        id: SESSION.into(),
+                    };
+                    let mut task = Delivery {
+                        action: DeliveryAction::HandOff.into(),
+                        ..Delivery::default()
+                    };
+                    assert_eq!(
+                        super::super::legacy_codex_listener(&host, &task, &identity, budget)
+                            .await
+                            .unwrap(),
+                        endpoint.window,
+                    );
+                    task.window_id = Some("replaced-window".into());
+                    assert_eq!(
+                        super::super::legacy_codex_listener(&host, &task, &identity, budget).await,
+                        Err(NativeRouteRejection::ForegroundMismatch),
+                    );
+                }
                 let result = try_direct_input_with(
                     &host,
                     &AgentCatalog::bundled().unwrap(),
