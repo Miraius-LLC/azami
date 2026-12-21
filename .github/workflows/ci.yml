@@ -95,7 +95,7 @@ jobs:
             exit 1
           fi
           cargo run --quiet --locked -p azami --no-default-features -- team --help
-          AZAMI_TEST_WORKER_SQLITE_DIR=/dev/shm cargo nextest run --locked -p azami --no-default-features
+          cargo check --locked -p azami --no-default-features --tests
       - name: Run workspace checks
         shell: bash
         env:

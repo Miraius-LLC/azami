@@ -3,9 +3,9 @@ date = "2026-12-21"
 topic = "check"
 trial_kind = "wall"
 title = "Run the CLI tests without the bundled terminal plugin"
-status = "Adopted"
-result = "Linux checks took 33.75 s and 36.75 s. Nextest took 63.08 s and passed all 387 eligible tests."
-reason = "The Linux run added 29.33 s over the faster check and stayed within the registered 30 s limit."
+status = "On hold"
+result = "After review, the Linux checks took 31.77 s and 43.88 s. Nextest took 66.99 s and passed all 389 eligible tests."
+reason = "The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit."
 +++
 
 # Run the CLI tests without the bundled terminal plugin
@@ -115,3 +115,37 @@ same entry points, separate prepared targets, and the original
 30-second increase and 10-second spread criteria. Confirm the new tests
 first on Linux without Herdr and on macOS with Herdr bundled. Record the
 Linux result separately from the original qualification.
+
+## Follow-up conditions and correctness
+
+The follow-up used `ae35fb691c3ff569098590ed2f7428b2ef153ba0`.
+The native fixture registered two isolated controlling terminals, recorded
+a Result, and closed its Assignment from the CLI. After the server's
+Message reply was discarded, reconciliation returned the same Command ID,
+the Ledger held one Message Event, and the recipient read the original
+body. The managed replacement fixture paused the replacement handshake
+after the activation was committed. The installer disconnected while
+the same Receipt socket remained reachable. Both cases passed with
+bundled Herdr on macOS and without bundled Herdr on Linux.
+
+The repeated timing used the same Linux host, Rust and nextest versions.
+Both compile checks passed at 31.77 and 43.88 seconds. Their spread was
+12.11 seconds, above the preregistered 10-second limit.
+
+Nextest took 66.99 seconds, including 18.279 seconds of test execution.
+It passed all 389 eligible tests with 32 ignored and exit 0. The increase
+was 35.22 seconds over the faster check and 23.11 seconds over the other.
+One-minute load changed from 9.05 to 11.22.
+
+The [follow-up journal](herdr-off-test-execution-follow-up.tsv) has SHA-256
+`f0dcac0ceeac17231bb1b56e9ab69fe50a61c13337c760255e645a233fc548b1`.
+The restricted Linux follow-up log has SHA-256
+`a446fa95e0dbc62e414c8bf600f2ee157b255148a7026cb1bbe65cec5dc7d1d2`.
+
+## Follow-up decision
+
+Keep the CI compile check and the new test coverage. The follow-up did
+not meet either timing criterion for replacing the CI step. A new
+comparison can use the same help warm-up and command pair on hosted CI
+once it can hold the two baseline checks within 10 seconds of each other.
+Apply the original 30-second elapsed increase limit.

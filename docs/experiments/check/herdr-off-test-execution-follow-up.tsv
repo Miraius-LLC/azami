@@ -1,0 +1,4 @@
+platform	sample	command	seconds	exit	help_binary_sha256
+Linux	a1	check	31.77	0	020ec35eb7c0f8b2388d731bec3d0a3304acff0f17a21381cce18f56451185de
+Linux	a2	check	43.88	0	020ec35eb7c0f8b2388d731bec3d0a3304acff0f17a21381cce18f56451185de
+Linux	b1	nextest	66.99	0	020ec35eb7c0f8b2388d731bec3d0a3304acff0f17a21381cce18f56451185de
