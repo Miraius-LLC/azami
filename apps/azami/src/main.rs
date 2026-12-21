@@ -2194,7 +2194,9 @@ async fn write_target_contexts(
             )));
         }
         let targets = view.panes.iter().filter(|pane| {
-            pane.binding_revision.is_some()
+            pane.freshness == azami_client::ObservationFreshness::Current
+                && pane.binding_revision.as_deref().is_some_and(|revision| !revision.is_empty())
+                && pane.seating_issue.as_option().is_none()
                 && machine.is_none_or(|machine| pane.node_id == machine)
                 && pane.pane.pane_id.starts_with("tty:")
         }).map(|pane| {
@@ -2223,8 +2225,16 @@ async fn write_target_contexts(
     }
     let mut bytes = Vec::new();
     write_pane_contexts(machine, operator, &mut bytes, true, language).await?;
-    let mut inventory: serde_json::Value = serde_json::from_slice(&bytes)
+    let inventory = serde_json::from_slice(&bytes)
         .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+    write_eligible_target_inventory(inventory, output, json)
+}
+
+fn write_eligible_target_inventory(
+    mut inventory: serde_json::Value,
+    output: &mut dyn io::Write,
+    json: bool,
+) -> Result<(), Failure> {
     let result = &mut inventory["result"];
     if let Some(contexts) = result
         .get_mut("contexts")
@@ -2253,7 +2263,11 @@ fn relabel_target_inventory(
         .as_object_mut()
         .ok_or(Failure::InvalidArguments)?
         .remove("panes");
-    for pane in panes.as_array_mut().ok_or(Failure::InvalidArguments)? {
+    let targets = panes.as_array_mut().ok_or(Failure::InvalidArguments)?;
+    // The legacy formatters derive readiness from the current observation
+    // and the caller's eligibility, including the Operator's binding revision.
+    targets.retain(|pane| pane["seating"]["status"] == "ready");
+    for pane in targets {
         let id = pane["pane_id"].take();
         pane.as_object_mut()
             .ok_or(Failure::InvalidArguments)?
@@ -2266,6 +2280,39 @@ fn relabel_target_inventory(
     }
     result["targets"] = panes;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn target_inventory_filters_ineligible_operator_and_member_panes() {
+    use serde_json::json;
+
+    let operator = json!({"actor":{"mode":"operator"},"result":{"panes":[
+        {"pane_id":"eligible","freshness":"current","binding_revision":"revision","seating":{"status":"ready"}},
+        {"pane_id":"expired","freshness":"stale","binding_revision":null,"seating":{"status":"stale"}},
+        {"pane_id":"no-revision","freshness":"current","binding_revision":null,"seating":{"status":"unknown"}}
+    ]}});
+    let member = json!({"result":{"contexts":[{"actor":{"mode":"member"},"result":{"panes":[
+        {"pane_id":"eligible","freshness":"current","eligible":true,"seating":{"status":"ready"}},
+        {"pane_id":"expired","freshness":"stale","eligible":false,"seating":{"status":"stale"}},
+        {"pane_id":"occupied","freshness":"current","eligible":false,"seating":{"status":"unknown"}}
+    ]}}]}});
+    for (input, path) in [
+        (operator, "/result/targets"),
+        (member, "/result/contexts/0/result/targets"),
+    ] {
+        let mut output = Vec::new();
+        write_eligible_target_inventory(input.clone(), &mut output, false).unwrap();
+        assert_eq!(output, b"eligible\n");
+        output.clear();
+        write_eligible_target_inventory(input, &mut output, true).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let [target] = value.pointer(path).unwrap().as_array().unwrap().as_slice() else {
+            panic!("Expected only the eligible target: {value}");
+        };
+        assert_eq!(target["target_id"], "eligible");
+        assert!(target.get("pane_id").is_none());
+    }
 }
 
 /// Buffer every authorized context before exposing any inventory.
