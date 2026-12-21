@@ -3570,16 +3570,12 @@ async fn run_worker(
                                 local_host.clone(),
                                 adapter_endpoint.clone(),
                                 |receipt, executable, worker, generation| {
-                                    #[cfg(not(feature = "bundled-herdr"))]
-                                    {
-                                        let _ = (receipt, executable, worker, generation);
-                                        None
-                                    }
-                                    #[cfg(feature = "bundled-herdr")]
                                     start_unix_owned_dispatch(
                                         receipt,
                                         executable,
-                                        (local_host.clone(), native_host.clone()),
+                                        local_host.clone(),
+                                        #[cfg(feature = "bundled-herdr")]
+                                        native_host.clone(),
                                         worker,
                                         generation,
                                         owned_routes.clone(),
@@ -3670,10 +3666,7 @@ async fn run_worker(
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
-            #[cfg(all(
-                feature = "bundled-herdr",
-                any(target_os = "macos", target_os = "linux")
-            ))]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let _owned_relay = std::env::current_exe()
                 .and_then(std::fs::File::open)
                 .ok()
@@ -3681,7 +3674,9 @@ async fn run_worker(
                     start_unix_owned_dispatch(
                         &receipt_socket,
                         &executable,
-                        (local_host.clone(), native_host.clone()),
+                        local_host.clone(),
+                        #[cfg(feature = "bundled-herdr")]
+                        native_host.clone(),
                         client.clone(),
                         generation.clone(),
                         owned_routes.clone(),
@@ -3957,22 +3952,19 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
     Ok(deadline)
 }
 
-#[cfg(all(
-    feature = "bundled-herdr",
-    any(target_os = "macos", target_os = "linux")
-))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn start_unix_owned_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
-    hosts: (
-        std::sync::Arc<azami_worker::claude::ClaudeHost>,
-        Option<std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>>,
-    ),
+    local: std::sync::Arc<azami_worker::claude::ClaudeHost>,
+    #[cfg(feature = "bundled-herdr")] host: Option<
+        std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>,
+    >,
     worker: Client,
     generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
 ) -> Option<tokio::task::JoinSet<()>> {
-    let (local, host) = hosts;
+    #[cfg(feature = "bundled-herdr")]
     let terminal = host.clone();
     owned_worker::start_dispatch(
         receipt,
@@ -3980,12 +3972,14 @@ fn start_unix_owned_dispatch(
         (
             move |observations| {
                 local.enable_owned_observations(observations.clone())?;
+                #[cfg(feature = "bundled-herdr")]
                 if let Some(host) = host {
                     host.enable_owned_observations(observations)?;
                 }
                 Ok(())
             },
             std::sync::Arc::new(move |pane, owner| {
+                #[cfg(feature = "bundled-herdr")]
                 let terminal = terminal.clone();
                 Box::pin(async move {
                     if pane.0.starts_with("tty:") {
@@ -3994,10 +3988,13 @@ fn start_unix_owned_dispatch(
                             .map(|(_, foreground)| foreground)
                             .ok_or(azami_plugin::HostUnavailable);
                     }
-                    terminal
+                    #[cfg(feature = "bundled-herdr")]
+                    return terminal
                         .ok_or(azami_plugin::HostUnavailable)?
                         .terminal_foreground(&pane)
-                        .await
+                        .await;
+                    #[cfg(not(feature = "bundled-herdr"))]
+                    Err(azami_plugin::HostUnavailable)
                 })
             }),
         ),
