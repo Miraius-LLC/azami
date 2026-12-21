@@ -93,6 +93,7 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Memory | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
+| 2026-12-21 | Latency | Measure the Team status window notice read | In progress | The release comparison and a separate count of the window notice statement are registered. | [Record](../storage/team-show-window-notice-cost.md) |
 
 ## Stopped
 
