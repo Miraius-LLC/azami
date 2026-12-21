@@ -519,6 +519,71 @@ async fn check_role_selector(url: &str) {
     );
     let fresh = send(&storage, lead, route, "A fresh send uses the new occupant.").await;
     assert_eq!(fresh.recipient.member, reviewer.placement.seat.member);
+
+    let member = worker_member.placement.seat.member.clone();
+    let successor = MemberId("successor".into());
+    let operator = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    for (id, transition) in [
+        (
+            "replace-sender",
+            RunTransition::SeatingPlanApplied { entries: 1 },
+        ),
+        (
+            "replace-sender-seat",
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: RoleId(member.0.clone()),
+                outgoing: member.clone(),
+                successor: successor.clone(),
+                binding: worker_member.binding.clone(),
+                tasks: Vec::new(),
+            }),
+        ),
+    ] {
+        append(
+            tx.connection(),
+            &NewLedgerEvent {
+                event_id: id.into(),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some("replace-sender".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition,
+                },
+            },
+            Some(&operator),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    assert_eq!(
+        storage
+            .prepare_message(
+                lead.scope(),
+                MessageDestination::ExactOwnMember(member.clone()),
+                [0; 32],
+            )
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+    let ordinary = send(
+        &storage,
+        lead,
+        MessageRoute::OwnMember(member),
+        "An ordinary Role selector still reaches its current occupant.",
+    )
+    .await;
+    assert_eq!(ordinary.recipient.member, successor);
 }
 
 async fn seed_team_with_name(

@@ -8132,6 +8132,37 @@ async fn current_worker_delivers_on_the_previous_server() {
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, Path::new(CURRENT), herdr).await;
     send_fixture_direct_message(&fixture, &old, "New Worker on the previous Server").await;
     await_fixture_native_input(&capture, "New Worker on the previous Server").await;
+
+    let current = Path::new(CURRENT);
+    let sent_args = ["message", "list", "--sent", "--team", TEAM];
+    let recorded_count = || async {
+        let list = successful_member(&fixture, current, PANE, &sent_args, None).await;
+        list["messages"].as_array().unwrap().len()
+    };
+    let before = recorded_count().await;
+    let (status, refusal) = fixture
+        .invoke_from(
+            current,
+            PANE,
+            &[
+                "message",
+                "write",
+                "member",
+                "--member-id",
+                "reviewer",
+                "--team",
+                TEAM,
+            ],
+            Some("Do not downgrade an exact recipient to a selector."),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(refusal["code"], "invalid_arguments", "{refusal}");
+    assert_eq!(recorded_count().await, before);
+    send_fixture_direct_message(&fixture, current, "New CLI with an ordinary recipient").await;
+    await_fixture_native_input(&capture, "New CLI with an ordinary recipient").await;
+
     stop(&mut worker).await;
     native.process.kill().await.unwrap();
     stop(&mut fixture.server).await;
@@ -8188,7 +8219,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         await_fixture_native_input(&capture, body).await;
         let sender = sent["result"]["source_member_id"].as_str().unwrap();
         let reply_command =
-            format!("azami message write member --member='{sender}' --team='{TEAM}'");
+            format!("azami message write member --member-id='{sender}' --team='{TEAM}'");
         assert!(
             std::fs::read_to_string(&capture)
                 .unwrap()
@@ -8411,12 +8442,31 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             let stdout = String::from_utf8(read.stdout).unwrap();
             assert!(stdout.contains(&reply_command), "{stdout}");
             assert!(stdout.contains(body), "{stdout}");
+            let sent_read = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["message", "read", &message_id, "--team", TEAM])
+                .output()
+                .await
+                .unwrap();
+            assert!(sent_read.status.success(), "{sent_read:?}");
+            assert_eq!(
+                String::from_utf8(sent_read.stdout).unwrap().trim_end(),
+                body
+            );
             let reply = successful_member(
                 &fixture,
                 current,
                 REVIEW_PANE,
                 &[
-                    "message", "write", "member", "--member", sender, "--team", TEAM,
+                    "message",
+                    "write",
+                    "member",
+                    "--member-id",
+                    sender,
+                    "--team",
+                    TEAM,
                 ],
                 Some("Reply to the original sender"),
             )

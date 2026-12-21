@@ -440,6 +440,7 @@ async fn submit_body(
             &message.source_team_id,
             &message.source_member_id,
             &offer.run_id,
+            &offer.member_id,
         )
     {
         body = format!("{reply}\n\n{body}");

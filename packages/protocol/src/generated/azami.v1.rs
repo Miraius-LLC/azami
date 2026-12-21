@@ -4053,6 +4053,11 @@ impl ::buffa::Message for PrepareTeamMessage {
                 ) => {
                     size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
                 }
+                __buffa::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                    x,
+                ) => {
+                    size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                }
                 __buffa::oneof::prepare_team_message::Destination::AllCoordinators(
                     _x,
                 ) => {
@@ -4090,6 +4095,11 @@ impl ::buffa::Message for PrepareTeamMessage {
                     x,
                 ) => {
                     ::buffa::types::put_string_field(5u32, x, buf);
+                }
+                __buffa::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                    x,
+                ) => {
+                    ::buffa::types::put_string_field(6u32, x, buf);
                 }
                 __buffa::oneof::prepare_team_message::Destination::AllCoordinators(
                     x,
@@ -4154,6 +4164,17 @@ impl ::buffa::Message for PrepareTeamMessage {
                 )?;
                 self.destination = ::core::option::Option::Some(
                     __buffa::oneof::prepare_team_message::Destination::CoordinatorTeamName(
+                        ::buffa::types::decode_string(buf)?,
+                    ),
+                );
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                self.destination = ::core::option::Option::Some(
+                    __buffa::oneof::prepare_team_message::Destination::OwnExactMemberId(
                         ::buffa::types::decode_string(buf)?,
                     ),
                 );
@@ -38136,6 +38157,17 @@ pub mod __buffa {
                             ),
                         );
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.destination = Some(
+                            super::super::__buffa::view::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                                ::buffa::types::borrow_str(&mut cur)?,
+                            ),
+                        );
+                    }
                     18u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -38209,6 +38241,13 @@ pub mod __buffa {
                                     v.to_string(),
                                 )
                             }
+                            super::super::__buffa::view::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                                v,
+                            ) => {
+                                super::super::__buffa::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                                    v.to_string(),
+                                )
+                            }
                             super::super::__buffa::view::oneof::prepare_team_message::Destination::AllCoordinators(
                                 v,
                             ) => {
@@ -38249,6 +38288,11 @@ pub mod __buffa {
                             size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
                         }
                         super::super::__buffa::view::oneof::prepare_team_message::Destination::CoordinatorTeamName(
+                            x,
+                        ) => {
+                            size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                        }
+                        super::super::__buffa::view::oneof::prepare_team_message::Destination::OwnExactMemberId(
                             x,
                         ) => {
                             size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
@@ -38298,6 +38342,11 @@ pub mod __buffa {
                             x,
                         ) => {
                             ::buffa::types::put_string_field(5u32, x, buf);
+                        }
+                        super::super::__buffa::view::oneof::prepare_team_message::Destination::OwnExactMemberId(
+                            x,
+                        ) => {
+                            ::buffa::types::put_string_field(6u32, x, buf);
                         }
                         super::super::__buffa::view::oneof::prepare_team_message::Destination::AllCoordinators(
                             x,
@@ -98630,6 +98679,7 @@ pub mod __buffa {
                     CoordinatorTeamId(&'a str),
                     OwnMemberId(&'a str),
                     CoordinatorTeamName(&'a str),
+                    OwnExactMemberId(&'a str),
                     AllCoordinators(bool),
                 }
             }
@@ -99208,6 +99258,7 @@ pub mod __buffa {
                 CoordinatorTeamId(::buffa::alloc::string::String),
                 OwnMemberId(::buffa::alloc::string::String),
                 CoordinatorTeamName(::buffa::alloc::string::String),
+                OwnExactMemberId(::buffa::alloc::string::String),
                 AllCoordinators(bool),
             }
             impl ::buffa::Oneof for Destination {}

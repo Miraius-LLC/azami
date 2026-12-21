@@ -191,8 +191,10 @@ pub fn message_reply_command(
     source_team: &str,
     source_member: &str,
     recipient_team: &str,
+    recipient_member: &str,
 ) -> Option<String> {
     if source_team != recipient_team
+        || source_member == recipient_member
         || [source_team, source_member].iter().any(|id| {
             id.trim().is_empty()
                 || id
@@ -203,7 +205,7 @@ pub fn message_reply_command(
         return None;
     }
     Some(format!(
-        "azami message write member --member={} --team={}",
+        "azami message write member --member-id={} --team={}",
         shell_word(source_member),
         shell_word(recipient_team),
     ))

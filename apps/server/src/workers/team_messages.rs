@@ -48,6 +48,9 @@ pub(super) fn message_destination(
         Some(Destination::OwnMemberId(member)) if identifier(&member) => {
             Ok(MessageRoute::OwnMember(MemberId(member)).into())
         }
+        Some(Destination::OwnExactMemberId(member)) if identifier(&member) => {
+            Ok(MessageDestination::ExactOwnMember(MemberId(member)))
+        }
         _ => Err(invalid_input()),
     }
 }

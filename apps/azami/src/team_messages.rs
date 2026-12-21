@@ -370,7 +370,7 @@ async fn read_messages(
     write_page(
         &mut output,
         &page,
-        &read_command,
+        &actor,
         args.page_size,
         exact,
         json,
@@ -379,7 +379,7 @@ async fn read_messages(
     output.flush().map_err(Failure::OutputFailed)
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn message_history_command(team: &str) -> String {
     format!(
         "azami message read --team={} --history",
@@ -419,7 +419,13 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
+                if let Some(member) = &args.member_id {
+                    Destination::OwnExactMemberId(member.clone())
+                } else {
+                    Destination::OwnMemberId(
+                        args.recipient().expect("checked recipient").to_owned(),
+                    )
+                },
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -464,6 +470,7 @@ async fn send(
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure))
             if args.destination.as_deref() == Some("member")
+                && args.member_id.is_none()
                 && matches!(failure.error, MessageCallError::DestinationUnavailable) =>
         {
             if let Some((scope, candidates)) = message_recipient_candidates(team).await {
@@ -1096,7 +1103,7 @@ fn write_receipt(
 fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,
-    command: &str,
+    actor: &MemberArgs,
     page_size: Option<u32>,
     exact: bool,
     json: bool,
@@ -1143,10 +1150,13 @@ fn write_page(
                 .map_err(Failure::OutputFailed)?;
         }
         if !receipt.operator_sender
+            && actor.run == receipt.recipient_team_id
+            && actor.as_member == receipt.recipient_member_id
             && let Some(reply) = azami_message::formation::message_reply_command(
                 &receipt.source_team_id,
                 &receipt.source_member_id,
                 &receipt.recipient_team_id,
+                &receipt.recipient_member_id,
             )
         {
             writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
@@ -1159,6 +1169,7 @@ fn write_page(
         writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
     }
     if !page.next_page_token.is_empty() {
+        let command = message_history_command(&actor.run);
         let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
         writeln!(
             output,
@@ -1371,7 +1382,10 @@ mod tests {
         write_page(
             &mut output,
             &page,
-            "azami message read --team='run:fixture'",
+            &MemberArgs {
+                run: "run:fixture".into(),
+                as_member: "reviewer".into(),
+            },
             Some(1),
             false,
             false,
@@ -1381,7 +1395,7 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(
             output.contains(
-                "azami message read --team='run:fixture' --page-size=1 --page-token='fixture-token'"
+                "azami message read --team='run:fixture' --history --page-size=1 --page-token='fixture-token'"
             ),
             "{output}"
         );

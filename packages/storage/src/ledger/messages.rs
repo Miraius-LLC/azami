@@ -191,6 +191,7 @@ struct PinnedName {
 /// A requested destination before it is pinned inside the ledger writer fence.
 pub enum MessageDestination<'a> {
     Route(MessageRoute),
+    ExactOwnMember(MemberId),
     TeamName(TeamName),
     AllCoordinators(AnnouncementAudience<'a>),
 }
@@ -733,6 +734,11 @@ async fn reserve_message(
             let placement = member_placement(&mut tx.0, &seat).await?;
             let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
             (MessageRoute::OwnMember(member), None, recipient)
+        }
+        MessageDestination::ExactOwnMember(member) => {
+            let route = MessageRoute::OwnMember(member);
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
+            (route, None, recipient)
         }
         MessageDestination::Route(route) => {
             let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;

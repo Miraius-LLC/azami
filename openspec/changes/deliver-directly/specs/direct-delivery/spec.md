@@ -18,7 +18,9 @@ its stored body expires.
 #### Scenario: Reply to a Member in the same Team
 
 - **WHEN** a Member receives a Message from another Member in the same Team
-- **THEN** the conversation input and human-readable Message lookup show a reply command with the sender's full Member ID and the receiving Team ID
+- **THEN** the conversation input and the recipient's human-readable Message lookup show a reply command with the sender's full Member ID and the receiving Team ID
+- **AND** the reply selects only that Member ID and fails if the sender no longer has a seat on the Team
+- **AND** the sender's own Message lookup omits the reply command
 
 #### Scenario: An older Worker already received an offer
 

@@ -26,10 +26,10 @@ pub struct MessageWriteArgs {
     #[arg(value_name = "MEMBER", requires = "destination")]
     pub member_target: Option<String>,
     /// Send to the active coordinators.
-    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "command_id"])]
+    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "member_id", "command_id"])]
     pub all_coordinators: bool,
     /// Use the Operator credential.
-    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target"])]
+    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target", "member_id"])]
     pub operator: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
@@ -37,8 +37,11 @@ pub struct MessageWriteArgs {
     /// Select a seated recipient by Member ID or Role ID in your active Team.
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
+    /// Select a seated recipient by exact Member ID when the destination is member.
+    #[arg(long, value_name = "MEMBER_ID", requires = "destination", conflicts_with_all = ["member", "member_target"])]
+    pub member_id: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
-    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target"])]
+    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target", "member_id"])]
     pub command_id: Option<String>,
 }
 
@@ -90,11 +93,12 @@ impl MessageCommand {
                     .as_ref()
                     .zip(args.member.as_ref())
                     .is_none_or(|(target, option)| target == option);
+                let recipient = args.member_id.as_deref().or_else(|| args.recipient());
                 let valid = agrees
                     && match args.destination.as_deref() {
-                        Some("coordinator") => args.recipient().is_none(),
-                        Some("member") => args.recipient().is_some_and(identifier),
-                        Some(team) => args.recipient().is_none() && team_selector(team),
+                        Some("coordinator") => recipient.is_none(),
+                        Some("member") => recipient.is_some_and(identifier),
+                        Some(team) => recipient.is_none() && team_selector(team),
                         None => {
                             args.all_coordinators
                                 || (args.team.is_some() || args.operator)

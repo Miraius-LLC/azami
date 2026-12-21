@@ -2112,7 +2112,7 @@ pub mod native_input {
                 display_address(
                     &message.source_team_name,
                     &message.source_team_id,
-                    &message.source_member_id,
+                    &azami_message::formation::member_label(&message.source_member_id),
                 )
             };
             let address = if short.is_some() {
@@ -2134,6 +2134,7 @@ pub mod native_input {
                     &message.source_team_id,
                     &message.source_member_id,
                     &offer.run_id,
+                    &offer.member_id,
                 ) {
                 format!("{address}\n{reply}")
             } else {
@@ -5625,8 +5626,9 @@ done
                     render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
                         .unwrap();
                 assert!(same_team.contains(&format!(
-                    "azami message write member --member='{member}' --team='run:destination-team'"
+                    "azami message write member --member-id='{member}' --team='run:destination-team'"
                 )));
+                assert!(same_team.contains("source-team/member-aaaaaaaa…"));
                 let message = offer.message.as_option_mut().unwrap();
                 message.source_team_id = "run:source-team".into();
                 message.source_member_id = "lead".into();
@@ -6148,8 +6150,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert_eq!(
                 text,
                 format!(
-                    "source-team/{sender}
-azami message write member --member='{sender}' --team='{team}'
+                    "source-team/member-01234567…
+azami message write member --member-id='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"
