@@ -1914,7 +1914,8 @@ mod tests {
         let registry = directory.path().join("sessions");
         fs::create_dir(&registry).unwrap();
         fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
-        let extra_pid = pid + 1;
+        // Keep synthetic helpers outside the kernel PID range.
+        let extra_pid = 2_000_001;
         let mut sockets = [pid, extra_pid]
             .into_iter()
             .zip(socket_modes.iter().copied())
@@ -2271,6 +2272,58 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn receipt_ancestry_fixture_child() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let Some(position) = std::env::var_os("AZAMI_TEST_HERDR_RECEIPT_POSITION") else {
+            return;
+        };
+        let root = std::env::var_os("CLAUDE_CONFIG_DIR").unwrap();
+        let pid = std::process::id();
+        let record = Path::new(&root)
+            .join("sessions")
+            .join(format!("{pid}.json"));
+        if let Some(inner) = std::env::var_os("AZAMI_TEST_HERDR_RECEIPT_INNER") {
+            if position == "outer" || position == "outer-only" {
+                std::fs::write(
+                    &record,
+                    serde_json::json!({"pid": pid, "sessionId": "claude-session"}).to_string(),
+                )
+                .unwrap();
+            }
+            assert!(
+                Command::new(inner)
+                    .args([
+                        "--exact",
+                        "worker::tests::receipt_ancestry_fixture_child",
+                        "--nocapture"
+                    ])
+                    .env_remove("AZAMI_TEST_HERDR_RECEIPT_INNER")
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            if position == "inner" {
+                std::fs::write(
+                    &record,
+                    serde_json::json!({"pid": pid, "sessionId": "claude-session"}).to_string(),
+                )
+                .unwrap();
+            } else if position == "outer-only" {
+                std::fs::write(&record, "{").unwrap();
+            }
+            println!("receipt-fixture={pid}");
+            std::io::stdout().flush().unwrap();
+            assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn unmarked_receipt_callers_use_the_nearest_agent_in_either_nesting_order() {
         use std::{
             io::{BufRead as _, BufReader},
@@ -2283,31 +2336,18 @@ mod tests {
             .mode(0o700)
             .create(directory.path().join("sessions"))
             .unwrap();
-        let shell = Path::new("/bin/sh");
+        let executable = std::env::current_exe().unwrap();
         let codex = directory.path().join("codex");
         let claude = directory.path().join("claude");
-        symlink(shell, &codex).unwrap();
-        symlink(shell, &claude).unwrap();
-        let outer_script = r#"
-            if [ "$CLAUDE_POSITION" = outer ] || [ "$CLAUDE_POSITION" = outer-only ]; then
-                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            fi
-            "$@"
-            status=$?
-            exit "$status"
-        "#;
-        let inner_script = r#"
-            if [ "$CLAUDE_POSITION" = inner ]; then
-                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            elif [ "$CLAUDE_POSITION" = outer-only ]; then
-                printf '{' > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            fi
-            printf '%s\n' "$$"
-            read -r line || :
-        "#;
-
+        symlink(&executable, &codex).unwrap();
+        symlink(&executable, &claude).unwrap();
         for (position, outer, inner, expected) in [
-            ("outer", shell, codex.as_path(), ReceiptHookCaller::Codex),
+            (
+                "outer",
+                executable.as_path(),
+                codex.as_path(),
+                ReceiptHookCaller::Codex,
+            ),
             (
                 "inner",
                 codex.as_path(),
@@ -2329,19 +2369,29 @@ mod tests {
         ] {
             let mut process = Command::new(outer)
                 .env("CLAUDE_CONFIG_DIR", directory.path())
-                .env("CLAUDE_POSITION", position)
-                .args(["-c", outer_script, "outer-agent"])
-                .arg(inner)
-                .args(["-c", inner_script])
+                .env("AZAMI_TEST_HERDR_RECEIPT_POSITION", position)
+                .env("AZAMI_TEST_HERDR_RECEIPT_INNER", inner)
+                .args([
+                    "--exact",
+                    "worker::tests::receipt_ancestry_fixture_child",
+                    "--nocapture",
+                ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let mut pid = String::new();
-            BufReader::new(process.stdout.take().unwrap())
-                .read_line(&mut pid)
+            let mut output = BufReader::new(process.stdout.take().unwrap());
+            let pid = std::io::Read::by_ref(&mut output)
+                .lines()
+                .map(|line| line.unwrap())
+                .find_map(|line| {
+                    line.trim()
+                        .strip_prefix("receipt-fixture=")
+                        .map(str::to_owned)
+                })
+                .expect("the inner fixture reported its PID")
+                .parse()
                 .unwrap();
-            let pid = pid.trim().parse().unwrap();
             let matching = receipt_hook_caller(pid, "claude-session");
             let unrelated = receipt_hook_caller(pid, "unrelated");
             drop(process.stdin.take());

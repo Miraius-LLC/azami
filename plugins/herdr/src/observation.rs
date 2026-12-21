@@ -2357,6 +2357,47 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rollout_fixture_child() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let Some(path) = std::env::var_os("AZAMI_TEST_HERDR_ROLLOUT") else {
+            return;
+        };
+        let _rollout = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_HERDR_CHILD_ROLLOUT") {
+            assert!(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "observation::tests::rollout_fixture_child",
+                        "--nocapture"
+                    ])
+                    .env("AZAMI_TEST_HERDR_ROLLOUT", child_rollout)
+                    .env_remove("AZAMI_TEST_HERDR_CHILD_ROLLOUT")
+                    .env(
+                        "HOME",
+                        std::env::var_os("AZAMI_TEST_HERDR_CHILD_HOME").unwrap()
+                    )
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            println!("foreground={}", std::process::id());
+            std::io::stdout().flush().unwrap();
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
         use std::process::Stdio;
@@ -2368,15 +2409,20 @@ mod tests {
         let child = "00000000-0000-0000-0000-000000000002";
         let rollout = sessions.join(format!("rollout-fixture-{foreground}.jsonl"));
         let mut terminal = tokio::process::Command::new("/usr/bin/script");
-        let shell = r#"exec 3>>"$ROLLOUT"; echo "foreground=$$"; read -r line"#;
+        // The PTY wrapper execs the test binary: SIP can hide a system shell's environment.
+        let launch = r#"exec "$AZAMI_TEST_HERDR_TEST_EXECUTABLE" --exact observation::tests::rollout_fixture_child --nocapture"#;
         #[cfg(target_os = "macos")]
-        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", shell]);
+        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", launch]);
         #[cfg(target_os = "linux")]
-        terminal.args(["-q", "-c", shell, "/dev/null"]);
+        terminal.args(["-q", "-c", launch, "/dev/null"]);
         let mut terminal = terminal
             .env("SHELL", "/bin/sh")
             .env("CODEX_HOME", directory.path())
-            .env("ROLLOUT", rollout)
+            .env("AZAMI_TEST_HERDR_ROLLOUT", rollout)
+            .env(
+                "AZAMI_TEST_HERDR_TEST_EXECUTABLE",
+                std::env::current_exe().unwrap(),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -2483,7 +2529,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_child_rollout_cannot_identify_the_foreground_codex() {
-        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         use std::process::{Command, Stdio};
 
         let directory = tempfile::tempdir().unwrap();
@@ -2498,29 +2544,28 @@ mod tests {
         };
         let outer_rollout = rollout(&parent, outer_id);
         let inner_rollout = rollout(&child, inner_id);
-        let mut outer = Command::new("/bin/sh")
+        let mut outer = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "observation::tests::rollout_fixture_child",
+                "--nocapture",
+            ])
             .env_remove("CODEX_HOME")
             .env("HOME", &parent)
-            .args([
-                "-c",
-                r#"exec 3>>"$1"
-                HOME="$2" /bin/sh -c 'exec 3>&-; exec 4>>"$1"; echo "$$"; read -r line' child "$3"
-                "#,
-                "outer",
-            ])
-            .args([
-                outer_rollout.as_os_str(),
-                child.as_os_str(),
-                inner_rollout.as_os_str(),
-            ])
+            .env("AZAMI_TEST_HERDR_ROLLOUT", outer_rollout)
+            .env("AZAMI_TEST_HERDR_CHILD_HOME", child)
+            .env("AZAMI_TEST_HERDR_CHILD_ROLLOUT", inner_rollout)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut pid = String::new();
-        BufReader::new(outer.stdout.take().unwrap())
-            .read_line(&mut pid)
-            .unwrap();
+        let mut output = BufReader::new(outer.stdout.take().unwrap());
+        let pid = output
+            .by_ref()
+            .lines()
+            .map(|line| line.unwrap())
+            .find_map(|line| line.trim().strip_prefix("foreground=").map(str::to_owned))
+            .expect("the inner fixture reported its PID");
         let outer_session = codex_rollout_session(outer.id());
         let inner_session = codex_rollout_session(pid.trim().parse().unwrap());
         writeln!(outer.stdin.take().unwrap()).unwrap();

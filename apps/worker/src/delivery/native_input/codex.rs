@@ -760,6 +760,8 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                 ],
             ),
             (
@@ -798,6 +800,27 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/loaded/list",
+                ],
+            ),
+            (
+                "window-changed-queue",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/loaded/list",
+                    "thread/read",
+                ],
+            ),
+            (
+                "window-changed-steer",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                 ],
             ),
             ("other-launcher", vec![]),
@@ -937,7 +960,10 @@ mod tests {
                     SESSION,
                     delivery,
                     Some(delivery),
-                    !matches!(case, "second-conversation" | "lost-probe"),
+                    !matches!(
+                        case,
+                        "second-conversation" | "lost-probe" | "window-changed-queue"
+                    ),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &session,
@@ -946,7 +972,13 @@ mod tests {
                     },
                     (
                         || false,
-                        async || Ok(()),
+                        async || {
+                            if directory.path().join("window-changed").exists() {
+                                Err(NonSubmissionReason::RejectedBeforeInput)
+                            } else {
+                                Ok(())
+                            }
+                        },
                         None,
                         (
                             shared || case == "held-missing",
@@ -1052,10 +1084,19 @@ mod tests {
             return;
         }
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let mut log = std::fs::File::create(log_path).unwrap();
+        let mut log = std::fs::File::create(&log_path).unwrap();
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             writeln!(log, "{text}").unwrap();
             let request: Value = serde_json::from_str(&text).unwrap();
+            if case.starts_with("window-changed-")
+                && request["method"] == "thread/read"
+                && request["params"]["includeTurns"] == false
+                && request["id"] == 21
+            {
+                // The old connection still answers for the same conversation.
+                // Move the window while this final conversation reply is pending.
+                std::fs::write(log_path.with_file_name("window-changed"), []).unwrap();
+            }
             let result = match request["method"].as_str().unwrap() {
                 "initialize" => json!({}),
                 "initialized" => continue,
