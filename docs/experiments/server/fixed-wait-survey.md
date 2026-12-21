@@ -8,6 +8,35 @@ status = "On hold"
 reason = "Four recovery intervals follow fixed timers. The five-second open report hold also accepts Reports from future Tasks by contract."
 revisit_when = "Repeat the same SQLite fixtures with five samples per case after changing a wake or terminal-state condition."
 anchor = "results"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Compare recovery wakes using a shared Cargo build target"
+status = "Stopped"
+reason = "Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts."
+revisit_when = "Repeat the same fixture with distinct build targets and verify both binary identity and test inventory before timing."
+anchor = "stopped-shared-target-attempt"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Warm the recovery wake comparison on macOS"
+status = "Stopped"
+reason = "The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up."
+revisit_when = "Repeat the full paired SQLite workload on macOS if platform-dependent timing needs to be established."
+anchor = "stopped-macos-warm-up"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Wake eligible recovery and Message offers between scans"
+status = "Adopted"
+reason = "Matched SQLite medians fell from 2007.006 to 1004.283 ms for the first check, from 996.029 ms to an offer available by Ready response, and from 1002.438 to 1.816 ms for the second notice."
+anchor = "linux-wake-comparison"
 +++
 
 ## Preregistration
@@ -168,14 +197,15 @@ production data is involved.
 
 ## Follow-up design for the unresolved offer
 
-The 36 s fixture used two Tasks for one seat. The source puts that wait
-before all recovery queues on the Node, so even a different pane would
-have to wait on this connection. The normal Task stream is separate.
+The 36 s fixture used two Tasks for one seat. The scheduler
+(`apps/server/src/workers/registry.rs:1977–2000`) puts that wait before
+all recovery queues on the Node, so a different pane would still wait on
+this connection. The normal Task stream is separate.
 The single Node slot also keeps the number of outstanding recovery
 checks and offers in line with the current Worker receiver. Worker
-`QueuedOffers` has one next-work slot shared by ordinary work and
-recovery, a three-entry notice queue, and a single outstanding overflow
-report. A Server-only change could move the delay into overflow or make
+`QueuedOffers` (`apps/worker/src/connection.rs:1276–1302`) has one next-work
+slot shared by ordinary work and recovery, a three-entry notice queue,
+and a single outstanding overflow report. A Server-only change could move the delay into overflow or make
 one busy pane prevent the Worker from reading another pane again.
 
 A future design could track an unresolved offer by physical pane within
@@ -201,3 +231,91 @@ evidence only settles A's original Delivery. Also exercise two Teams
 sharing a pane, replacement during the wait, and the Worker at capacity.
 The 36 s upper bound remains in place for ambiguous input on its own
 pane. This follow-up has no implementation or timing claim.
+
+### Stopped shared-target attempt
+
+Cargo reported the second build fresh after switching checkouts while
+reusing one build target. Both copied test executables had SHA-256
+`b8ca3b93b2fd7dd60172ea11d797f055e3d49e5e7645ac5086ecf05a2ee5fa92`.
+Timing stopped before A/A or A/B. The
+[partial warm-up samples](fixed-wait-survey/wake-invalid-samples.tsv) are
+kept separately and excluded from A/A and A/B. The retry builds the
+candidate in its own target and checks the executable hash and the
+presence of its new correctness test before timing.
+
+### Verification before the comparison
+
+The first macOS Server suite found that a newly deferred Task could
+overtake an older one when both were due. The older Task had a longer
+backoff reconstructed from a recorded recovery outcome. The final
+scheduler retains discovery order among eligible first checks while a
+younger Task can still run if the older one is not due. The complete
+macOS Server suite then passed 111 tests, with 16 PostgreSQL tests
+ignored. The new cancellation test also passed.
+
+While the Linux check is queued, the same comparison may run on macOS
+with its own distinct targets and A/A samples. Compare only arms on the
+same machine. Retain the first completed comparison with its conditions
+and preserve any partial or additional cohorts separately.
+
+### Stopped macOS warm-up
+
+The Apple Silicon contingency built two distinct test executables, then
+retained [16 baseline warm-up intervals](fixed-wait-survey/wake-macos-warmup.tsv).
+The Linux comparison acquired its slot and started producing valid
+samples, so the macOS warm-up was stopped before the first cohort
+completed. It supplies no A/A or A/B results. Its baseline test binary
+SHA-256 was
+`0a4c8cff69b44a4c07d6a2fe641a27248c5f7a2027989da4a8d3b1106adf2a33`
+and the candidate test binary SHA-256 was
+`3fb0cfec1f1341ffffa9c70f478b3a5deed97d7833e01ebaf09e95a900cdb965`.
+
+### Linux wake comparison
+
+Baseline `285da01e803230fc42195d3c01e144125cdea16b` and candidate
+`76a780364a5ee9f0e22ee9a3ed4e4fe624ab32b9` used the same test overlay on
+Linux x86-64 with 32 logical CPUs and Rust 1.100.1. The test executable
+SHA-256 values were
+`b8ca3b93b2fd7dd60172ea11d797f055e3d49e5e7645ac5086ecf05a2ee5fa92`
+and
+`e7c22773c5337034d353cfd64c693de21ee48d5d1b0ea685cffd73cf32b98c74`.
+Only the candidate contained the new cancellation test.
+
+The timing command selected
+`fixed_wait_survey_deferred_and_notices --nocapture --test-threads=1`
+on each test executable. Each cohort had five fresh SQLite fixtures.
+Warm-ups are present in the [raw intervals](fixed-wait-survey/wake-linux-samples.tsv)
+and excluded from comparisons. Two A/A cohorts establish baseline spread.
+The two A/B pairs alternate order. Each arm has ten observations per
+entry point. At ten samples, the descriptive nearest-rank p95 and p99
+are the maximum.
+
+Active one-minute load ranged from 2.90 to 8.18. The comparison held one
+shared check slot on the two-slot host. The comparison cohorts completed
+all eight fixture invocations including warm-ups.
+
+| Interval | A/A p50 by cohort (ms) | Baseline p50 / max (ms) | Candidate p50 / max (ms) |
+| --- | ---: | ---: | ---: |
+| Deferred Task first check | 2006.519 / 2006.604 | 2007.006 / 2007.768 | 1004.283 / 1005.064 |
+| Ready response to successor offer | 997.240 / 996.624 | 996.029 / 998.689 | 0.000 / 0.000 |
+| Second queued Message notice | 1002.143 / 1002.349 | 1002.438 / 1016.654 | 1.816 / 2.027 |
+| First Message notice | 3.405 / 3.353 | 3.749 / 6.676 | 3.573 / 4.636 |
+| Task creation without acknowledgment | 2.995 / 2.900 | 3.025 / 4.060 | 2.819 / 3.531 |
+
+All three gains exceed the A/A spread. The first check keeps its required
+one-second due time. The other two measurements meet the preregistered
+100 ms target. The Linux and macOS Server suites both passed 111 tests
+with 16 PostgreSQL tests ignored.
+
+The Ready measurement is zero when the offer is available at or before
+completion of the Ready response. The harness reports elapsed time from
+the reply and floors earlier offers at zero. The offer still follows
+the committed recovery outcome. The first readiness check retains its
+one-second due time and reads the current Ledger candidate before
+checking its route. Message offers are drained from a scan result, with
+the existing authorization, attempt and placement checks for each
+reservation. The scan remains the fallback for work discovered later.
+
+These are Server timings from a small isolated SQLite workload. They do
+not estimate the production Ledger replay cost or provider turn latency.
+The unresolved-offer gate and deadline are outside this comparison.

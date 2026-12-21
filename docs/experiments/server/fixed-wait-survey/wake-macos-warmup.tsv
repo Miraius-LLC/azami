@@ -1,0 +1,17 @@
+cohort	arm	case	sample	elapsed_ms
+warm	before	task_create_without_ack	1	1.748
+warm	before	deferred_first_check	1	2004.796
+warm	before	deferred_ready_to_offer	1	1001.778
+warm	before	message_first_notice	1	1.527
+warm	before	message_next_notice	1	1003.247
+warm	before	task_create_without_ack	2	0.866
+warm	before	deferred_first_check	2	2005.993
+warm	before	deferred_ready_to_offer	2	1002.027
+warm	before	message_first_notice	2	1.067
+warm	before	message_next_notice	2	1003.332
+warm	before	task_create_without_ack	3	1.009
+warm	before	deferred_first_check	3	2007.612
+warm	before	deferred_ready_to_offer	3	1001.423
+warm	before	message_first_notice	3	1.037
+warm	before	message_next_notice	3	1003.398
+warm	before	task_create_without_ack	4	0.826
