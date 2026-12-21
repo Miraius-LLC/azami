@@ -1115,6 +1115,7 @@ fn full_work_queue(first: &str) -> QueuedOffers {
             queued
                 .push(Delivery {
                     delivery_id: id,
+                    action: azami_client::DeliveryAction::FencedHandOff.into(),
                     ..Delivery::default()
                 })
                 .is_none()
