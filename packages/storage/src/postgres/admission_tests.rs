@@ -326,7 +326,7 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
             .fetch_all(&mut *independent)
             .await
             .unwrap();
-    assert_eq!(versions, [23]);
+    assert_eq!(versions, [1]);
     drop(independent);
     let mut checked = held.begin().await.unwrap();
     validate_and_apply(&mut checked, &MIGRATIONS, None)

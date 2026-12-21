@@ -265,9 +265,9 @@ expires. Never synthesize a new short reference for a legacy command.
 The removed format is not supported on the new Ledger. Historical
 outcomes remain accessible using the preserved deployment where supported.
 
-Coordinate retirement with the Ledger baseline refresh. SQLite 0027 and
-PostgreSQL 0023 each create the current schema and seeds in one transaction
-on an empty destination. Each records one successful baseline migration.
+Coordinate retirement with the Ledger baseline refresh. SQLite and
+PostgreSQL each create the current schema and seeds in one transaction
+by applying baseline 0001 on an empty destination. Each records one successful baseline migration.
 The Server refuses earlier migration histories without modifying their
 schema or records. Keep those Ledgers with their matching deployments.
 

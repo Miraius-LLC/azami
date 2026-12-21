@@ -414,7 +414,7 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
         );
     }
     let recorded: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 27")
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1")
             .fetch_one(&pool)
             .await
             .unwrap();

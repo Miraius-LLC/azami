@@ -45,8 +45,8 @@ pub(super) fn validate_release_history(
     let [(version, checksum, successful)] = records else {
         return Err(
             if records
-                .first()
-                .is_some_and(|(version, _, _)| *version != baseline.version)
+                .iter()
+                .any(|(version, _, _)| *version != baseline.version)
             {
                 MigrationFailure::IncompatibleGeneration
             } else {

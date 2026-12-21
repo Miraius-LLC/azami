@@ -33,9 +33,9 @@ part of the historical record.
 ### Baselines at the cutover
 
 Mainline integration and daily deployment are separate decisions. Each backend
-ships one v0.0.3 baseline, PostgreSQL `0023_v003_baseline` and SQLite
-`0027_v003_baseline`. It includes the current delivery projections and
-indexes and creates the code enrollment schema directly.
+ships a single v0.0.3 baseline numbered `0001_v003_baseline`. It includes
+the current delivery projections and indexes and creates the code
+enrollment schema directly.
 
 The Server creates the schema in an empty database in one transaction. To
 reopen a Ledger, it requires exactly one successful SQLx history record with
