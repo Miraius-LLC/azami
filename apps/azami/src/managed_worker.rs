@@ -559,7 +559,15 @@ fn fingerprint_file(file: &mut std::fs::File) -> io::Result<String> {
 
 fn fingerprint_reader(mut input: impl io::Read) -> io::Result<String> {
     let mut digest = Sha256::new();
-    io::copy(&mut input, &mut digest)?;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => digest.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
     Ok(digest
         .finalize()
         .iter()
