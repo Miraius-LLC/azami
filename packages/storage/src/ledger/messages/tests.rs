@@ -3744,16 +3744,28 @@ async fn continuation_contract(storage: Storage) {
         .unwrap();
     let before_expiry = storage.read_run_events(&team).await.unwrap();
     let writer = storage.begin_ledger_write().await.unwrap();
-    let (rejected, ()) = tokio::join!(
+    let commit =
         storage.commit_continuation::<()>(credential, &expired, &expired_plan, now, async || {
             panic!("expired evidence must fail before final observation")
-        }),
-        async {
-            tokio::time::sleep(std::time::Duration::from_millis(175)).await;
-            writer.finish(Ok(())).await.unwrap();
-        }
+        });
+    tokio::pin!(commit);
+    let expires = std::time::UNIX_EPOCH
+        + std::time::Duration::from_millis(u64::try_from(expired.expires_at_ms).unwrap());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    tokio::select! {
+        biased;
+        result = &mut commit => panic!("continuation completed with the writer held: {result:?}"),
+        elapsed = tokio::time::timeout_at(deadline, async {
+            while std::time::SystemTime::now() < expires {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }) => elapsed.expect("the continuation must expire before the writer is released"),
+    }
+    writer.finish(Ok(())).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout_at(deadline, commit).await.unwrap(),
+        Err(LedgerError::TargetSessionIneligible)
     );
-    assert_eq!(rejected, Err(LedgerError::TargetSessionIneligible));
     assert_eq!(storage.read_run_events(&team).await.unwrap(), before_expiry);
     assert_eq!(
         storage

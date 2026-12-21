@@ -2,6 +2,9 @@
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
+#[cfg(unix)]
+#[path = "support/receipt_socket.rs"]
+mod receipt_socket;
 mod support;
 
 use std::process::Command;
@@ -1581,6 +1584,42 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
     }
 }
 
+async fn expect_starting_readiness(
+    deadline: tokio::time::Instant,
+    probe: impl std::future::Future<Output = std::io::Result<String>>,
+) -> Result<(), String> {
+    let response = tokio::time::timeout_at(deadline, probe)
+        .await
+        .map_err(|_| "readiness did not respond while the writer was held".to_owned())?
+        .map_err(|error| format!("readiness probe failed: {error}"))?;
+    if response.starts_with("HTTP/1.1 503") && response.contains("azami-readiness: starting") {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected 503 starting with the writer held: {response}"
+        ))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sqlite_startup_rejects_missing_and_premature_readiness() {
+    use tokio::time::{Duration, Instant};
+
+    let deadline = || Instant::now() + Duration::from_secs(1);
+    assert_eq!(
+        expect_starting_readiness(deadline(), std::future::pending()).await,
+        Err("readiness did not respond while the writer was held".into())
+    );
+    for response in ["HTTP/1.1 200 OK", "HTTP/1.1 503 Service Unavailable"] {
+        assert_eq!(
+            expect_starting_readiness(deadline(), async { Ok(response.into()) }).await,
+            Err(format!(
+                "expected 503 starting with the writer held: {response}"
+            ))
+        );
+    }
+}
+
 #[tokio::test]
 async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer() {
     use azami_storage::{Storage, test_fixtures};
@@ -1644,8 +1683,14 @@ async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer
         })
         .await
         .expect("Server did not report startup with the writer lock held");
-        // The old plan left 100 ms before its summed bound no longer fit.
-        sleep(Duration::from_millis(500)).await;
+        // Hold past the old plan's 100 ms margin, then require a fresh
+        // response before releasing the writer. A stalled probe is a failure.
+        let held_until = tokio::time::Instant::now() + Duration::from_millis(500);
+        tokio::time::sleep_until(held_until).await;
+        let probe_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        expect_starting_readiness(probe_deadline, probe())
+            .await
+            .unwrap();
         child
     })
     .await
@@ -11679,12 +11724,13 @@ mod worker_connection {
             }
 
             let mut worker = WorkerProcess(command.spawn().unwrap());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let recovery = async {
-                // The receipt socket is bound after provider activation.
+                // The receipt listener starts after provider activation.
                 let receipt = runtime.join("azami-hooks/receipt.sock");
-                while !receipt.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                crate::receipt_socket::wait_for_listener(&receipt, deadline)
+                    .await
+                    .expect("Worker receipt listener must start before Herdr");
                 if late_socket == &socket {
                     std::fs::remove_file(late_socket).unwrap();
                 }
@@ -11695,7 +11741,7 @@ mod worker_connection {
                 status = worker.wait_for_exit() => {
                     panic!("Worker exited before the late Herdr listener (session: {session:?}): {status}");
                 }
-                subscription = timeout(Duration::from_secs(5), recovery) => {
+                subscription = tokio::time::timeout_at(deadline, recovery) => {
                     subscription.expect("Worker must observe the late listener at the selected path")
                 }
             };

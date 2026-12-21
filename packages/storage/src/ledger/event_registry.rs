@@ -916,13 +916,21 @@ mod tests {
         let reader = storage.register_ledger_reader().await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         *reader.local_deadline.write().unwrap() = Some(deadline);
-        reader
-            .renew_with_finish(async |tx, outcome| {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                tx.finish(outcome).await
-            })
-            .await
-            .unwrap();
+        let (started, finishing) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let renewal = reader.renew_with_finish(async |tx, outcome| {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            tx.finish(outcome).await
+        });
+        tokio::pin!(renewal);
+        tokio::select! {
+            result = &mut renewal => panic!("renewal ended before transaction finish: {result:?}"),
+            signal = timeout_at(deadline, finishing) => signal.unwrap().unwrap(),
+        }
+        assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
+        release.send(()).unwrap();
+        renewal.await.unwrap();
         assert!(reader.local_deadline.read().unwrap().unwrap() > deadline);
     }
 

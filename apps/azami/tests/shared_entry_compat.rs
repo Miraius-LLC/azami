@@ -2,6 +2,8 @@
 
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
+#[path = "support/receipt_socket.rs"]
+mod receipt_socket;
 
 use std::{
     collections::VecDeque,
@@ -8013,17 +8015,13 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    timeout(Duration::from_secs(10), async {
-        while !receipt.exists() {
-            assert!(
-                worker.try_wait().unwrap().is_none(),
-                "fixture Worker exited"
-            );
-            sleep(Duration::from_millis(20)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    tokio::select! {
+        status = worker.wait() => panic!("fixture Worker exited: {status:?}"),
+        result = receipt_socket::wait_for_listener(&receipt, deadline) => {
+            result.expect("the headless Worker opened its receipt listener");
         }
-    })
-    .await
-    .expect("the headless Worker opened its receipt socket");
+    }
     assert!(!path.join("config/herdr/herdr.sock").exists());
     let view = operator
         .read_picker_view(azami_client::ReadPickerViewRequest::default())
@@ -8031,6 +8029,38 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         .unwrap();
     assert!(view.panes.is_empty());
     stop(&mut worker).await;
+}
+
+#[tokio::test]
+async fn receipt_readiness_requires_a_listening_socket() {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
+    use std::io::ErrorKind;
+    use tokio::time::Instant;
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let path = directory.path().join("receipt.sock");
+    let deadline = || Instant::now() + Duration::from_millis(50);
+    assert_eq!(
+        receipt_socket::wait_for_listener(&path, deadline())
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TimedOut
+    );
+    let bound = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+    bind(&bound, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    assert!(path.exists());
+    assert_eq!(
+        receipt_socket::wait_for_listener(&path, deadline())
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TimedOut
+    );
+    rustix::net::listen(&bound, 1).unwrap();
+    receipt_socket::wait_for_listener(&path, deadline())
+        .await
+        .unwrap();
 }
 
 const MANAGED_REVIEW_SESSION: &str = "20000000-0000-4000-8000-000000000001";
