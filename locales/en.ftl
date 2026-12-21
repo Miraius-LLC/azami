@@ -577,6 +577,7 @@ cli-service-minimal-path = The saved PATH contains only system directories. To i
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
 cli-error-team-actor-required = Use a credential authorized for this Team operation.
+cli-error-task-read-actor-required = This seat cannot read the requested Task Reports. Ask the Task assignee or Team coordinator to run the command below from their seat and share the Report.
 
 cli-error-team-ended = The Team has already ended.
 cli-error-ledger-read = The server could not read the Team Ledger. Ask the Operator to check the storage connection. { -cli-server-check-ready-location }

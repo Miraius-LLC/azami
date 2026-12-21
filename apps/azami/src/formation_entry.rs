@@ -1417,6 +1417,12 @@ pub(super) async fn dispatch_single_task(
                 Failure::MemberConnection(error) if error.code() == "assignment_not_found" => {
                     azami_cli::TaskReportsArgs::read_failure(&request, error)
                 }
+                Failure::MemberConnection(error)
+                    if error.code() == "run_actor_required"
+                        && !request.assignment_id.is_empty() =>
+                {
+                    azami_cli::TaskReportsArgs::read_failure(&request, error)
+                }
                 Failure::MemberConnection(
                     error @ ClientError::MemberBinding(
                         MemberBindingFailure::ObservationUnavailable(_),

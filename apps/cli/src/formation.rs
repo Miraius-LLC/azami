@@ -2012,7 +2012,7 @@ impl TaskReportsArgs {
             };
         }
         let mut command = Self::first_page_command(request);
-        if !request.page_token.is_empty() {
+        if error.code() != "run_actor_required" && !request.page_token.is_empty() {
             command.push_str(" --page-token=");
             command.push_str(&quote_shell_word(&request.page_token));
         }

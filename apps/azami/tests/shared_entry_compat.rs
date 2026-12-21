@@ -9941,6 +9941,78 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
 }
 
 #[tokio::test]
+async fn task_read_denial_gives_an_authorized_seat_the_first_page_command() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let own = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "read", "task:matrix-task", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(own["result"]["reports"][0]["body"], REPORT);
+
+    let mut create = CREATE.to_vec();
+    create[5] = "leader";
+    *create.last_mut().unwrap() = "lead-task-read";
+    successful_member(&fixture, binary, PANE, &create, None).await;
+    let mut write = WRITE.to_vec();
+    write[5] = "task:lead-task-read";
+    *write.last_mut().unwrap() = "lead-result-read";
+    successful_member(&fixture, binary, PANE, &write, Some(REPORT)).await;
+
+    for task in ["task:lead-task-read", "task:unrecorded-task"] {
+        let (status, denied) = fixture
+            .invoke_from(
+                binary,
+                REVIEW_PANE,
+                &["task", "read", task, "--team", TEAM, "--page-token", "0"],
+                None,
+                false,
+            )
+            .await;
+        assert_eq!(status.code(), Some(6), "{denied}");
+        assert_eq!(denied["code"], "team_actor_required");
+        assert_eq!(denied["retry_safe"], false);
+        assert_eq!(
+            denied["next_commands"],
+            serde_json::json!([format!(
+                "azami task read '{task}' --team='{TEAM}' --history"
+            )])
+        );
+        let message = denied["message"].as_str().unwrap();
+        assert!(
+            message.contains("coordinator") && message.contains("assignee"),
+            "{message}"
+        );
+        assert!(!denied.to_string().contains(REPORT), "{denied}");
+    }
+    let read = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "read",
+            "task:lead-task-read",
+            "--team",
+            TEAM,
+            "--history",
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(read["result"]["reports"][0]["body"], REPORT);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;

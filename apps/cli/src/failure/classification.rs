@@ -195,6 +195,9 @@ impl Failure {
                     run_guidance(*error, action, "azami task wait --help")
                 })
             }
+            Self::TaskReportsRead { error, command } if error.code() == "run_actor_required" => {
+                (error.code(), false, command.as_str(), error.exit_code())
+            }
             Self::TaskReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami task read --help")

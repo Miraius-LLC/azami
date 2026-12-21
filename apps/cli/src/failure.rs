@@ -1005,6 +1005,9 @@ impl Failure {
             Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
             Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
             Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),
+            Self::TaskReportsRead { error, .. } if error.code() == "run_actor_required" => {
+                "cli-error-task-read-actor-required".to_owned()
+            }
             Self::CodeEnrollment {
                 error:
                     CodeEnrollmentError::Refused {

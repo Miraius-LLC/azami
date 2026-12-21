@@ -419,6 +419,11 @@ open Task. If the seat or Task is ambiguous, choose from the listed candidates
 with `--team` or `--task`. Use `--history` for ascending Report history.
 `--page-size` and `--page-token` also select history.
 
+The Task assignee and Team coordinator can read its Reports from their
+verified seats. The same rule applies to reviewer Roles. If `task read`
+returns `team_actor_required`, ask the assignee or coordinator to run the
+suggested read from their seat and share the Report.
+
 ### Report body availability
 
 Authorized users can read the report body for 30 days. When the body

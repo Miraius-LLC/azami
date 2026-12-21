@@ -577,6 +577,7 @@ cli-service-minimal-path = 保存済み PATH はシステムのディレクト�
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
 cli-error-team-actor-required = この Team の操作を許可された資格情報を使用してください。
+cli-error-task-read-actor-required = この席からは指定した Task の報告を読めません。Task の担当者かチームのコーディネーターに、自分の席で次のコマンドを実行して報告を共有してもらってください。
 
 cli-error-team-ended = この Team はすでに終了しています。
 cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
