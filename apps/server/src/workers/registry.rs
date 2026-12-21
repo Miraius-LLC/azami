@@ -28,7 +28,8 @@ use azami_protocol::{
     },
 };
 use azami_storage::{
-    CommittedDeliveryInput, DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage,
+    CommittedDeliveryInput, DeliveryReoffer, LedgerError, MessageNoticeOffer, SeatingCommitCheck,
+    Storage,
 };
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
@@ -620,6 +621,7 @@ impl WorkerConnections {
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
             next_message_scan: Instant::now(),
+            message_notices: VecDeque::new(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -1918,6 +1920,7 @@ struct DeliveryRecovery {
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
     next_message_scan: Instant,
+    message_notices: VecDeque<MessageNoticeOffer>,
 }
 
 impl DeliveryRecovery {
@@ -2152,8 +2155,21 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        let deadline = if self
+            .connections
+            .recovery_check_pending(&self.node, &self.generation)
+        {
+            self.next_scan
+        } else {
+            self.deferred
+                .next_first_check()
+                .map_or(self.next_scan, |due| {
+                    let remaining = due.saturating_duration_since(self.connections.recovery_now());
+                    self.next_scan.min(Instant::now() + remaining)
+                })
+        };
         tokio::select! {
-            () = sleep_until(self.next_scan) => true,
+            () = sleep_until(deadline) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }

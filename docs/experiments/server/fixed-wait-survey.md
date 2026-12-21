@@ -148,3 +148,56 @@ Report case in an open Team.
 The shared-slot run completed all three fixture tests and all 40 samples
 with exit 0. The fixture listeners and databases were released on exit,
 and the disposable checkout was removed. The build cache was retained.
+
+## Preregistered wake comparison
+
+Compare the parent of the wake change and the wake change using the same
+[fixture overlay](fixed-wait-survey/fixture.patch) and
+`fixed_wait_survey_deferred_and_notices` filter. Run two baseline cohorts
+for A/A, then two pairs in baseline/candidate and candidate/baseline
+order. Each cohort contains five fresh SQLite fixtures. Use one shared
+Linux check slot and serial runs. Measure first CheckRecovery,
+Ready reply to successor, the gap between queued Message notices,
+and the existing Task-create and first-notice controls. The first
+check keeps its one-second due time, with the extra scan tick removed.
+For the other two intervals the candidate median should be below 100 ms.
+For adoption, improvements must exceed the baseline variation and the
+fixture must retain correct offer identities and actions. Keep failed
+or incomplete cohorts and record their causes separately. No service or
+production data is involved.
+
+## Follow-up design for the unresolved offer
+
+The 36 s fixture used two Tasks for one seat. The source puts that wait
+before all recovery queues on the Node, so even a different pane would
+have to wait on this connection. The normal Task stream is separate.
+The single Node slot also keeps the number of outstanding recovery
+checks and offers in line with the current Worker receiver. Worker
+`QueuedOffers` has one next-work slot shared by ordinary work and
+recovery, a three-entry notice queue, and a single outstanding overflow
+report. A Server-only change could move the delay into overflow or make
+one busy pane prevent the Worker from reading another pane again.
+
+A future design could track an unresolved offer by physical pane within
+a Node. Team or Member identity is too narrow: one pane can contain
+seats from multiple Teams. Store the generation, session, binding
+revision and exact Delivery identity with the slot. A new generation or
+a changed binding fences the old slot. This does not establish what
+happened to the prior input. The existing durable intent/admission fence,
+late-evidence correlation and same-pane ordering remain necessary.
+
+Separate tracking of already-emitted offers from capacity to receive
+new work. Before letting a second pane advance, verify that the Worker
+can actually accept its work without violating the Node-wide bound on
+pending work and the shared overflow-report limit. Keep a single
+bounded Worker intake and fair scheduling unless measurement shows it
+needs to change. Do not grant additional input concurrency from a
+Server-side timer. On disconnect, recover from the same Ledger evidence
+and reauthorize each offer.
+
+Verify with distinct panes on one genuine Worker connection: A produces
+no outcome, B progresses, a second Task for A stays held, and late
+evidence only settles A's original Delivery. Also exercise two Teams
+sharing a pane, replacement during the wait, and the Worker at capacity.
+The 36 s upper bound remains in place for ambiguous input on its own
+pane. This follow-up has no implementation or timing claim.

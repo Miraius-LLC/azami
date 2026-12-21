@@ -152,6 +152,13 @@ then 60 seconds, capped at 60 seconds while eligible. Readiness notifications
 can wake scanning, but cannot bypass the current next-check time. These are
 policy defaults for review, not measured latency claims or user configuration.
 
+The first newly discovered check also arms its due time directly. Re-read
+the candidate and verify the current route at that time. Publishing a
+committed check result wakes the originating Worker generation. Periodic
+scans remain the fallback. Message notices can drain the current scan
+results between scans. Each notice still requires its own reservation and
+current binding.
+
 Persist a versioned recovery-state Event only when the classified check outcome
 changes. Keep consecutive failures, check IDs and next-check deadlines in the
 connection scheduler, not in the Ledger. Repeated identical results write no
