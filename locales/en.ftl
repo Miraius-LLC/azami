@@ -1568,3 +1568,4 @@ cli-window-loss-notice = Window loss notice { $id } — { $state ->
     [handed_off] handed off
    *[other] outcome unavailable
 }
+cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $tasks })

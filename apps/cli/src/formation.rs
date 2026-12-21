@@ -1244,6 +1244,21 @@ fn render_status(
         if let Some(label) = label {
             writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
         }
+        if let (Some(member), Some(count)) = (notice.member_id, notice.task_count) {
+            let count = count.to_string();
+            let tasks = notice.task_ids.join(", ");
+            if let Some(detail) = render_run_message(
+                language,
+                "cli-window-loss-pending-work",
+                &[
+                    ("member", MessageValue::Text(member)),
+                    ("count", MessageValue::Text(&count)),
+                    ("tasks", MessageValue::Text(&tasks)),
+                ],
+            ) {
+                writeln!(output, "  {detail}").map_err(Failure::OutputFailed)?;
+            }
+        }
     }
     for notice in &status.cancellation_notices {
         notice.write(&mut output, language)?;

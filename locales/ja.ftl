@@ -1564,3 +1564,4 @@ cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
     [handed_off] 引き渡し済み
    *[other] 配送結果を確認できません
 }
+cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）
