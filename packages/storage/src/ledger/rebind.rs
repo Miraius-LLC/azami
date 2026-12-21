@@ -989,6 +989,13 @@ fn has_exact_non_submission(rows: &[LedgerEvent], head: &DeliveryId, node: &str)
     rows.iter().any(|row| matches!(
         &row.entry.event.transition,
         RunTransition::ConfirmDeliveryNoInput { delivery, generation, admission_event_id: Some(id), .. }
-            if delivery == head && exact_delivery_admission(rows, head, node, generation, id)
+            if delivery == head
+                && exact_delivery_admission(
+                    HistoryEvents::from_slice(rows),
+                    head,
+                    node,
+                    generation,
+                    id,
+                )
     ))
 }

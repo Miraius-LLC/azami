@@ -1967,10 +1967,11 @@ impl Storage {
                     },
                 },
             };
-            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
+            let history = transaction.0.current_writer_history(&run).await?;
+            let events = history.events();
             let confirm_admission = || {
                 if let Some(id) = admission_event_id
-                    && !exact_delivery_admission(&history, delivery, node, generation, id)
+                    && !exact_delivery_admission(events, delivery, node, generation, id)
                 {
                     return Err(LedgerError::DeliveryTransition(
                         TransitionError::InvalidReceiptEvidence,
@@ -1979,7 +1980,7 @@ impl Storage {
                 Ok(())
             };
             let mut notice = None;
-            if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
+            if let Some(prior) = events.iter().find(|row| row.entry.event_id == event_id) {
                 if !matching_delivery_retry(&prior.entry, &entry) {
                     if prior.entry.node_id.as_deref() == Some(node)
                         && same_worker_deferral_generation(
@@ -2007,8 +2008,7 @@ impl Storage {
                     transition_schema_version(transition),
                 )
                 .await?;
-                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-                let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                let mut projection = history.projection()?.clone();
                 if let Some(report) =
                     non_submission.filter(|report| report.admission_event_id.is_none())
                 {
@@ -2634,7 +2634,7 @@ impl Storage {
 }
 
 fn exact_delivery_admission(
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     delivery: &DeliveryId,
     node: &str,
     generation: &str,
@@ -7089,10 +7089,15 @@ async fn worker_delivery_fence_contract(url: &str) {
             || Ok(()),
         )
     };
-    let saved_detail = defer_no_socket(DeliveryDeferralReason::NativeSocketMissing)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&run).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let (saved_detail, reads, rows) = member_discovery_tests::counted_rows(defer_no_socket(
+        DeliveryDeferralReason::NativeSocketMissing,
+    ))
+    .await;
+    assert_eq!((reads, rows), (1, 0), "deferral must only read the suffix");
+    let saved_detail = saved_detail.unwrap().unwrap();
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
         Ok(Some((saved_detail.0.clone(), None)))
