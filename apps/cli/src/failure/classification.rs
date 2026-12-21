@@ -89,15 +89,6 @@ impl Failure {
                 operator_read.next_command(),
                 2,
             ),
-            Self::PairingOperatorTokenRejected => (
-                "client_authentication_failed",
-                false,
-                "azami worker pairing --help",
-                12,
-            ),
-            Self::OperatorTokenInvalid { next_command, .. } => {
-                ("client_authentication_failed", false, *next_command, 12)
-            }
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
@@ -485,7 +476,7 @@ impl Failure {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami operator save --help", 2)
+                        ("operator_token_invalid", "azami login --help", 2)
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
@@ -497,11 +488,7 @@ impl Failure {
                         "azami operator --help",
                         78,
                     ),
-                    _ => (
-                        "operator_credential_save_failed",
-                        "azami operator save --help",
-                        78,
-                    ),
+                    _ => ("operator_credential_save_failed", "azami login --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }

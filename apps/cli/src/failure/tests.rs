@@ -4,7 +4,7 @@ use super::*;
 fn protected_storage_refusals_share_one_public_classification() {
     for failure in [
         Failure::LocalProtectedStateUnsupported {
-            next_command: "azami operator save --help",
+            next_command: "azami login --help",
         },
         Failure::Trust(TrustFailure::ProtectedStorageUnsupported),
     ] {
@@ -23,7 +23,7 @@ fn protected_storage_refusals_share_one_public_classification() {
 }
 
 #[test]
-fn enrollment_approval_refusal_points_to_the_initial_server_token() {
+fn enrollment_approval_refusal_points_to_the_registered_authorities() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -35,18 +35,15 @@ fn enrollment_approval_refusal_points_to_the_initial_server_token() {
         approving: true,
     };
     for (language, token) in [
-        (
-            Language::English,
-            "initial Operator token configured for the server",
-        ),
-        (Language::Japanese, "サーバー設定の初期 Operator トークン"),
+        (Language::English, "an enrolled Operator"),
+        (Language::Japanese, "登録済みの Operator"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami approve"]);
-        for expected in [token, "AZAMI_TOKEN", "client_token_sha256"] {
+        for expected in [token, "azami server admin approve"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }
     }

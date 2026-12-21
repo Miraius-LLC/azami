@@ -181,13 +181,6 @@ pub enum Failure {
         missing_pane: bool,
         operator_read: OperatorRead,
     },
-    #[error("The server rejected the Operator token supplied on standard input.")]
-    PairingOperatorTokenRejected,
-    #[error("The Operator token supplied on standard input could not be sent.")]
-    OperatorTokenInvalid {
-        reference: bool,
-        next_command: &'static str,
-    },
     SelectedMember {
         run: String,
         member: String,
@@ -893,9 +886,6 @@ impl Failure {
                 } => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::MemberPaneContextMissing,
                 )),
-                Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
-                    crate::DiagnosticReason::RemoteCredentialRejected,
-                )),
                 Self::WorkerSavedCredentialRejected => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
@@ -1051,13 +1041,6 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: true, ..
-            } => "cli-worker-pairing-operator-reference".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: false, ..
-            } => "cli-worker-pairing-operator-invalid".to_owned(),
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
