@@ -86,10 +86,15 @@ A restarted conversation needs a fresh seating selection.
 
 #### Try the installed Windows Worker
 
-Use the Windows x64 Azami candidate with the matching Server and coordinator
-builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
-standard user's PATH. The Codex CLI needs its own login for normal conversation
-use.
+Use a Windows x64 build from the same commit as the Server and coordinator.
+On Windows 11 x64, follow the
+[native Windows toolchain setup](../development.md#verify-on-native-windows),
+then run `cargo build --locked --package azami` in the checkout. Put the
+absolute `target\debug` directory, native Herdr and the Codex CLI on the
+standard user's PATH. Compare the commit from `azami --version` across the
+builds before enrolling. The Codex CLI needs its own login for normal
+conversation use. The [current release workflow](../release.md#release-assets)
+publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
    the trust bundle from your Operator with `azami worker trust-import .\trust.json`.

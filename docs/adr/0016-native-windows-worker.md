@@ -44,15 +44,17 @@ a live launch at input admission and the existing Delivery permit,
 recovery and Receipt guarantees. An independently launched Windows Codex TUI
 cannot supply Member authority or receive automatic Delivery through this path.
 
-Use the same release tag and source revision for the existing macOS and Linux
-archives and the Windows x64 ZIP. Qualify the final Windows package
-with standard-user exact-SHA evidence before tagging. The platform-check
-candidate job attests the final Windows bytes. The tag workflow verifies the
-candidate against the tagged commit and publishes that ZIP unchanged.
-WinGet catalog review
-runs independently of Homebrew and mise. The documented default is Homebrew
-on macOS, WinGet on Windows, and mise on Linux. Existing Linuxbrew tap support
-is retained.
+Before publishing a Windows x64 ZIP, qualify it as a standard user against
+the exact source revision for the macOS and Linux archives. The planned
+platform-check candidate job must attest those ZIP bytes, and the tag
+workflow must verify and publish the same bytes unchanged. The current
+[release workflow](../release.md#release-assets) builds and publishes the
+macOS and Linux archives. Use a matching Windows source build for
+[the current walkthrough](../architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
+WinGet catalog review will run independently of Homebrew and mise. The
+distribution plan uses Homebrew on macOS, WinGet on Windows, and mise on
+Linux. Existing Linuxbrew tap support is retained.
 
 ## Consequences
 
