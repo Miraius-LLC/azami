@@ -1,13 +1,10 @@
 use std::collections::HashMap;
 
-use azami_client::{ClientError, MemberBindingFailure};
+use azami_client::{ClientError, MemberBindingFailure, NATIVE_LAUNCH_TARGET_PREFIX};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
-
-// Reserve this namespace before either source publishes, including after a process restart.
-pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
 
 fn terminal_target_allowed(id: &str) -> bool {
     if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {

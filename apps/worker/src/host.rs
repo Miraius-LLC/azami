@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    ClientError, ConnectedWorker, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
-    OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
+    ClientError, ConnectedWorker, NATIVE_LAUNCH_TARGET_PREFIX, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedLaunchObservation, OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
 };
 use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
@@ -12,11 +12,7 @@ use azami_plugin::{
     WorkerHost, WorkerProvider, worker::OwnedLaunch,
 };
 
-use crate::{
-    activate_provider,
-    connection::next_retry_delay,
-    observations::{NATIVE_LAUNCH_TARGET_PREFIX, WorkerObservations},
-};
+use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
 
 /// An active provider and its initial local observation subscription.
 pub struct ActiveHost {

@@ -53,8 +53,9 @@ fn receipt_hook_accepts_unframed_input_without_a_runtime_directory() {
 #[tokio::test]
 async fn mixed_claude_host_confirms_only_the_closed_windows() {
     use azami_client::{
-        ObservationSnapshot as WireSnapshot, ObservedPane, ObservedSession,
-        WorkerObservationOutcome, WorkerObservationReport,
+        ObservationSnapshot as WireSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+        OwnedLaunchProvider, OwnedSessionProvider, WorkerObservationOutcome,
+        WorkerObservationReport,
     };
     use azami_plugin::{
         HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
@@ -158,6 +159,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     )
     .unwrap()
     .with_direct_delivery()
+    .with_owned_observations(true)
     .connect_observing_worker(handshake())
     .await
     .unwrap();
@@ -242,29 +244,51 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         }),
     };
     let (plugin, changes) = mpsc::channel(4);
-    let terminal = Arc::new(Terminal(std::sync::Mutex::new(Some(
-        ObservationSubscription {
-            initial: ObservationSnapshot {
-                panes: vec![
-                    pane("lead", "lead"),
-                    pane("old-pane", "moving"),
-                    pane("closing", "closing"),
-                ],
-            },
-            updates: Box::new(Layout {
-                changes,
-                pending: false,
-            }),
+    let terminal = Arc::new(Terminal(std::sync::Mutex::new(None)));
+    let initial = ObservationSubscription {
+        initial: ObservationSnapshot {
+            panes: vec![
+                pane("lead", "lead"),
+                pane("old-pane", "moving"),
+                pane("closing", "closing"),
+            ],
         },
-    ))));
-    let host = Box::new(ClaudeHost::new(Some(terminal)));
+        updates: Box::new(Layout {
+            changes,
+            pending: false,
+        }),
+    };
+    let host = Box::new(ClaudeHost::new(Some(terminal.clone())));
     let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
     let (_, mut reports) = ActiveHost { host, observations }.into_observation_reports(
         worker.generation().into(),
         Arc::new(azami_agent_runtime::AgentCatalog::bundled().unwrap()),
     );
     let mut subscription = worker.subscribe_deliveries().await.unwrap();
-    let send = async |sequence, report, native| {
+    let independent_id = "a3".repeat(16);
+    let independent = ObservedPane {
+        pane_id: format!(
+            "{}{independent_id}",
+            azami_client::NATIVE_LAUNCH_TARGET_PREFIX
+        ),
+        session: ObservedSession {
+            session_id: OwnedSessionProvider::Codex.session_id(&independent_id),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: independent_id,
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let send = async |sequence, mut report, native| {
+        if let WorkerObservationReport::Snapshot(snapshot) = &mut report {
+            snapshot.panes.push(independent.clone());
+        }
         assert_eq!(
             worker
                 .report_terminal_observation(sequence, report, native)
@@ -284,7 +308,8 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
         panic!("first report must be a Snapshot");
     };
-    panes.push(ObservedPane {
+    assert!(panes.is_empty(), "Herdr has not connected yet");
+    let native_pane = ObservedPane {
         pane_id: "tty:mixed-fixture".into(),
         window_id: Some("tty:mixed-fixture".into()),
         session: ObservedSession {
@@ -293,9 +318,40 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         }
         .into(),
         ..Default::default()
-    });
+    };
+    panes.push(native_pane.clone());
     send(
         1,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    *terminal.0.lock().unwrap() = Some(initial);
+    let mut reported = Vec::new();
+    for sequence in 2..=4 {
+        let ObservationPayload::PaneUpdated(pane) = next_mixed_report(&mut reports).await else {
+            panic!("the late Herdr snapshot must first publish its panes");
+        };
+        reported.push(pane.pane_id.clone());
+        send(sequence, WorkerObservationReport::PaneUpdated(pane), false).await;
+    }
+    reported.sort_unstable();
+    assert_eq!(reported, ["closing", "lead", "old-pane"]);
+    let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
+        panic!("late Herdr must publish a complete layout");
+    };
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.window_id.as_deref() == Some("closing-window"))
+    );
+    panes.push(native_pane);
+    send(
+        5,
         WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
             panes,
             ..Default::default()
@@ -321,9 +377,9 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
         panic!("the old pane must be removed first");
     };
-    send(2, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    send(6, WorkerObservationReport::PaneRemovedId(removed), false).await;
     send(
-        3,
+        7,
         WorkerObservationReport::PaneRemovedId("tty:mixed-fixture".into()),
         true,
     )
@@ -333,7 +389,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         panic!("the move must be applied before the full Snapshot");
     };
     assert_eq!(moved.pane_id, "new-pane");
-    send(4, WorkerObservationReport::PaneUpdated(moved), false).await;
+    send(8, WorkerObservationReport::PaneUpdated(moved), false).await;
     let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
         panic!("the completed move must have a full Snapshot");
     };
@@ -343,7 +399,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
             .any(|pane| pane.window_id.as_deref() == Some("moving-window"))
     );
     send(
-        5,
+        9,
         WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
             panes,
             ..Default::default()
@@ -362,7 +418,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
         panic!("the closed Herdr pane must be removed");
     };
-    send(6, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    send(10, WorkerObservationReport::PaneRemovedId(removed), false).await;
     let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
         panic!("the closed Herdr window must be reported in a full Snapshot");
     };
@@ -371,13 +427,13 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         ..Default::default()
     });
     send(
-        7,
+        11,
         WorkerObservationReport::Snapshot(snapshot.clone()),
         false,
     )
     .await;
     assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
-    send(8, WorkerObservationReport::Snapshot(snapshot), false).await;
+    send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
     let status = lifecycle
         .read_status(
             &RunPrincipal::Operator {

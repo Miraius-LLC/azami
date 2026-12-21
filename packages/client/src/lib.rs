@@ -67,7 +67,9 @@ pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
-pub use azami_protocol::owned_session::{ExternalSession, OwnedSessionProvider};
+pub use azami_protocol::owned_session::{
+    ExternalSession, NATIVE_LAUNCH_TARGET_PREFIX, OwnedSessionProvider,
+};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,

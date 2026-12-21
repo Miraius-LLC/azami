@@ -1,9 +1,12 @@
 //! Server state for the pane observations reported by one Node.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::SystemTime,
+};
 
 use azami_formation::SeatBinding;
-use std::time::SystemTime;
+use azami_protocol::owned_session::NATIVE_LAUNCH_TARGET_PREFIX;
 use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,6 +66,14 @@ impl PaneObservation {
         self.session.as_ref().is_some_and(|session| {
             !session.continuity_only && (!stock_codex_retired || !session.is_stock_codex())
         })
+    }
+
+    // An independent launch is not a pane where a terminal window can reappear.
+    fn may_hide_window(&self) -> bool {
+        self.window_id.is_none()
+            && !self.owned_launch.as_ref().is_some_and(|launch| {
+                self.pane_id.strip_prefix(NATIVE_LAUNCH_TARGET_PREFIX) == Some(launch.id.as_str())
+            })
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -288,10 +299,7 @@ impl ObservationProjection {
                 self.window_notices.insert(window, sequence);
             }
         }
-        let mut absent = if self
-            .panes()
-            .any(|pane| pane.observation.window_id.is_none())
-        {
+        let mut absent = if self.panes().any(|pane| pane.observation.may_hide_window()) {
             Vec::new()
         } else {
             self.snapshot_windows
@@ -325,11 +333,8 @@ impl ObservationProjection {
         {
             return Some(false);
         }
-        (window.starts_with("tty:")
-            || self
-                .panes()
-                .all(|pane| pane.observation.window_id.is_some()))
-        .then_some(true)
+        (window.starts_with("tty:") || self.panes().all(|pane| !pane.observation.may_hide_window()))
+            .then_some(true)
     }
 
     pub(crate) fn finish_window_loss(&mut self, sequence: u64, window: &str, keep_candidate: bool) {

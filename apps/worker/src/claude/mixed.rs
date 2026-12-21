@@ -85,7 +85,7 @@ async fn track_plugin(
             panes = initial(&mut source);
             let view = PluginView {
                 panes: panes.clone(),
-                layout_changed: false,
+                layout_changed: true,
             };
             if sender.send(Ok(view)).await.is_err() {
                 return;
