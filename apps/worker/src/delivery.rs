@@ -4899,42 +4899,148 @@ done
             }
         }
 
-        #[tokio::test]
-        async fn direct_codex_checks_window_after_initialization_before_sending() {
-            let directory = tempfile::tempdir().unwrap();
+        fn codex_initialization_fixture()
+        -> (tempfile::TempDir, CodexQueue, tokio::net::UnixListener) {
+            let directory = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
+            let path = directory.path().join("codex.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let endpoint = CodexQueue {
-                executable: queue_fixture(directory.path()),
-                socket: None,
+                executable: directory.path().join("unused"),
+                socket: Some(path),
                 window: None,
             };
-            let result = submit_codex(
-                &endpoint,
-                SESSION,
-                "direct-codex",
-                (Some("direct-codex"), false),
-                Submission {
-                    target: &TargetId("pane".into()),
-                    expected_session: &SessionId(SESSION.into()),
-                    text: "Do not send to the replacement.",
-                    deadline: Instant::now() + Duration::from_secs(5),
-                },
-                (
-                    || false,
-                    async || {
-                        assert!(directory.path().join("initializing").exists());
-                        Err(DirectQueueError::Window(DirectWindowError::Changed))
-                    },
-                    None,
-                    (false, std::future::ready(Ok(false))),
+            (directory, endpoint, listener)
+        }
+
+        async fn serve_codex_without_input(
+            listener: tokio::net::UnixListener,
+            replied: &std::cell::Cell<bool>,
+        ) {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
+
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let init = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let init: serde_json::Value = serde_json::from_str(&init).unwrap();
+            assert_eq!(init["method"], "initialize");
+            replied.set(true);
+            socket
+                .send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                .await
+                .unwrap();
+            let initialized = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(initialized, r#"{"method":"initialized"}"#);
+            let mut next = socket.next().await;
+            if let Some(Ok(Message::Text(request))) = &next {
+                let request: serde_json::Value = serde_json::from_str(request).unwrap();
+                assert_eq!(request["method"], "thread/read");
+                let reply = serde_json::json!({"id": request["id"], "result": {}});
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+                next = socket.next().await;
+            }
+            assert!(
+                matches!(
+                    next,
+                    None | Some(Ok(Message::Close(_)))
+                        | Some(Err(Error::Protocol(
+                            ProtocolError::ResetWithoutClosingHandshake
+                        )))
                 ),
-                None,
+                "unexpected frame after initialization: {next:?}"
+            );
+        }
+
+        async fn run_codex_initialization_fixture(
+            deadline: tokio::time::Instant,
+            listener: tokio::net::UnixListener,
+            replied: &std::cell::Cell<bool>,
+            client: impl Future<Output = ()>,
+        ) -> Result<(), tokio::time::error::Elapsed> {
+            tokio::time::timeout_at(deadline, async {
+                tokio::join!(client, serve_codex_without_input(listener, replied));
+            })
+            .await
+        }
+
+        async fn assert_codex_initialization_fixture_times_out(listener: tokio::net::UnixListener) {
+            use tokio::time::{Instant, timeout_at};
+
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let result = timeout_at(
+                deadline + Duration::from_secs(1),
+                run_codex_initialization_fixture(
+                    deadline,
+                    listener,
+                    &replied,
+                    std::future::ready(()),
+                ),
             )
-            .await;
-            assert!(matches!(
-                result,
-                Err(DirectQueueError::Window(DirectWindowError::Changed))
-            ));
-            assert!(!directory.path().join("transcript").exists());
+            .await
+            .expect("the fixture must stop at its own deadline");
+            assert!(result.is_err(), "a silent fixture must time out");
+            assert!(!replied.get());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_connection() {
+            let (_directory, _endpoint, listener) = codex_initialization_fixture();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_handshake() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let _silent_peer = tokio::net::UnixStream::connect(endpoint.socket.unwrap())
+                .await
+                .unwrap();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
+        #[tokio::test]
+        async fn direct_codex_checks_window_after_initialization_before_sending() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let client = async {
+                let result = submit_codex(
+                    &endpoint,
+                    SESSION,
+                    "direct-codex",
+                    (Some("direct-codex"), false),
+                    Submission {
+                        target: &TargetId("pane".into()),
+                        expected_session: &SessionId(SESSION.into()),
+                        text: "Do not send to the replacement.",
+                        deadline,
+                    },
+                    (
+                        || false,
+                        async || {
+                            assert!(replied.get());
+                            Err(DirectQueueError::Window(DirectWindowError::Changed))
+                        },
+                        None,
+                        (false, std::future::ready(Ok(false))),
+                    ),
+                    None,
+                )
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(DirectQueueError::Window(DirectWindowError::Changed))
+                ));
+            };
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
         }
 
         #[tokio::test]
@@ -6984,42 +7090,40 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
 
         #[tokio::test]
         async fn codex_rechecks_private_input_expiry_after_initialization() {
-            let directory = tempfile::tempdir().unwrap();
-            let program = queue_fixture(directory.path());
-            let content = std::fs::read_to_string(&program).unwrap();
-            std::fs::write(
-                &program,
-                content.replace(
-                    r#"printf '%s\n' '{"id":1,"result":{}}'"#,
-                    r#": > "$(dirname "$0")/initialization-finished"
-printf '%s\n' '{"id":1,"result":{}}'"#,
-                ),
-            )
-            .unwrap();
-            let target = TargetId("pane".into());
-            let session = SessionId(SESSION.into());
-            let request = Submission {
-                target: &target,
-                expected_session: &session,
-                text: "private fixture body",
-                deadline: Instant::now() + Duration::from_secs(3),
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let client = async {
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                let request = Submission {
+                    target: &target,
+                    expected_session: &session,
+                    text: "private fixture body",
+                    deadline,
+                };
+                let mut stage = DeadlineStage::Connect;
+                assert_eq!(
+                    submit_legacy_codex(
+                        &endpoint,
+                        SESSION,
+                        "delivery",
+                        request,
+                        || replied.get(),
+                        async || Ok(()),
+                        &mut stage,
+                    )
+                    .await,
+                    SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::DeadlineExpired
+                    )
+                );
+                assert!(replied.get());
+                assert!(matches!(stage, DeadlineStage::BeforeWrite));
             };
-            let finished = directory.path().join("initialization-finished");
-            assert_eq!(
-                submit_legacy_codex(
-                    &unpinned_queue(program),
-                    SESSION,
-                    "delivery",
-                    request,
-                    || finished.is_file(),
-                    async || Ok(()),
-                    &mut DeadlineStage::Connect,
-                )
-                .await,
-                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
-            );
-            assert!(finished.is_file());
-            assert!(!directory.path().join("transcript").exists());
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
         }
 
         #[tokio::test]
