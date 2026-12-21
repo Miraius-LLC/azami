@@ -665,6 +665,8 @@ async fn task_deferral_notice(fixture: Fixture) {
             .await
             .unwrap()
     };
+    #[cfg(feature = "test-fixtures")]
+    fixture.storage.lose_next_prepared_commit_acknowledgement();
     let (_, retry, body, _) = claim("coordinator-window", &fixture.lead_binding)
         .await
         .unwrap();

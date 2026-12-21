@@ -956,6 +956,7 @@ impl Storage {
             None
         };
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let mut inserted_task_notice = false;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             let report_cutoff = crate::ledger::report_content::retention_cutoff()
@@ -1101,13 +1102,64 @@ impl Storage {
                     .bind(&reference).execute(conn)
                 })?;
                 if inserted != 0 {
+                    inserted_task_notice = is_task_notice;
                     return Ok(Some((reference, false, task_body, placement)));
                 }
             }
             Err(MessageError::Storage)
         }
         .await;
-        finish(tx, result, true).await
+        let claim = match result {
+            Ok(claim) => claim,
+            Err(error) => return finish(tx, Err(error), true).await,
+        };
+        let committed = finish(tx, Ok(()), true).await;
+        #[cfg(feature = "test-fixtures")]
+        let committed = if committed.is_ok()
+            && inserted_task_notice
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(MessageError::CommitUnknown)
+        } else {
+            committed
+        };
+        if matches!(committed, Err(MessageError::CommitUnknown))
+            && inserted_task_notice
+            && let Some((reference, _, _, placement)) = &claim
+            && let Ok(mut read) = self.begin_ledger_read().await
+        {
+            // The caller still owns the dispatch gate and has not seen this
+            // reference. Recover only the first claim created by this attempt.
+            let found = query!(&mut read, |conn| {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM azami_direct_deliveries d
+                         JOIN azami_delivery_references r USING (delivery_id)
+                         JOIN azami_delivery_seats s USING (team_id, member_id)
+                         WHERE d.delivery_id = $1 AND d.state = 'waiting'
+                           AND d.offer_route = 'direct' AND d.outcome_ms IS NULL
+                           AND d.input_unknown = 0 AND r.direct_reference = $2
+                           AND r.direct_node = $3 AND r.direct_window = $4 AND r.direct_session = $5
+                           AND s.node_id = $3 AND s.window_id = $4 AND s.session_id = $5
+                           AND s.placement_event_id = $6)",
+                )
+                .bind(delivery)
+                .bind(reference)
+                .bind(node)
+                .bind(window)
+                .bind(session)
+                .bind(placement)
+                .fetch_one(conn)
+            });
+            let read_finished = read.finish(Ok(())).await.is_ok();
+            if matches!(found, Ok(true)) && read_finished {
+                return Ok(claim);
+            }
+        }
+        committed?;
+        Ok(claim)
     }
 
     /// Queue a sender notice after the authenticated legacy route records a deferral.
