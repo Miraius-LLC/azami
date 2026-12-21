@@ -71,12 +71,15 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             format!("cli-command-{}-{name}", parent.unwrap())
         }
         (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
-        (Some("skills" | "operator"), _) => format!("cli-command-{}-{name}", parent.unwrap()),
+        (Some("skills" | "operator" | "plugin"), _) => {
+            format!("cli-command-{}-{name}", parent.unwrap())
+        }
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
+        (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
         (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
             format!("cli-command-worker-{name}")
         }
@@ -250,7 +253,20 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             _ if parent == Some("agent") && name == "run" && id == "team" => "agent-run-team",
             _ if parent == Some("agent") && name == "run" && id == "member" => "agent-run-member",
+            _ if parent == Some("agent") && name == "run" && id == "arguments" => {
+                "agent-run-arguments"
+            }
             _ if parent == Some("task") && name == "wait" && id == "after" => "task-wait-after",
+            _ if parent == Some("task") && name == "wait" && id == "timeout" => "task-wait-timeout",
+            _ if parent == Some("task") && name == "wait" && id == "progress" => {
+                "task-wait-progress"
+            }
+            _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
+            _ if parent == Some("worker") && name == "join" && id == "code" => "worker-join-code",
+            _ if parent == Some("message") && name == "list" && id == "sent" => "message-list-sent",
+            _ if parent == Some("message") && name == "list" && id == "undelivered" => {
+                "message-list-undelivered"
+            }
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
@@ -344,6 +360,38 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn japanese_help_explains_delivery_queries_and_plugin_actions() {
+        let cli = command(Language::Japanese);
+        for (path, expected) in [
+            (
+                "message list",
+                &["最新の配送状況", "送信済み", "配送の成否が不明"][..],
+            ),
+            ("task wait", &["待機全体の期限", "未確認の Progress"]),
+            ("task read", &["台帳の記録順"]),
+            ("worker join", &["承認コードを使って"]),
+            ("config plugin enable", &["有効にするか、設定を修復"]),
+            ("config plugin disable", &["登録は保持"]),
+            ("config plugin remove", &["管理対象の登録を削除"]),
+        ] {
+            let help = cli
+                .clone()
+                .try_get_matches_from(
+                    ["azami"]
+                        .into_iter()
+                        .chain(path.split_whitespace())
+                        .chain(["--help"]),
+                )
+                .unwrap_err()
+                .to_string();
+            for text in expected {
+                assert!(help.contains(text), "{path}: {help}");
+            }
+        }
+    }
+
     #[test]
     fn team_create_help_shows_enrolled_worker_creation_first() {
         let example = "azami team create example --formation formation.toml --seat lead=lead@lead";

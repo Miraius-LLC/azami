@@ -74,6 +74,10 @@ cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
+cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
+cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
+cli-option-task-read-history = Read Report history in Ledger order.
+cli-option-worker-join-code = Register the Worker with a live approval code.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
@@ -856,6 +860,9 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
+cli-command-message-list = List Messages you sent and their latest recorded delivery status.
+cli-option-message-list-sent = List sent Messages.
+cli-option-message-list-undelivered = Show only Messages still waiting or with an unknown delivery outcome.
 cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
@@ -1111,6 +1118,7 @@ cli-message-announcement-expired = No Messages recorded. The preparation expired
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
 cli-command-member-rebind = Restore an existing Member's seat after its agent session changes.
+cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
 cli-member-rebind-preview = The replacement session will receive this Member's seat and access to its unexpired private Messages.
 cli-member-rebind-no-candidates = No verified replacement is available. Start the replacement session on the Member's Worker and run this preview again.
 cli-member-rebind-restored = Restored seat
@@ -1131,6 +1139,11 @@ cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET
 
 cli-command-agent = Launch an interactive agent in this terminal.
 cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
+cli-option-agent-run-arguments = Pass arguments following -- to Codex.
+cli-command-config-plugin = Manage a bundled integration and its agent skill.
+cli-command-plugin-enable = Enable or repair the named integration.
+cli-command-plugin-disable = Disable the named integration and retain its registration.
+cli-command-plugin-remove = Remove the named integration's managed registration.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
