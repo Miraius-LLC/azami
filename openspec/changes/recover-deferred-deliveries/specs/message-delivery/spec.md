@@ -76,6 +76,12 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 - **AND** normal offers SHALL give the recovery stream an opportunity to run
 - **AND** an older capacity wait SHALL retain its place when the Worker reports progress and the Server subscription also held overflow
 
+#### Scenario: A capacity recovery reservation survives a Worker reconnect
+
+- **WHEN** the first capacity-waiting Task has a committed fenced successor and the Worker disconnects before input admission
+- **THEN** the successor SHALL retain the original Task's place in its window's queue
+- **AND** the new subscription SHALL reoffer that successor before advancing later capacity-waiting Tasks for the same window
+
 #### Scenario: Capacity recovery has no scheduled time yet
 
 - **WHEN** a Task is waiting for automatic capacity recovery and no next check time is available

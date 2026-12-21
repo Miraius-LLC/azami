@@ -4837,13 +4837,14 @@ async fn reoffer_unadmitted_delivery(
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
-    if projection.has_earlier_capacity_waiter(destination, Some(&delivery))
+    if projection.has_earlier_capacity_waiter(destination, Some(&delivery), None)
         || recovery::other_team_capacity_waits(
             transaction.connection(),
             projection.id(),
             destination,
             projection.delivery_root(&delivery),
             false,
+            None,
         )
         .await?
     {

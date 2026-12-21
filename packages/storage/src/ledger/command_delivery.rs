@@ -47,10 +47,11 @@ pub(super) async fn prepare_task_delivery(
         destination,
         None,
         kinds.insert((GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION)),
+        None,
     )
     .await?;
     let reservation =
-        if other_team_waiting || projection.has_earlier_capacity_waiter(destination, None) {
+        if other_team_waiting || projection.has_earlier_capacity_waiter(destination, None, None) {
             Err(DeliveryDeferralReason::WorkerQueueFull)
         } else {
             reserve(destination, None)

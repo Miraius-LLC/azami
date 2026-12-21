@@ -196,9 +196,15 @@ impl Run {
     }
 
     /// Original capacity-waiting intents for the same current window.
+    ///
+    /// Task creation has no offer generation yet and includes fenced heads.
+    /// On a subscription, a fenced head from another generation still waits
+    /// for reoffer. A head already offered in this generation is covered by
+    /// the subscription's in-flight admission wait.
     pub fn capacity_waiting_roots<'a>(
         &'a self,
         destination: &'a SeatBinding,
+        generation: Option<&'a str>,
     ) -> impl Iterator<Item = &'a DeliveryId> + 'a {
         self.deliveries.iter().filter_map(move |(head, state)| {
             if state.successor.is_some()
@@ -222,8 +228,12 @@ impl Run {
                 match &ancestor.predecessor {
                     Some(parent) => id = parent,
                     None => {
-                        return (at_capacity && self.delivery_recovery_target(head).is_some())
-                            .then_some(id);
+                        return (at_capacity
+                            && (self.delivery_recovery_target(head).is_some()
+                                || self
+                                    .delivery_reoffer_target(head)
+                                    .is_some_and(|(_, offered)| generation != Some(offered))))
+                        .then_some(id);
                     }
                 }
             }
@@ -235,11 +245,12 @@ impl Run {
         &self,
         destination: &SeatBinding,
         before: Option<&DeliveryId>,
+        generation: Option<&str>,
     ) -> bool {
         let before = before
             .and_then(|delivery| self.delivery_root(delivery))
             .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
-        self.capacity_waiting_roots(destination)
+        self.capacity_waiting_roots(destination, generation)
             .any(|root| self.deliveries[root].registered_at < before)
     }
 

@@ -320,13 +320,23 @@ impl DeliveryRecovery {
             .unwrap_or(self.deferred.cursor);
         let (mut cursor, mut candidates) = self
             .storage
-            .deferred_delivery_candidates(&self.node, start, &mut self.unreadable_teams)
+            .deferred_delivery_candidates(
+                &self.node,
+                &self.generation,
+                start,
+                &mut self.unreadable_teams,
+            )
             .await
             .map_err(recovery_error)?;
         if first_check_due && cursor == 0 && start != 0 && !scanning_capacity {
             (cursor, candidates) = self
                 .storage
-                .deferred_delivery_candidates(&self.node, 0, &mut self.unreadable_teams)
+                .deferred_delivery_candidates(
+                    &self.node,
+                    &self.generation,
+                    0,
+                    &mut self.unreadable_teams,
+                )
                 .await
                 .map_err(recovery_error)?;
         }

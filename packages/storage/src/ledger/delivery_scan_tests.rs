@@ -154,8 +154,13 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     }
 
     let mut skipped = HashSet::new();
-    let (result, deferred_restores) =
-        counted(storage.deferred_delivery_candidates(&binding.node_id, 0, &mut skipped)).await;
+    let (result, deferred_restores) = counted(storage.deferred_delivery_candidates(
+        &binding.node_id,
+        "generation",
+        0,
+        &mut skipped,
+    ))
+    .await;
     let (cursor, page) = result.unwrap();
     assert_eq!(
         page.iter()
@@ -256,7 +261,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     );
     assert!(
         storage
-            .deferred_delivery_candidates(&binding.node_id, 0, &mut skipped)
+            .deferred_delivery_candidates(&binding.node_id, "generation", 0, &mut skipped)
             .await
             .unwrap()
             .1
@@ -301,4 +306,109 @@ pub(super) async fn append_events(
         .unwrap();
     }
     transaction.finish(Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "manual shared-window Task creation history measurement"]
+async fn shared_window_task_creation_read_trial() {
+    use super::member_discovery_tests::counted_rows;
+
+    for peer_deferred in [false, true] {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let binding = SeatBinding {
+            window_id: Some("shared-window".into()),
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        seed(&storage, "issuer", &binding, false).await;
+        seed(&storage, "peer", &binding, false).await;
+        let member = MemberId("member".into());
+        let issue = |id: &str| RunTransition::IssueTask {
+            by: member.clone(),
+            task: Task {
+                id: TaskId(id.into()),
+                member: member.clone(),
+                summary: "Measure Task creation in a shared window".into(),
+                touching: vec![],
+                acceptance: vec!["Record a Task".into()],
+            },
+        };
+        let delivery = DeliveryId("delivery:peer-trial".into());
+        let mut history: Vec<_> = (0..if peer_deferred { 1998 } else { 2000 })
+            .map(|index| {
+                let id = format!("peer-task-{index}");
+                let task = issue(&id);
+                (id, task)
+            })
+            .collect();
+        if peer_deferred {
+            history.extend([
+                (
+                    delivery.0.clone(),
+                    RunTransition::RegisterDelivery {
+                        delivery: delivery.clone(),
+                        task: TaskId("peer-task-0".into()),
+                        destination: binding.clone(),
+                    },
+                ),
+                (
+                    "peer-unavailable".into(),
+                    RunTransition::DeferDelivery {
+                        delivery,
+                        generation: None,
+                        reason: DeliveryDeferralReason::WorkerUnavailable,
+                    },
+                ),
+            ]);
+        }
+        append_events(&storage, "peer", &binding, history).await;
+        assert_eq!(
+            storage
+                .read_run_events(&RunId("peer".into()))
+                .await
+                .unwrap()
+                .len(),
+            2002
+        );
+        let entry = NewLedgerEvent {
+            event_id: "issuer-trial".into(),
+            occurred_at: 2,
+            source_at: None,
+            actor: LedgerActor {
+                member: Some(member.clone()),
+                role: Some(RoleId("lead".into())),
+                session_id: Some(binding.session_id.clone()),
+                ..LedgerActor::default()
+            },
+            node_id: Some(binding.node_id.clone()),
+            command_id: Some("issuer-trial".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: RunId("issuer".into()),
+                transition: issue("task:issuer-trial"),
+            },
+        };
+        let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery(
+            &entry,
+            &binding,
+            |_, _| Ok(("generation".into(), true)),
+        ))
+        .await;
+        let result = result.unwrap();
+        assert!(
+            result
+                .projection
+                .fenced_delivery_generation(&DeliveryId("delivery:issuer-trial".into()))
+                .is_some()
+        );
+        println!(
+            "shared_window_reads peer_deferral={peer_deferred} history_reads={reads} history_rows={rows}"
+        );
+    }
 }

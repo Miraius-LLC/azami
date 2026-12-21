@@ -4965,11 +4965,17 @@ async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
 }
 
+#[tokio::test]
+async fn reconnect_reoffers_the_capacity_head_before_checking_the_next_task() {
+    deferred_capacity_burst("sqlite://:memory:", false, 2, RecoveryCompletion::Reconnect).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RecoveryCompletion {
     Normal,
     ExpireCheck,
     Disconnect,
+    Reconnect,
 }
 
 async fn deferred_capacity_burst(
@@ -4979,6 +4985,8 @@ async fn deferred_capacity_burst(
     completion: RecoveryCompletion,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_protocol::azami::v1::DeliveryAction;
+
     use azami_formation::{
         DeliveryRecoveryOutcome, FormationDefinition, RoleId, RunStart, RunTransition, SeatBinding,
         SeatingActor, SeatingChange, Task, TaskId,
@@ -5081,7 +5089,6 @@ id = 'lead'
             .map(str::to_owned)
             .collect(),
         );
-        let subscription = before.connections.subscribe(node, generation).unwrap();
         before
             .connections
             .report_observations(
@@ -5107,9 +5114,9 @@ id = 'lead'
                 },
             )
             .unwrap();
-        subscription
     };
-    let _subscription = connect(generation, true);
+    connect(generation, true);
+    let subscription = before.connections.subscribe(node, generation).unwrap();
     for i in 0..task_count {
         let command = format!("burst{suffix}-{i}");
         before
@@ -5154,7 +5161,11 @@ id = 'lead'
                         occurred_at: 3,
                     },
                     generation,
-                    DeliveryDeferralReason::WorkerAtCapacity,
+                    if completion == RecoveryCompletion::Reconnect && i == 1 {
+                        DeliveryDeferralReason::WorkerQueueFull
+                    } else {
+                        DeliveryDeferralReason::WorkerAtCapacity
+                    },
                     None,
                 )
                 .await
@@ -5194,7 +5205,12 @@ id = 'lead'
     let mut candidates = Vec::new();
     loop {
         let (next, page) = storage
-            .deferred_delivery_candidates(node, cursor, &mut std::collections::HashSet::new())
+            .deferred_delivery_candidates(
+                node,
+                generation,
+                cursor,
+                &mut std::collections::HashSet::new(),
+            )
             .await
             .unwrap();
         candidates.extend(page);
@@ -5205,6 +5221,107 @@ id = 'lead'
     }
     assert_eq!(candidates.len(), 2);
     let candidate = &candidates[0];
+    if completion == RecoveryCompletion::Reconnect {
+        let (successor, _) = storage
+            .recover_deferred_delivery(
+                candidate,
+                DeliveryRecoveryOutcome::Ready,
+                generation,
+                (origin, &credential),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        let successor = successor.expect("the first fenced offer has committed");
+        drop(subscription);
+        let replacement = "replacement-capacity-generation";
+        // Register the new generation and its observation before opening its stream.
+        connect(replacement, true);
+        let mut stream = before
+            .subscribe_node_deliveries(
+                node,
+                replacement,
+                (origin, credential),
+                Duration::from_millis(100),
+            )
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(first.assignment_id, "task:0");
+        assert_eq!(first.delivery_id, successor.0);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &successor,
+                    command_id: "reconnected-first-receipt",
+                    occurred_at: 5,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        before
+            .connections
+            .delivery_capacity_progress(node, replacement, &successor, false);
+        let check = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(check.assignment_id, "task:1");
+        before
+            .connections
+            .complete_recovery_check(
+                &storage,
+                node,
+                (replacement, &check.recovery_check_id, &check.delivery_id),
+                DeliveryRecoveryOutcome::Ready,
+                (origin, &credential),
+            )
+            .await
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            second.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(second.assignment_id, "task:1");
+        assert_ne!(second.delivery_id, first.delivery_id);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(second.delivery_id),
+                    command_id: "reconnected-second-receipt",
+                    occurred_at: 6,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), stream.next())
+                .await
+                .is_err()
+        );
+        reader.retire().await.unwrap();
+        return;
+    }
+
     storage
         .recover_deferred_delivery(
             candidate,
@@ -5586,7 +5703,8 @@ id = 'lead'
             )
             .await
             .unwrap();
-        let _old_subscription = connect("old-worker", false);
+        connect("old-worker", false);
+        let _old_subscription = before.connections.subscribe(node, "old-worker").unwrap();
         let mut old_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
             Arc::clone(&before.lifecycle),
@@ -5613,7 +5731,11 @@ id = 'lead'
                 .fenced_delivery_generation(&candidate.delivery),
             Some(generation)
         );
-        let _new_subscription = connect("replacement-generation", true);
+        connect("replacement-generation", true);
+        let _new_subscription = before
+            .connections
+            .subscribe(node, "replacement-generation")
+            .unwrap();
         let mut new_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
             Arc::clone(&before.lifecycle),

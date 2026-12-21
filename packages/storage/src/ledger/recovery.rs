@@ -178,6 +178,7 @@ pub(super) async fn other_team_capacity_waits(
     destination: &SeatBinding,
     before: Option<&DeliveryId>,
     check_registration: bool,
+    generation: Option<&str>,
 ) -> Result<bool, LedgerError> {
     const SQL: &str = "SELECT gate.active, peers.team_id
         FROM (SELECT NOT $6 OR EXISTS (
@@ -238,7 +239,9 @@ pub(super) async fn other_team_capacity_waits(
         else {
             continue;
         };
-        let mut earlier = projection.capacity_waiting_roots(destination).peekable();
+        let mut earlier = projection
+            .capacity_waiting_roots(destination, generation)
+            .peekable();
         let Some(before) = before else {
             if earlier.peek().is_some() {
                 return Ok(true);
@@ -283,6 +286,7 @@ impl Storage {
     pub async fn deferred_delivery_candidates(
         &self,
         node: &str,
+        generation: &str,
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
@@ -306,10 +310,10 @@ impl Storage {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     let root = projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone();
                     let waiting_for_earlier_work =
-                        projection.has_earlier_capacity_waiter(destination, Some(&delivery))
+                        projection.has_earlier_capacity_waiter(destination, Some(&delivery), Some(generation))
                         || other_team_capacity_waits(
                             tx.connection(), &run, destination,
-                            Some(&root), false,
+                            Some(&root), false, Some(generation),
                         ).await?;
                     candidates.push(DeliveryRecoveryCandidate {
                         registration_sequence,
@@ -365,14 +369,18 @@ impl Storage {
             // existing fenced recovery path owns an offer lost after commit.
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
-                || projection
-                    .has_earlier_capacity_waiter(&candidate.destination, Some(&candidate.delivery))
+                || projection.has_earlier_capacity_waiter(
+                    &candidate.destination,
+                    Some(&candidate.delivery),
+                    Some(generation),
+                )
                 || other_team_capacity_waits(
                     tx.connection(),
                     &candidate.run,
                     &candidate.destination,
                     Some(&candidate.root),
                     false,
+                    Some(generation),
                 )
                 .await?
             {

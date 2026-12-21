@@ -374,7 +374,12 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
 
     let (_, candidates) = f
         .storage
-        .deferred_delivery_candidates(node, 0, &mut std::collections::HashSet::new())
+        .deferred_delivery_candidates(
+            node,
+            "replacement-generation",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     let candidate = candidates
@@ -733,6 +738,7 @@ async fn task_deferral_notice(fixture: Fixture) {
         .storage
         .deferred_delivery_candidates(
             &destination.node_id,
+            "replacement-generation",
             0,
             &mut std::collections::HashSet::new(),
         )
