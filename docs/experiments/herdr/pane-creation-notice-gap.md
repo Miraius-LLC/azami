@@ -89,7 +89,9 @@ Raw JSON lines and inputs are adjacent to this record.
 | Original | SHA-256 |
 | --- | --- |
 | [Wire samples and probe timestamps](fixtures/notice-gap/samples.jsonl) | `9311fea540254b8a7ebab115ccf232d52040f1fec9cb42469e2a330aa40ff832` |
-| [Bun fixture](fixtures/notice-gap/run.ts) | `5856f6dcb6a50f7bed02b0bc42cab3b7d19be5114378eb89b298b9ac25ac6134` |
+| `fixtures/notice-gap/run.ts` at revision `6e8c8d74e` | `5856f6dcb6a50f7bed02b0bc42cab3b7d19be5114378eb89b298b9ac25ac6134` |
+| [Bun fixture with ordering control](fixtures/notice-gap/run.ts) | `a2387fca416766f003b438b83782695da73a9899216479695370ab08477a0783` |
+| [Targeted-read ordering samples](fixtures/notice-gap/targeted-read-samples.jsonl) | `ba253d5a9331f5345bfc65d6596770881300677d866cbb8a79f43fef0f675146` |
 | [Rust probe patch](fixtures/notice-gap/plugin-probe.patch) | `f317be88d5817e820af92ac9f3ce848bfad23815a4d158cdde63bad8b34161c5` |
 
 ## Results
@@ -110,6 +112,16 @@ empty CLI output for a successful report. The first Rust probe reused a pane
 with a previous identity and timed out without confirming the replacement.
 The measured probe uses a fresh pane and requires immediate snapshot
 confirmation before timing publication.
+
+The targeted-read follow-up ran the same Herdr binary, Bun and physical
+host with `HERDR_GAP_CHECK_ORDERING=1`, without the Rust instrumentation.
+The ten matched reads before reporting returned the new ID in 0/10
+cases (1.251–112.334 ms, median 3.677 ms). The reads started immediately
+after the report response returned the new ID in 10/10 cases
+(0.452–112.996 ms, median 5.116 ms). These are individual API read times
+under uncontrolled background activity. The control confirms the required
+ordering and the availability of a single-pane read. It does not compare
+full Worker delivery or establish the ordering frequency of real hooks.
 
 ## Decision
 
@@ -159,6 +171,11 @@ does include the current session and can read a single known pane.
 The missing part for the measured stock Codex case is a signal tied to
 the correct pane that reaches Azami after the new ID is independently
 visible. No local latency improvement is claimed from the source audit.
+
+The
+[2026-12-05 preview](https://github.com/herdrdev/herdr/releases/tag/preview-2026-12-05-47171967debc)
+retains the [same report handler structure](https://github.com/herdrdev/herdr/blob/preview-2026-12-05-47171967debc/src/app/api/panes.rs#L1544-L1587).
+It was read as source and was not executed.
 
 ## Revisit conditions
 
