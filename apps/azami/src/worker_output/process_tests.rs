@@ -275,7 +275,13 @@ async fn serve_request(
         }
     } else if path.ends_with("/SubscribeDeliveries") {
         let (send, mut commands) = async_mpsc::unbounded_channel();
-        let generation = SubscribeDeliveriesRequest::decode_from_slice(&request)
+        let (header, payload) = request.split_at(5);
+        assert_eq!(header[0], 0);
+        assert_eq!(
+            u32::from_be_bytes(header[1..].try_into().unwrap()) as usize,
+            payload.len()
+        );
+        let generation = SubscribeDeliveriesRequest::decode_from_slice(payload)
             .unwrap()
             .connection_generation
             .unwrap();
