@@ -3,7 +3,7 @@
 ## 1. Canonical content and command alignment
 
 - [ ] 1.1 Verify naming/identity prerequisites and reconcile guide-seated-agents stage 3/help/spec/tasks to skills show, with no unavailable command advertisement; review ADR 0006's concrete update guidance and document ownership.
-- [ ] 1.2 Promote the two complete drafts into bundled canonical assets with provider metadata; parse both YAML frontmatters and both openai.yaml files, assert typed explicit-only fields, reject a malformed colon-bearing description, and test role descriptions, 350–550-word/90-line budgets and English body equality across show/install.
+- [ ] 1.2 Verify the [bundled role skills](../../../apps/cli/assets/skills/) and provider metadata. Parse both YAML frontmatters and both openai.yaml files, assert typed explicit-only fields, reject a malformed colon-bearing description, and test role descriptions, 350–550-word/90-line budgets and English body equality across show/install.
 - [ ] 1.3 Implement skills show and localized role/CLI presentation; verify offline stdout/exit zero and absence of identity/config writes, and document Japanese response handling and explicit invocation examples.
 
 ## 2. Safe local installation
