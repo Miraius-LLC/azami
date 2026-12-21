@@ -324,9 +324,9 @@ async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-        .expect("the PostgreSQL check requires an isolated database URL");
-    verify_accepted_hook_receipt_recovery(Some(&url)).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    verify_accepted_hook_receipt_recovery(Some(url)).await;
 }
 
 #[cfg(unix)]
@@ -562,9 +562,9 @@ async fn running_worker_resubscribes_after_an_interrupted_subscription() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_running_worker_resubscribes_after_server_replacement() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-        .expect("the PostgreSQL check requires an isolated database URL");
-    verify_running_worker_replacement(Some(&url), false).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    verify_running_worker_replacement(Some(url), false).await;
 }
 
 #[cfg(unix)]
@@ -577,9 +577,14 @@ async fn oversized_codex_payload_is_deferred_before_input() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_oversized_codex_payload_is_deferred_before_input() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-        .expect("the PostgreSQL check requires an isolated database URL");
-    verify_oversized_codex_payload(Some(&url)).await;
+    if std::env::var_os("AZAMI_TEST_PAYLOAD_QUEUE_MARKER").is_some() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_PAYLOAD_DATABASE_URL").unwrap();
+        verify_oversized_codex_payload(Some(&url)).await;
+        return;
+    }
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    verify_oversized_codex_payload(Some(url)).await;
 }
 
 #[cfg(unix)]
@@ -615,7 +620,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             .kill_on_drop(true);
         if let Some(url) = database_url {
             command
-                .env("AZAMI_TEST_POSTGRES_REPORT_E2E_URL", url)
+                .env("AZAMI_TEST_PAYLOAD_DATABASE_URL", url)
                 .env("AZAMI_TEST_POSTGRES_DISPOSABLE", "1");
             if let Some(hostaddr) = std::env::var_os("PGHOSTADDR") {
                 command.env("PGHOSTADDR", hostaddr);
@@ -807,9 +812,14 @@ async fn retirement_pause_at_begin_input_recovers_on_the_same_worker() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-        .expect("the PostgreSQL check requires an isolated database URL");
-    verify_begin_input_recovery(Some(&url), true).await;
+    if std::env::var_os("AZAMI_TEST_RECOVERED_QUEUE_INPUT").is_some() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_RECOVERY_DATABASE_URL").unwrap();
+        verify_begin_input_recovery(Some(&url), true).await;
+        return;
+    }
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    verify_begin_input_recovery(Some(url), true).await;
 }
 
 #[cfg(unix)]
@@ -852,15 +862,17 @@ printf '%s\n' '{"id":2,"result":{}}'
             (false, true) => "retirement_pause_at_begin_input_recovers_on_the_same_worker",
             (false, false) => "observation_loss_at_begin_input_recovers_on_the_same_worker",
         };
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", case, "--include-ignored", "--nocapture"])
             .env("PATH", root.path())
             .env("CODEX_HOME", root.path())
             .env(MARKER, root.path().join("submitted"))
-            .kill_on_drop(true)
-            .output()
-            .await
-            .unwrap();
+            .kill_on_drop(true);
+        if let Some(url) = database_url {
+            command.env("AZAMI_TEST_RECOVERY_DATABASE_URL", url);
+        }
+        let output = command.output().await.unwrap();
         assert!(
             output.status.success(),
             "{}\n{}",

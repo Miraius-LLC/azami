@@ -1887,7 +1887,8 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         seating_intent_contract(&url).await;
     }
 

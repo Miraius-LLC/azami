@@ -2592,7 +2592,8 @@ async fn replacement_server_reoffers_committed_delivery_without_assignment_retry
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_replacement_server_reoffers_committed_delivery_without_assignment_retry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     replacement_server_reoffers_delivery(&url).await;
 }
 
@@ -4384,7 +4385,8 @@ async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
 }
 
@@ -5094,14 +5096,16 @@ id = 'lead'
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_deferred_capacity_burst_recovers_once() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_task_reoffers_require_recovery_capability() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, true, 7, RecoveryCompletion::Normal).await;
 }
 
@@ -5118,7 +5122,8 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     cancellation_notice_worker(&url, false).await;
 }
 
@@ -5415,7 +5420,8 @@ async fn prepared_write_completes_before_waiting_revocation_on_sqlite() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_prepared_write_completes_before_waiting_revocation() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     prepared_write_and_revocation(Storage::connect(&url).await.unwrap()).await;
 }
 
@@ -6056,8 +6062,8 @@ async fn native_router_requires_all_capabilities_and_preserves_late_receipts() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_native_router_requires_all_capabilities_and_preserves_late_receipts() {
-    let url =
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     native_router_capability_contract(&url).await;
 }
 
@@ -6548,7 +6554,8 @@ async fn sqlite_baseline_accepts_worker_modes_without_observations() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_accepts_worker_modes_without_observations() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     baseline_accepts_worker_modes_without_observations(&url).await;
     delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, &url).await;
 }

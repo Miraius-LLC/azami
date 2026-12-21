@@ -43,6 +43,109 @@ pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestT
     Ok(url)
 }
 
+/// An empty, independently owned database on the disposable PostgreSQL service.
+pub struct PostgresDatabase {
+    admin_url: String,
+    name: String,
+    url: String,
+}
+
+const POSTGRES_ADMIN_URL: &str = "AZAMI_TEST_POSTGRES_ADMIN_URL";
+
+/// Failure to provision an isolated PostgreSQL fixture.
+#[derive(Debug, thiserror::Error)]
+pub enum PostgresDatabaseError {
+    #[error(transparent)]
+    Target(#[from] crate::PostgresTestTargetError),
+    #[error("could not generate a PostgreSQL fixture database name")]
+    Name,
+    #[error("could not create the disposable PostgreSQL database")]
+    Create(#[source] sqlx::Error),
+    #[error("creating the disposable PostgreSQL database timed out")]
+    Timeout,
+}
+
+impl PostgresDatabase {
+    /// Create a fresh database from PostgreSQL's pristine template.
+    ///
+    /// # Errors
+    ///
+    /// The administrative URL must point to a disposable cluster, and its
+    /// user must be allowed to create databases.
+    pub async fn create() -> Result<Self, PostgresDatabaseError> {
+        let admin_url = crate::test_postgres_url(POSTGRES_ADMIN_URL)?;
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| PostgresDatabaseError::Name)?;
+        // SQL identifiers cannot be bound. The suffix is always lowercase hex.
+        let name = format!("azami_test_{}", hex::encode(random));
+        let mut url =
+            url::Url::parse(&admin_url).map_err(|_| crate::PostgresTestTargetError::InvalidUrl)?;
+        url.set_path(&format!("/{name}"));
+        // An explicit dbname query parameter overrides the URL path in SQLx.
+        if url.query_pairs().any(|(key, _)| key == "dbname") {
+            url.query_pairs_mut().append_pair("dbname", &name);
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut admin = PgConnection::connect(&admin_url).await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE DATABASE {} TEMPLATE template0",
+                name
+            )))
+            .execute(&mut admin)
+            .await?;
+            Ok::<_, sqlx::Error>(())
+        })
+        .await
+        .map_err(|_| PostgresDatabaseError::Timeout)?
+        .map_err(PostgresDatabaseError::Create)?;
+        Ok(Self {
+            admin_url,
+            name,
+            url: url.into(),
+        })
+    }
+
+    /// The fixture URL, for use by pools and test subprocesses.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for PostgresDatabase {
+    fn drop(&mut self) {
+        // Nextest stops the test runtime when the test returns. Run cleanup
+        // on a separate runtime so it also completes during panic unwinding.
+        let removed = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()?;
+                    runtime.block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                            let mut admin = PgConnection::connect(&self.admin_url).await?;
+                            sqlx::query(sqlx::AssertSqlSafe(format!(
+                                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                                self.name
+                            )))
+                            .execute(&mut admin)
+                            .await
+                        })
+                        .await
+                        .ok()?
+                        .ok()
+                    })
+                })
+                .join()
+        });
+        if !matches!(removed, Ok(Some(_))) {
+            eprintln!("Could not remove PostgreSQL test database {}", self.name);
+        }
+    }
+}
+
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
     if marker == Some("1") {
         Ok(())
@@ -119,51 +222,30 @@ fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<IpAddr>
 }
 
 #[cfg(test)]
-const FORMATION_MIGRATION_TEST_URL: &str = "AZAMI_TEST_POSTGRES_FORMATION_MIGRATION_URL";
-
-#[cfg(test)]
 mod target_tests {
-    use super::{FORMATION_MIGRATION_TEST_URL, test_postgres_url, validate_postgres_test_url};
+    use super::validate_postgres_test_url;
 
-    #[test]
+    #[tokio::test]
     #[ignore = "preflight for cargo xtask check --postgres"]
-    fn check_postgres_test_targets() -> Result<(), String> {
-        const REQUIRED: &[&str] = &[
-            "AZAMI_TEST_POSTGRES_URL",
-            FORMATION_MIGRATION_TEST_URL,
-            "AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL",
-            "AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL",
-            "AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL",
-            "AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL",
-            "AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL",
-            "AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL",
-            "AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL",
-            "AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL",
-            "AZAMI_TEST_POSTGRES_TASK_REPLAY_URL",
-            "AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL",
-        ];
-        const OPTIONAL: &[&str] = &[
-            "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
-            "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
-            "AZAMI_TEST_POSTGRES_STAGE_B_URL",
-            "AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL",
-            "AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL",
-            "AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL",
-            "AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL",
-            "AZAMI_TEST_POSTGRES_SEATED_LIST_URL",
-            "AZAMI_TEST_POSTGRES_OPEN_WAIT_URL",
-            "AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL",
-            "AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL",
-        ];
-        let optional = OPTIONAL
-            .iter()
-            .copied()
-            .filter(|variable| std::env::var_os(variable).is_some());
-        for variable in REQUIRED.iter().copied().chain(optional) {
-            test_postgres_url(variable)
-                .map_err(|error| format!("PostgreSQL test target {variable}: {error}"))?;
-        }
-        Ok(())
+    async fn check_postgres_test_targets() {
+        use sqlx::{Connection, PgConnection};
+
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let mut fixture = PgConnection::connect(database.url()).await.unwrap();
+        let ready: bool = sqlx::query_scalar(
+            "SELECT datname = $1
+                 AND pg_get_userbyid(datdba) = current_user
+                 AND has_schema_privilege(current_user, 'public', 'CREATE')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public'
+                 )
+             FROM pg_catalog.pg_database WHERE datname = current_database()",
+        )
+        .bind(&database.name)
+        .fetch_one(&mut fixture)
+        .await
+        .unwrap();
+        assert!(ready, "expected an empty database owned by the test user");
     }
 
     #[test]
@@ -874,10 +956,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_rejects_applied_migration_without_event_table() {
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().unwrap();
-        let setup = super::connect(&url).await.unwrap();
+        let setup = super::connect(url).await.unwrap();
         sqlx::query("CREATE SCHEMA azami_incomplete_restore")
             .execute(&setup)
             .await
@@ -890,9 +972,10 @@ mod tests {
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_authentication_retirement_preserves_registered_workers_and_bootstrap_history()
     {
-        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().unwrap();
-        let control = super::connect(&url).await.unwrap();
+        let control = super::connect(url).await.unwrap();
         sqlx::query("CREATE SCHEMA azami_authentication_retirement")
             .execute(&control)
             .await
@@ -967,10 +1050,10 @@ mod tests {
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_formation_schema_preserves_the_worker_registration_baseline() {
         // Separate schemas still share the database-wide migration and Ledger writer locks.
-        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL)
-            .expect("The Formation migration test needs its own disposable database URL.");
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
-        let setup = super::connect(&url).await.unwrap();
+        let setup = super::connect(url).await.unwrap();
         sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
             .execute(&setup)
             .await
@@ -1240,9 +1323,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_migration_timeouts_do_not_hide_other_sqlstates() {
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
-        let pool = super::connect(&url).await.unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
+        let pool = super::connect(url).await.unwrap();
         for (statement, expected) in [
             (
                 "DO $$ BEGIN RAISE SQLSTATE '42501'; END $$",
@@ -1281,24 +1364,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_additive_startup_refuses_the_previous_image() {
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
-        let options: PgConnectOptions = url.parse().unwrap();
-        let setup = super::connect(&url).await.unwrap();
-        // The writer lock is database-wide. Isolate this deliberately blocked
-        // migration from other contract tests, including their reader leases.
-        sqlx::query("CREATE DATABASE azami_additive_startup")
-            .execute(&setup)
-            .await
-            .unwrap();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "The test owns a disposable database."
-        )]
-        let pool = PgPoolOptions::new()
-            .connect_with(options.database("azami_additive_startup"))
-            .await
-            .unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
+        let pool = super::connect(url).await.unwrap();
         // A competing SQLx migration holds this advisory lock until it finishes.
         let mut blocker = pool.acquire().await.unwrap();
         blocker.lock().await.unwrap();
@@ -1316,19 +1384,15 @@ mod tests {
             true
         );
         pool.close().await;
-        sqlx::query("DROP DATABASE azami_additive_startup")
-            .execute(&setup)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_connects_and_migrates() {
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
-        let setup = super::connect(&url).await.unwrap();
+        let setup = super::connect(url).await.unwrap();
         sqlx::query("CREATE SCHEMA azami_migration_contract")
             .execute(&setup)
             .await

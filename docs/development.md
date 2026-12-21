@@ -197,9 +197,12 @@ documentation and scans Git history for secrets. In parallel, the
 [workspace job](../.github/workflows/ci.yml) checks dependency boundaries,
 OpenSpec, formatting, Clippy, workflow syntax, unit and integration tests, and
 documentation tests. It also supplies a disposable PostgreSQL 19 service to
-`cargo xtask check --postgres` through `AZAMI_TEST_POSTGRES_URL`. Set
-`AZAMI_TEST_POSTGRES_DISPOSABLE=1` when running PostgreSQL tests against a
-disposable database. The test URL must use `postgres://` or `postgresql://`.
+`cargo xtask check --postgres`. For a local run, set
+`AZAMI_TEST_POSTGRES_ADMIN_URL` to a maintenance database on a disposable
+cluster and set `AZAMI_TEST_POSTGRES_DISPOSABLE=1`. The URL must use
+`postgres://` or `postgresql://`. Use a cluster configured for SCRAM password
+authentication and a test user with permission to create databases and run
+the migration fixtures, which include event triggers.
 Unix sockets and literal loopback addresses can omit TLS. For other
 connections, set `sslmode=require`, `verify-ca`, or `verify-full` in the URL.
 Name tests that require PostgreSQL with the `postgres_` prefix and mark them
@@ -211,51 +214,11 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL smoke tests covering
-reports, coordinator Role additions, cross-Team Messages, lists from
-Member seats, Task completion, Team changes, waits for open Tasks, and
-coordinator announcements.
-Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
-fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
-handshake, `AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL` for native
-input negotiation and Receipt-only reconnect, and
-`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery.
-Keep these targets separate from report fixtures that use a different
-deployment Operator credential.
-
-Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
-and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
-`AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL` supplies the Member report smoke
-test in `cli_smoke`. Give that test its own empty database because it compares
-the entire Team directory before and after creating a Team.
-Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the smoke test that adds Roles
-from a coordinator seat and retries the same command. Use
-`AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads and lookup. Use
-`AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
-`AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
-close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TASK_REPLAY_URL`
-for Task and Result replay after restarting matching processes. Set
-`AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL` to a separate, empty
-database for the Task write dispatch and reconciliation fixture.
-The PostgreSQL preflight requires both Task test URLs and both Worker
-capability test URLs above.
-Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
-for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
-for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
-for the announcement request trace and `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL`
-for cross-Node Message and announcement notice delivery. Use
-`AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
-an unreadable Event. Its temporary schema version must stay outside the
-Team directory seen by other tests.
-Use `AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL` for the owned Delivery
-loss-boundary test. Give it a separate, empty database so it can register
-a reader from before owned Delivery Event versions were activated.
-Apply the production migrations in those cases. The setup
-checks database ownership, permission to create objects in the public
-schema, and the absence of tables in that schema. The migration tests
-continue to use the database at `AZAMI_TEST_POSTGRES_URL` except for the
-Formation migration test, which requires a separate empty database at
-`AZAMI_TEST_POSTGRES_FORMATION_MIGRATION_URL` for each run.
+The preflight checks that the test user owns its new database and can
+create objects in its empty public schema. Each test creates its own
+database from `template0` and removes it on exit. Tests that restart
+processes reuse their database for the duration of the test. Discard the
+cluster after the run to remove any fixtures left by interrupted test processes.
 Pull requests from forks need no repository secrets.
 
 The Worker connection smoke tests in the Linux workspace job put their
@@ -312,12 +275,9 @@ the base before the changes that modify it. See the
 Set `AZAMI_TEST_PRE_BASELINE_BINARY` to the absolute path of a pinned
 Azami executable from before the baseline switch. Run these opt-in tests
 from the candidate checkout with `sqlite3` and PostgreSQL 19's
-`pg_dump` and `pg_restore` on PATH. For PostgreSQL, set
-`AZAMI_TEST_POSTGRES_DISPOSABLE=1` and supply four separate, empty,
-disposable databases through `AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_URL`,
-`AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_RESTORE_URL`,
-`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_URL`, and
-`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_RESTORE_URL`.
+`pg_dump` and `pg_restore` on PATH. For PostgreSQL, use the disposable
+cluster configuration from [Continuous integration](#continuous-integration)
+so each build gets separate source and restore databases.
 
 ```sh
 cargo test --locked -p azami --test shared_entry_compat cutover_restores_each_ -- --ignored

@@ -2882,7 +2882,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_owned_tools_pin_the_assignee_and_order_result_withdrawal() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         owned_tools_authority(&url).await;
     }
 
@@ -3611,7 +3612,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_named_task_inference_counts_only_seats_with_open_tasks() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         verify_named_task_inference(Storage::connect(&url).await.unwrap()).await;
     }
 
@@ -3770,7 +3772,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_prepared_views_recheck_seat_set_and_remote_revocation() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         prepared_view_changes(&url).await;
     }
 

@@ -26,9 +26,10 @@ async fn sqlite_owned_formation_entry_loss_boundaries() {
 }
 
 #[tokio::test]
-#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_owned_formation_entry_loss_boundaries() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     contract(&url).await;
 }
 

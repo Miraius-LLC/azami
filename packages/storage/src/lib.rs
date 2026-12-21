@@ -43,7 +43,10 @@ pub use ledger::{
 };
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
-pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
+pub use postgres::{
+    PostgresDatabase, PostgresDatabaseError, PostgresTestTargetError, postgres_ledger_selector,
+    test_postgres_url,
+};
 pub use workers::WorkerRegistryError;
 
 use std::time::Duration;

@@ -61,7 +61,8 @@ async fn sqlite_directory_trial() {
 #[tokio::test]
 #[ignore = "performance trial requires an empty disposable PostgreSQL database"]
 async fn postgres_directory_trial() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 

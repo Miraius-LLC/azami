@@ -377,7 +377,8 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_writer_diagnostics_distinguish_wait_and_hold() {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         verify_backend(Storage::connect(&url).await.unwrap()).await;
     }
 

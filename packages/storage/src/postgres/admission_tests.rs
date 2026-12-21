@@ -10,13 +10,14 @@ const STARTUP: MigrationMode = MigrationMode::Startup {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url();
+    let control = connect(base).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_guard_fixture")
         .execute(&control)
         .await
         .unwrap();
-    let url = schema_url(&base, "azami_guard_fixture");
+    let url = schema_url(base, "azami_guard_fixture");
     let pool = connect(&url).await.unwrap();
     sqlx::raw_sql("CREATE TABLE unrelated (id INTEGER); INSERT INTO unrelated VALUES (42)")
         .execute(&pool)
@@ -127,15 +128,16 @@ async fn history(pool: &PgPool) -> Vec<(i64, Vec<u8>, String)> {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_guard_initializes_current_schema_once_without_touching_later_schema() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url();
+    let control = connect(base).await.unwrap();
     sqlx::raw_sql("CREATE SCHEMA guard_current; CREATE SCHEMA guard_later;")
         .execute(&control)
         .await
         .unwrap();
 
     let with_path = |path: &str| {
-        let mut url = url::Url::parse(&base).unwrap();
+        let mut url = url::Url::parse(base).unwrap();
         url.query_pairs_mut()
             .append_pair("options", &format!("-csearch_path={path}"));
         url
@@ -185,16 +187,17 @@ async fn catalog(pool: &PgPool) -> Vec<String> {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url();
+    let control = connect(base).await.unwrap();
     sqlx::raw_sql("CREATE SCHEMA baseline_compare_old; CREATE SCHEMA baseline_compare_new")
         .execute(&control)
         .await
         .unwrap();
-    let old = connect(&schema_url(&base, "baseline_compare_old"))
+    let old = connect(&schema_url(base, "baseline_compare_old"))
         .await
         .unwrap();
-    let new_url = schema_url(&base, "baseline_compare_new");
+    let new_url = schema_url(base, "baseline_compare_new");
     let new = connect(&new_url).await.unwrap();
     MIGRATIONS.run(&old).await.unwrap();
     // Remove only the approved authentication differences from the comparison.
@@ -269,9 +272,10 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_refuses_damaged_objects_and_seeds_without_writes() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
-    let url = schema_url(&base, "baseline_damage");
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url();
+    let control = connect(base).await.unwrap();
+    let url = schema_url(base, "baseline_damage");
     for (statement, failure) in [
         (
             "DROP TABLE azami_report_content",
@@ -342,18 +346,17 @@ async fn postgres_baseline_refuses_damaged_objects_and_seeds_without_writes() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_pins_target_and_ignores_shadows() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url();
+    let control = connect(base).await.unwrap();
     sqlx::raw_sql("CREATE SCHEMA baseline_target; CREATE SCHEMA baseline_shadow")
         .execute(&control)
         .await
         .unwrap();
-    let other = connect(&schema_url(&base, "baseline_shadow"))
-        .await
-        .unwrap();
+    let other = connect(&schema_url(base, "baseline_shadow")).await.unwrap();
     migrate(&other, None).await.unwrap();
     let other_before = (catalog(&other).await, history(&other).await);
-    let missing = schema_url(&base, "baseline_missing,baseline_shadow");
+    let missing = schema_url(base, "baseline_missing,baseline_shadow");
     for mode in [STARTUP, MigrationMode::Explicit] {
         assert_eq!(
             Storage::open_ledger(&missing, mode).await.err(),
@@ -363,7 +366,7 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
             ))
         );
     }
-    let url = schema_url(&base, "baseline_target,baseline_shadow");
+    let url = schema_url(base, "baseline_target,baseline_shadow");
     let options: PgConnectOptions = url.parse().unwrap();
     let expected_database = options
         .get_database()
@@ -448,15 +451,9 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_default_path_refuses_old_role_schema_without_touching_public() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = connect(&base).await.unwrap();
-    sqlx::query("CREATE DATABASE azami_baseline_role_fixture")
-        .execute(&control)
-        .await
-        .unwrap();
-    let mut url = url::Url::parse(&base).unwrap();
-    url.set_path("/azami_baseline_role_fixture");
-    let public = connect(&schema_url(url.as_str(), "public")).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let public = connect(&schema_url(url, "public")).await.unwrap();
     let role: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(&public)
         .await
@@ -472,13 +469,13 @@ async fn postgres_baseline_default_path_refuses_old_role_schema_without_touching
         .await
         .unwrap();
 
-    let old = connect(url.as_str()).await.unwrap();
+    let old = connect(url).await.unwrap();
     MIGRATIONS.run(&old).await.unwrap();
     let old_before = (catalog(&old).await, history(&old).await);
     assert!(catalog(&public).await.is_empty());
     for mode in [STARTUP, MigrationMode::Explicit] {
         assert_eq!(
-            Storage::open_ledger(url.as_str(), mode).await.err(),
+            Storage::open_ledger(url, mode).await.err(),
             Some(StorageError::Migrate(
                 crate::Backend::Postgres,
                 MigrationFailure::IncompatibleGeneration
@@ -495,24 +492,14 @@ async fn postgres_baseline_default_path_refuses_old_role_schema_without_touching
     }
     old.close().await;
     public.close().await;
-    sqlx::query("DROP DATABASE azami_baseline_role_fixture")
-        .execute(&control)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
-    let base = test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let admin = connect(&base).await.unwrap();
-    sqlx::query("CREATE DATABASE azami_baseline_deadline")
-        .execute(&admin)
-        .await
-        .unwrap();
-    let mut address = url::Url::parse(&base).unwrap();
-    address.set_path("/azami_baseline_deadline");
-    let pool = connect(address.as_str()).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let address = database.url();
+    let pool = connect(address).await.unwrap();
 
     let mut lock = pool.acquire().await.unwrap();
     lock.lock().await.unwrap();
@@ -551,7 +538,7 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
         .await
         .unwrap();
 
-    let blocked = schema_url(address.as_str(), "baseline_timeout");
+    let blocked = schema_url(address, "baseline_timeout");
     let candidate = connect(&blocked).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(9);
     let migrate = super::migrate(&candidate, Some(deadline));
@@ -590,8 +577,4 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
     drop(blocker);
     candidate.close().await;
     pool.close().await;
-    sqlx::query("DROP DATABASE azami_baseline_deadline")
-        .execute(&admin)
-        .await
-        .unwrap();
 }

@@ -5504,12 +5504,13 @@ mod core_contract {
     }
 
     #[tokio::test]
-    #[ignore = "requires AZAMI_TEST_POSTGRES_URL pointing to a disposable PostgreSQL database"]
+    #[ignore = "requires AZAMI_TEST_POSTGRES_ADMIN_URL pointing to a disposable PostgreSQL cluster"]
     async fn postgres_ledger_core_roundtrip() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use sqlx::{AssertSqlSafe, Connection};
 
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let mut control = PgConnection::connect(&url).await.unwrap();
         let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut control)
@@ -6301,8 +6302,8 @@ async fn sqlite_worker_delivery_fence_and_credentials() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_worker_delivery_fence_and_credentials() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("The PostgreSQL CI step must supply its disposable database URL.");
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         panic!("the CI service must use PostgreSQL");

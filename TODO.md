@@ -63,9 +63,6 @@ Compatibility and test discipline that today rely on reviewers.
   an update between two builds changes the body without a reinstall, hand
   edits survive the one-time migration, and the text an agent reads per seat
   does not grow.
-- [ ] PostgreSQL tests take one administrative URL and create an isolated
-  database each. Close when the per-test environment variables leave CI and
-  each test still gets its own empty database and permission checks.
 
 ## Install and stay current
 

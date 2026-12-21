@@ -1451,7 +1451,7 @@ fn postgres_ledger_authentication_failure_is_redacted() {
         azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_BAD_PASSWORD_URL")
             .expect("expected a disposable PostgreSQL authentication fixture")
     } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
             .expect("expected the disposable PostgreSQL CI database");
         let (scheme, address) = base.split_once("://").expect("database URL scheme");
         let (credentials, endpoint) = address.split_once('@').expect("database credentials");
@@ -1468,7 +1468,7 @@ fn postgres_ledger_tls_failure_is_redacted() {
         azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_UNTRUSTED_TLS_URL")
             .expect("expected a disposable PostgreSQL TLS fixture")
     } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
             .expect("expected the disposable PostgreSQL CI database");
         let separator = if base.contains('?') { '&' } else { '?' };
         format!("{base}{separator}sslmode=verify-full")
@@ -1483,7 +1483,7 @@ fn postgres_ledger_missing_database_is_redacted() {
         azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MISSING_DB_URL")
             .expect("expected a disposable PostgreSQL missing database fixture")
     } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
             .expect("expected the disposable PostgreSQL CI database");
         let (base, query) = base.split_once('?').unwrap_or((base.as_str(), ""));
         let (authority, _) = base.rsplit_once('/').expect("database path");
@@ -4306,7 +4306,8 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         enrolled_team_create_fixture(
             ServerFixture::with_database_url("postgres-enrolled-team-create", Some(&url)),
             None,
@@ -5403,34 +5404,40 @@ mod worker_connection {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn coordinators_discover_send_and_read_a_private_team_message() {
-        run_team_message_fixture(None);
+        run_team_message_fixture(false);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database"]
     fn postgres_coordinators_discover_send_and_read_a_private_team_message() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL")
-            .unwrap();
-        run_team_message_fixture(Some(url));
+        run_team_message_fixture(true);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn run_team_message_fixture(database_url: Option<String>) {
+    fn run_team_message_fixture(postgres: bool) {
         run_member_report_fixture(async move || {
             use tracing_subscriber::prelude::*;
-            let name = if database_url.is_some() {
+            let database = if postgres {
+                Some(azami_storage::PostgresDatabase::create().await.unwrap())
+            } else {
+                None
+            };
+            let name = if postgres {
                 "team-message-pg"
             } else {
                 "team-message-sqlite"
             };
-            let _subscriber = database_url.is_some().then(|| {
+            let _subscriber = postgres.then(|| {
                 tracing::subscriber::set_default(
                     tracing_subscriber::registry().with(SqlExchanges::default()),
                 )
             });
             member_report_contract(
-                ServerFixture::with_database_url(name, database_url.as_deref()),
+                ServerFixture::with_database_url(
+                    name,
+                    database.as_ref().map(azami_storage::PostgresDatabase::url),
+                ),
                 Addition::Messages,
             )
             .await;
@@ -5476,15 +5483,14 @@ mod worker_connection {
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         // The output-recovery check compares snapshots of the entire Team directory.
-        let database_url =
-            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL")
-                .expect("CI must supply a dedicated Member report E2E database");
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let database_url = database.url();
         assert_eq!(
             azami_storage::Backend::from_url(&database_url).unwrap(),
             azami_storage::Backend::Postgres
         );
         member_report_contract(
-            ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
+            ServerFixture::with_database_url("postgres-member-commands", Some(database_url)),
             Addition::Vacant,
         )
         .await;
@@ -5496,41 +5502,37 @@ mod worker_connection {
     fn postgres_member_cli_round_trip_budget() {
         run_member_report_fixture(async || {
             if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
-                postgres_member_cli_round_trip_fixture(
-                    "AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL",
-                    0,
-                    false,
-                )
-                .await;
+                let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL")
+                    .expect("the timing experiment needs a disposable database URL");
+                postgres_member_cli_round_trip_fixture(&url, 0, false).await;
                 return;
             }
-            for (database, additional_teams, keep_active) in [
-                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
-                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
-                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
-            ] {
-                postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active)
-                    .await;
+            for (additional_teams, keep_active) in [(0, false), (9, false), (2, true)] {
+                let database = azami_storage::PostgresDatabase::create().await.unwrap();
+                postgres_member_cli_round_trip_fixture(
+                    database.url(),
+                    additional_teams,
+                    keep_active,
+                )
+                .await;
             }
         });
     }
 
     #[cfg(unix)]
     async fn postgres_member_cli_round_trip_fixture(
-        database_variable: &'static str,
+        database_url: &str,
         additional_teams: u8,
         keep_active: bool,
     ) {
         use tracing_subscriber::prelude::*;
 
-        let database_url = azami_storage::test_postgres_url(database_variable)
-            .expect("CI must supply a separate round-trip database");
         let sql = SqlExchanges::default();
         let subscriber = tracing_subscriber::registry().with(sql.clone());
         // The server and its request tasks share this test's current-thread runtime.
         let _subscriber = tracing::subscriber::set_default(subscriber);
         member_report_contract(
-            ServerFixture::with_database_url("postgres-round-trips", Some(&database_url)),
+            ServerFixture::with_database_url("postgres-round-trips", Some(database_url)),
             Addition::Count {
                 additional_teams,
                 keep_active,
@@ -5549,7 +5551,8 @@ mod worker_connection {
         use tracing::Instrument as _;
         use tracing_subscriber::prelude::*;
 
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let sql = SqlExchanges::default();
         let subscriber = tracing_subscriber::registry().with(sql.clone());
         let _subscriber = tracing::subscriber::set_default(subscriber);
@@ -5841,10 +5844,10 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_retries_role_additions() {
-        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL")
-            .expect("CI must supply a separate database for testing Role additions");
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let database_url = database.url();
         member_report_contract(
-            ServerFixture::with_database_url("postgres-stage-b-roles", Some(&database_url)),
+            ServerFixture::with_database_url("postgres-stage-b-roles", Some(database_url)),
             Addition::New,
         )
         .await;
@@ -11735,10 +11738,9 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_worker_recovers_origin_with_a_registered_credential() {
-        let database_url =
-            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL")
-                .expect("the PostgreSQL check requires an isolated database URL");
-        worker_recovers_origin(Some(&database_url)).await;
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let database_url = database.url();
+        worker_recovers_origin(Some(database_url)).await;
     }
 
     #[cfg(unix)]

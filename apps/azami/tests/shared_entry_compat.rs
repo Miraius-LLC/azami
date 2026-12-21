@@ -1642,7 +1642,8 @@ async fn seated_list_parity_and_authority() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_seated_list_parity_and_authority() {
-    let database = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_SEATED_LIST_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let database = database.url().to_owned();
     if let Some(baseline) = std::env::var_os("AZAMI_TEST_LIST_BASELINE") {
         let baseline_database =
             azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
@@ -2134,7 +2135,8 @@ async fn message_write_recovers_pre_dispatch_gate_and_uncertain_submit() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_message_write_recovers_pre_dispatch_gate_and_uncertain_submit() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     if let Some(baseline) = std::env::var_os("AZAMI_TEST_MESSAGE_SEND_BASELINE") {
         let baseline_url =
             azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
@@ -2430,8 +2432,8 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
-    let database =
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let database = database.url().to_owned();
     check_task_write_boundaries(Some(&database)).await;
 }
 
@@ -2868,7 +2870,8 @@ async fn task_completion_uses_shared_entry() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_task_completion_uses_shared_entry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_task_completion(Some(&url)).await;
 }
 
@@ -3034,7 +3037,8 @@ async fn coordinator_announcements_use_shared_entry() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_coordinator_announcements_use_shared_entry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     if let Some(log) = std::env::var_os("AZAMI_TEST_ANNOUNCEMENT_PG_LOG") {
         announcement_budget::measure(&url, Path::new(&log)).await;
     } else {
@@ -3310,7 +3314,8 @@ mod announcement_budget;
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_message_reads_and_lookup_use_shared_entry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     if let Some(baseline) = std::env::var_os("AZAMI_TEST_MESSAGE_BASELINE") {
         let baseline_url =
             azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
@@ -3329,7 +3334,8 @@ async fn team_mutations_use_shared_entry() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_team_mutations_use_shared_entry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_team_mutations(Some(&url)).await;
 }
 
@@ -5245,7 +5251,8 @@ async fn open_task_wait_explains_when_home_prevents_saving() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_open_task_wait_follows_reports_and_preserves_continuation() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OPEN_WAIT_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_open_task_wait(Some(&url)).await;
 }
 
@@ -5805,7 +5812,8 @@ async fn same_version_task_replays_after_reopen() {
 #[tokio::test]
 #[ignore = "requires a separate disposable PostgreSQL database"]
 async fn postgres_same_version_task_replays_after_reopen() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_REPLAY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_task_replay(Path::new(CURRENT), Some(&url), None, REPORT).await;
 }
 
@@ -5831,7 +5839,8 @@ async fn first_deployment_server_reopens_on_candidate_sqlite() {
 #[tokio::test]
 #[ignore = "requires the pinned first-deployment Server binary and an empty disposable PostgreSQL database"]
 async fn first_deployment_server_reopens_on_candidate_pg() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_REPLAY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_first_deployment_server(&url).await;
 }
 
@@ -6124,44 +6133,19 @@ async fn cutover_restores_each_sqlite_backup_with_its_matching_build() {
 }
 
 #[tokio::test]
-#[ignore = "requires a pinned pre-baseline binary, PostgreSQL backup tools, and four disposable databases"]
+#[ignore = "requires a pinned pre-baseline binary, PostgreSQL backup tools, and a disposable cluster"]
 async fn cutover_restores_each_postgres_backup_with_its_matching_build() {
-    let [current, current_restore, previous, previous_restore] = [
-        "AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_URL",
-        "AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_RESTORE_URL",
-        "AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_URL",
-        "AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_RESTORE_URL",
-    ]
-    .map(|variable| azami_storage::test_postgres_url(variable).unwrap());
-    assert_eq!(
-        [&current, &current_restore, &previous, &previous_restore]
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        4,
-        "use separate fixture databases",
-    );
     let preceding = preceding_cutover_binary();
-    for (binary, database, destination, body, expected_versions) in [
-        (
-            Path::new(CURRENT),
-            &current,
-            &current_restore,
-            "Current PostgreSQL backup.",
-            16..=17,
-        ),
-        (
-            &preceding,
-            &previous,
-            &previous_restore,
-            "Previous PostgreSQL backup.",
-            1..=15,
-        ),
+    for (binary, body, expected_versions) in [
+        (Path::new(CURRENT), "Current PostgreSQL backup.", 16..=17),
+        (&preceding, "Previous PostgreSQL backup.", 1..=15),
     ] {
+        let source = azami_storage::PostgresDatabase::create().await.unwrap();
+        let restored = azami_storage::PostgresDatabase::create().await.unwrap();
         check_task_replay(
             binary,
-            Some(database),
-            Some((LedgerRestore::Postgres(destination), expected_versions)),
+            Some(source.url()),
+            Some((LedgerRestore::Postgres(restored.url()), expected_versions)),
             body,
         )
         .await;
@@ -6976,8 +6960,8 @@ async fn sqlite_owner_recovers_coordinator_and_pending_notice() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_owner_recovers_coordinator_and_pending_notice() {
-    let url =
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_coordinator_recovery(Some(&url)).await;
 }
 
@@ -7469,7 +7453,8 @@ async fn sqlite_member_rebind_retains_tasks_and_private_messages() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_member_rebind_retains_tasks_and_private_messages() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     check_member_rebind(Some(&url)).await;
 }
 

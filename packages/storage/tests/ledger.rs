@@ -579,7 +579,8 @@ async fn sqlite_admission_resumes_active_team_from_baseline() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_admission_resumes_active_team_from_baseline() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_admission_team_contract")
         .execute(&mut control)
@@ -1061,8 +1062,8 @@ async fn report_metadata_survives_expiration_and_retries_the_original_body() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_report_metadata_survives_expiration_and_retries_the_original_body() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL")
-        .expect("CI must supply an isolated report contract database");
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     assert_eq!(
         azami_storage::Backend::from_url(&url).unwrap(),
         azami_storage::Backend::Postgres
@@ -2380,8 +2381,8 @@ async fn prepared_coordinator_commands_recheck_authority_at_write() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_prepared_coordinator_commands_recheck_authority_at_write() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("CI must supply a disposable database");
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_seated_authority_contract")
         .execute(&mut control)
@@ -3023,8 +3024,8 @@ async fn worker_retirement_ignores_closed_task_fenced_reservations() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_worker_retirement_ignores_closed_task_reservations() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("CI must supply a disposable database");
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_closed_task_retirement")
         .execute(&mut control)
@@ -3151,7 +3152,8 @@ async fn close_after_result_preserves_delivery_evidence() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_close_after_result_preserves_delivery_evidence() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
     for case in RECEIPTLESS_CASES {
         sqlx::query("CREATE SCHEMA azami_close_after_result")
@@ -3402,7 +3404,8 @@ async fn managed_restart_claim_is_single_and_transfer_retires_old_seat() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_managed_restart_claim_is_single_and_transfer_retires_old_seat() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_managed_restart_test")
         .execute(&mut control)

@@ -18,7 +18,8 @@ async fn sqlite_baseline_event_encodings_preserve_populated_fields() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_event_encodings_preserve_populated_fields() {
-    let base = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url().to_owned();
     let control = crate::postgres::connect(&base).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_baseline_codec")
         .execute(&control)
@@ -277,7 +278,8 @@ async fn sqlite_replays_the_first_deployment_ledger() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_replays_the_first_deployment_ledger() {
-    let base = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let base = database.url().to_owned();
     let control = crate::postgres::connect(&base).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_first_deployment")
         .execute(&control)

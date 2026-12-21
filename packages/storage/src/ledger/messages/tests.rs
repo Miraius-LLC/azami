@@ -221,7 +221,8 @@ fn sqlite_message_storage_contract() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 fn postgres_message_storage_contract() {
     run_message_contract(|| async {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let control = Storage::connect(&url).await.unwrap();
         let Pool::Postgres(pool) = &control.pool else {
             unreachable!()
@@ -2500,7 +2501,8 @@ async fn postgres_message_upgrade_from(
     schema: &str,
     drop: &'static str,
 ) {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(control) = &control.pool else {
         unreachable!()
@@ -3567,7 +3569,8 @@ async fn sqlite_continuation_claims_pin_their_cross_team_scope() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_continuation_claims_pin_their_cross_team_scope() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -4335,7 +4338,8 @@ fn sqlite_same_pane_reconnect_moves_one_placement_without_replaying_input() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 fn postgres_same_pane_reconnect_moves_one_placement_without_replaying_input() {
     run_message_contract(|| async {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let control = Storage::connect(&url).await.unwrap();
         let Pool::Postgres(pool) = &control.pool else {
             unreachable!()
@@ -4415,7 +4419,8 @@ fn sqlite_prepared_write_replay_trial() {
 #[ignore = "performance trial requires a dedicated disposable database"]
 fn postgres_prepared_write_replay_trial() {
     run_message_contract(|| async {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         Box::pin(prepared_write_replay_trial(
             Storage::connect(&url).await.unwrap(),
         ))

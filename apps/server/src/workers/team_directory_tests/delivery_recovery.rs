@@ -241,7 +241,8 @@ async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_delivery_recovery_capabilities() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     delivery_recovery_capabilities(&url).await;
 }
 

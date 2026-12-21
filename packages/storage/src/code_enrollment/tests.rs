@@ -896,6 +896,6 @@ async fn sqlite_code_enrollment_registry() {
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_code_enrollment_registry() {
-    check_registry(&crate::test_postgres_url("AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL").unwrap())
-        .await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_registry(database.url()).await;
 }

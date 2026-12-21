@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
         with_postgres_database(|storage, _| async move {
             postgres_reader_waits_for_writer_and_expires(&storage).await;
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_retries_writer_contention_within_its_lease() {
         with_postgres_database(|storage, options| async move {
             #[expect(
@@ -1092,50 +1092,16 @@ mod tests {
         .await;
     }
 
-    async fn with_postgres_database<Fut: Future<Output = ()> + Send + 'static>(
-        run: impl FnOnce(Storage, sqlx::postgres::PgConnectOptions) -> Fut + Send + 'static,
+    async fn with_postgres_database(
+        run: impl AsyncFnOnce(Storage, sqlx::postgres::PgConnectOptions),
     ) {
-        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
-        let admin = crate::postgres::connect(&url).await.unwrap();
-        let database = postgres_fixture_name(&admin).await;
-        // The writer lock is scoped to a database, including across schemas.
-        // Keep the deliberately blocked writer away from other test binaries.
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-
-        let run = tokio::spawn({
-            let options = url.parse::<PgConnectOptions>().unwrap().database(&database);
-            async move {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "The contention test owns a disposable PostgreSQL database."
-                )]
-                let pool = PgPoolOptions::new()
-                    .connect_with(options.clone())
-                    .await
-                    .unwrap();
-                let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
-                storage.migrate(MigrationMode::Explicit).await.unwrap();
-                run(storage, options).await;
-                pool.close().await;
-            }
-        })
-        .await;
-        // Finish cleanup even when the contention assertion fails.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {database} WITH (FORCE)"
-        )))
-        .execute(&admin)
-        .await
-        .unwrap();
-        if let Err(error) = run {
-            std::panic::resume_unwind(error.into_panic());
-        }
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let options = database.url().parse().unwrap();
+        let pool = crate::postgres::connect(database.url()).await.unwrap();
+        let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        run(storage, options).await;
+        pool.close().await;
     }
 
     async fn postgres_reader_waits_for_writer_and_expires(storage: &Storage) {
@@ -1502,20 +1468,20 @@ mod tests {
         );
     }
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_activates_only_versions_supported_by_live_readers() {
         with_postgres_schema(reader_activation_contract).await;
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_retired_reader_stops_serving_and_cannot_be_renewed() {
         with_postgres_schema(reader_lease_lifecycle).await;
     }
 
     async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
         let admin = crate::postgres::connect(&url).await.unwrap();
         let schema = postgres_fixture_name(&admin).await;

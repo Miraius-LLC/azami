@@ -24,7 +24,8 @@ async fn sqlite_member_discovery_is_complete_scoped_and_read_only() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -379,7 +380,8 @@ async fn sqlite_team_directory_preserves_owner_node_and_lifecycle_scope() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_team_directory_preserves_owner_node_and_lifecycle_scope() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -532,7 +534,8 @@ async fn sqlite_enrolled_occupancy_loads_only_relevant_active_histories() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_enrolled_occupancy_loads_only_relevant_active_histories() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -1240,7 +1243,8 @@ async fn sqlite_discovery_rows_trial() {
 #[tokio::test]
 #[ignore = "performance trial requires a fresh disposable PostgreSQL database"]
 async fn postgres_discovery_rows_trial() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     discovery_rows_trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 
@@ -1341,7 +1345,8 @@ async fn sqlite_generated_seat_histories_match_full_replay() {
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL database"]
 async fn postgres_generated_seat_histories_match_full_replay() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let storage = Storage::connect(&url).await.unwrap();
     generated_seat_histories(&storage).await;
 }

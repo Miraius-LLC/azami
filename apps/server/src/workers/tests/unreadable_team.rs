@@ -20,7 +20,8 @@ async fn unreadable_team_does_not_interrupt_worker_delivery_or_close() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_unreadable_team_does_not_interrupt_worker_delivery_or_close() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     isolate_unreadable_team(&url).await;
 }
 
