@@ -436,7 +436,7 @@ fn task_failure_body(
     )
 }
 
-/// Move undelivered Reports and Task failure notices under the same write fence as the coordinator's placement.
+/// Move eligible Reports and Task failure notices under the coordinator's placement fence.
 pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     tx: &mut LedgerWriteTx,
     run: &Run,
@@ -446,10 +446,39 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     };
     let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
     let now = database_time_ms(tx).await.map_err(|_| LedgerError::Write)?;
+    let withheld = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT d.delivery_id FROM azami_direct_deliveries d
+             JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+             JOIN azami_report_content body ON body.event_sequence = e.sequence
+             WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+               AND e.occurred_at > $2 AND d.started_ms IS NULL
+               AND d.offer_route = 'direct' AND d.input_unknown <> 2
+               AND (d.member_id <> $3 OR NOT EXISTS (
+                   SELECT 1 FROM azami_delivery_references r
+                   JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
+                     AND s.node_id = r.direct_node AND s.window_id = r.direct_window
+                     AND s.session_id = r.direct_session
+                   WHERE r.delivery_id = d.delivery_id AND r.direct_reference IS NOT NULL))
+               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                   WHERE n.delivery_id = $4 || d.delivery_id)",
+        )
+        .bind(&run.id().0)
+        .bind(cutoff)
+        .bind(&coordinator.0)
+        .bind(NON_DELIVERY_PREFIX)
+        .fetch_all(conn)
+    }).map_err(|_| LedgerError::Write)?;
+    for delivery in withheld {
+        register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
     const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting' AND (
         (e.occurred_at > $2 AND (
-            (d.kind = 'report' AND EXISTS (
-                SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
+            (d.kind = 'report' AND d.started_ms IS NULL
+                AND (d.input_unknown = 2 OR (d.input_unknown = 0 AND d.offer_route IS NULL))
+                AND EXISTS (SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
             OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued')))
         OR (d.kind = 'message' AND d.started_ms IS NULL
             AND (d.input_unknown = 2 OR
@@ -529,7 +558,7 @@ pub(in crate::ledger) async fn has_waiting_message(
 
 pub const CODEX_QUEUED: &str = "codex_queued";
 // input_unknown is 0 without evidence, 1 for uncertain input, and 2 when
-// a Message's Worker has finished trying and confirmed it never submitted.
+// a Worker has finished trying and confirmed it never submitted.
 // Earlier builds read any nonzero value as uncertain.
 
 pub enum DirectMessageOutcome<'a> {
@@ -539,6 +568,7 @@ pub enum DirectMessageOutcome<'a> {
     CodexQueued,
     CodexAwaitingPickup,
     NotHandedOff(&'a str),
+    ReportNotSubmitted(&'a str),
     InputUnknown(&'a str),
 }
 
@@ -972,7 +1002,7 @@ impl Storage {
                              AND (s.session_id = $9 OR (
                                  azami_direct_deliveries.kind = 'message' AND NOT $14
                                  AND s.window_id NOT LIKE 'tty:%' AND s.pane_id <> $13)))
-                       AND ((kind <> 'message' AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
+                       AND ((kind NOT IN ('message', 'report') AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
                          OR input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
                              WHERE r.delivery_id = azami_direct_deliveries.delivery_id AND r.direct_node = $2
@@ -1413,9 +1443,10 @@ impl Storage {
                 "SELECT DISTINCT n.team_id, n.member_id
                  FROM azami_direct_deliveries d
                  JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
-                 WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-                   AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3))
-                   AND n.state = 'waiting'",
+                 WHERE d.team_id = $1 AND d.state = 'waiting' AND n.state = 'waiting'
+                   AND ((d.kind = 'message'
+                     AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3)))
+                     OR (d.kind = 'report' AND d.offer_route = 'direct' AND d.input_unknown <> 2))",
             )
             .bind(&team.0)
             .bind(NON_DELIVERY_PREFIX)
@@ -1486,7 +1517,8 @@ impl Storage {
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
             }
-            DirectMessageOutcome::NotHandedOff(reason) => (Some(reason), None, false),
+            DirectMessageOutcome::NotHandedOff(reason)
+            | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
         };
         if let Some(reason) = failure {
@@ -1518,7 +1550,7 @@ impl Storage {
                              WHEN $10 THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
-                             WHEN d.kind = 'message' OR $11 THEN 2
+                             WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (NOT $8 OR (d.input_unknown = 2 AND d.reason = $4))
@@ -1548,6 +1580,10 @@ impl Storage {
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .bind(placement)
                 .bind(&notice)
+                .bind(matches!(
+                    outcome,
+                    DirectMessageOutcome::ReportNotSubmitted(_)
+                ))
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice)) = row else {

@@ -242,7 +242,7 @@ impl WorkerTransport {
                 }
             }
             Err(error) => {
-                tracing::warn!(%error, "Could not read committed notices for changed Message seats")
+                tracing::warn!(%error, "Could not read committed delivery notices for changed seats")
             }
         }
     }
@@ -1215,6 +1215,14 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => {
                 DirectMessageOutcome::HandedOff
+            }
+            Some(DirectDeliveryOutcome::NotHandedOff)
+                if request.delivery_id.starts_with("delivery:report:")
+                    && request.reconciliation_pending == Some(false)
+                    && request.direct_offer_reference.is_some()
+                    && !request.reason.trim().is_empty() =>
+            {
+                DirectMessageOutcome::ReportNotSubmitted(&request.reason)
             }
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
                 if message
