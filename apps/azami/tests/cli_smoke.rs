@@ -2,6 +2,9 @@
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
+#[cfg(unix)]
+#[path = "support/receipt_socket.rs"]
+mod receipt_socket;
 mod support;
 
 use std::process::Command;
@@ -1644,8 +1647,20 @@ async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer
         })
         .await
         .expect("Server did not report startup with the writer lock held");
-        // The old plan left 100 ms before its summed bound no longer fit.
-        sleep(Duration::from_millis(500)).await;
+        // Exercise contention past the old plan's 100 ms margin. Probe the
+        // Server throughout that interval while the writer is still held.
+        let held_until = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut probes = tokio::time::interval(Duration::from_millis(10));
+        tokio::time::timeout_at(held_until, async {
+            loop {
+                probes.tick().await;
+                let response = probe().await.expect("read readiness with the writer held");
+                assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+                assert!(response.contains("azami-readiness: starting"), "{response}");
+            }
+        })
+        .await
+        .expect_err("the Server must stay in startup while the writer is held");
         child
     })
     .await
@@ -11662,12 +11677,13 @@ mod worker_connection {
             }
 
             let mut worker = WorkerProcess(command.spawn().unwrap());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let recovery = async {
-                // The receipt socket is bound after provider activation.
+                // The receipt listener starts after provider activation.
                 let receipt = runtime.join("azami-hooks/receipt.sock");
-                while !receipt.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                crate::receipt_socket::wait_for_listener(&receipt, deadline)
+                    .await
+                    .expect("Worker receipt listener must start before Herdr");
                 if late_socket == &socket {
                     std::fs::remove_file(late_socket).unwrap();
                 }
@@ -11678,7 +11694,7 @@ mod worker_connection {
                 status = worker.wait_for_exit() => {
                     panic!("Worker exited before the late Herdr listener (session: {session:?}): {status}");
                 }
-                subscription = timeout(Duration::from_secs(5), recovery) => {
+                subscription = tokio::time::timeout_at(deadline, recovery) => {
                     subscription.expect("Worker must observe the late listener at the selected path")
                 }
             };

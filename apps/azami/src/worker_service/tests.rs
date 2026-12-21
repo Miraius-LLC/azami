@@ -409,10 +409,25 @@ while :; do /bin/sleep 1; done
     let first = status(&paths, &manager).await.unwrap();
     assert!(first.loaded && first.pid.is_some());
     assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
-    // The startup log may follow launchd's PID publication.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let first = status(&paths, &manager).await.unwrap();
-    assert_eq!(first.running_build.unwrap().version, "0.0.3-dev");
+    let running = async |version: &str| {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                let current = status(&paths, &manager).await.unwrap();
+                if current
+                    .running_build
+                    .as_ref()
+                    .is_some_and(|build| build.version == version)
+                {
+                    return current;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("LaunchAgent did not log startup as {version}"))
+    };
+    let first = running("0.0.3-dev").await;
     start(&paths, &manager).await.unwrap();
     assert_eq!(manager.inspect(&paths).unwrap().unwrap().pid, first.pid);
     write_fixture("0.0.3-dev-new");
@@ -423,10 +438,8 @@ while :; do /bin/sleep 1; done
     );
     assert_eq!(replaced.running_build.unwrap().version, "0.0.3-dev");
     restart(&paths, &manager).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let restarted = status(&paths, &manager).await.unwrap();
+    let restarted = running("0.0.3-dev-new").await;
     assert_ne!(restarted.pid, first.pid);
-    assert_eq!(restarted.running_build.unwrap().version, "0.0.3-dev-new");
     uninstall(&paths, &manager).await.unwrap();
     assert!(manager.inspect(&paths).unwrap().is_none());
     assert!(paths.log("stderr").exists());

@@ -1771,7 +1771,27 @@ async fn coordinator_abandons_registered_input_and_replays_with_the_full_id() {
         .await
         .unwrap()
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    let abandon_after_ms = events
+        .iter()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::AdmitDeliveryInput {
+                delivery: id,
+                admission,
+            } if id == &delivery => Some(admission.abandon_after_ms),
+            _ => None,
+        })
+        .expect("the original admission records its abandonment deadline");
+    let expires = std::time::UNIX_EPOCH
+        + std::time::Duration::from_millis(u64::try_from(abandon_after_ms).unwrap());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    tokio::time::timeout_at(deadline, async {
+        while std::time::SystemTime::now() < expires {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the recorded input lease must expire before abandonment");
 
     let command = RunCommand {
         run: &f.run,

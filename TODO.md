@@ -37,12 +37,6 @@ This comes before every release item.
 
 Compatibility and test discipline that today rely on reviewers.
 
-- [ ] Tests that failed in shared runs wait on a readiness signal with an
-  absolute deadline instead of sleeping or polling a socket path. Close when
-  each recorded case has its signal, a negative case without the signal or
-  with an early arrival fails, and the affected tests repeat green at the
-  default parallelism with `retries = 0`. Share a helper only where the same
-  wait repeats.
 - [ ] Removing an RPC or field that the previous build still uses fails the
   workspace check. Close when a descriptor comparison against an explicitly
   pinned everyday build, and after v0.0.3 against the previous stable

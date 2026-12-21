@@ -530,12 +530,12 @@ fn setup_stops_on_eof_at_each_input_prompt() {
         if stage == "role" {
             terminal.send(b"https://127.0.0.1:1\r");
             terminal.wait_output(&mut child, marker);
-            // In canonical mode the first Ctrl-D releases this partial line.
-            // The second ends input without confirming the role.
-            terminal.send(b"2\x04");
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            // Queue both canonical records together: the partial line and
+            // EOF. The role must not be confirmed without a newline.
+            terminal.send(b"2\x04\x04");
+        } else {
+            terminal.send(b"\x04");
         }
-        terminal.send(b"\x04");
         let result = pairing_terminal::finish(child);
         terminal.assert_modes_restored();
         let diagnostic = terminal.output();
