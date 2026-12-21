@@ -34,7 +34,10 @@ pub use delivery::{
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
-pub use host::{ActiveHost, IndependentLaunchChange, ObservationSources, start_host};
+pub use host::{
+    ActiveHost, IndependentLaunchChange, ObservationPayload, ObservationReports,
+    ObservationSources, start_host,
+};
 pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,

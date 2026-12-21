@@ -549,13 +549,13 @@ impl MixedObservations {
                             }));
                             payload
                         }
-                        Err(_) => {
+                        Err(reason) => {
                             let retry = self.retry;
                             self.retry = next_retry_delay(retry, self.timing.reconnect_max_delay);
                             self.adapter_poll = host.map(|host| subscribe_adapter(Arc::clone(host), retry));
                             let had_panes = !self.adapter.is_empty();
                             self.adapter.clear();
-                            had_panes.then(|| self.snapshot())
+                            had_panes.then_some(ObservationPayload::ContinuityLost(reason))
                         }
                     }
                 }
@@ -570,7 +570,9 @@ impl MixedObservations {
             };
             // recv can return a buffered message after all senders are gone. Also
             // check after adapter events so their snapshots cannot retain stale native rows.
-            if self.withdraw_closed_native() {
+            if self.withdraw_closed_native()
+                && !matches!(&payload, Some(ObservationPayload::ContinuityLost(_)))
+            {
                 return self.snapshot();
             }
             if let Some(payload) = payload {
@@ -596,7 +598,11 @@ impl MixedObservations {
                 generation,
             )
         };
-        match change {
+        let layout_changed = matches!(
+            &change,
+            Some(ObservationChange::PaneUpdated(_) | ObservationChange::PaneRemoved(_))
+        ) && observations.window_layout_changed();
+        match change.filter(|_| !layout_changed) {
             None => {
                 self.retry = self.timing.reconnect_initial_delay;
                 let panes = observations
@@ -604,7 +610,7 @@ impl MixedObservations {
                     .expect("fresh adapter snapshot")
                     .map(|pane| (pane.target.0.clone(), project(pane)))
                     .collect();
-                if self.adapter == panes {
+                if self.adapter == panes && !layout_changed {
                     return None;
                 }
                 self.adapter = panes;
@@ -810,6 +816,49 @@ mod tests {
             "fixture-generation".into(),
             Arc::new(AgentCatalog::bundled().unwrap()),
         )
+    }
+
+    #[tokio::test]
+    async fn independent_launches_preserve_adapter_layout_and_continuity_reports() {
+        struct LayoutThenGap(bool);
+
+        impl ObservationUpdates for LayoutThenGap {
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                let change = if self.0 {
+                    Err(ContinuityLost::Disconnected)
+                } else {
+                    self.0 = true;
+                    Ok(ObservationChange::PaneRemoved(TargetId("closed".into())))
+                };
+                Box::pin(ready(change))
+            }
+
+            fn window_layout_changed(&self) -> bool {
+                self.0
+            }
+        }
+
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let mut reports = mixed_reports(
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![pane("closed", "codex"), pane("retained", "codex")],
+                },
+                updates: Box::new(LayoutThenGap(false)),
+            },
+            receiver,
+        );
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.is_empty()));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes) if panes.len() == 2));
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::Snapshot(panes)
+                if panes.len() == 1 && panes[0].pane_id == "retained"));
+        assert!(matches!(
+            reports.next_report().await.unwrap().payload,
+            ObservationPayload::ContinuityLost(ContinuityLost::Disconnected)
+        ));
     }
 
     #[tokio::test]

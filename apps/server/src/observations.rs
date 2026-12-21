@@ -261,14 +261,20 @@ impl ObservationProjection {
         let Some(last) = self.last.as_ref().filter(|last| last.sequence == sequence) else {
             return Vec::new();
         };
-        let Some(seated) = seated else {
-            if let ObservationReport::NativeWindowClosed(window) = &last.report {
-                let window = window.clone();
-                self.finish_window_loss(sequence, &window, true);
+        if let ObservationReport::NativeWindowClosed(window) = &last.report {
+            if seated.is_some_and(|seats| seats.contains(window))
+                && self.window_still_absent(sequence, window) == Some(true)
+            {
+                return vec![window.clone()];
             }
+            let window = window.clone();
+            self.finish_window_loss(sequence, &window, seated.is_none());
+            return Vec::new();
+        }
+        let Some(seated) = seated.filter(|_| matches!(last.report, ObservationReport::Snapshot(_)))
+        else {
             return Vec::new();
         };
-        let snapshot = matches!(last.report, ObservationReport::Snapshot(_));
         let present: HashSet<_> = self
             .panes()
             .filter_map(|pane| pane.observation.window_id.clone())
@@ -277,11 +283,9 @@ impl ObservationProjection {
             .retain(|window| seated.contains(window));
         self.window_notices
             .retain(|window, _| seated.contains(window));
-        if snapshot {
-            for window in self.native_loss_retries.drain() {
-                if seated.contains(&window) && !present.contains(&window) {
-                    self.window_notices.insert(window, sequence);
-                }
+        for window in self.native_loss_retries.drain() {
+            if seated.contains(&window) && !present.contains(&window) {
+                self.window_notices.insert(window, sequence);
             }
         }
         let mut absent = if self
