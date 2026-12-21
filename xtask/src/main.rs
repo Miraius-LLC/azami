@@ -418,6 +418,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "ledger::messages::tests::writer_history_keeps_nine_teams_postgres",
     ),
     (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_postgres",
+    ),
+    (
         "azami-plugin-herdr",
         "observation::tests::measure_provider_snapshot",
     ),

@@ -5,6 +5,7 @@ use azami_formation::{RoleId, SeatingActor, SeatingChange};
 use super::*;
 use crate::{ActiveMemberSeat, MemberPlacement, MigrationMode, Pool, ledger::v1};
 
+mod delivery_history_trial;
 mod writer_trial;
 
 #[tokio::test]
