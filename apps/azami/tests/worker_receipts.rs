@@ -50,6 +50,105 @@ const RECEIPT_COMMAND: &str = "receipt-recovery-command";
 const SESSION: &str = "receipt-recovery-session";
 const RPC_DEADLINE_MS: u64 = 10_000;
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn foreground_worker_exposes_owned_delivery_until_its_relay_stops() {
+    use secrecy::ExposeSecret as _;
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::UnixStream,
+        process::Command,
+        time::{sleep, timeout},
+    };
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = receipt_database_url(root, None).await;
+    let config = server_config(root.join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = client.grant_worker_pairing().await.unwrap();
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .env_clear()
+            .env("HOME", root)
+            .env("XDG_RUNTIME_DIR", root)
+            .env("AZAMI_SERVER_URL", &origin)
+            .kill_on_drop(true);
+        command
+    };
+    let mut join = cli()
+        .args(["worker", "join", &origin])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    join.stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{}\n", pairing.pairing_input.expose_secret()).as_bytes())
+        .await
+        .unwrap();
+    let joined = timeout(Duration::from_secs(10), join.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(joined.status.success(), "{joined:?}");
+    let log = std::fs::File::create(root.join("worker.log")).unwrap();
+    let mut worker = cli()
+        .args(["worker", "start"])
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let relay = root.join("azami-hooks/owned.sock");
+    let probe = || async {
+        timeout(Duration::from_millis(500), async {
+            let mut socket = UnixStream::connect(&relay).await.ok()?;
+            let request = br#"{"kind":"probe"}"#;
+            socket
+                .write_u16(request.len().try_into().unwrap())
+                .await
+                .ok()?;
+            socket.write_all(request).await.ok()?;
+            (socket.read_u8().await.ok()? == 1).then_some(())?;
+            let length = socket.read_u16().await.ok()?;
+            let mut generation = vec![0; usize::from(length)];
+            socket.read_exact(&mut generation).await.ok()?;
+            (!generation.is_empty() && socket.read_u8().await.ok()? == 1).then_some(())
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let ready = timeout(Duration::from_secs(10), async {
+        while probe().await.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "{}",
+        std::fs::read_to_string(root.join("worker.log")).unwrap()
+    );
+    std::fs::remove_file(&relay).unwrap();
+    assert!(probe().await.is_none());
+    assert!(worker.try_wait().unwrap().is_none());
+    worker.kill().await.unwrap();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
 #[derive(Clone, Copy)]
 enum Recovery {
     Disconnect,

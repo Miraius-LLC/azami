@@ -151,7 +151,7 @@ struct Fixture {
     profile: PathBuf,
     azami: PathBuf,
     sandbox: PathBuf,
-    environment: [(&'static str, OsString); 13],
+    environment: [(&'static str, OsString); 15],
     steps: Steps,
 }
 
@@ -235,6 +235,8 @@ supports_websockets = false
             ("OPENAI_API_KEY", "local-fixture".into()),
             ("NO_PROXY", "*".into()),
             ("AZAMI_TEST_PTY_BINARY", azami.clone().into()),
+            ("HERDR_PANE_ID", "unrelated-pane".into()),
+            ("HERDR_SOCKET_PATH", root.join("stale-herdr.sock").into()),
         ];
         Self {
             root: root.into(),
@@ -516,6 +518,19 @@ async fn owned_codex_terminal_round_trip() {
         .try_into()
         .unwrap();
     assert_ne!(lead_target, reviewer_target);
+    let reviewer_inventory = fixture
+        .step(&mut reviewer, "REVIEWER-TARGET", &["target", "list"], None)
+        .await;
+    let [own_target] = reviewer_inventory["result"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["is_self"] == true)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert_eq!(own_target["target_id"], reviewer_target);
+    assert!(reviewer_inventory["result"].get("panes").is_none());
     let formation = fixture.work.join("formation.toml");
     fs::write(&formation, "version=1\nid='fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n[[roles]]\nid='reviewer'\n").unwrap();
     let create = [
@@ -542,6 +557,18 @@ async fn owned_codex_terminal_round_trip() {
     let team = fixture.step(&mut lead, "TEAM", &create, None).await;
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
     check_seat(&fixture, &mut lead, "lead", lead_target).await;
+    let pane_inventory = fixture
+        .step(&mut lead, "LEGACY-PANES", &["pane", "list"], None)
+        .await;
+    let [context] = pane_inventory["result"]["contexts"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("Expected one current pane inventory: {pane_inventory}");
+    };
+    assert!(context["result"]["panes"].is_array());
+    assert!(context["result"].get("targets").is_none());
 
     let inbox = fixture.root.join("first-task-inbox.json");
     fixture.steps.lock().unwrap().insert(
