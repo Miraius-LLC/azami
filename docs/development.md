@@ -429,10 +429,11 @@ The source scope and historical exclusions live in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
 instructions or archive historical records instead of adding per-line exceptions.
 
-The same check looks for private values in tracked Markdown, Fluent messages,
-and skill YAML, including historical records. Locally it reads the working-tree
-text. CI reads the checked-out commit. Diagnostics report the file path, line,
-and kind of match, with the matching text from the file omitted. Use
+The command and private-value scans select paths from the Git index and read
+the working-tree text. The private-value scan covers tracked Markdown,
+Fluent messages, and skill YAML, including historical records. CI reads the
+checked-out commit. Diagnostics report the file path, line, and kind of match,
+with the matching text omitted. Use
 `/home/example/` or `$HOME` for paths, `server.example.com` for hosts, and
 documentation addresses such as `192.0.2.1` or `2001:db8::1` for IP examples.
 For URLs, the host check uses the authority. Queries and fragments are outside

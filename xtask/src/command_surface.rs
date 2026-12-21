@@ -2,7 +2,7 @@
 //!
 //! The command table at the start of rename-run-to-team/design.md is authoritative:
 //! forms in that table must not be forbidden. In particular, member add remains valid.
-//! Scan tracked and non-ignored untracked Markdown/FTL, skill YAML, and production
+//! Scan tracked Markdown/FTL, skill YAML, and production
 //! Rust strings under apps/packages/domain. Rust tests, test-only items, fixtures,
 //! and tooling sources are not published instructions and are excluded.
 //! Historical exclusions: docs/experiments, docs/reviews, archived OpenSpec changes,
@@ -387,24 +387,16 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
     );
     let output = crate::git_environment::command("git")
         .current_dir(root)
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-t",
-            "-z",
-        ])
+        .args(["ls-files", "--cached", "-z"])
         .output()?;
     if !output.status.success() {
         return Err(Error::Git);
     }
     let names = std::str::from_utf8(&output.stdout).map_err(|_| Error::Configuration)?;
     let mut findings = BTreeSet::new();
-    for entry in names.split_terminator('\0') {
-        let (tag, path) = entry.split_once(' ').ok_or(Error::Configuration)?;
+    for path in names.split_terminator('\0') {
         let check_commands = included(path, &current);
-        let check_private_values = tag != "?" && public_text(path);
+        let check_private_values = public_text(path);
         let source = root.join(path);
         if !(check_commands || check_private_values) || !source.exists() {
             continue;
@@ -589,30 +581,47 @@ fn after_tests() { let _ = "task reports"; }
         assert!(!found.iter().any(|f| f.form == "--as-member"));
     }
     #[test]
-    fn collects_only_disposable_repository_sources() {
+    fn checks_tracked_working_tree_text_and_skips_local_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        assert!(
-            crate::git_test_support::isolated_command("git")
-                .current_dir(root)
-                .args(["init", "-q"])
-                .status()
-                .unwrap()
-                .success()
-        );
+        let git = |args: &[&str]| {
+            assert!(
+                crate::git_test_support::isolated_command("git")
+                    .current_dir(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
         fs::write(
             root.join("Cargo.toml"),
             "[workspace.package]\nversion = \"0.0.3-dev\"\n",
         )
         .unwrap();
-        fs::write(root.join("README.md"), "azami inbox\n").unwrap();
-        fs::write(root.join(".gitignore"), "ignored.md\n").unwrap();
-        fs::write(root.join("ignored.md"), "azami report\n").unwrap();
-        let findings = collect(root).unwrap();
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].form, "azami inbox");
         fs::write(root.join("README.md"), "azami task list\n").unwrap();
-        assert!(collect(root).unwrap().is_empty());
+        fs::write(root.join(".gitignore"), "ignored.md\n").unwrap();
+        git(&["add", "Cargo.toml", "README.md", ".gitignore"]);
+
+        fs::write(root.join("ignored.md"), "azami report\n").unwrap();
+        fs::write(root.join("local.md"), "azami report\n").unwrap();
+        let nested = root.join(".claude/worktrees/another-change/docs");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("guide.md"), "azami inbox\n").unwrap();
+
+        let findings = collect(root).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        fs::write(root.join("README.md"), "azami inbox\n").unwrap();
+        assert_eq!(
+            collect(root).unwrap(),
+            [Finding {
+                path: "README.md".into(),
+                line: 1,
+                form: "azami inbox",
+                kind: FindingKind::RemovedCommand,
+            }]
+        );
     }
     #[test]
     fn private_values_cover_tracked_history_without_scanning_local_notes() {
