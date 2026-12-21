@@ -972,7 +972,12 @@ async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() 
         migrations: MIGRATIONS.iter().cloned().collect::<Vec<_>>().into(),
         ..Migrator::DEFAULT
     };
-    let migration = broken.migrations.to_mut().last_mut().unwrap();
+    let migration = broken
+        .migrations
+        .to_mut()
+        .iter_mut()
+        .find(|migration| migration.version == 23)
+        .unwrap();
     migration.sql = sqlx::SqlStr::from_static(concat!(
         include_str!("../migrations/sqlite/0023_direct_report_delivery.sql"),
         "\nSELECT * FROM missing_fixture_table;",
@@ -983,10 +988,22 @@ async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() 
     );
     assert_eq!(data().await.unwrap(), original);
     assert_eq!(objects().await.unwrap(), schema);
+    let version = || {
+        sqlx::query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(&pool)
+    };
+    assert_eq!(version().await.unwrap(), 22);
 
     migrate(&pool, None).await.unwrap();
     assert_eq!(data().await.unwrap(), original);
     assert_eq!(objects().await.unwrap(), schema);
+    assert_eq!(version().await.unwrap(), 24);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_pending_window_notices")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0,
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM azami_direct_deliveries WHERE event_sequence IS NOT NULL"

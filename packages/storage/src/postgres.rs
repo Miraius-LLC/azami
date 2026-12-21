@@ -654,7 +654,13 @@ mod tests {
             migrations: MIGRATIONS.iter().cloned().collect::<Vec<_>>().into(),
             ..Migrator::DEFAULT
         };
-        broken.migrations.to_mut().last_mut().unwrap().sql = sqlx::SqlStr::from_static(concat!(
+        let report_migration = broken
+            .migrations
+            .to_mut()
+            .iter_mut()
+            .find(|migration| migration.version == 19)
+            .unwrap();
+        report_migration.sql = sqlx::SqlStr::from_static(concat!(
             include_str!("../migrations/postgres/0019_direct_report_delivery.sql"),
             "\nSELECT * FROM missing_fixture_table;",
         ));
