@@ -355,6 +355,7 @@ fn edit(
         ("UserPromptSubmit", None),
         ("SessionStart", Some("clear")),
         ("SessionEnd", Some("clear")),
+        ("SessionStart", Some("startup|resume|fork")),
     ] {
         if matcher.is_some() && !install_clear {
             continue;
@@ -1348,7 +1349,7 @@ exit 0
             persist,
         )
         .unwrap();
-        for (path, count) in [(&claude, 3), (&codex, 1)] {
+        for (path, count) in [(&claude, 4), (&codex, 1)] {
             let settings = std::fs::read_to_string(path).unwrap();
             assert_eq!(settings.matches(&command).count(), count);
         }

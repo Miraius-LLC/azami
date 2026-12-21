@@ -1,0 +1,11 @@
+{"mode":"before","index":0,"kind":"claude-session-start","cohort":"quiet","report_ms":28.424,"observed_ms":4929.332}
+{"mode":"before","index":1,"kind":"claude-session-start","cohort":"hook","report_ms":49.935,"observed_ms":73.454}
+{"mode":"before","index":2,"kind":"claude-session-start","cohort":"hook","report_ms":12.67,"observed_ms":51.562}
+{"mode":"before","index":3,"kind":"claude-session-start","cohort":"quiet","report_ms":33.358,"observed_ms":4931.132}
+{"mode":"before","index":4,"kind":"claude-session-start","cohort":"quiet","report_ms":33.556,"observed_ms":4939.141}
+{"mode":"before","index":5,"kind":"claude-session-start","cohort":"hook","report_ms":28.373,"observed_ms":142.997}
+{"mode":"before","index":6,"kind":"claude-session-start","cohort":"hook","report_ms":24.179,"observed_ms":51.587}
+{"mode":"before","index":7,"kind":"claude-session-start","cohort":"quiet","report_ms":34.817,"observed_ms":4939.443}
+{"mode":"before","index":8,"kind":"claude-session-start","cohort":"quiet","report_ms":23.496,"observed_ms":4937.405}
+{"mode":"before","index":9,"kind":"claude-session-start","cohort":"hook","report_ms":38.264,"observed_ms":159.66}
+{"mode":"before","index":10,"kind":"claude-session-start","cohort":"withheld","report_ms":27.067,"observed_ms":3807.912}

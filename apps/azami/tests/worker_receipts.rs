@@ -112,6 +112,46 @@ async fn member_reconnect_guides_open_tasks_and_a_silent_worker() {
 use support::ServerListeners;
 
 #[cfg(unix)]
+#[tokio::test]
+async fn claude_session_start_hook_forwards_the_invoking_pane_as_a_hint() {
+    use azami_worker::hook_receipts::{Listener, LocalHookReport, acknowledge_use};
+    use tokio::io::AsyncWriteExt as _;
+
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let listener = Listener::bind(&runtime.path().join("azami-hooks/receipt.sock")).unwrap();
+    let session = "10000000-0000-4000-8000-000000000000";
+    let mut hook = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"))
+        .arg("hook-receipt")
+        .env_clear()
+        .env("HOME", runtime.path())
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("HERDR_PANE_ID", "fixture-pane")
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({
+        "hook_event_name": "SessionStart", "source": "startup", "session_id": session
+    });
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .await
+        .unwrap();
+    let (report, mut peer) = listener.receive_hook(Duration::from_secs(3)).await.unwrap();
+    let LocalHookReport::Use(report) = report else {
+        panic!("expected an observation hint");
+    };
+    assert_eq!(
+        report.session_start_hint(&peer),
+        Some(("fixture-pane", session))
+    );
+    acknowledge_use(&mut peer).await;
+    assert!(hook.wait().await.unwrap().success());
+}
+
+#[cfg(unix)]
 #[test]
 fn receipt_hook_accepts_unframed_input_without_a_runtime_directory() {
     use std::{io::Write as _, process::Stdio};
@@ -1506,8 +1546,8 @@ impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
 
 #[cfg(unix)]
 #[test]
-fn managed_worker_probe_advertises_v1_to_an_old_host() {
-    for (requested, expected) in [(None, "1"), (Some("2"), "2")] {
+fn managed_worker_probe_advertises_old_and_current_protocols() {
+    for (requested, expected) in [(None, "1"), (Some("2"), "2"), (Some("7"), "7")] {
         let mut probe = std::process::Command::new(receipt_server_binary());
         probe.arg("__azami-managed-worker-protocol").env_clear();
         if let Some(version) = requested {

@@ -38,6 +38,14 @@ pub(crate) trait PromptEvidence: Send + Sync {
 
     fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
 
+    fn observe_session_start<'a>(
+        &'a self,
+        _target: &'a str,
+        _session: &'a str,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     fn record_claude_clear<'a>(
         &'a self,
         _session: &'a str,
@@ -138,6 +146,16 @@ impl ContinuationIngress {
             };
             if let Some(clear) = report.clear() {
                 match clear {
+                    HookClear::Observed => {
+                        acknowledge_use(&mut peer).await;
+                        drop(peer);
+                        if let Some(target) = report.target() {
+                            provider
+                                .observe_session_start(target, report.session_id())
+                                .await;
+                        }
+                        return;
+                    }
                     HookClear::End => {
                         provider.record_claude_clear_end(report.session_id(), &caller)
                     }
@@ -324,9 +342,25 @@ mod tests {
 
     struct Host {
         delayed: Notify,
+        observed: Option<mpsc::Sender<(String, String)>>,
     }
 
     impl PromptEvidence for Host {
+        fn observe_session_start<'a>(
+            &'a self,
+            target: &'a str,
+            session: &'a str,
+        ) -> HostFuture<'a, ()> {
+            Box::pin(async move {
+                self.observed
+                    .as_ref()
+                    .unwrap()
+                    .send((target.into(), session.into()))
+                    .await
+                    .unwrap();
+            })
+        }
+
         fn confirm_foreground_claude_prompt<'a>(
             &'a self,
             _: &'a ForegroundClaudePrompt,
@@ -375,10 +409,37 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn session_start_wakes_only_observation() {
+        let (observed, mut observations) = mpsc::channel(1);
+        let host = Arc::new(Host {
+            delayed: Notify::new(),
+            observed: Some(observed),
+        });
+        let (peer, mut hook) = UnixStream::pair().unwrap();
+        let session = "10000000-0000-4000-8000-000000000000";
+        ContinuationIngress::default().receive_with_evidence(
+            HookUseReport::from_session_start(session.into(), "target".into()).unwrap(),
+            peer,
+            host,
+            "generation".into(),
+            |_| async { panic!("a session start cannot submit continuation use") },
+        );
+        let mut ack = [0; 6];
+        hook.read_exact(&mut ack).await.unwrap();
+        assert_eq!(&ack, b"heard\n");
+        assert_eq!(
+            observations.recv().await,
+            Some(("target".into(), session.into()))
+        );
+        assert_eq!(observations.recv().await, None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn delayed_verification_retains_ingress_order_and_expires() {
         let host = Arc::new(Host {
             delayed: Notify::new(),
+            observed: None,
         });
         let queue = ContinuationIngress::default();
         let (sender, mut verified) = mpsc::channel(3);

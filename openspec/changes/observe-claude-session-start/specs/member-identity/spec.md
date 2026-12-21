@@ -14,6 +14,12 @@ the verified foreground identity over conflicting provider metadata.
 - **THEN** the Worker publishes B for the picker and the CLI resolves B at that target
 - **AND** an operation pinned to A cannot continue against B
 
+#### Scenario: A Claude session start arrives before the pane provider report
+
+- **WHEN** the Worker receives a local Claude session-start hook for a pane
+- **THEN** it can check that pane for the expected session for at most one second and wake the existing observation when the session is visible
+- **AND** the hook does not replace foreground or seating verification and quiet reconciliation still works without the hook
+
 #### Scenario: The native socket is temporarily unavailable for a matching seat
 
 - **WHEN** the current foreground and registration still identify A at its existing seat and the native socket temporarily becomes unavailable

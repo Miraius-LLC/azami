@@ -48,6 +48,18 @@ impl ClaudeHost {
         let expected = caller.map(|id| claude_identity(target, id.to_owned()).binding);
         self.member_binding_at(target, expected.as_ref()).await
     }
+
+    /// Ask the observer to refresh after the pane provider sees the reported session.
+    pub async fn refresh_session_start(&self, target: &str, session: &str) {
+        let target = TargetId(target.to_owned());
+        if self
+            .terminal
+            .wait_for_session(&target, "claude", session)
+            .await
+        {
+            self.launches.refresh();
+        }
+    }
 }
 
 impl WorkerHost for ClaudeHost {
@@ -307,6 +319,14 @@ impl ClaudeHost {
 }
 
 impl PromptEvidence for ClaudeHost {
+    fn observe_session_start<'a>(
+        &'a self,
+        target: &'a str,
+        session: &'a str,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(self.refresh_session_start(target, session))
+    }
+
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,

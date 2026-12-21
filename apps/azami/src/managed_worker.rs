@@ -58,6 +58,7 @@ const CONTINUATION_CHILD_VERSION: u32 = 3;
 // negotiating so mixed builds cannot use its reconnect framing.
 const CHILD_VERSION: u32 = 5;
 const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
+const SESSION_START_CHILD_VERSION: u32 = 7;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -79,6 +80,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "3" => Ok(CONTINUATION_CHILD_VERSION),
         Some(value) if value == "5" => Ok(CHILD_VERSION),
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
+        Some(value) if value == "7" => Ok(SESSION_START_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -155,6 +157,10 @@ enum ToChild {
         receipt: Box<ReceiptPayload>,
     },
     Continuation(Box<VerifiedContinuationUse>),
+    SessionStart {
+        target: String,
+        session: String,
+    },
     Reconnect {
         attempt: u64,
         evidence: Box<VerifiedReconnect>,
@@ -725,6 +731,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let mut supported = None;
     for offered in [
+        SESSION_START_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
         CONTINUATION_CHILD_VERSION,
@@ -763,6 +770,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
+        SESSION_START_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
         CONTINUATION_CHILD_VERSION,
@@ -1434,6 +1442,11 @@ fn parse_host_origin(origin: &str) -> Result<String, Error> {
 
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
+    SessionStart {
+        generation: String,
+        target: String,
+        session: String,
+    },
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
 }
 
@@ -1484,6 +1497,19 @@ pub(crate) async fn run_host(
                         Duration::from_millis(600),
                         |report, peer, child| match (report, provider.clone()) {
                             (LocalHookReport::Use(report), Some(provider)) => {
+                                if let Some((target, session)) = report.session_start_hint(&peer) {
+                                    let _ = uses.try_send(LocalSeatRequest::SessionStart {
+                                        generation: child.generation,
+                                        target: target.to_owned(),
+                                        session: session.to_owned(),
+                                    });
+                                    tokio::spawn(async move {
+                                        let mut peer = peer;
+                                        azami_worker::hook_receipts::acknowledge_use(&mut peer)
+                                            .await;
+                                    });
+                                    return;
+                                }
                                 let uses = uses.clone();
                                 continuation.receive(
                                     report,
@@ -1724,6 +1750,7 @@ async fn serve_host(
             Some(request) = continuation_uses.recv() => {
                 let generation = match &request {
                     LocalSeatRequest::Continuation(evidence) => &evidence.generation,
+                    LocalSeatRequest::SessionStart { generation, .. } => generation,
                     LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
                 };
                 let current = child.as_mut().filter(|current| {
@@ -1735,6 +1762,11 @@ async fn serve_host(
                         if current.protocol_version >= CONTINUATION_CHILD_VERSION =>
                     {
                         current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+                    }
+                    (LocalSeatRequest::SessionStart { target, session, .. }, Some(current))
+                        if current.protocol_version >= SESSION_START_CHILD_VERSION =>
+                    {
+                        let _ = current.link.send(&ToChild::SessionStart { target, session }).await;
                     }
                     (LocalSeatRequest::Reconnect(evidence, reply), Some(current))
                         if current.protocol_version >= CHILD_VERSION =>
@@ -1993,6 +2025,15 @@ async fn child_bridge(
                         let provider = Arc::clone(&provider);
                         uses.spawn(async move {
                             evidence.submit(&connection, provider.as_ref()).await;
+                            None
+                        });
+                    }
+                }
+                Some(ToChild::SessionStart { target, session }) => {
+                    if version >= SESSION_START_CHILD_VERSION && worker.is_some() && uses.len() < 8 {
+                        let provider = Arc::clone(&provider);
+                        uses.spawn(async move {
+                            provider.refresh_session_start(&target, &session).await;
                             None
                         });
                     }

@@ -320,6 +320,50 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
     removed.chain(updated).collect()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn wait_for_session(
+    socket: &Path,
+    target: &TargetId,
+    agent: &str,
+    expected: &str,
+) -> bool {
+    const REPORT_BUDGET: Duration = Duration::from_secs(1);
+    tokio::time::timeout(REPORT_BUDGET, async {
+        for delay_ms in [0, 25, 25, 25, 25, 25, 125, 250, 400] {
+            if delay_ms != 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let Ok(mut wire) = Wire::connect(socket).await else {
+                return false;
+            };
+            if wire
+                .request("pane", "pane.get", json!({"pane_id": target.0}))
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            let Ok(mut reply) = wire.response("pane", "pane_info").await else {
+                return false;
+            };
+            let Ok(pane) = serde_json::from_value::<Pane>(reply["pane"].take()) else {
+                return false;
+            };
+            if pane.pane_id != target.0 {
+                return false;
+            }
+            if pane.agent_session.is_some_and(|session| {
+                session.kind == "id" && session.agent == agent && session.value == expected
+            }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
 async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
     wire.request(
@@ -714,6 +758,35 @@ mod tests {
         let mut payload = serde_json::to_vec(&value).unwrap();
         payload.push(b'\n');
         wire.socket.get_mut().write_all(&payload).await.unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn session_start_reads_only_its_pane_until_the_expected_session_appears() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let provider =
+            async {
+                for id in ["previous", "expected"] {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.get");
+                    assert_eq!(request["params"], json!({"pane_id": "target"}));
+                    send(&mut wire, json!({"id": request["id"], "result": {
+                    "type": "pane_info",
+                    "pane": {"pane_id": "target", "agent_session": {
+                        "agent": "claude", "source": "herdr:claude", "kind": "id", "value": id
+                    }}
+                }})).await;
+                }
+            };
+        let target = TargetId("target".into());
+        let (observed, ()) = tokio::join!(
+            wait_for_session(&path, &target, "claude", "expected"),
+            provider
+        );
+        assert!(observed);
     }
 
     #[cfg(target_os = "macos")]

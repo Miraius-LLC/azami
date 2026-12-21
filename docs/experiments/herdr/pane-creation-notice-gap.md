@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-21"
 topic = "herdr"
 trial_kind = "latency"
@@ -6,6 +7,16 @@ title = "Measure missing Herdr pane observation signals"
 status = "On hold"
 reason = "Herdr reports pane creation promptly and publishes no event for the tested session identity updates."
 revisit_when = "Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change."
+anchor = "results"
+
+[[trials]]
+date = "2026-12-21"
+topic = "herdr"
+trial_kind = "latency"
+title = "Wake Herdr observation after a Claude session start"
+status = "Adopted"
+reason = "Bounded single-pane reads reduced median publication latency from 4,937.405 ms to 73.454 ms in the matched real-Herdr probe."
+anchor = "claude-session-start-signals"
 +++
 
 # Herdr pane creation and observation signals
@@ -101,9 +112,12 @@ Raw JSON lines and inputs are adjacent to this record.
 | --- | --- |
 | [Wire samples and probe timestamps](fixtures/notice-gap/samples.jsonl) | `9311fea540254b8a7ebab115ccf232d52040f1fec9cb42469e2a330aa40ff832` |
 | `fixtures/notice-gap/run.ts` at revision `6e8c8d74e` | `5856f6dcb6a50f7bed02b0bc42cab3b7d19be5114378eb89b298b9ac25ac6134` |
-| [Bun fixture with ordering control](fixtures/notice-gap/run.ts) | `a2387fca416766f003b438b83782695da73a9899216479695370ab08477a0783` |
+| `fixtures/notice-gap/run.ts` with the ordering control at revision `159edf24` | `a2387fca416766f003b438b83782695da73a9899216479695370ab08477a0783` |
 | [Targeted-read ordering samples](fixtures/notice-gap/targeted-read-samples.jsonl) | `ba253d5a9331f5345bfc65d6596770881300677d866cbb8a79f43fef0f675146` |
 | [First Claude session-start trial](fixtures/notice-gap/session-start-first.jsonl) | `d11f0384bdc647835782f896afc1a3c7f90d2224579f111f627eb8eda6b2b41c` |
+| [Final Claude session-start trial](fixtures/notice-gap/session-start-samples.jsonl) | `a63b439c3d36e593d1c7119d42ec68b20ce796b29ee56e76a00a13b8af35b22b` |
+| [Claude session-start probe](fixtures/notice-gap/session-start-probe.rs) | `a2dff46564412fbd5aee6718d82fa80ab5d4255f561458d7bf39ba7c362c5a8c` |
+| [Current Bun fixture](fixtures/notice-gap/run.ts) | `bcddae116d3c6efff4db3f813cc9742e1798d06826c03482571a67bab44b5d3f` |
 | [Rust probe patch](fixtures/notice-gap/plugin-probe.patch) | `f317be88d5817e820af92ac9f3ce848bfad23815a4d158cdde63bad8b34161c5` |
 
 ## Results
@@ -166,10 +180,10 @@ wake observation for the first input. In a separate
 new thread's startup hook arrived after the next prompt on all four
 scored idle-then-prompt runs. That result covers clear, not initial launch.
 
-The develop build can already wake the Herdr subscription from native
-Claude qualification, via `apps/worker/src/claude/observation.rs:478`
+At the initial develop revision, native
+Claude qualification could already wake the Herdr subscription via `apps/worker/src/claude/observation.rs:478`
 and `plugins/herdr/src/observation.rs:272`. Its installed lifecycle hook
-currently covers clear (`apps/cli/src/hook_settings.rs:355`). The
+covered clear (`apps/cli/src/hook_settings.rs:355`). The
 comparison deployment revision `8b8732fd` also installs
 `SessionStart(startup|resume|fork)`, but its ingress only acknowledges
 this observation (`apps/worker/src/continuation.rs:106` at that revision).
@@ -206,6 +220,34 @@ into the 75–175 ms gap that included the report in the first run.
 Start waiting for the plugin publication concurrently with the report
 and retain the independent snapshot check. Keep the original acceptance
 threshold and repeat all eleven samples.
+
+On the repeat, the quiet cohort published in 4,929.332–4,939.443 ms,
+median 4,937.405 ms. With the early hint, the corresponding range was
+51.562–159.660 ms, median 73.454 ms. Both cohorts published all five
+UUIDs. The withheld report was published 3,807.912 ms after reporting,
+within the first ordinary quiet refresh after the one-second hint
+expired. The debug probe SHA-256 was
+`31178adfc42b6c678f8fa29c1c09cca89589caf7a196e6bde37059cad026f32b`.
+The baseline and candidate here differ only by whether the fixture
+observer receives the simulated signal. Compare the same report request
+start to observed change in both. The test drives the production
+single-pane read and observation loop against real Herdr and uses a
+synthetic Claude report. It does not time real agent startup, provider
+qualification, managed IPC or Delivery.
+
+To repeat this cohort, append `session-start-probe.rs` to the plugin's
+`observation.rs` instead of applying the original probe patch. Build the
+test executable with the same command and set
+`HERDR_GAP_SESSION_START=1` when invoking the Bun fixture.
+
+Adopt the bounded startup hint for Claude startup, resume and fork.
+The shell hook carries a pane hint to the local Worker, which checks only
+that pane for the expected ID and then wakes regular observation.
+Seating and native input still require their established evidence.
+The managed host uses its existing child control link and negotiates
+support before forwarding the hint. Old children continue to reconcile
+quietly. Stock Codex keeps the five-second quiet route until the upstream
+signal is available.
 
 ## Revisit conditions
 

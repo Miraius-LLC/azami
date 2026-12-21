@@ -9,6 +9,35 @@ use azami_worker::hook_receipts::try_forward_until;
 const ORIGIN: &str = "http://127.0.0.1:1234";
 
 #[tokio::test]
+async fn session_start_hint_goes_to_the_current_delivery_child() {
+    let fixture = Fixture::new();
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let mut child = Some(initial);
+    let (sender, mut hints) = mpsc::channel(2);
+    for (generation, target) in [("stale-generation", "stale"), ("old-generation", "pane")] {
+        sender
+            .try_send(LocalSeatRequest::SessionStart {
+                generation: generation.into(),
+                target: target.into(),
+                session: "session".into(),
+            })
+            .unwrap();
+    }
+    let activation = fixture.activation();
+    tokio::select! {
+        result = serve_host(&mut requests, &mut hints, &mut child, &activation) => {
+            panic!("host exited before forwarding its observation hint: {result:?}");
+        }
+        message = timeout(Duration::from_secs(2), recv::<ToChild>(&mut peer)) => {
+            assert!(matches!(message.unwrap().unwrap(), ToChild::SessionStart { target, session }
+                if target == "pane" && session == "session"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged() {
     let fixture = Fixture::new();
     let receipt = fixture.plan.state.join("receipt.sock");
@@ -421,11 +450,17 @@ fn new_child_defaults_to_v1_for_old_hosts() {
 }
 
 #[tokio::test]
-async fn host_negotiates_v3_v5_and_v6_and_falls_back_from_v4() {
+async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
     let fixture = Fixture::new();
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for (accepts, expected) in [("3", 3), ("4|3", 3), ("5|3", 5), ("6|5|3", 6)] {
+    for (accepts, expected) in [
+        ("3", 3),
+        ("4|3", 3),
+        ("5|3", 5),
+        ("6|5|3", 6),
+        ("7|6|5|3", 7),
+    ] {
         std::fs::write(
             candidate,
             format!(

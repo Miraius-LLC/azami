@@ -174,6 +174,14 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         };
         let submission = match submission {
             azami_cli::ClaudeHook::Prompt(submission) => submission,
+            azami_cli::ClaudeHook::SessionStart(session) => {
+                if let Ok(target) = std::env::var("HERDR_PANE_ID")
+                    && let Some(report) = HookUseReport::from_session_start(session, target)
+                {
+                    let _ = forward_use_until(&socket, &report, deadline).await;
+                }
+                return;
+            }
             azami_cli::ClaudeHook::ClearStart(session) => {
                 if let Some(report) = HookUseReport::from_clear_start(session) {
                     let _ = forward_use_until(&socket, &report, deadline).await;
