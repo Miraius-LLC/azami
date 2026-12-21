@@ -55,6 +55,26 @@ increment attributable to the notice read.
 
 Pending measurement.
 
+### Stopped setup
+
+The first remote checkout could not resolve a tag through too many Git
+alternate object stores. A standalone Git bundle of both revisions
+resolved the checkout before any build or timing samples.
+
+The first fixture-only run reached Server readiness with all 93,000
+Events present. Its first Team read returned `ledger_history_unreadable`
+(exit 14) before any samples were collected. The Team start and initial
+seat were missing the shared Command ID required by
+`validate_seating_envelopes`. The fixture now writes that shared ID and
+its Command range. The corrected setup read the largest Team successfully with both pinned
+release binaries. Its comparison stopped before timing because the
+help commands included each disposable Server's assigned port. Before
+collecting samples, the fixture was updated to normalize that exact
+loopback origin in `next_commands` to a common marker. All other
+response fields are still compared. A subsequent shared-slot attempt
+ended with exit 143 before launching the fixture. The next shared
+slot started the timed run with no earlier wall samples.
+
 ## Results
 
 Pending measurement.

@@ -6,19 +6,19 @@ SELECT 'run:g11-' || i AS team_id, 'g11-' || i AS name,
 FROM generate_series(0, 28) AS i;
 
 INSERT INTO azami_ledger_events
-    (event_id, run_id, event_type, schema_version, occurred_at, transition, actor_kind, actor_operator_id)
+    (event_id, run_id, event_type, schema_version, occurred_at, transition, actor_kind, actor_operator_id, command_id)
 SELECT team_id || '-start', team_id, 'run_started_with_name', 1, 1700000000000,
        jsonb_build_object('run_started_with_communication', jsonb_build_object(
            'start', '{"definition":{"id":"fixture","coordinator":"lead","roles":[{"id":"lead"}],"assignment_defaults":{"touching":[],"acceptance":[]}},"definition_digest":"fixture","azami_version":"fixture","policy_version":"1"}'::jsonb,
            'operator_id', 'operator', 'communication_tag', 'en', 'initial_seats', 1, 'name', name))::text,
-       'operator', 'operator'
+       'operator', 'operator', team_id || '-start-command'
 FROM fixture_teams;
 
 INSERT INTO azami_ledger_events
-    (event_id, run_id, event_type, schema_version, occurred_at, transition, actor_kind, actor_operator_id)
+    (event_id, run_id, event_type, schema_version, occurred_at, transition, actor_kind, actor_operator_id, command_id)
 SELECT team_id || '-seat', team_id, 'member_seated_with_actor', 1, 1700000000001,
        '{"member_seated_with_actor":{"role":"lead","member":"lead-member","binding":{"node_id":"fixture-node","pane_id":"fixture-pane","session_id":"fixture-session"}}}',
-       'operator', 'operator'
+       'operator', 'operator', team_id || '-start-command'
 FROM fixture_teams;
 
 INSERT INTO azami_ledger_events
@@ -28,7 +28,8 @@ SELECT name || '-message-' || n, team_id, 'message_recorded', 1, 1700000000002 +
 FROM fixture_teams CROSS JOIN LATERAL generate_series(1, events - 2) AS n;
 
 INSERT INTO azami_ledger_command_results (command_id, run_id, first_sequence, last_sequence)
-SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_type = 'message_recorded';
+SELECT command_id, run_id, min(sequence), max(sequence)
+FROM azami_ledger_events GROUP BY command_id, run_id;
 
 INSERT INTO azami_messages
     (sequence, command_id, source_team, source_member, recipient_team, recipient_member,

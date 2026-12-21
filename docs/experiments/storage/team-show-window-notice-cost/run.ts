@@ -86,26 +86,36 @@ async function server(binary: string, label: string, database: string) {
 }
 type Arm = Awaited<ReturnType<typeof server>>;
 const expected = new Map<string, string>();
-function normalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalize);
+function normalize(value: unknown, origin: string): unknown {
+  if (Array.isArray(value)) return value.map((item) => normalize(item, origin));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
     .filter(([key, item]) => key !== "window_loss_notices" || !Array.isArray(item) || item.length !== 0)
-    .map(([key, item]) => [key, normalize(item)]));
+        .map(([key, item]) => {
+      if (key === "next_commands" && Array.isArray(item)) {
+        return [key, item.map((command) =>
+          typeof command === "string"
+            ? command.replace(`AZAMI_SERVER_URL='${origin}/'`, "AZAMI_SERVER_URL='<fixture-origin>/'")
+            : command)];
+      }
+      return [key, normalize(item, origin)];
+    }));
 }
 function show(arm: Arm, team: string) {
+  const origin = `http://127.0.0.1:${arm.api}`;
   const start = performance.now();
   const response = checked([arm.binary, "--json", "team", "show", "--operator", `--team=${team}`], {
-    AZAMI_SERVER_URL: `http://127.0.0.1:${arm.api}`, AZAMI_TOKEN: token,
+    AZAMI_SERVER_URL: origin, AZAMI_TOKEN: token,
   });
   const elapsed = performance.now() - start;
   const body = JSON.parse(response);
   if (!response.includes(team)) throw new Error("Unexpected Team in CLI response");
-  const hash = digest(JSON.stringify(normalize(body)));
+  const normalized = JSON.stringify(normalize(body, origin));
+  const hash = digest(normalized);
   const previous = expected.get(team);
   if (previous === undefined) {
     expected.set(team, hash);
-    writeFileSync(join(output, `${team.slice(4)}-normalized.json`), JSON.stringify(normalize(body)) + "\n");
+    writeFileSync(join(output, `${team.slice(4)}-normalized.json`), normalized + "\n");
   } else if (previous !== hash) {
     writeFileSync(join(output, "different-response.json"), response + "\n");
     throw new Error(`Different CLI result for ${team}`);
