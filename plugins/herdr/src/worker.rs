@@ -1324,8 +1324,8 @@ mod tests {
         assert_eq!(resolve(None), Ok(default));
     }
 
-    // A parallel process spawn can retain a listener until exec. Bind without
-    // listening so connection refusal does not depend on descriptor cleanup.
+    // A concurrent spawn can inherit the listener before close-on-exec is
+    // set. Bind without listening so refusal does not depend on FD cleanup.
     fn bind_without_listening(path: &Path) -> std::os::fd::OwnedFd {
         use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
 
