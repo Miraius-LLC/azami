@@ -123,6 +123,7 @@ for the source format.
 | 2026-12-21 | server | Compare cold and warm reads with exact Event vector capacity | On hold | Cold and warm read-time differences stayed inside the baseline width and the response bytes matched. | [Record](../server/exact-history-capacity.md#reads) |
 | 2026-12-21 | server | Calibrate retained Ledger history weight against live allocations | On hold | Two text weights plus one Event slot cover observed live allocations. The 93,000-Event regression warms all 29 Teams without repeated full reads. | [Record](../server/history-weight.md) |
 | 2026-12-21 | storage | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
+| 2026-12-21 | storage | Measure the Team status window notice read | On hold | Team status added one PostgreSQL statement with a p95 of 0.053–0.063 ms. CLI latency stayed inside A/A variation on both synthetic Teams. | [Record](../storage/team-show-window-notice-cost.md) |
 | 2026-12-21 | worker | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-21 | worker | Transfer Worker Receipt intake through a same-PID exec | On hold | Both Unix systems preserved all queued hooks during a 300 ms pause. Candidate exit lost all six pending Receipts on each system. | [Record](../worker/in-place-worker-exec.md) |
 | 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
@@ -217,7 +218,6 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | storage | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
-| 2026-12-21 | storage | Measure the Team status window notice read | In progress | The release comparison and a separate count of the window notice statement are registered. | [Record](../storage/team-show-window-notice-cost.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
@@ -280,6 +280,7 @@ No recorded trials.
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Measure the Team status window notice read** — Repeat authorized Team status with retained notices and representative database latency if the query or its data distribution changes. ([Record](../storage/team-show-window-notice-cost.md))
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))

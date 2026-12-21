@@ -91,7 +91,7 @@ function normalize(value: unknown, origin: string): unknown {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
     .filter(([key, item]) => key !== "window_loss_notices" || !Array.isArray(item) || item.length !== 0)
-        .map(([key, item]) => {
+    .map(([key, item]) => {
       if (key === "next_commands" && Array.isArray(item)) {
         return [key, item.map((command) =>
           typeof command === "string"
@@ -200,7 +200,7 @@ try {
           const executed = text.split("\n").filter((line) =>
             line.startsWith(`${database}|`) && /duration: [\d.]+ ms\s+(execute |statement:)/.test(line));
           const notices = executed.filter((line) => line.includes("WITH notices AS"));
-          appendFileSync(traceFile, [label, team, sample, executed.length, notices.length, notices[0]?.match(/duration: ([\d.]+)/)?.[1] ?? ""].join("\t") + "\n");
+          appendFileSync(traceFile, [label, team, sample, executed.length, notices.length, notices[0]?.match(/duration: ([\d.]+)/)?.[1] ?? "NA"].join("\t") + "\n");
           if (executed.length < 2 || notices.length !== (label === "A" ? 0 : 1)) {
             throw new Error(`Missing or repeated statements in ${label} trace`);
           }

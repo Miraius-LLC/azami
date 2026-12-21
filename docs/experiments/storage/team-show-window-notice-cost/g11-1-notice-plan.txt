@@ -1,0 +1,51 @@
+Limit (actual time=0.090..0.097 rows=0.00 loops=1)
+  Buffers: shared hit=13
+  ->  Sort (actual time=0.087..0.094 rows=0.00 loops=1)
+        Sort Key: n.observed_ms DESC, n.command_id
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=13
+        ->  Append (actual time=0.051..0.057 rows=0.00 loops=1)
+              Buffers: shared hit=7
+              ->  Bitmap Heap Scan on azami_pending_window_notices n (actual time=0.008..0.008 rows=0.00 loops=1)
+                    Recheck Cond: (team_id = 'run:g11-1'::text)
+                    Buffers: shared hit=2
+                    ->  Bitmap Index Scan on azami_pending_window_notices_team (actual time=0.002..0.003 rows=0.00 loops=1)
+                          Index Cond: (team_id = 'run:g11-1'::text)
+                          Index Searches: 1
+                          Buffers: shared hit=2
+              ->  Nested Loop Left Join (actual time=0.042..0.047 rows=0.00 loops=1)
+                    Join Filter: ((e.causation_id = n_1.delivery_id) AND (e.event_id = ('delivery-command:hook-turn-started:'::text || n_1.delivery_id)))
+                    Buffers: shared hit=5
+                    ->  Nested Loop Left Join (actual time=0.042..0.043 rows=0.00 loops=1)
+                          Join Filter: (((d.offer_route IS NULL) OR (d.offer_route = 'legacy'::text)) AND (n_1.command_id = m.command_id))
+                          Buffers: shared hit=5
+                          ->  Nested Loop (actual time=0.041..0.043 rows=0.00 loops=1)
+                                Join Filter: (incident.sequence = m.sequence)
+                                Buffers: shared hit=5
+                                ->  Hash Join (actual time=0.041..0.042 rows=0.00 loops=1)
+                                      Hash Cond: (d.message_sequence = m.sequence)
+                                      Buffers: shared hit=5
+                                      ->  Seq Scan on azami_direct_deliveries d (actual time=0.012..0.012 rows=1.00 loops=1)
+                                            Filter: (kind = 'message'::text)
+                                            Buffers: shared hit=2
+                                      ->  Hash (actual time=0.019..0.020 rows=0.00 loops=1)
+                                            Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                            Buffers: shared hit=3
+                                            ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual time=0.019..0.019 rows=0.00 loops=1)
+                                                  Index Cond: ((command_id >= 'window-task-notice:'::text) AND (command_id < 'window-task-notice;'::text))
+                                                  Filter: ((command_id ~~ 'window-task-notice:%'::text) AND (recipient_team = 'run:g11-1'::text))
+                                                  Index Searches: 1
+                                                  Buffers: shared hit=3
+                                ->  Index Scan using azami_ledger_events_pkey on azami_ledger_events incident (never executed)
+                                      Index Cond: (sequence = d.message_sequence)
+                                      Index Searches: 0
+                          ->  Seq Scan on azami_message_notices n_1 (never executed)
+                    ->  Subquery Scan on e (never executed)
+                          Filter: ((e.event_type = ANY ('{delivery_receipt_recorded,delivery_receipt_after_end}'::text[])) AND (e.run_id = 'run:g11-1'::text))
+                          ->  Index Scan using azami_ledger_events_event_id_key on azami_ledger_events (never executed)
+                                Index Cond: (event_id = ('delivery-command:hook-turn-started:'::text || n_1.delivery_id))
+                                Index Searches: 0
+Planning:
+  Buffers: shared hit=542
+Planning Time: 1.983 ms
+Execution Time: 0.329 ms

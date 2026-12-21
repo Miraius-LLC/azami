@@ -72,6 +72,7 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Diagnosis | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
+| 2026-12-21 | Latency | Measure the Team status window notice read | On hold | Team status added one PostgreSQL statement with a p95 of 0.053–0.063 ms. CLI latency stayed inside A/A variation on both synthetic Teams. | [Record](../storage/team-show-window-notice-cost.md) |
 | 2026-12-20 | Diagnosis | Limit cancellation notice discovery to matching Events | On hold | Full-sweep scans dropped from about 65,000 ledger rows to at most 40 matching rows. Integration and migration rehearsal are pending. | [Record](../storage/cancellation-notice-index.md) |
 | 2026-12-20 | Diagnosis | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | Diagnosis | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
@@ -93,7 +94,6 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Memory | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
-| 2026-12-21 | Latency | Measure the Team status window notice read | In progress | The release comparison and a separate count of the window notice statement are registered. | [Record](../storage/team-show-window-notice-cost.md) |
 
 ## Stopped
 
@@ -119,6 +119,7 @@ Experiments for the storage adapter in `packages/storage`.
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Measure the Team status window notice read** — Repeat authorized Team status with retained notices and representative database latency if the query or its data distribution changes. ([Record](../storage/team-show-window-notice-cost.md))
 - **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Limit cancellation notice discovery to matching Events** — Run the same bound query on a representative Ledger. Before deployment, time the combined index build with writers stopped. ([Record](../storage/cancellation-notice-index.md))
 - **Validate the cancellation index probe** — Repeat the same bound query with recursive plan inspection and separate matching and returned row counts. ([Record](../storage/cancellation-notice-index.md#stopped-index-probes))
