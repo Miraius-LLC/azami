@@ -531,6 +531,7 @@ cli-option-agent = Select codex or claude; both role skills are included.
 cli-skills-agent-required = No supported agent detected; select --agent codex or --agent claude.
 cli-skills-home = HOME must be an absolute existing directory.
 cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
+cli-skills-codex-home = CODEX_HOME does not resolve to an existing directory. Set it to the Codex directory you intend to use, or unset it to use the default. Then run azami skills status.
 cli-skills-codex-disabled = Codex configuration disables { $skill }. Review { $path } before installing, or read azami skills show.
 cli-skills-codex-disabled-status = Disabled in Codex configuration at { $path }. Review the rule before installing for Codex.
 cli-skills-codex-disabled-skipped = Skipping { $skill } for Codex. It is disabled at { $path }.

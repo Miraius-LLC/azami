@@ -521,6 +521,9 @@ even if the provider executable is no longer present.
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
 default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
+If skill setup reports that `CODEX_HOME` cannot be used, point it to the
+existing Codex directory you want to use, or unset it to use the default.
+Check the resulting layout with `azami skills status`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
