@@ -198,8 +198,9 @@ impl WaitingRow {
                     .filter(|text| text.starts_with(DELIVERY_BODY_EXPIRED))
                     .map(|_| DELIVERY_BODY_EXPIRED)
             })?;
-        let legacy_unconfirmed =
-            reason == LEGACY_EXPIRED_UNCONFIRMED && !self.legacy_expiry_waiting;
+        let legacy_unconfirmed = !report
+            && !self.legacy_expiry_waiting
+            && matches!(reason, LEGACY_EXPIRED_UNCONFIRMED | DELIVERY_BODY_EXPIRED);
         let reason = if self.original_body_expired
             && matches!(reason, CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
         {
@@ -1750,16 +1751,15 @@ pub(super) async fn notice_expired_messages(
                      SELECT $1, 'non_delivery', m.source_team, m.source_member, d.message_sequence,
                             'Message ' || d.delivery_id || CASE
                                 WHEN $3 THEN $4 || $5
-                                WHEN d.offer_route IS NULL THEN $4 || $6
-                                ELSE $7 || $8 ||
-                                    CASE WHEN d.input_unknown <> 2
+                                ELSE $6 || $7 ||
+                                    CASE WHEN d.offer_route = 'direct' AND d.input_unknown <> 2
                                          THEN ' Input could not be confirmed.' ELSE '' END
                                 END
                      FROM azami_direct_deliveries d
                      JOIN azami_messages m ON m.sequence = d.message_sequence
                      WHERE d.delivery_id = $2 AND m.source_operator IS NULL
                      ON CONFLICT (delivery_id) DO UPDATE SET notice_body = excluded.notice_body
-                     WHERE $9 AND NOT $3
+                     WHERE $8 AND NOT $3
                        AND azami_direct_deliveries.state = 'waiting'
                        AND azami_direct_deliveries.offer_route IS NULL
                      RETURNING team_id, member_id",
@@ -1769,7 +1769,6 @@ pub(super) async fn notice_expired_messages(
                 .bind(held_codex)
                 .bind(NON_DELIVERY_REASON)
                 .bind(CODEX_HOLD_EXPIRED)
-                .bind(LEGACY_EXPIRED_UNCONFIRMED)
                 .bind(NON_DELIVERY_EXPIRED)
                 .bind(DELIVERY_BODY_EXPIRED)
                 .bind(direct)
