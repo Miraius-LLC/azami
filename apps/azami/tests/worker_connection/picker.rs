@@ -1205,15 +1205,13 @@ pub(super) async fn exercise_read_guards(
     );
     drop(changing);
 
-    use std::os::unix::fs::PermissionsExt as _;
     let stub = fixture.directory.0.join("slow-git");
     std::fs::create_dir(&stub).unwrap();
-    std::fs::write(
+    executable_fixture::write_executable(
         stub.join("git"),
         "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(stub.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let git_started = stub.join("git.started");
     let path =
         std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(&path))).unwrap();
@@ -1967,3 +1965,7 @@ pub(super) async fn exercise_legacy_language(
             .contains("Seats added to Team \"demo\".")
     );
 }
+
+#[cfg(unix)]
+#[path = "../../../../tests/support/executable.rs"]
+mod executable_fixture;

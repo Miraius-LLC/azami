@@ -795,12 +795,11 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             "oversized_codex_payload_is_deferred_before_input"
         };
         let codex = root.path().join("codex");
-        std::fs::write(
+        executable_fixture::write_executable(
             &codex,
             "#!/bin/sh\nif [ \"$2\" = --help ]; then printf '%s\\n' '--thread --message'; else : > \"$AZAMI_TEST_PAYLOAD_QUEUE_MARKER\"; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", case, "--include-ignored", "--nocapture"])
@@ -1048,7 +1047,7 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, case: BeginInpu
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(MARKER) else {
         let codex = root.path().join("codex");
-        std::fs::write(
+        executable_fixture::write_executable(
             &codex,
             r#"#!/bin/sh
 if [ "$2" = --help ]; then printf '%s\n' '--thread --message'; exit; fi
@@ -1063,9 +1062,8 @@ IFS= read -r request || exit 1
 printf '%s\n' "$request" >> "$AZAMI_TEST_RECOVERED_QUEUE_INPUT"
 printf '%s\n' '{"id":2,"result":{}}'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let test = match (database_url.is_some(), case) {
             (true, _) => "postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker",
             (false, BeginInputCase::Retirement) => {
@@ -2755,8 +2753,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
 
     let executable = root.join("azami");
     let candidate = root.join("candidate");
-    fs::copy(receipt_server_binary(), &executable).unwrap();
-    fs::copy(receipt_server_binary(), &candidate).unwrap();
+    executable_fixture::copy_executable(receipt_server_binary(), &executable);
+    executable_fixture::copy_executable(receipt_server_binary(), &candidate);
     stage("images copied");
     #[cfg(target_os = "macos")]
     {
@@ -2778,12 +2776,16 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     }
     #[cfg(target_os = "linux")]
     {
-        use std::io::Write as _;
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&candidate)
+        let appended = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s\\n' 'azami replacement fixture' >> \"$1\"",
+                "append-fixture",
+            ])
+            .arg(&candidate)
+            .status()
             .unwrap();
-        file.write_all(b"azami replacement fixture\n").unwrap();
+        assert!(appended.success(), "{appended}");
     }
     let hash = |path: &Path| {
         Sha256::digest(fs::read(path).unwrap())
@@ -3310,3 +3312,7 @@ async fn seed_receipt_run(
         .unwrap();
     binding
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

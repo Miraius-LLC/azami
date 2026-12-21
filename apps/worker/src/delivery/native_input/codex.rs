@@ -874,12 +874,11 @@ mod tests {
                 process_generation = process_generation.saturating_add(1);
             }
             let fallback = directory.path().join("fallback");
-            std::fs::write(
+            super::executable_fixture::write_executable(
                 &fallback,
                 "#!/bin/sh\n: > \"$(dirname \"$0\")/stdio-started\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700)).unwrap();
+                0o700,
+            );
             let endpoint = CodexQueue {
                 executable: fallback,
                 socket: Some(path.clone()),
@@ -1301,3 +1300,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../../../tests/support/executable.rs"]
+mod executable_fixture;

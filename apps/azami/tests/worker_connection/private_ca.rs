@@ -317,8 +317,6 @@ async fn legacy_pairing_and_restart_use_only_the_provisioned_https_origin() {
 
 #[tokio::test]
 async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_worker() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let home = scratch.path().join("requester");
     let approver = scratch.path().join("approver");
@@ -326,8 +324,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir(&approver).unwrap();
     let claude = bin.join("claude");
-    fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    executable_fixture::write_executable(&claude, "#!/bin/sh\nexit 1\n", 0o755);
 
     let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
     let bundle = success(
@@ -481,3 +478,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         )]),
     );
 }
+
+#[cfg(unix)]
+#[path = "../../../../tests/support/executable.rs"]
+mod executable_fixture;

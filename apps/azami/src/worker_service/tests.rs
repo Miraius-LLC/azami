@@ -400,8 +400,9 @@ printf '{{"event":"build_identity","role":"worker","pid":%s,"started_at_unix_ms"
 while :; do /bin/sleep 1; done
 "#
         );
-        atomic_write(&executable, script.as_bytes()).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let staged = executable.with_extension("next");
+        executable_fixture::write_executable(&staged, script, 0o700);
+        fs::rename(staged, &executable).unwrap();
     };
     write_fixture("0.0.3-dev");
     plan.executable = executable.clone();
@@ -695,7 +696,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     let origin_path = super::super::worker_origin_path(None, Some(&home)).unwrap();
     azami_config::save_worker_origin(&origin_path, &origin).unwrap();
     let executable = home.join("azami");
-    fs::copy(&original, &executable).unwrap();
+    executable_fixture::copy_executable(&original, &executable);
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let plan = Plan {
         executable: executable.clone(),
@@ -775,7 +776,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         serde_json::to_value(&before.running_build).unwrap()
     );
     let staged = home.join("azami.next");
-    fs::copy(&replacement, &staged).unwrap();
+    executable_fixture::copy_executable(&replacement, &staged);
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
     fs::rename(&staged, &executable).unwrap();
     let swapped = status(&paths, &manager).await.unwrap();
@@ -1038,8 +1039,7 @@ fn launchctl_after_login_lwcr_preserves_top_level_process_evidence() {
 async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence() {
     let (_temp, paths, plan) = fixture();
     fs::create_dir_all(plan.executable.parent().unwrap()).unwrap();
-    fs::write(&plan.executable, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&plan.executable, fs::Permissions::from_mode(0o700)).unwrap();
+    executable_fixture::write_executable(&plan.executable, "#!/bin/sh\nexit 0\n", 0o700);
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     let manager = FakeManager::default();
@@ -1179,3 +1179,7 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
     assert!(observed.log_commands[0].starts_with("tail -n 100"));
     assert!(!runtime.exists());
 }
+
+#[cfg(unix)]
+#[path = "../../../../tests/support/executable.rs"]
+mod executable_fixture;

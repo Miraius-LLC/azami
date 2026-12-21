@@ -187,12 +187,11 @@ impl Fixture {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = std::fs::canonicalize(directory.path()).unwrap();
         let executable = root.join("candidate");
-        std::fs::write(
+        executable_fixture::write_executable(
             &executable,
             format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500)).unwrap();
+            0o500,
+        );
         let store = ReceiptStore::open(&root, origin).unwrap();
         Self {
             _directory: directory,
@@ -563,7 +562,11 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     }
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(candidate, "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n").unwrap();
+    executable_fixture::write_executable(
+        candidate,
+        "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n",
+        0o700,
+    );
     let target = fingerprint(candidate).unwrap();
     let image = pin_image(&fixture.plan, &target).await.unwrap();
     assert_eq!(image.protocol_version, LEGACY_CHILD_VERSION);
@@ -601,11 +604,11 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             .await
             .is_err()
     );
-    std::fs::write(
+    executable_fixture::write_executable(
         candidate,
         format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
-    )
-    .unwrap();
+        0o700,
+    );
     let mut child = Some(current);
     let mut recovery = None;
     let (installer, _client) = UnixStream::pair().unwrap();
@@ -1025,3 +1028,7 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     .unwrap();
     result.unwrap();
 }
+
+#[cfg(unix)]
+#[path = "../../../../tests/support/executable.rs"]
+mod executable_fixture;

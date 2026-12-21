@@ -9710,7 +9710,9 @@ fn install_fixture_codex(root: &Path) {
     let bin = root.join("native-bin");
     std::fs::create_dir(&bin).unwrap();
     let script = bin.join("codex");
-    std::fs::write(&script, r#"#!/bin/sh
+    executable_fixture::write_executable(
+        &script,
+        r#"#!/bin/sh
 set -eu
 case "$*" in
   "queue --help")
@@ -9807,8 +9809,9 @@ while (home / "lose-native-reply").is_file() and not (home / "drop-native-reply"
     ;;
   *) exit 1 ;;
 esac
-"#).unwrap();
-    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+        0o700,
+    );
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -11712,3 +11715,7 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

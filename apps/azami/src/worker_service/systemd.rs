@@ -676,8 +676,11 @@ mod tests {
             fs::create_dir(&directory).unwrap();
             plan.working_directory = directory.clone();
             plan.executable = directory.join("worker binary");
-            fs::write(&plan.executable, b"#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(&plan.executable, fs::Permissions::from_mode(0o700)).unwrap();
+            super::executable_fixture::write_executable(
+                &plan.executable,
+                b"#!/bin/sh\nexit 0\n",
+                0o700,
+            );
             let unit_path = paths.home.join("azami-verify.service");
             fs::write(&unit_path, unit(&paths, &plan).unwrap()).unwrap();
             let output = Command::new("systemd-analyze")
@@ -911,3 +914,7 @@ mod tests {
         assert_eq!(fs::read(&paths.plist).unwrap(), b"independent definition");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../../tests/support/executable.rs"]
+mod executable_fixture;
