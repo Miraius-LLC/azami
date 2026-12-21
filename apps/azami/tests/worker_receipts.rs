@@ -1103,6 +1103,23 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             String::from_utf8_lossy(&output.stdout)
         );
         assert_worker_reconnect_log(&stderr);
+        if std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT").is_some() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if line.starts_with("reconnect_sample,") {
+                    println!("{line}");
+                }
+            }
+            for line in stderr.lines() {
+                if !line.starts_with('{') || !line.contains("worker_reconnect_attempt") {
+                    continue;
+                }
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                println!(
+                    "reconnect_probe,{},{}",
+                    record["attempt"], record["backoff_ms"]
+                );
+            }
+        }
         return;
     }
 
@@ -1118,8 +1135,10 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     );
     drop(listeners);
     let pre_direct_binary = std::env::var_os("AZAMI_TEST_PRE_DIRECT_SERVER_BIN").map(PathBuf::from);
+    let sample_server = std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT_SERVER").map(PathBuf::from);
     let server_binary = pre_direct_binary
         .as_deref()
+        .or(sample_server.as_deref())
         .unwrap_or(receipt_server_binary());
     let server = ReceiptServerProcess::start(server_binary, &initial).await;
     let operator = Client::new(
@@ -1208,6 +1227,11 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .await
             .unwrap()
             .expect("initial committed offer");
+        let measuring = std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT").is_some();
+        if measuring {
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+        }
+        let stopped = std::time::Instant::now();
         if interrupted {
             server.interrupt().await;
         } else {
@@ -1220,17 +1244,30 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
+        if std::env::var_os("AZAMI_TEST_HOLD_RECONNECT").is_some() {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
         let server = ReceiptServerProcess::start(server_binary, &replacement).await;
+        let health = stopped.elapsed();
         let second = tokio::time::timeout(Duration::from_secs(10), connections.recv())
             .await
             .expect("Worker must resubscribe")
             .expect("replacement subscription");
+        let subscribed = stopped.elapsed();
         assert_eq!(second.0, node);
         assert_ne!(second.1, first.1);
         let recovered_offer = tokio::time::timeout(Duration::from_secs(10), offers.recv())
             .await
             .unwrap()
             .expect("replacement must rescan the committed offer");
+        if measuring {
+            println!(
+                "reconnect_sample,{},{},{}",
+                health.as_micros(),
+                subscribed.as_micros(),
+                stopped.elapsed().as_micros()
+            );
+        }
         assert_eq!(recovered_offer.delivery_id, original_offer.delivery_id);
         assert_eq!(
             recovered_offer.action.as_known(),

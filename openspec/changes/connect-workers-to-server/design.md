@@ -219,6 +219,11 @@ processes are retired. No-stop means the Run and local work survive and
 resume without a global drain. A brief server API interruption is allowed.
 [Storage compatibility](../../../docs/adr/0005-storage-and-speed.md) · [Acceptance scope](../../../docs/adr/0007-phase-1-scope-and-central-server.md)
 
+After a live subscription has renewed its lease, its next disconnect can
+schedule one earlier, jittered reconnect probe. A failed probe retains the
+ordinary first retry deadline and subsequent backoff. Startup and connections
+that have not renewed use the ordinary schedule.
+
 After an established stream is lost, reconnect logs sample attempts at
 powers of two. Each successful reconnection resets the attempt counter.
 In a repeated loss/recovery cycle of two seconds, the loss, first

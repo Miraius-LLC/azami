@@ -8628,8 +8628,16 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             observations.as_ref().map(|(_, receiver)| receiver.clone()),
         );
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
+        let timing_send = std::time::Instant::now();
         let sent = send_fixture_direct_message(&fixture, current, body).await;
+        let timing_exit = timing_send.elapsed().as_micros();
         await_fixture_native_input(&capture, body).await;
+        if std::env::var_os("AZAMI_TEST_SAMPLE_RECONNECT").is_some() {
+            println!(
+                "direct_sample,{provider},{lose_reply},{drop_from_queue},{timing_exit},{}",
+                timing_send.elapsed().as_micros()
+            );
+        }
         let sender = sent["result"]["source_member_id"].as_str().unwrap();
         let reply_command =
             format!("azami message write member --member-id='{sender}' --team='{TEAM}'");

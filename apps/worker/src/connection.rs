@@ -482,6 +482,7 @@ async fn run_connections(
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
+    let mut regular_retry: Option<(Instant, Duration)> = None;
     let report = WorkerHandshake {
         heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
         resources: WorkerResources {
@@ -502,6 +503,7 @@ async fn run_connections(
         .is_some_and(WorkerHost::supports_seating_notice);
     loop {
         let mut lifecycle_loss = false;
+        let mut early_probe = false;
         let attempt = async {
             let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
             let reports_owned = independent.is_some()
@@ -562,6 +564,7 @@ async fn run_connections(
         activation_blocked = waiting_for_legacy_workers;
         let failure = match connected {
             Ok((worker, subscription)) => {
+                regular_retry = None;
                 if subscription.is_some() {
                     observe(WorkerLifecycle::Subscribed);
                 }
@@ -676,6 +679,7 @@ async fn run_connections(
                         if let Some(control) = &control {
                             control.report(AdmissionProgress::ServerUnavailable);
                         }
+                        early_probe = renewed;
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -712,7 +716,19 @@ async fn run_connections(
             observe(WorkerLifecycle::InitialWaiting);
             initial_wait_notified = true;
         }
-        let backoff = reconnect_wait(delay, timing.reconnect_max_delay);
+        let backoff = if let Some((started, wait)) = regular_retry.take() {
+            wait.saturating_sub(started.elapsed())
+        } else {
+            let wait = reconnect_wait(delay, timing.reconnect_max_delay);
+            if early_probe {
+                // Give a short interruption one earlier chance. If it misses,
+                // the regular retry is still due at its original deadline.
+                regular_retry = Some((Instant::now(), wait));
+                wait / 3
+            } else {
+                wait
+            }
+        };
         tokio::select! {
             biased;
             () = &mut shutdown => return Ok(()),
@@ -727,7 +743,9 @@ async fn run_connections(
                 });
             }
         }
-        delay = next_retry_delay(delay, timing.reconnect_max_delay);
+        if !early_probe {
+            delay = next_retry_delay(delay, timing.reconnect_max_delay);
+        }
     }
 }
 
