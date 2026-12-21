@@ -5486,7 +5486,7 @@ mod worker_connection {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
         let database_url = database.url();
         assert_eq!(
-            azami_storage::Backend::from_url(&database_url).unwrap(),
+            azami_storage::Backend::from_url(database_url).unwrap(),
             azami_storage::Backend::Postgres
         );
         member_report_contract(
