@@ -2393,6 +2393,30 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap()
     };
+    let mut rejections = crate::workers::tests::ReceiptRejectionLog::capture();
+    let reference_digest = Sha256::digest(offered.short_reference.as_bytes()).into();
+    let storage = &fixture.transport.storage;
+    for (node, observed, reason) in [
+        ("different-node", None, "node_mismatch"),
+        ("node", None, "current_session_unavailable"),
+        ("node", Some("other-observed-session"), "session_mismatch"),
+    ] {
+        assert!(matches!(
+            storage
+                .record_direct_start(
+                    &reference_digest,
+                    node,
+                    "another-session",
+                    (&fixture.origin, &digest),
+                    |_| observed.map(str::to_owned),
+                )
+                .await,
+            Err(azami_storage::messages::MessageError::Source)
+        ));
+        rejections.expect("direct_source", reason, Some(&offered.delivery_id));
+    }
+    drop(rejections);
+
     assert!(
         !hook(&offered, "another-session")
             .await

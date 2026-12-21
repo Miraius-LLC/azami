@@ -2048,14 +2048,10 @@ impl WorkerService for WorkerTransport {
             let (DeliveryReceiptEvidence::AgentHook(hook)
             | DeliveryReceiptEvidence::LateAgentHook(hook)) = &evidence
             else {
-                return Err(ConnectError::failed_precondition(
-                    "delivery_receipt_evidence_invalid",
-                ));
+                return Err(reject_receipt_reference("hook_evidence_required"));
             };
             if hook.token_digest != reference_digest {
-                return Err(ConnectError::failed_precondition(
-                    "delivery_receipt_evidence_invalid",
-                ));
+                return Err(reject_receipt_reference("reference_digest_mismatch"));
             }
             match self
                 .storage
@@ -2094,9 +2090,7 @@ impl WorkerService for WorkerTransport {
                 .delivery_for_reference(&reference_digest)
                 .await
                 .map_err(|_| registry_unavailable())?
-                .ok_or_else(|| {
-                    ConnectError::failed_precondition("delivery_receipt_evidence_invalid")
-                })?
+                .ok_or_else(|| reject_receipt_reference("reference_not_registered"))?
         } else {
             DeliveryId(receipt.delivery_id)
         };
@@ -2133,6 +2127,15 @@ impl WorkerService for WorkerTransport {
             ..Default::default()
         })
     }
+}
+
+fn reject_receipt_reference(reason: &'static str) -> ConnectError {
+    tracing::warn!(
+        event = "delivery_receipt_rejected",
+        stage = "short_reference",
+        reason,
+    );
+    ConnectError::failed_precondition("delivery_receipt_evidence_invalid")
 }
 
 fn hook_evidence(

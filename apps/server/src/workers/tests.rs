@@ -13,6 +13,63 @@ mod owned_cutover;
 mod owned_seating;
 mod unreadable_team;
 
+pub(in crate::workers) struct ReceiptRejectionLog {
+    file: tempfile::NamedTempFile,
+    seen: usize,
+    _subscriber: tracing::subscriber::DefaultGuard,
+}
+
+impl ReceiptRejectionLog {
+    pub(in crate::workers) fn capture() -> Self {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::sync::Mutex::new(file.reopen().unwrap()))
+            .finish();
+        Self {
+            file,
+            seen: 0,
+            _subscriber: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub(in crate::workers) fn expect(
+        &mut self,
+        stage: &str,
+        reason: &str,
+        delivery_id: Option<&str>,
+    ) {
+        let mut expected = serde_json::json!({
+            "event": "delivery_receipt_rejected",
+            "stage": stage,
+            "reason": reason,
+        });
+        if let Some(delivery_id) = delivery_id {
+            expected["delivery_id"] = serde_json::json!(delivery_id);
+        }
+        assert_eq!(self.new_events(), vec![expected]);
+    }
+
+    pub(in crate::workers) fn expect_no_rejection(&mut self) {
+        assert!(self.new_events().is_empty());
+    }
+
+    fn new_events(&mut self) -> Vec<serde_json::Value> {
+        let output = std::fs::read_to_string(self.file.path()).unwrap();
+        let events: Vec<_> = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter_map(|line| {
+                let fields = &line["fields"];
+                (fields["event"] == "delivery_receipt_rejected").then(|| fields.clone())
+            })
+            .skip(self.seen)
+            .collect();
+        self.seen += events.len();
+        events
+    }
+}
+
 #[test]
 fn worker_clock_error_is_unavailable() {
     let epoch = std::time::UNIX_EPOCH;
@@ -3664,7 +3721,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    let send = |generation: &str, stage, source| {
+    let send = |delivery_id: &str, generation: &str, stage, source| {
         http.post(format!(
             "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
         ))
@@ -3675,7 +3732,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
                 command_id: "receipt-command".into(),
                 receipt: DeliveryReceipt {
-                    delivery_id: delivery.0.clone(),
+                    delivery_id: delivery_id.into(),
                     stage,
                     source,
                     ..Default::default()
@@ -3720,6 +3777,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     };
     let received = |generation| {
         send(
+            &delivery.0,
             generation,
             ReceiptStage::Received.into(),
             ReceiptSource::Worker.into(),
@@ -3912,7 +3970,40 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(error.text().await.unwrap().contains(reason));
     }
     publish(4, Some("session"), false);
-    if compact {
+    let mut rejections = compact.then(ReceiptRejectionLog::capture);
+    if let Some(log) = rejections.as_mut() {
+        let missing_hook = send(
+            reference,
+            "before",
+            ReceiptStage::Received.into(),
+            ReceiptSource::Worker.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(missing_hook.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            missing_hook
+                .text()
+                .await
+                .unwrap()
+                .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect("short_reference", "hook_evidence_required", None);
+
+        let unknown = "decafbad";
+        let missing = hook_receipt(credential, unknown, "native-session", digest(unknown))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            missing
+                .text()
+                .await
+                .unwrap()
+                .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect("short_reference", "reference_not_registered", None);
+
         for id in [&delivery.0[..], reference] {
             let refused = hook_receipt(credential, id, "native-session", token_digest)
                 .await
@@ -3925,6 +4016,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     .unwrap()
                     .contains("delivery_receipt_evidence_invalid")
             );
+            log.expect(
+                "input_admission",
+                "admission_evidence_mismatch",
+                Some(&delivery.0),
+            );
         }
         let refused = received("before").await.unwrap();
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
@@ -3934,6 +4030,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 .await
                 .unwrap()
                 .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect(
+            "input_admission",
+            "admission_evidence_mismatch",
+            Some(&delivery.0),
         );
     }
     use azami_protocol::azami::v1::worker_retirement::Action;
@@ -4068,7 +4169,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(server.await.unwrap_err().is_cancelled());
         return;
     }
-    if compact {
+    if let Some(log) = rejections.as_mut() {
         let outsider = "fixture-unrelated-worker";
         azami_storage::test_fixtures::seed_enrolled_worker(
             &storage,
@@ -4097,6 +4198,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                             .unwrap()
                             .contains("delivery_receipt_evidence_invalid")
                     );
+                    if id == reference && digest != token_digest {
+                        log.expect("short_reference", "reference_digest_mismatch", None);
+                    } else {
+                        log.expect(
+                            "ledger_binding",
+                            "invalid_receipt_evidence",
+                            Some(&delivery.0),
+                        );
+                    }
                 }
             }
         }
@@ -4104,6 +4214,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
         assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
+        log.expect_no_rejection();
         let receipt_history = storage.read_run_events(&run).await.unwrap();
         let rejection = transport
             .lifecycle
@@ -4206,6 +4317,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     }
     assert_eq!(
         send(
+            &delivery.0,
             "after",
             ReceiptStage::TurnStarted.into(),
             ReceiptSource::AgentHook.into()

@@ -2828,17 +2828,24 @@ async fn validate_receipt_admission(
     else {
         return Err(LedgerError::InvalidCommand);
     };
-    let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    let invalid_evidence = |reason: &'static str| {
+        tracing::warn!(
+            event = "delivery_receipt_rejected",
+            stage = "input_admission",
+            reason,
+            delivery_id = %delivery.0,
+        );
+        LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
+    };
     if let Some(proof) = owned_evidence {
-        let bind = active_delivery_bind(rows, delivery).ok_or(LedgerError::DeliveryTransition(
-            TransitionError::InvalidReceiptEvidence,
-        ))?;
+        let bind = active_delivery_bind(rows, delivery)
+            .ok_or_else(|| invalid_evidence("active_bind_missing"))?;
         let RunTransition::BindDeliverySession {
             evidence: DeliveryBindEvidence::Owned { session_id, .. },
             ..
         } = &bind.event.transition
         else {
-            return Err(invalid_evidence);
+            return Err(invalid_evidence("bind_kind_mismatch"));
         };
         if hook_evidence.is_some()
             || proof.session_id != *session_id
@@ -2856,18 +2863,18 @@ async fn validate_receipt_admission(
                                 && admission.generation == proof.admission_generation)
             })
         {
-            return Err(invalid_evidence);
+            return Err(invalid_evidence("admission_evidence_mismatch"));
         }
         return Ok(());
     }
     if require_input_admission && hook_evidence.is_none() {
-        return Err(invalid_evidence);
+        return Err(invalid_evidence("hook_evidence_required"));
     }
     // Match the active Bind independent of the ID form in the receipt request.
     // A reference for a retired Bind grants no authority over a replacement Bind.
     let Some(bind) = active_delivery_bind(rows, delivery) else {
         return if require_input_admission {
-            Err(invalid_evidence)
+            Err(invalid_evidence("active_bind_missing"))
         } else {
             Ok(())
         };
@@ -2882,7 +2889,7 @@ async fn validate_receipt_admission(
         ..
     } = &bind.event.transition
     else {
-        return Err(invalid_evidence);
+        return Err(invalid_evidence("bind_kind_mismatch"));
     };
     const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
         WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
@@ -2928,7 +2935,7 @@ async fn validate_receipt_admission(
     {
         Ok(())
     } else {
-        Err(invalid_evidence)
+        Err(invalid_evidence("admission_evidence_mismatch"))
     }
 }
 
@@ -4470,6 +4477,18 @@ async fn record_command_range(
 fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
     projection
         .apply(event)
+        .inspect_err(|error| {
+            if matches!(error, TransitionError::InvalidReceiptEvidence)
+                && let RunTransition::RecordDeliveryReceipt { delivery, .. } = &event.transition
+            {
+                tracing::warn!(
+                    event = "delivery_receipt_rejected",
+                    stage = "ledger_binding",
+                    reason = "invalid_receipt_evidence",
+                    delivery_id = %delivery.0,
+                );
+            }
+        })
         .map_err(LedgerError::DeliveryTransition)?;
     Ok(projection)
 }
