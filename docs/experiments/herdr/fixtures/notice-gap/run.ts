@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 
 const [herdr, mode = "before", probe] = process.argv.slice(2);
 const checkOrdering = process.env.HERDR_GAP_CHECK_ORDERING === "1";
+const sessionStart = process.env.HERDR_GAP_SESSION_START === "1";
 if (!herdr?.startsWith("/") || !["before", "after"].includes(mode)) {
   throw Error("usage: bun run.ts /absolute/path/to/herdr before|after");
 }
@@ -209,16 +210,20 @@ try {
     status: perPane.events.filter(event => event.at >= tail).map(event => event.type) }));
 
   if (probe) {
-    for (let index = 0; index < 5; index++) {
+    const cohorts = sessionStart
+      ? ["quiet", "hook", "hook", "quiet", "quiet", "hook", "hook", "quiet", "quiet", "hook", "withheld"]
+      : Array<string>(5).fill("quiet");
+    for (const [index, cohort] of cohorts.entries()) {
       const previous = new Set(panes(await request("session.snapshot")).map(pane => pane.pane_id));
       await cli(["workspace", "create", "--cwd", root, "--no-focus"]);
       const fresh = panes(await request("session.snapshot")).filter(pane => !previous.has(pane.pane_id));
       if (fresh.length !== 1 || fresh[0].agent_session) throw Error("expected a new pane without identity");
       const pane = fresh[0].pane_id;
       const id = crypto.randomUUID();
-      const observer = Bun.spawn([probe, "--exact", "observation::measure_real_herdr_identity_gap", "--nocapture"], {
+      const test = sessionStart ? "measure_claude_start_gap" : "measure_real_herdr_identity_gap";
+      const observer = Bun.spawn([probe, "--exact", "observation::" + test, "--nocapture"], {
         env: { ...env, AZAMI_HERDR_GAP_SOCKET: socketPath, AZAMI_HERDR_GAP_PANE: pane,
-          AZAMI_HERDR_GAP_EXPECTED: id },
+          AZAMI_HERDR_GAP_EXPECTED: id, AZAMI_HERDR_GAP_COHORT: cohort },
         stdout: "pipe",
         stderr: "inherit",
       });
@@ -234,16 +239,21 @@ try {
           return clock();
         };
         await waitFor("GAP_READY");
+        if (sessionStart && cohort !== "quiet") await waitFor("GAP_CHECKING");
+        // Start the hook-side read before Herdr receives the report.
+        if (sessionStart) await Bun.sleep(cohort === "withheld" ? 1200 : 75);
         const at = clock();
-        await cli(["pane", "report-agent-session", "--agent", "codex",
-          "--source", "herdr:codex", "--agent-session-id", id, pane]);
+        const agent = sessionStart ? "claude" : "codex";
+        await cli(["pane", "report-agent-session", "--agent", agent,
+          "--source", "herdr:" + agent, "--agent-session-id", id, pane]);
         const committed = clock();
         const wanted = panes(await request("session.snapshot"))
           .find(candidate => candidate.pane_id === pane)?.agent_session;
         if (wanted?.value !== id) throw Error("probe snapshot lacks the reported identity");
         const observed = await waitFor("GAP_OBSERVED");
         if (await observer.exited !== 0) throw Error("plugin probe failed");
-        console.log(JSON.stringify({ mode, index, kind: "plugin-silent-identity",
+        console.log(JSON.stringify({ mode, index, kind: sessionStart ? "claude-session-start" : "plugin-silent-identity",
+          ...(sessionStart ? { cohort } : {}),
           report_ms: elapsed(committed, at), observed_ms: elapsed(observed, at) }));
       } finally {
         if (observer.exitCode === null) observer.kill("SIGTERM");

@@ -54,6 +54,17 @@ post-report signal. The criterion is a correct ID on every post-report
 read. Early reads must not supply that ID. This isolates the necessary
 ordering and does not measure full Worker delivery.
 
+For the Claude session-start mitigation, use the same real Herdr fixture and
+the plugin's real observation loop. Run five quiet controls and five
+early signals with a fresh synthetic Claude session in each pane, alternating
+the cohorts. Hold the Herdr report for 75 ms after starting the fixture
+signal. Time from sending the report to observing the new UUID. In one
+additional negative control, hold the report for 1.2 seconds and check that
+the observer still catches it during quiet reconciliation. The hook cohort
+must publish every UUID before the five-second fallback and reach under
+100 ms median post-report latency. The native hook's process validation
+and full delivery are outside this timing boundary.
+
 ## Conditions
 
 - Baseline Azami revision `6a711055fb1b771f015abb192b711d498bcd5058`,
