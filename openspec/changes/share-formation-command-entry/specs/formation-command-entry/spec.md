@@ -38,6 +38,13 @@ caller's authorized contexts.
 - **WHEN** a caller inspects its contexts across Teams
 - **THEN** each context exposes its authorized view, and any ended-coordinator access is limited to the designated status scope
 
+#### Scenario: Prepare cannot read the Ledger to resolve Member authority
+
+- **WHEN** shared Prepare cannot read or replay the Ledger required to resolve a Member seat
+- **THEN** the Server returns the existing Ledger reader unavailable refusal without issuing a proof
+- **AND** the Server logs the Ledger failure reason without exposing credentials or stored event contents
+- **AND** a completed selection that finds no eligible seat retains its existing refusal and logs the Team selector, Node, pane, and conversation on the Server
+
 ### Requirement: Admit only current single-use proof
 
 The issuing Server SHALL validate current registration, placement,

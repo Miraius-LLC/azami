@@ -1247,7 +1247,13 @@ fn preparation_storage_error(error: LedgerError) -> ConnectError {
         LedgerError::TaskFullIdRequired => ConnectError::failed_precondition(error.code()),
         LedgerError::Read
         | LedgerError::InvalidEvent
-        | LedgerError::UnsupportedSchemaVersion(_) => member_selection_no_match(),
+        | LedgerError::UnsupportedSchemaVersion(_) => {
+            tracing::warn!(
+                reason = error.code(),
+                "Formation preparation could not read the Ledger"
+            );
+            ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE)
+        }
         error => entry_storage_error(error),
     }
 }

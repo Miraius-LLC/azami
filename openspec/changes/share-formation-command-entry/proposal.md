@@ -20,7 +20,8 @@ into SQL.
   retained invocation context is reconciliation-only.
 - Give commands shared entry modes for a single acting seat, scoped own
   contexts, an initialized report reader, and explicit Operator authority.
-  Preserve target selection, permissions, errors, and output.
+  Preserve target selection, permissions, and output. Distinguish an
+  unreadable Ledger from a completed search with no eligible seat.
 - Share named storage operations under the existing writer fence. Keep
   command authorization, retry matching, and delivery order at their
   existing decision points.

@@ -378,7 +378,8 @@ impl WorkerTransport {
                 )
                 .await
         };
-        match replay {
+        let route = scope.route;
+        let result = match replay {
             Some(command) => reconcile(scope, &command).await,
             None => {
                 let distinguish_unseated = matches!(
@@ -453,7 +454,26 @@ impl WorkerTransport {
                 fresh
             }
         }
-        .map_err(preparation_storage_error)?
+        .map_err(preparation_storage_error)?;
+        if let Err(error) = &result
+            && let Some(
+                reason @ ("member_pane_unseated"
+                | "member_selection_no_match"
+                | "team_name_not_found"),
+            ) = error.message.as_deref()
+        {
+            tracing::info!(
+                reason,
+                ?route,
+                team_id = ?selected_team.as_ref().map(|team| team.0.as_str()),
+                team_name = ?team_name.as_ref().map(azami_formation::TeamName::as_str),
+                node_id = ?binding.node_id,
+                pane_id = ?binding.pane_id,
+                session_id = ?binding.session_id,
+                "Formation preparation found no eligible seat"
+            );
+        }
+        result
     }
 
     async fn prepare_owned_scope(

@@ -14,7 +14,9 @@ use azami_protocol::{
 
 #[tokio::test]
 async fn unreadable_team_does_not_interrupt_worker_delivery_or_close() {
-    isolate_unreadable_team("sqlite://:memory:").await;
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("ledger.db");
+    isolate_unreadable_team(&format!("sqlite://{}?mode=rwc", file.display())).await;
 }
 
 #[tokio::test]
@@ -35,12 +37,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         client: None,
         worker: None,
     };
-    let transport = Arc::new(WorkerTransport::new(
-        Arc::clone(&storage),
-        Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        hashes,
-    ));
+    let lifecycle = azami_application::RunLifecycle::new(Arc::clone(&storage));
     let node = "unreadable-team-worker";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = &format!("http://{}", listener.local_addr().unwrap());
@@ -77,7 +74,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             pane_id: pane.into(),
             ..binding.clone()
         };
-        transport.lifecycle.start_with_seating(
+        lifecycle.start_with_seating(
             &SeatingCommand { run, actor: &SeatingActor::Operator { operator_id: "operator".into() }, command_id: id, occurred_at: 1 },
             InitialSeating {
                 start: RunStart {
@@ -97,8 +94,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             binding,
         };
         let task = TaskId(format!("task:{id}"));
-        transport
-            .lifecycle
+        lifecycle
             .create_task_with_fenced_delivery(
                 &RunCommand {
                     run,
@@ -118,8 +114,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             .await
             .unwrap();
         if run == &healthy {
-            transport
-                .lifecycle
+            lifecycle
                 .report_with_body(
                     &RunCommand {
                         run,
@@ -141,10 +136,19 @@ async fn isolate_unreadable_team(database_url: &str) {
         .await
         .unwrap();
     assert!(matches!(
-        transport.lifecycle.load_run(&broken).await,
+        lifecycle.load_run(&broken).await,
         Err(azami_application::LoadRunError::Ledger(
             LedgerError::UnsupportedSchemaVersion(999)
         ))
+    ));
+    // Serve from a cold history cache so Prepare also reads the damaged Event.
+    let serving_storage = Arc::new(Storage::connect(database_url).await.unwrap());
+    let _serving_reader = serving_storage.register_ledger_reader().await.unwrap();
+    let transport = Arc::new(WorkerTransport::new(
+        serving_storage,
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        hashes,
     ));
     let generation = "current";
     transport.connections.connect(
@@ -216,6 +220,38 @@ async fn isolate_unreadable_team(database_url: &str) {
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
     };
+    let intent = Intent::MemberShow;
+    let prepare_member = |team: &str| {
+        unary("PrepareFormationEntry").body(
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                team_id: team.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    };
+    let unreadable = prepare_member(&broken.0).send().await.unwrap();
+    assert!(
+        !unreadable
+            .headers()
+            .contains_key(FORMATION_PREPARATION_HEADER)
+    );
+    let status = unreadable.status();
+    let body = unreadable.text().await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let error: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["message"], azami_protocol::LEDGER_READER_UNAVAILABLE);
+
+    let missing = prepare_member("run:missing").send().await.unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+    let error: serde_json::Value = serde_json::from_str(&missing.text().await.unwrap()).unwrap();
+    assert_eq!(error["message"], "member_selection_no_match");
+
     let intent = Intent::TaskClose {
         task: "task:healthy",
     };

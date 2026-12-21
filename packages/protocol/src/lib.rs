@@ -163,7 +163,7 @@ pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
 /// Authenticated instance marker for distinguishing rejected proofs after replacement.
 pub const FORMATION_ISSUER_HEADER: &str = "azami-formation-issuer";
 
-/// Fixed rejection from the Ledger reader gate before the RPC handler runs.
+/// Fixed refusal before command execution when Ledger read access cannot be confirmed.
 pub const LEDGER_READER_UNAVAILABLE: &str = "ledger_reader_unavailable";
 
 /// Sensitive, issuer-local credential for the prepared Task wait reader.
