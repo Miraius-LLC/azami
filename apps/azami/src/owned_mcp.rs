@@ -433,6 +433,8 @@ mod local {
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
         Probe,
+        #[cfg(unix)]
+        Caller,
         Owner {
             key: &'a [u8; 32],
             id: &'a [u8; 16],
@@ -721,15 +723,14 @@ impl Launch {
 
     async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
         use std::io;
-        if !cfg!(feature = "bundled-herdr") {
-            return Ok(None);
-        }
-        let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
-            return Ok(None);
-        };
-        if pane.is_empty() {
-            return Ok(None);
-        }
+        let pane = std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|pane| !pane.is_empty());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let pane = pane.or_else(|| {
+            azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target.0)
+        });
+        let Some(pane) = pane else { return Ok(None) };
         #[cfg(unix)]
         let (endpoint, program) = {
             let Ok(receipt) =
@@ -811,6 +812,26 @@ impl Launch {
     pub(crate) fn task_delivery_supported(&self) -> bool {
         self.task_delivery
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn native_caller() -> Option<(String, String, String)> {
+    use tokio::io::AsyncReadExt as _;
+
+    let endpoint =
+        crate::owned_worker::socket_path(&azami_worker::hook_receipts::socket_path().ok()?);
+    tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        let mut stream = connect(&endpoint, Hello::Caller).await.ok()?;
+        let length = usize::from(stream.read_u16().await.ok()?);
+        if !(1..=1024).contains(&length) {
+            return None;
+        }
+        let mut bytes = vec![0; length];
+        stream.read_exact(&mut bytes).await.ok()?;
+        serde_json::from_slice(&bytes).ok()
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(unix)]

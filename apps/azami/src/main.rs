@@ -1551,7 +1551,7 @@ async fn run_command(
         #[cfg(unix)]
         Command::Task(TaskCommand::Write(args)) => {
             let actor = args.actor.clone();
-            let configuration = MemberConfiguration::capture()?;
+            let configuration = MemberConfiguration::capture().await?;
             let settings = configuration.resolve()?;
             *recorded = Some(
                 args.execute_with(
@@ -2141,6 +2141,50 @@ async fn write_pane_contexts(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !operator && let Some((target, session, _)) = owned_mcp::native_caller().await {
+        let configuration = MemberConfiguration::for_pane(TargetId(target.clone()))?;
+        let settings = configuration.resolve()?;
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::WorkerEnrollmentMissing)?;
+        let worker = enrolled_worker_client(
+            origin.value.as_str(),
+            settings.unary_deadline_ms.value.get(),
+        )?;
+        let source = azami_cli::enrolled_create_source((&target, &session), &())?;
+        let view = azami_cli::read_enrolled_panes(&worker, &source)
+            .await
+            .map_err(Failure::MemberConnection)?;
+        let targets = view.panes.iter().filter(|pane| {
+            pane.binding_revision.is_some()
+                && machine.is_none_or(|machine| pane.node_id == machine)
+                && pane.pane.pane_id.starts_with("tty:")
+        }).map(|pane| {
+            let is_self = pane.pane.pane_id == target
+                && pane.pane.session.session_id == session;
+            serde_json::json!({"target_id":pane.pane.pane_id, "is_self":is_self, "label":pane.pane.label})
+        }).collect::<Vec<_>>();
+        if json {
+            return serde_json::to_writer(
+                output,
+                &serde_json::json!({"result":{"targets":targets}}),
+            )
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
+        }
+        for row in targets {
+            let current = row["is_self"] == true;
+            writeln!(
+                output,
+                "{}{}",
+                row["target_id"].as_str().unwrap_or_default(),
+                if current { " (current launch)" } else { "" }
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        return Ok(());
+    }
     let mut terminal = Vec::new();
     if operator {
         let client = configured_operator_client().map_err(|error| Failure::SelectedActor {
@@ -2498,7 +2542,7 @@ async fn create_from_enrolled_pane(
     json: bool,
     language: Language,
 ) -> Result<Option<Vec<azami_client::DiscoveredMemberSeat>>, Failure> {
-    let configuration = MemberConfiguration::capture()?;
+    let configuration = MemberConfiguration::capture().await?;
     let settings = configuration.resolve()?;
     let (_, binding) =
         configured_member_binding(&configuration, &settings, verified_binding).await?;
@@ -2514,9 +2558,11 @@ async fn create_from_enrolled_pane(
     {
         recorded
     } else {
-        let seats = configured_member_seats_with_binding(verified_binding).await?;
-        if !seats.is_empty() {
-            return Ok(Some(seats));
+        if binding.owned_generation.is_empty() {
+            let seats = configured_member_seats_with_binding(verified_binding).await?;
+            if !seats.is_empty() {
+                return Ok(Some(seats));
+            }
         }
         action
             .execute_enrolled_create(&client, source, false, &mut output, json, language)
@@ -2539,11 +2585,13 @@ struct MemberConnectionBinding {
     origin: String,
     pane: TargetId,
     session: SessionId,
+    owned_generation: String,
 }
 
 #[cfg(unix)]
 struct MemberConfiguration {
     pane: TargetId,
+    owned_generation: Option<String>,
     claude_session: Option<OsString>,
     worker: LocalWorkerConfiguration,
 }
@@ -2557,7 +2605,13 @@ struct LocalWorkerConfiguration {
 
 #[cfg(unix)]
 impl MemberConfiguration {
-    fn capture() -> Result<Self, Failure> {
+    async fn capture() -> Result<Self, Failure> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((pane, _, generation)) = owned_mcp::native_caller().await {
+            let mut configuration = Self::for_pane(TargetId(pane))?;
+            configuration.owned_generation = Some(generation);
+            return Ok(configuration);
+        }
         // Check for a local Member before reading Worker configuration. The
         // provider and the Worker still verify the pane session and server seat.
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
@@ -2590,6 +2644,7 @@ impl MemberConfiguration {
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
         Ok(Self {
             pane,
+            owned_generation: None,
             claude_session: None,
             worker: LocalWorkerConfiguration::load()?,
         })
@@ -2659,7 +2714,7 @@ async fn configured_member_client(
     actor: &MemberArgs,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Client, Failure> {
-    let configuration = MemberConfiguration::capture()?;
+    let configuration = MemberConfiguration::capture().await?;
     configured_member_connection(actor, &configuration, &configuration.resolve()?, binding).await
 }
 
@@ -2726,6 +2781,7 @@ fn selected_binding_cannot_follow_the_same_seat_into_another_session() {
         origin: "http://127.0.0.1:9999".into(),
         pane: TargetId("pane".into()),
         session: SessionId("discovered-session".into()),
+        owned_generation: String::new(),
     };
     assert!(verify_selected_binding(Some(&selected), &selected).is_ok());
     for observed in [
@@ -2813,6 +2869,12 @@ async fn observe_member_connection(
     let observation = async {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
+            if let Some(generation) = &configuration.owned_generation {
+                return Ok(owned_mcp::native_caller()
+                    .await
+                    .filter(|(target, _, epoch)| target == &pane.0 && epoch == generation)
+                    .map(|(_, session, _)| SessionId(session)));
+            }
             if local {
                 if let Some(caller) = caller
                     && let Some(session) =
@@ -2875,6 +2937,7 @@ async fn observe_member_connection(
             .to_string(),
         pane: pane.clone(),
         session: session.clone(),
+        owned_generation: configuration.owned_generation.clone().unwrap_or_default(),
     };
     #[cfg(any(
         feature = "bundled-herdr",
@@ -2933,7 +2996,7 @@ async fn configured_member_seats_with_binding(
 async fn configured_member_seats_with_binding(
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
-    let configuration = MemberConfiguration::capture()?;
+    let configuration = MemberConfiguration::capture().await?;
     let settings = configuration.resolve()?;
     let deadline = member_phase_deadline(&settings)?;
     tokio::time::timeout_at(deadline, async {
@@ -3508,7 +3571,7 @@ async fn run_worker(
                                     start_unix_owned_dispatch(
                                         receipt,
                                         executable,
-                                        native_host.clone()?,
+                                        (local_host.clone(), native_host.clone()),
                                         worker,
                                         generation,
                                         owned_routes.clone(),
@@ -3610,7 +3673,7 @@ async fn run_worker(
                     start_unix_owned_dispatch(
                         &receipt_socket,
                         &executable,
-                        native_host.clone()?,
+                        (local_host.clone(), native_host.clone()),
                         client.clone(),
                         generation.clone(),
                         owned_routes.clone(),
@@ -3893,20 +3956,41 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
 fn start_unix_owned_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
-    host: std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>,
+    hosts: (
+        std::sync::Arc<azami_worker::claude::ClaudeHost>,
+        Option<std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>>,
+    ),
     worker: Client,
     generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
 ) -> Option<tokio::task::JoinSet<()>> {
-    let terminal = std::sync::Arc::clone(&host);
+    let (local, host) = hosts;
+    let terminal = host.clone();
     owned_worker::start_dispatch(
         receipt,
         executable,
         (
-            move |observations| host.enable_owned_observations(observations),
-            std::sync::Arc::new(move |pane| {
-                let terminal = std::sync::Arc::clone(&terminal);
-                Box::pin(async move { terminal.terminal_foreground(&pane).await })
+            move |observations| {
+                local.enable_owned_observations(observations.clone())?;
+                if let Some(host) = host {
+                    host.enable_owned_observations(observations)?;
+                }
+                Ok(())
+            },
+            std::sync::Arc::new(move |pane, owner| {
+                let terminal = terminal.clone();
+                Box::pin(async move {
+                    if pane.0.starts_with("tty:") {
+                        return azami_worker::claude::native_foreground(owner)
+                            .filter(|(target, _)| target == &pane)
+                            .map(|(_, foreground)| foreground)
+                            .ok_or(azami_plugin::HostUnavailable);
+                    }
+                    terminal
+                        .ok_or(azami_plugin::HostUnavailable)?
+                        .terminal_foreground(&pane)
+                        .await
+                })
             }),
         ),
         worker,
@@ -4546,7 +4630,7 @@ async fn run_task_wait(
         checkpoint,
     } = preparation;
     #[cfg(unix)]
-    let configuration = match MemberConfiguration::capture() {
+    let configuration = match MemberConfiguration::capture().await {
         Ok(configuration) => configuration,
         Err(error) if args.tasks.is_empty() => return Err(error),
         Err(error) => return Err(azami_cli::task_wait::TaskWaitState::new(args)?.failure(error)),

@@ -694,6 +694,14 @@ Command ID. It grants no access to existing Teams, Worker revocation
 or Ledger administration. Preserve explicit Operator creation as a
 separate existing entry point.
 
+On Unix, the launch registers the stable controlling-terminal target
+through the same private Worker channel as the owned tools. The Worker
+matches the kernel peer to the native launcher and relates the CLI
+caller to its live provider process. It publishes the owned observation
+independently of any terminal adapter. The existing preparation carries
+the current Worker generation and uses the existing owned commit fence.
+The tool channel still supplies its restricted actor selection.
+
 Each subsequent CLI invocation proves its caller through the native
 launch channel and uses the existing Server, Team, role, placement
 and revision checks. The coordinator uses the same proof of

@@ -236,7 +236,7 @@ impl WorkerTransport {
                     let mut inbox = self
                         .finish_prepared_attempt(&pending, token, response)?
                         .body;
-                    if pending.is_owned() {
+                    if pending.is_owned() && !pending.request.cli_owned {
                         inbox
                             .entries
                             .retain(|entry| entry.assignee_member_id == placement.seat.member.0);

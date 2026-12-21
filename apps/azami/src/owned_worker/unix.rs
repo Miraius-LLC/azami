@@ -24,7 +24,7 @@ use tokio::{
 
 pub(super) type PaneLaunches = BTreeMap<String, OwnedLaunch>;
 pub(super) type Foreground = Arc<
-    dyn Fn(TargetId) -> HostFuture<'static, Result<TerminalForeground, HostUnavailable>>
+    dyn Fn(TargetId, u32) -> HostFuture<'static, Result<TerminalForeground, HostUnavailable>>
         + Send
         + Sync,
 >;
@@ -38,6 +38,7 @@ pub(super) struct Launches {
     // One registration per live launcher. A disconnected owner cannot return
     // with the same process, even if it still knows the old launch ID.
     used: Mutex<HashMap<u32, NonZeroU64>>,
+    callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
 }
 
 impl Launches {
@@ -51,11 +52,39 @@ impl Launches {
             foreground,
             panes: watch::Sender::default(),
             used: Mutex::default(),
+            callers: Mutex::default(),
         })
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<PaneLaunches> {
         self.panes.subscribe()
+    }
+
+    pub(super) async fn caller(&self, stream: &UnixStream) -> Option<(String, String, String)> {
+        let uid = worker_effective_uid()?;
+        let peer = Process::from_peer(stream, uid)?;
+        let (target, launch, verifier) = {
+            let callers = self.callers.lock().expect("owned terminal callers");
+            let mut entries = callers
+                .iter()
+                .filter(|(_, (_, verifier))| peer.below(verifier.peers.provider, uid));
+            let (target, (launch, verifier)) = entries.next()?;
+            if entries.next().is_some() {
+                return None;
+            }
+            (target.clone(), launch.clone(), verifier.clone())
+        };
+        if !verifier.verify().await
+            || !peer.below(verifier.peers.provider, uid)
+            || self.panes.borrow().get(&target.0) != Some(&launch)
+        {
+            return None;
+        }
+        Some((
+            target.0,
+            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(launch.id)),
+            launch.connection_generation.to_string(),
+        ))
     }
 
     fn publish(
@@ -102,6 +131,11 @@ struct Registration<'a> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.live.send_replace(false);
+        self.launches
+            .callers
+            .lock()
+            .expect("owned terminal callers")
+            .remove(&self.pane);
         self.launches.panes.send_if_modified(|panes| {
             if panes.get(&self.pane.0) != Some(&self.launch) {
                 return false;
@@ -252,7 +286,7 @@ async fn foreground_instance(
     pane: &TargetId,
     owner: u32,
 ) -> Result<(u32, NonZeroU64), HostUnavailable> {
-    let facts = timeout(CHECK_BUDGET, foreground(pane.clone()))
+    let facts = timeout(CHECK_BUDGET, foreground(pane.clone(), owner))
         .await
         .map_err(|_| HostUnavailable)??;
     if !facts.pids.contains(&owner) {
@@ -315,7 +349,13 @@ impl Launches {
         {
             return Err(HostUnavailable);
         }
-        let registration = self.publish(pane, launch, peers.owner, peers.uid)?;
+        let registration = self.publish(pane, launch.clone(), peers.owner, peers.uid)?;
+        if pane.0.starts_with("tty:") {
+            self.callers
+                .lock()
+                .expect("owned terminal callers")
+                .insert(pane.clone(), (launch, verifier.clone()));
+        }
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await
@@ -461,7 +501,7 @@ mod tests {
         let launches = Arc::new(
             Launches::new(
                 &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
-                Arc::new(move |pane| {
+                Arc::new(move |pane, _owner| {
                     let host = Arc::clone(&host);
                     Box::pin(async move { host.terminal_foreground(&pane).await })
                 }),

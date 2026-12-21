@@ -162,7 +162,7 @@ pub enum Command {
         action: AgentCommand,
     },
     /// Inspect observed panes.
-    #[command(alias = "panes")]
+    #[command(alias = "panes", visible_alias = "target")]
     Pane {
         #[command(subcommand)]
         action: PaneCommand,

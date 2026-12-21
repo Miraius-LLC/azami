@@ -358,6 +358,8 @@ type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<Stream>>>>;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Hello {
     Probe,
+    #[cfg(unix)]
+    Caller,
     Owner {
         key: Key,
         id: [u8; 16],
@@ -489,6 +491,24 @@ async fn attach(
     host.verify_azami(&stream)?;
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
+        #[cfg(unix)]
+        Hello::Caller => {
+            let binding = host
+                .caller(&stream)
+                .await
+                .filter(|(_, _, epoch)| owned_epoch(&generation).as_deref() == Some(epoch))
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            let bytes = serde_json::to_vec(&binding).map_err(io::Error::other)?;
+            stream
+                .write_u16(
+                    bytes
+                        .len()
+                        .try_into()
+                        .map_err(|_| io::ErrorKind::InvalidData)?,
+                )
+                .await?;
+            stream.write_all(&bytes).await
+        }
         Hello::Probe => {
             let epoch = owned_epoch(&generation).ok_or(io::ErrorKind::NotConnected)?;
             let task_delivery = cfg!(unix)

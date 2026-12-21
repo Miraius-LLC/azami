@@ -47,11 +47,10 @@ pub(crate) fn target_by_label(
     label: &str,
 ) -> Result<PaneTarget, TargetSelectionError> {
     let mut matches = view.panes.iter().filter(|observation| {
-        observation
-            .pane
-            .as_option()
-            .and_then(|pane| pane.label.as_deref())
-            == Some(label)
+        observation.pane.as_option().is_some_and(|pane| {
+            pane.label.as_deref() == Some(label)
+                || (label.starts_with("tty:") && pane.pane_id == label)
+        })
     });
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
     if matches.next().is_some() {

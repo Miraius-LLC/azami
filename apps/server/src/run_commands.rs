@@ -327,7 +327,17 @@ async fn start_run(
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         }),
     };
-    check_owned_coordinator(&definition.coordinator, &plan.changes)?;
+    check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
+        binding.pane_id.starts_with("tty:")
+            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+            && worker_create
+                .as_ref()
+                .is_some_and(|(source, _, _, identity)| {
+                    binding.node_id == identity.node_id
+                        && binding.pane_id == identity.pane_id
+                        && binding.session_id == source.session_id
+                })
+    })?;
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -1358,7 +1368,11 @@ async fn apply_seating_plan(
             .await
             .map_err(load_error)?
             .ok_or_else(|| ConnectError::not_found("Team is unavailable"))?;
-        check_owned_coordinator(&current.start_facts().definition.coordinator, &plan.changes)?;
+        check_owned_coordinator(
+            &current.start_facts().definition.coordinator,
+            &plan.changes,
+            |_| false,
+        )?;
     }
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let command = RunCommand {
@@ -1690,6 +1704,7 @@ fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
 fn check_owned_coordinator(
     coordinator: &RoleId,
     changes: &[SeatingChange],
+    allow_native_owned: impl Fn(&SeatBinding) -> bool,
 ) -> Result<(), ConnectError> {
     for (role, binding) in changes.iter().filter_map(|change| match change {
         SeatingChange::Add { role, binding, .. }
@@ -1701,7 +1716,10 @@ fn check_owned_coordinator(
         } => Some((destination, binding)),
         SeatingChange::Vacate { .. } => None,
     }) {
-        if role == coordinator && !ExternalSession::classify(&binding.session_id).is_native() {
+        if role == coordinator
+            && !ExternalSession::classify(&binding.session_id).is_native()
+            && !allow_native_owned(binding)
+        {
             return Err(ConnectError::failed_precondition(
                 "target_session_ineligible",
             ));

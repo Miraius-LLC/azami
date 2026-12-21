@@ -50,6 +50,13 @@ impl WorkerTransport {
         route: Route,
         binding: &SeatBinding,
     ) -> Result<Option<(String, String)>, ConnectError> {
+        if ExternalSession::classify(&binding.session_id).is_owned_codex() {
+            return self
+                .connections
+                .owned_revision(binding)
+                .map(Some)
+                .ok_or_else(crate::workers::member_binding_rejected);
+        }
         let observation = self.formation_observation(binding)?;
         if observation.is_none()
             && permits_observation_gap(route)
@@ -73,10 +80,18 @@ impl WorkerTransport {
             }
             request.version = 1;
         }
-        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        if !ExternalSession::classify(&request.session_id).is_native()
-            || request.owned_actor.as_option().is_some()
-            || !request.owned_generation.is_empty()
+        let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        // The two-tool channel supplies its restricted actor. The CLI instead
+        // proves a process-owned ordinary terminal on the current Worker.
+        scope.cli_owned = request.owned_actor.as_option().is_none()
+            && request.pane_id.starts_with("tty:")
+            && ExternalSession::classify(&request.session_id).is_owned_codex()
+            && !request.owned_generation.is_empty()
+            && !request.operator_message;
+        if !scope.cli_owned
+            && (!ExternalSession::classify(&request.session_id).is_native()
+                || request.owned_actor.as_option().is_some()
+                || !request.owned_generation.is_empty())
         {
             return self
                 .prepare_owned_scope(ctx, request, scope, placement_only)
@@ -107,6 +122,14 @@ impl WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
+        if scope.cli_owned
+            && !self
+                .connections
+                .owned_revision(&binding)
+                .is_some_and(|(generation, _)| generation == request.owned_generation)
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         if scope.route == Route::MessageSent {
             let mut placements = self

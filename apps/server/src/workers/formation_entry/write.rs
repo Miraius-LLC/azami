@@ -89,7 +89,8 @@ impl WorkerTransport {
                 .authorization_gate(&pending.binding.node_id)
         });
         let recheck_observation = || self.confirm_entry_live(pending);
-        let owned_task = if owned {
+        let restricted_tool = owned && !pending.request.cli_owned;
+        let owned_task = if restricted_tool {
             let WireCommand::WriteTask(request) = &command else {
                 return Err(EntryError::Rejected.rpc_error());
             };
@@ -147,7 +148,8 @@ impl WorkerTransport {
             query: MemberEntryQuery {
                 binding: &pending.binding,
                 team_name: None,
-                authorize: owned.then_some(MemberEntryAuthorization::Require(&owned_assignee)),
+                authorize: restricted_tool
+                    .then_some(MemberEntryAuthorization::Require(&owned_assignee)),
                 team: team.as_ref(),
                 allow_ended_coordinator: false,
                 infer_task: false,

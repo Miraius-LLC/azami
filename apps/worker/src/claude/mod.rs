@@ -74,6 +74,22 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .then_some(route.identity.binding)
 }
 
+/// Verify a process is the foreground owner of an ordinary terminal.
+pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::TerminalForeground)> {
+    let window = terminal::TerminalWindow::foreground(
+        pid,
+        azami_plugin::unix_process::worker_effective_uid()?,
+    )?;
+    let window_pins::Leader(leader, birth) = window.leader();
+    Some((
+        TargetId(window.id()),
+        azami_plugin::worker::TerminalForeground {
+            instance: (leader, birth),
+            pids: vec![pid],
+        },
+    ))
+}
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
@@ -130,6 +146,16 @@ impl ClaudeHost {
             Some(host) => host.confirm_claude_reconnect(destination),
             None => Box::pin(std::future::ready(false)),
         }
+    }
+
+    /// Subscribe to process-verified native owned launches from the local Worker.
+    pub fn enable_owned_observations(
+        &self,
+        launches: tokio::sync::watch::Receiver<
+            std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
+        >,
+    ) -> Result<(), HostUnavailable> {
+        self.plain.owned.set(launches).map_err(|_| HostUnavailable)
     }
 
     /// Restore the address published by the previous delivery Worker.
@@ -295,9 +321,11 @@ impl ClaudeHost {
 
 impl WorkerHost for ClaudeHost {
     fn supports_owned_observations(&self) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.supports_owned_observations())
+        self.plain.owned.get().is_some()
+            || self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.supports_owned_observations())
     }
 
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {

@@ -236,8 +236,10 @@ async fn prepare_entry(
     use azami_client::formation_entry::Targets;
 
     let EntryPreparation { pane, message } = entry;
-    let configuration =
-        pane.map_or_else(MemberConfiguration::capture, MemberConfiguration::for_pane)?;
+    let configuration = match pane {
+        Some(pane) => MemberConfiguration::for_pane(pane)?,
+        None => MemberConfiguration::capture().await?,
+    };
     let settings = configuration.resolve()?;
     let (_, selected) = tokio::time::timeout_at(
         deadline,
@@ -271,6 +273,7 @@ async fn prepare_entry(
                 team_name: use_name.then(|| actor.run.clone()),
                 pane_id: selected.pane.0.clone(),
                 session_id: selected.session.0.clone(),
+                owned_generation: selected.owned_generation.clone(),
                 target_ids: targets,
                 command_id: command_id.unwrap_or_default().to_owned(),
                 payload_digest: intent.payload_digest().to_vec(),
@@ -616,7 +619,7 @@ pub(super) fn incompatible() -> Failure {
 }
 
 fn deadline() -> Result<Instant, Failure> {
-    let configuration = MemberConfiguration::capture()?;
+    let configuration = LocalWorkerConfiguration::load()?;
     let budget_ms = configuration
         .resolve()?
         .non_replayable_unary_deadline_ms()
@@ -1239,7 +1242,7 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Write(args)) => {
-            let configuration = MemberConfiguration::capture()?;
+            let configuration = MemberConfiguration::capture().await?;
             let settings = configuration.resolve()?;
             let budget_ms = settings.unary_deadline_ms.value.get();
             let configured_origin = settings
