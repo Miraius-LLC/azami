@@ -26,7 +26,7 @@ use pairing_terminal::Terminal;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream, UnixStream},
     process::Command as AsyncCommand,
     time::{sleep, timeout},
@@ -472,6 +472,8 @@ impl HerdrFixture {
 
 #[cfg(feature = "bundled-herdr")]
 async fn trust_fixture_hooks(fixture: &Fixture) {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
     let mut server = AsyncCommand::from(fixture.command(&fixture.root.join("bin/codex")))
         .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
