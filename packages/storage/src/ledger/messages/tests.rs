@@ -6725,7 +6725,11 @@ async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notice
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database"]
 async fn postgres_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let url = crate::postgres::direct_delivery_fixture_url(
+        "azami_window_loss_notices",
+        "CREATE SCHEMA azami_window_loss_notices",
+    )
+    .await;
     window_loss_waits_for_a_coordinator(&url).await;
 }
 
@@ -6951,7 +6955,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         )
         .await
         .unwrap();
-    assert!(claim.is_some());
+    let (original_reference, _) = claim.expect("the notice has an input offer");
     assert!(
         storage
             .record_direct_message_outcome(
@@ -7047,6 +7051,33 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     apply_seating(seating_plan(rotate)).await;
     let final_status = status(true).await;
     assert_eq!(final_status.len(), 2);
+    let restarted = Storage::connect(url).await.unwrap();
+    let through = restarted
+        .read_run_latest_sequence(&run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restarted
+            .window_notice_status(&run, through, false, true)
+            .await
+            .unwrap(),
+        final_status
+    );
+    let mut read = restarted.begin_ledger_read().await.unwrap();
+    let (original_member, reference) = query!(&mut read, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT d.member_id, r.direct_reference FROM azami_direct_deliveries d
+             JOIN azami_delivery_references r ON r.delivery_id = d.delivery_id
+             WHERE d.delivery_id = $1 AND r.direct_reference IS NOT NULL",
+        )
+        .bind(&delivery)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(original_member, "window-loss-successor");
+    assert_eq!(reference, original_reference);
     assert!(
         final_status
             .iter()

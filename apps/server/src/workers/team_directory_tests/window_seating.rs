@@ -625,13 +625,18 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         operator_id: "operator".into(),
     };
     let mut formation = String::from("version = 1\nid = 'team'\ncoordinator = 'lead'\n");
+    let native = "tty:boot:8801:a:44";
     let mut seats = Vec::new();
     let mut panes = Vec::new();
     for label in std::iter::once("lead".into()).chain((0..30).map(|i| format!("work-{i}"))) {
         use std::fmt::Write as _;
 
         writeln!(formation, "[[roles]]\nid = '{label}'").unwrap();
-        let window = format!("window-{label}");
+        let (pane, window) = if label == "work-2" {
+            (native.to_owned(), native.to_owned())
+        } else {
+            (label.clone(), format!("window-{label}"))
+        };
         let session = match label.as_str() {
             "lead" => "lead-session".to_owned(),
             "work-29" => String::new(),
@@ -642,13 +647,13 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
             member: MemberId(label.clone()),
             binding: SeatBinding {
                 node_id: "node".into(),
-                pane_id: label.clone(),
+                pane_id: pane.clone(),
                 session_id: session.clone(),
                 window_id: Some(window.clone()),
             },
         });
         panes.push(ObservedPane {
-            pane_id: label,
+            pane_id: pane,
             window_id: Some(window),
             session: (!session.is_empty())
                 .then_some(ObservedSession {
@@ -729,7 +734,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         );
         connections.subscribe("node", generation).unwrap()
     };
-    let observe = async |generation: &str, sequence, report| {
+    let report_observation = async |generation: &str, sequence, report, native_window_closed| {
         fixture
             .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
@@ -737,6 +742,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
                     connection_generation: generation.into(),
                     sequence,
                     report: Some(report),
+                    native_window_closed,
                     ..Default::default()
                 })
                 .unwrap(),
@@ -746,6 +752,9 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
             .unwrap()
             .error_for_status()
             .unwrap();
+    };
+    let observe = async |generation: &str, sequence, report| {
+        report_observation(generation, sequence, report, false).await;
     };
     let snapshot = |panes| {
         report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
@@ -925,6 +934,46 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     assert_eq!(messages.len(), 1);
     assert!(messages[0].body.contains("work-0"));
     assert!(messages[0].body.contains("task:loss-work-0"));
+
+    let removed = || report_observations_request::Report::PaneRemovedId(native.into());
+    observe("replacement", 421, removed()).await;
+    assert_eq!(
+        pending().await.len(),
+        1,
+        "route loss does not confirm a terminal close"
+    );
+    report_observation("replacement", 422, removed(), true).await;
+    let native_offer = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::StreamExt::next(&mut replacement),
+    )
+    .await
+    .expect("the native close must notify the coordinator")
+    .unwrap()
+    .unwrap();
+    assert_ne!(native_offer.delivery_id, offer.delivery_id);
+    assert_eq!(native_offer.member_id, "lead");
+    report_observation("replacement", 422, removed(), true).await;
+
+    let coordinator = lifecycle.read_status(&principal, &run).await.unwrap();
+    let operator = lifecycle
+        .read_status(
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+            &run,
+        )
+        .await
+        .unwrap();
+    assert_eq!(coordinator.window_notices.len(), 2);
+    assert_eq!(coordinator.window_notices, operator.window_notices);
+    let messages = pending().await;
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.body.contains("task:loss-work-2"))
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
