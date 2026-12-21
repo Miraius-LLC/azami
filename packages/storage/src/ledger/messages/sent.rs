@@ -317,6 +317,7 @@ mod tests {
         CREATE TEMP TABLE azami_delivery_seats (
             team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
         );
+        INSERT INTO azami_delivery_seats VALUES ('destination', 'member', 'session', 'recipient-node');
         INSERT INTO azami_messages VALUES
             (31, 'delivered', 'team', 'me', NULL, 'destination', 'member', 31, 1000),
             (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
@@ -418,6 +419,15 @@ mod tests {
             }
             .unwrap();
             assert_eq!(rows.len(), LIMIT);
+            let offered = rows
+                .iter()
+                .find(|row| row.command_id == "older-19")
+                .unwrap();
+            assert_eq!(offered.stage, "unknown");
+            assert_eq!(
+                offered.awaiting_outcome_at.as_deref(),
+                Some("recipient-node")
+            );
             let mut visible = rows.iter();
             if undelivered {
                 assert!(!rows.iter().any(|row| {
@@ -445,6 +455,7 @@ mod tests {
             assert_eq!(direct.command_id, "direct-pending");
             assert_eq!(direct.stage, "unknown");
             assert_eq!(direct.reason.as_deref(), Some("Window busy"));
+            assert_eq!(direct.awaiting_outcome_at, None);
             // The otherwise valid compact Receipt is one sequence beyond the window.
             let admitted = visible.next().unwrap();
             assert_eq!(admitted.command_id, "only-admitted");
@@ -461,6 +472,7 @@ mod tests {
                 assert_eq!(compact.stage, "handed_off");
                 assert_eq!(compact.delivery_ms, 54);
                 assert_eq!(compact.reason, None);
+                assert_eq!(compact.awaiting_outcome_at, None);
             }
             let confirmed_refusal = visible.next().unwrap();
             assert_eq!(confirmed_refusal.command_id, "confirmed-refusal");
