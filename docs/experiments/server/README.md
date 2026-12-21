@@ -21,6 +21,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Accept eight Tasks on one Worker subscription | Adopted | Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms. | [Record](../server/eight-task-worker-burst.md) |
 | 2026-12-20 | Latency | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
 | 2026-12-20 | Latency | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
 | 2026-12-20 | Diagnosis | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
