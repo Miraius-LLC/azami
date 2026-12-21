@@ -375,12 +375,6 @@ impl Failure {
                 None,
                 |_| "azami worker revoke --help",
             ),
-            Self::WorkerReplacementRequired { .. } => (
-                "worker_replacement_required",
-                false,
-                "azami worker join --help",
-                78,
-            ),
             Self::WorkerEnrollmentBusy => (
                 "worker_enrollment_busy",
                 true,
@@ -397,26 +391,12 @@ impl Failure {
             Self::WorkerInputTooLong { next_command } => {
                 client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
             }
-            Self::WorkerPairingTerminalRequired => {
-                ("invalid_arguments", false, "azami worker pairing --help", 2)
-            }
             Self::OperatorTokenInputCancelled { next_command } => {
                 ("worker_input_cancelled", true, *next_command, 130)
             }
             Self::OperatorTokenInputFailed { next_command } => {
                 ("worker_input_failed", true, *next_command, 74)
             }
-            Self::WorkerPairingInterrupted => (
-                "worker_pairing_interrupted",
-                false,
-                "azami worker pairing --help",
-                130,
-            ),
-            Self::WorkerPairingOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker pairing --help",
-            ),
             Self::WorkerRevocationInterrupted => (
                 "worker_revocation_interrupted",
                 false,

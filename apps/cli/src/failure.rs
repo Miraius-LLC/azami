@@ -353,15 +353,12 @@ pub enum Failure {
     WorkerInputTooLong {
         next_command: &'static str,
     },
-    WorkerPairingTerminalRequired,
     OperatorTokenInputCancelled {
         next_command: &'static str,
     },
     OperatorTokenInputFailed {
         next_command: &'static str,
     },
-    WorkerPairingInterrupted,
-    WorkerPairingOutcomeUnknown,
     WorkerRevocationInterrupted,
     WorkerRevocationOutcomeUnknown,
     InvalidWorkerNodeId,
@@ -369,9 +366,6 @@ pub enum Failure {
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
     WorkerEnrollmentOutcomeUnknown,
-    WorkerReplacementRequired {
-        previous: Vec<crate::worker_pairing::EnrollmentImpact>,
-    },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
@@ -583,9 +577,6 @@ pub struct FailureReport<'a> {
     /// Node confirmed enrolled by the server before a local save failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<&'a str>,
-    /// Existing Worker registrations that need explicit replacement approval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -875,9 +866,6 @@ impl Failure {
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
-                Self::WorkerReplacementRequired { .. } => {
-                    vec![next_command, "azami worker recover --help"]
-                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -935,10 +923,6 @@ impl Failure {
             node_id: match self {
                 Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
                 | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
-                _ => None,
-            },
-            previous_enrollments: match self {
-                Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
             credential_removal: match self {
@@ -1074,9 +1058,6 @@ impl Failure {
             Self::WorkerEnrollmentOutcomeUnknown => {
                 "cli-error-worker-enrollment-outcome-unknown".to_owned()
             }
-            Self::WorkerPairingOutcomeUnknown => {
-                "cli-error-worker-pairing-outcome-unknown".to_owned()
-            }
             Self::WorkerRevocationOutcomeUnknown => {
                 "cli-error-worker-revocation-outcome-unknown".to_owned()
             }
@@ -1100,7 +1081,6 @@ impl Failure {
             Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
             Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
             Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
-            Self::WorkerPairingTerminalRequired => "cli-error-worker-pairing-terminal".to_owned(),
             Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
@@ -1432,9 +1412,6 @@ impl Failure {
                         .into()
                 });
             return format!("{summary} {guidance}");
-        }
-        if let Self::WorkerReplacementRequired { previous } = self {
-            return crate::worker_pairing::replacement_guidance(language, previous);
         }
         if let Self::InvalidFormation(error) = self {
             return error.to_string();
