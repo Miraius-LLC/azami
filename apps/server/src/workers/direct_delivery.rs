@@ -1207,6 +1207,12 @@ impl DirectDeliveryService for WorkerTransport {
                     .confirmed_direct_message_offer(delivery, &node, window, &placement)
                     .await
                 {
+                    if outcome.is_err() {
+                        tracing::info!(
+                            event = "direct_delivery_commit_recovered",
+                            delivery_id = %delivery
+                        );
+                    }
                     (true, None, withdraw_notice)
                 } else {
                     outcome.map_err(team_messages::message_error)?

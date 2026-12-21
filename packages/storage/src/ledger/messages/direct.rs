@@ -1511,9 +1511,12 @@ impl Storage {
         let outcome = finish(tx, result, true).await?;
         #[cfg(feature = "test-fixtures")]
         if outcome.0
-            && self
+            && (self
                 .lose_prepared_commit_ack
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
+                || (failure.is_none()
+                    && !queued
+                    && lose_confirmed_outcome_acknowledgement(delivery)))
         {
             return Err(MessageError::CommitUnknown);
         }
@@ -1555,6 +1558,15 @@ impl Storage {
         tx.finish(Ok(())).await?;
         result
     }
+}
+
+#[cfg(feature = "test-fixtures")]
+fn lose_confirmed_outcome_acknowledgement(delivery: &str) -> bool {
+    let Some(marker) = std::env::var_os("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK") else {
+        return false;
+    };
+    std::fs::read_to_string(&marker).is_ok_and(|wanted| wanted == delivery)
+        && std::fs::remove_file(marker).is_ok()
 }
 
 async fn suppress_unoffered_notice(

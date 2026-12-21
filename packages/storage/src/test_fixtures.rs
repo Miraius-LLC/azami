@@ -1,6 +1,6 @@
 //! Fault injection for disposable storage fixtures.
 
-use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
+use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
@@ -421,24 +421,36 @@ pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64),
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
-/// Place the direct notice sender on the second Node in the delivery fixture.
+/// Place a direct notice sender on another Node in a disposable fixture.
 /// # Errors
 /// Returns a Ledger error if the fixture projection cannot be updated.
-pub async fn place_direct_notice_sender_on_test_node(storage: &Storage) -> Result<(), LedgerError> {
+pub async fn place_direct_notice_sender(
+    storage: &Storage,
+    team: &str,
+    member: &str,
+    seat: &SeatBinding,
+) -> Result<(), LedgerError> {
     let mut tx = storage.begin_ledger_write().await?;
     let sql = "UPDATE azami_delivery_seats
-               SET node_id = 'sender-node', pane_id = 'sender-pane',
-                   session_id = 'sender-session', window_id = 'other-sender-window'
-               WHERE team_id = 'a' AND member_id = 'leader'";
+               SET node_id = $1, pane_id = $2, session_id = $3, window_id = $4
+               WHERE team_id = $5 AND member_id = $6";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(sql)
+                .bind(&seat.node_id)
+                .bind(&seat.pane_id)
+                .bind(&seat.session_id)
+                .bind(&seat.window_id)
+                .bind(team)
+                .bind(member)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
     let changed = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
-            .execute(conn)
-            .await
-            .map(|result| result.rows_affected()),
-        LedgerConnection::Postgres(conn) => sqlx::query(sql)
-            .execute(conn)
-            .await
-            .map(|result| result.rows_affected()),
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
     };
     assert_eq!(changed.map_err(|_| LedgerError::Write)?, 1);
     tx.finish(Ok(())).await

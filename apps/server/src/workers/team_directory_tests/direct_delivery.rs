@@ -2354,9 +2354,19 @@ async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
         .connections
         .subscribe("sender-node", "sender-generation")
         .unwrap();
-    azami_storage::test_fixtures::place_direct_notice_sender_on_test_node(storage)
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        storage,
+        "a",
+        "leader",
+        &SeatBinding {
+            node_id: "sender-node".into(),
+            pane_id: "sender-pane".into(),
+            session_id: "sender-session".into(),
+            window_id: Some("other-sender-window".into()),
+        },
+    )
+    .await
+    .unwrap();
     fixture
         .rpc("WorkerService/ReportObservations", "sender-worker")
         .body(

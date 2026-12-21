@@ -148,6 +148,10 @@ impl Fixture {
             command.arg("start");
         }
         let log = path.join("native-delivery-server.log");
+        let lost_outcome = path.join("lose-direct-outcome-ack");
+        if lost_outcome.exists() {
+            command.env("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK", lost_outcome);
+        }
         let output = if log.exists() {
             Stdio::from(std::fs::OpenOptions::new().append(true).open(log).unwrap())
         } else {
@@ -8510,6 +8514,255 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         stop(&mut fixture.server).await;
         herdr.abort();
     }
+}
+
+#[tokio::test]
+async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notice() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start(binary, false).await;
+    let root = fixture.directory.path().to_owned();
+    let outcome_marker = root.join("lose-direct-outcome-ack");
+    let log = root.join("native-delivery-server.log");
+    for file in [
+        &outcome_marker,
+        &log,
+        &root.join("native-delivery-windows"),
+        &root.join("home/track-reviewer-queue"),
+    ] {
+        std::fs::write(file, b"").unwrap();
+    }
+    std::fs::write(
+        root.join("fixture-leader-session"),
+        "b7f50e36-032b-4f94-ac73-5fafe2712690",
+    )
+    .unwrap();
+    fixture.restart(binary).await;
+    install_fixture_codex(&root);
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        None,
+        "fixture",
+        REVIEW_SESSION,
+        None,
+    );
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let body = "Codex picked this up without emitting a start receipt.";
+    let sent = send_fixture_direct_message(&fixture, binary, body).await;
+    let message = format!("message:{}", sent["result"]["command_id"].as_str().unwrap());
+    let delivery = format!("delivery:{message}");
+    let notice = format!("non-delivery:{delivery}");
+    let original_sender = sent["result"]["source_member_id"].as_str().unwrap();
+    let capture = root.join("home/native-input");
+    await_fixture_native_input(&capture, body).await;
+    await_fixture_native_input(&root.join("home/reconciled-native-queue"), &delivery).await;
+
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+        .await
+        .unwrap();
+    let sender = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers()
+    .with_direct_delivery()
+    .connect_input_worker(
+        WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            ..Default::default()
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    let mut notices = sender.subscribe_deliveries().await.unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let seat = azami_formation::SeatBinding {
+        node_id: enrollment.node_id,
+        pane_id: "remote-notice-pane".into(),
+        session_id: "remote-notice-session".into(),
+        window_id: Some("remote-notice-window".into()),
+    };
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        &storage,
+        TEAM,
+        original_sender,
+        &seat,
+    )
+    .await
+    .unwrap();
+    sender
+        .report_observations(
+            1,
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: seat.pane_id.clone(),
+                    window_id: seat.window_id.clone(),
+                    session: ObservedSession {
+                        session_id: seat.session_id,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
+
+    // End the period in which the shared queue can show that it has the input.
+    // Keep the sender's offer unconsumed on the second Node.
+    std::fs::remove_file(root.join("home/reviewer-queue")).unwrap();
+    let receive_notice = async |stream: &mut azami_client::DeliverySubscription| {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let offer = stream.receive().await.unwrap().unwrap();
+                if offer.delivery_id == notice {
+                    return offer;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let offer = receive_notice(&mut notices).await;
+    assert_eq!(offer.pane_id, seat.pane_id);
+    assert_eq!(
+        offer.action.as_known(),
+        Some(azami_client::DeliveryAction::DirectHandOff)
+    );
+    stop(&mut worker).await;
+
+    let delivery_events = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|entry| entry["fields"]["delivery_id"] == delivery)
+            .filter_map(|entry| entry["fields"]["event"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let prior_events = delivery_events().len();
+    let (_daemon_socket, daemon) = fixture_codex_history_socket(&root, delivery.clone()).await;
+    std::fs::write(&outcome_marker, &delivery).unwrap();
+    let counts = azami_storage::test_fixtures::direct_delivery_row_counts(&storage)
+        .await
+        .unwrap();
+    let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
+    let withdraw = receive_notice(&mut notices).await;
+    assert_eq!(
+        withdraw.action.as_known(),
+        Some(azami_client::DeliveryAction::WithdrawDirect)
+    );
+    assert!(
+        !outcome_marker.exists(),
+        "the outcome commit acknowledgement was dropped"
+    );
+    assert!(
+        timeout(Duration::from_millis(150), notices.receive())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        &delivery_events()[prior_events..],
+        [
+            "direct_delivery_commit_recovered",
+            "direct_delivery_outcome"
+        ],
+    );
+    assert_eq!(
+        std::fs::read_to_string(&capture).unwrap().lines().count(),
+        1
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::direct_delivery_row_counts(&storage)
+            .await
+            .unwrap(),
+        counts
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    daemon.abort();
+    herdr.abort();
+}
+
+struct FixtureSocketPath(PathBuf);
+
+impl Drop for FixtureSocketPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn fixture_codex_history_socket(
+    root: &Path,
+    delivery: String,
+) -> (FixtureSocketPath, tokio::task::JoinHandle<()>) {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let alias = root.join("home/.codex/app-server-control/app-server-control.sock");
+    std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let endpoint = azami_worker::native_input::codex_protected_socket_path(&alias).unwrap();
+    match std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(endpoint.parent().unwrap())
+    {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => panic!("prepare the fixture socket directory: {error}"),
+    }
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let path = FixtureSocketPath(endpoint);
+    std::os::unix::fs::symlink(&path.0, &alias).unwrap();
+    let daemon = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let delivery = delivery.clone();
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let result = match request["method"].as_str().unwrap() {
+                        "initialize" => json!({}),
+                        "initialized" => continue,
+                        "thread/read" => json!({"thread": {
+                            "id": request["params"]["threadId"], "status": {"type": "idle"}
+                        }}),
+                        "thread/queue/list" => json!({"data": []}),
+                        "thread/turns/list" => {
+                            assert_eq!(request["params"]["threadId"], REVIEW_SESSION);
+                            json!({"data":[{"itemsView":"summary","items":[
+                                {"type":"userMessage","clientId":delivery}
+                            ]}],"nextCursor":null})
+                        }
+                        method => panic!("unexpected history fixture RPC {method}"),
+                    };
+                    socket
+                        .send(Message::Text(
+                            json!({"id":request["id"],"result":result})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    (path, daemon)
 }
 
 #[tokio::test]
