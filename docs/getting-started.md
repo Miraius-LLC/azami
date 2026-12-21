@@ -24,14 +24,14 @@ If the server uses a private CA, follow the
 [export and import procedure](operations/server.md#provision-private-ca-trust)
 before setup. Use the same verified origin on both terminals.
 
-1. Run `azami setup` in a terminal. Select your agent's skills and receipt
-   hooks and the Worker service, then review and apply.
+1. Clear any inherited `AZAMI_TOKEN` in the requesting terminal so an
+   Operator login can select the newly enrolled credential. Run `azami setup`
+   and select your agent's skills and receipt hooks and the Worker service,
+   then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
-   Clear any inherited `AZAMI_TOKEN` in the requesting terminal so an
-   Operator login can select the newly enrolled credential.
 2. On the approving terminal, use the deployment Operator token for that
-   origin. The token must match the Server's `client_token_sha256`.
+   origin. Its SHA-256 digest must match the Server's `client_token_sha256`.
    If the deployment token is unavailable to the CLI, set
    `operator_token_file` to the protected file containing it and pass it to
    the approval command for that invocation.
