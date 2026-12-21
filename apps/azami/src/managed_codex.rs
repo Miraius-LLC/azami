@@ -83,9 +83,10 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
         loop {
             match waitid(
                 WaitId::Pid(group),
-                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT,
             ) {
-                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::INTR) | Ok(None) => continue,
+                Ok(Some(status)) if status.stopped() => terminal.suspend_foreground_job(group)?,
                 result => {
                     result?;
                     break;
