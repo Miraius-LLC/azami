@@ -1,0 +1,394 @@
+diff --git a/apps/server/src/workers/team_directory_tests/delivery_recovery.rs b/apps/server/src/workers/team_directory_tests/delivery_recovery.rs
+index 5491a634d..c251dee60 100644
+--- a/apps/server/src/workers/team_directory_tests/delivery_recovery.rs
++++ b/apps/server/src/workers/team_directory_tests/delivery_recovery.rs
+@@ -344,3 +344,389 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId)
+         }
+     }
+ }
++
++async fn survey_next(
++    stream: &mut (impl futures_util::Stream<Item = Result<Delivery, connectrpc::ConnectError>> + Unpin),
++) -> Delivery {
++    timeout(Duration::from_secs(43), stream.next())
++        .await
++        .unwrap()
++        .unwrap()
++        .unwrap()
++}
++
++fn survey_sample(case: &str, sample: usize, elapsed: Duration) {
++    println!(
++        "WAIT\t{case}\t{sample}\t{:.3}",
++        elapsed.as_secs_f64() * 1000.0
++    );
++}
++
++#[tokio::test]
++async fn fixed_wait_survey_deferred_and_notices() {
++    use azami_formation::message::MessageRoute;
++    use azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY;
++    use azami_storage::messages::MessageScope;
++
++    for sample in 1..=5 {
++        let fixture = Fixture::new().await;
++        let run = RunId("a".into());
++        fixture.seed(&run.0, "owner").await;
++        let generation = "survey-generation";
++        connect(&fixture, generation, &[WORKER_DELIVERY_RECOVERY_CAPABILITY]).await;
++        let transport = &fixture.transport;
++        let credential = digest("directory-worker");
++        let mut stream = transport
++            .subscribe_node_deliveries(
++                "node",
++                generation,
++                (&fixture.origin, credential),
++                NORMAL_WAIT,
++            )
++            .unwrap();
++        let start = Instant::now();
++        let created = crate::run_commands::create_task_with_authority(
++            &transport.lifecycle,
++            &transport.connections,
++            principal(&run),
++            CreateAssignmentRequest {
++                run_id: run.0.clone(),
++                command_id: "survey-ordinary".into(),
++                member_id: "leader".into(),
++                summary: "Measure an ordinary task".into(),
++                acceptance_criteria: vec!["One Task".into()],
++                ..Default::default()
++            },
++            None,
++        )
++        .await
++        .unwrap()
++        .body;
++        survey_sample("task_create_without_ack", sample, start.elapsed());
++        let offer = survey_next(&mut stream).await;
++        assert_eq!(offer.assignment_id, created.assignment_id);
++        transport
++            .lifecycle
++            .record_delivery_receipt(
++                "node",
++                &DeliveryCommand {
++                    delivery: &DeliveryId(offer.delivery_id),
++                    command_id: "survey-ordinary-receipt",
++                    occurred_at: now_ms().unwrap(),
++                },
++                None,
++                DeliveryReceiptEvidence::PaneHandoff,
++            )
++            .await
++            .unwrap();
++        transport
++            .lifecycle
++            .create_task_with_fenced_delivery(
++                &RunCommand {
++                    run: &run,
++                    command_id: "survey-deferred",
++                    occurred_at: now_ms().unwrap(),
++                },
++                &principal(&run),
++                Task {
++                    id: TaskId("task:survey-deferred".into()),
++                    member: MemberId("leader".into()),
++                    summary: "Measure deferred delivery".into(),
++                    touching: vec![],
++                    acceptance: vec!["One report".into()],
++                },
++                |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
++            )
++            .await
++            .unwrap();
++        let start = Instant::now();
++        let check = survey_next(&mut stream).await;
++        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
++        assert_eq!(check.delivery_id, "delivery:survey-deferred");
++        survey_sample("deferred_first_check", sample, start.elapsed());
++        let report = async {
++            let response = fixture
++                .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
++                .body(
++                    encode_proto(&ReportDeliveryRecoveryRequest {
++                        connection_generation: generation.into(),
++                        delivery_id: check.delivery_id.clone(),
++                        check_id: check.recovery_check_id.clone(),
++                        outcome: DeliveryRecoveryOutcome::Ready.into(),
++                        ..Default::default()
++                    })
++                    .unwrap(),
++                )
++                .send()
++                .await
++                .unwrap()
++                .error_for_status()
++                .unwrap();
++            let response: ReportDeliveryRecoveryResponse =
++                decode_proto(&response.bytes().await.unwrap()).unwrap();
++            assert_eq!(response.check_id, check.recovery_check_id);
++            Instant::now()
++        };
++        let receive = async { (survey_next(&mut stream).await, Instant::now()) };
++        let ((offer, offered_at), ready_at) = tokio::join!(receive, report);
++        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
++        assert_eq!(offer.assignment_id, check.assignment_id);
++        survey_sample(
++            "deferred_ready_to_offer",
++            sample,
++            offered_at.saturating_duration_since(ready_at),
++        );
++        drop(stream);
++
++        let fixture = Fixture::new().await;
++        fixture.seed(&run.0, "owner").await;
++        connect(&fixture, generation, &[]).await;
++        let transport = &fixture.transport;
++        let credential = digest("directory-worker");
++        let mut stream = transport
++            .subscribe_node_deliveries(
++                "node",
++                generation,
++                (&fixture.origin, credential),
++                NORMAL_WAIT,
++            )
++            .unwrap();
++        let seat = SeatBinding {
++            node_id: "node".into(),
++            pane_id: "a".into(),
++            session_id: "a".into(),
++        };
++        let member = MemberId("leader".into());
++        let mut expected = Vec::new();
++        for body in [b"first message".as_slice(), b"second message".as_slice()] {
++            let scope = MessageScope {
++                team: &run,
++                member: &member,
++                binding: &seat,
++                credential: (&fixture.origin, &credential),
++                confirm_live: &|_| Ok(()),
++            };
++            let prepared = transport
++                .storage
++                .prepare_message(
++                    scope,
++                    MessageRoute::OwnCoordinator,
++                    Sha256::digest(body).into(),
++                )
++                .await
++                .unwrap();
++            let result = transport
++                .storage
++                .submit_entry_message(scope, &prepared.command_id, body, || Ok(()))
++                .await
++                .unwrap();
++            expected.push(format!("delivery:{}", result.receipt.id));
++        }
++        let start = Instant::now();
++        let first = survey_next(&mut stream).await;
++        let first_at = Instant::now();
++        let second = survey_next(&mut stream).await;
++        survey_sample(
++            "message_first_notice",
++            sample,
++            first_at.duration_since(start),
++        );
++        survey_sample("message_next_notice", sample, first_at.elapsed());
++        assert!(expected.contains(&first.delivery_id));
++        assert!(expected.contains(&second.delivery_id));
++        assert_ne!(first.delivery_id, second.delivery_id);
++    }
++}
++
++#[tokio::test]
++async fn fixed_wait_survey_unresolved_reoffer() {
++    use azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY;
++
++    let (lease_ms, grace_ms) = azami_config::DeliveryInputTiming::default().millis();
++    let recovery_budget = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get())
++        + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
++    for sample in 1..=5 {
++        let fixture = Fixture::new().await;
++        let run = RunId("a".into());
++        fixture.seed(&run.0, "owner").await;
++        let caps = [WORKER_DELIVERY_RECOVERY_CAPABILITY];
++        connect(&fixture, "survey-old", &caps).await;
++        let transport = &fixture.transport;
++        let credential = digest("directory-worker");
++        let mut old = transport
++            .connections
++            .subscribe("node", "survey-old")
++            .unwrap();
++        let mut expected = Vec::new();
++        for command_id in ["survey-task-first", "survey-task-second"] {
++            let task = crate::run_commands::create_task_with_authority(
++                &transport.lifecycle,
++                &transport.connections,
++                principal(&run),
++                CreateAssignmentRequest {
++                    run_id: run.0.clone(),
++                    command_id: command_id.into(),
++                    member_id: "leader".into(),
++                    summary: "Measure an unresolved recovery offer".into(),
++                    acceptance_criteria: vec!["One Task".into()],
++                    ..Default::default()
++                },
++                None,
++            )
++            .await
++            .unwrap()
++            .body;
++            assert_eq!(
++                survey_next(&mut old).await.assignment_id,
++                task.assignment_id
++            );
++            expected.push(task.assignment_id);
++        }
++        connect(&fixture, "survey-new", &caps).await;
++        let mut stream = transport
++            .subscribe_node_deliveries(
++                "node",
++                "survey-new",
++                (&fixture.origin, credential),
++                recovery_budget,
++            )
++            .unwrap();
++        let first = survey_next(&mut stream).await;
++        let start = Instant::now();
++        let heartbeat = async {
++            loop {
++                sleep(Duration::from_secs(10)).await;
++                transport.connections.renew("node", "survey-new").unwrap();
++            }
++        };
++        let second = tokio::select! {
++            second = survey_next(&mut stream) => second,
++            () = heartbeat => unreachable!(),
++        };
++        survey_sample("unresolved_reoffer_to_next", sample, start.elapsed());
++        assert!(expected.contains(&first.assignment_id));
++        assert!(expected.contains(&second.assignment_id));
++        assert_ne!(first.assignment_id, second.assignment_id);
++    }
++}
++
++#[tokio::test]
++async fn fixed_wait_survey_open_report_reader() {
++    use azami_protocol::{
++        FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
++        azami::v1::{
++            CancelAssignmentRequest, ExecuteFormationEntryRequest, ExecuteFormationEntryResponse,
++            PrepareFormationEntryRequest, ReadOpenTaskWait,
++            execute_formation_entry_request::Command,
++            execute_formation_entry_response::Result as EntryResult,
++        },
++        formation_entry::Intent,
++    };
++
++    for sample in 1..=5 {
++        let fixture = Fixture::new().await;
++        let run = RunId("a".into());
++        fixture.seed(&run.0, "owner").await;
++        let generation = "survey-generation";
++        connect(&fixture, generation, &[]).await;
++        let transport = &fixture.transport;
++        let task = crate::run_commands::create_task_with_authority(
++            &transport.lifecycle,
++            &transport.connections,
++            principal(&run),
++            CreateAssignmentRequest {
++                run_id: run.0.clone(),
++                command_id: "survey-wait-task".into(),
++                member_id: "leader".into(),
++                summary: "Measure report continuation".into(),
++                acceptance_criteria: vec!["One Task".into()],
++                ..Default::default()
++            },
++            None,
++        )
++        .await
++        .unwrap()
++        .body;
++        let intent = Intent::TaskWaitOpen;
++        let prepared = fixture
++            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
++            .body(
++                encode_proto(&PrepareFormationEntryRequest {
++                    version: 1,
++                    route: i32::from(intent.route() as u8).into(),
++                    team_id: run.0.clone(),
++                    pane_id: "a".into(),
++                    session_id: "a".into(),
++                    payload_digest: intent.payload_digest().to_vec(),
++                    ..Default::default()
++                })
++                .unwrap(),
++            )
++            .send()
++            .await
++            .unwrap();
++        let proof =
++            prepared.error_for_status().unwrap().headers()[FORMATION_PREPARATION_HEADER].clone();
++        let execute = async |header, value, hold_ms| {
++            fixture
++                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
++                .header(header, value)
++                .timeout(Duration::from_secs(8))
++                .body(
++                    encode_proto(&ExecuteFormationEntryRequest {
++                        command: Some(Command::ReadOpenWait(Box::new(ReadOpenTaskWait {
++                            hold_ms,
++                            ..Default::default()
++                        }))),
++                        ..Default::default()
++                    })
++                    .unwrap(),
++                )
++                .send()
++                .await
++                .unwrap()
++                .error_for_status()
++                .unwrap()
++        };
++        let initial = execute(FORMATION_PREPARATION_HEADER, proof, 0).await;
++        let reader = initial.headers()[FORMATION_REPORT_READER_HEADER].clone();
++        let initial: ExecuteFormationEntryResponse =
++            decode_proto(&initial.bytes().await.unwrap()).unwrap();
++        let Some(EntryResult::OpenWait(initial)) = initial.result else {
++            panic!("expected open wait");
++        };
++        assert!(initial.has_open_tasks);
++        crate::run_commands::cancel_task_with_authority(
++            &transport.lifecycle,
++            principal(&run),
++            CancelAssignmentRequest {
++                run_id: run.0.clone(),
++                assignment_id: task.assignment_id,
++                command_id: "survey-wait-cancel".into(),
++                reason: "Measure continuation after cancellation".into(),
++                ..Default::default()
++            },
++            None,
++        )
++        .await
++        .unwrap();
++        let cases = [
++            (0, "report_empty_no_hold"),
++            (5000, "report_empty_requested_hold"),
++        ];
++        let order = if sample % 2 == 0 { [1, 0] } else { [0, 1] };
++        for index in order {
++            let (hold, case) = cases[index];
++            let start = Instant::now();
++            let response = execute(FORMATION_REPORT_READER_HEADER, reader.clone(), hold).await;
++            let response: ExecuteFormationEntryResponse =
++                decode_proto(&response.bytes().await.unwrap()).unwrap();
++            survey_sample(case, sample, start.elapsed());
++            let Some(EntryResult::OpenWait(snapshot)) = response.result else {
++                panic!("expected open wait continuation");
++            };
++            assert!(!snapshot.has_open_tasks);
++            assert!(snapshot.report.as_option().is_none());
++        }
++    }
++}

@@ -7,6 +7,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Records
 
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
+- [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
@@ -33,6 +34,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
+| 2026-12-21 | Diagnosis | Measure fixed waits in Server delivery and report reads | On hold | Four recovery intervals follow fixed timers. The five-second open report hold also accepts Reports from future Tasks by contract. | [Record](../server/fixed-wait-survey.md#results) |
 | 2026-12-20 | Latency | Discover deferred Tasks with an evidence index | On hold | The initial candidate scheduled all 16 samples in 10–31 ms. Review found that a fenced reoffer history read could still delay dispatch. | [Record](../server/deferred-recovery-index.md#recovery-schedule-latency) |
 | 2026-12-20 | Latency | Repeat recovery schedule timing after dispatch review | On hold | The reviewed candidate scheduled all 16 samples in 10–22 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#recovery-dispatch-review) |
 | 2026-12-20 | Latency | Verify schedule timing with independent recovery jobs | On hold | The independent recovery candidate scheduled all 16 samples in 10–31 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#independent-recovery-jobs) |
@@ -74,6 +76,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Revisit conditions
 
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
+- **Measure fixed waits in Server delivery and report reads** — Repeat the same SQLite fixtures with five samples per case after changing a wake or terminal-state condition. ([Record](../server/fixed-wait-survey.md#results))
 - **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))
 - **Repeat recovery schedule timing after dispatch review** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a trial misses an inherited check or fenced reoffer. ([Record](../server/deferred-recovery-index.md#recovery-dispatch-review))
 - **Verify schedule timing with independent recovery jobs** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a blocked recovery job delays the other jobs. ([Record](../server/deferred-recovery-index.md#independent-recovery-jobs))
