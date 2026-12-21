@@ -3560,8 +3560,14 @@ async fn notice_reservations(
             .unwrap()
     );
 
-    storage
-        .retry_message_notice(
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0
+        .current_writer_history(&recipient.team())
+        .await
+        .unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let retry = || {
+        storage.retry_message_notice(
             &recovered.delivery,
             (&recipient.binding.node_id, "round-two"),
             recovered.attempt,
@@ -3569,9 +3575,23 @@ async fn notice_reservations(
             (ORIGIN, &[66; 32]),
             || Ok(()),
         )
-        .await
+    };
+    let before_retry = storage.read_run_events(&recipient.team()).await.unwrap();
+    let (retried, _, rows) = crate::ledger::member_discovery_tests::counted_rows(retry()).await;
+    let retried = retried
         .unwrap()
         .expect("unadmitted notice records the store failure");
+    assert!(rows <= 1, "notice retry decoded {rows} history rows");
+    let (repeated, _, rows) = crate::ledger::member_discovery_tests::counted_rows(retry()).await;
+    assert_eq!(repeated, Ok(Some(retried.clone())));
+    assert!(
+        rows <= 1,
+        "repeated notice retry decoded {rows} history rows"
+    );
+    let after_retry = storage.read_run_events(&recipient.team()).await.unwrap();
+    assert_eq!(&after_retry[..before_retry.len()], before_retry.as_slice());
+    assert_eq!(after_retry.len(), before_retry.len() + 1);
+    assert_eq!(after_retry.last().unwrap().entry.event_id, retried);
     let MessageOutcome::Recorded(waiting) = storage
         .lookup_message(lead.scope(), &prepared.command_id)
         .await

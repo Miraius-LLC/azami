@@ -1301,19 +1301,17 @@ impl Storage {
             let Some(team) = delivery_run_for_node(tx.connection(), delivery, node).await? else {
                 return Ok(None);
             };
-            let history = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
+            let history = tx.0.current_writer_history(&team).await?;
             let event_id = format!("message-notice-retry:{}:{generation}:{attempt}", delivery.0);
-            if history.iter().any(|event| event.entry.event_id == event_id) {
+            if history
+                .events()
+                .iter()
+                .any(|event| event.entry.event_id == event_id)
+            {
                 confirm_live()?;
                 return Ok(Some(event_id));
             }
-            let mut run = Run::replay(
-                &history
-                    .into_iter()
-                    .map(|event| event.entry.event)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?;
+            let mut run = history.projection()?.clone();
             let kind = GatedEventKind::MessageNoticeRetryScheduled.name();
             require_active(&mut tx, kind, SCHEMA_VERSION).await?;
             let codex_thread_missing = if codex_thread_missing {

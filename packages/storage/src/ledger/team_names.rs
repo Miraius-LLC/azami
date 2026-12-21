@@ -62,7 +62,7 @@ pub(super) async fn active_team_by_name(
 
 fn placement<'a>(
     current: &Run,
-    rows: &'a [LedgerEvent],
+    rows: HistoryEvents<'a>,
     actor: &SeatingActor,
     binding: &SeatBinding,
 ) -> Result<&'a str, LedgerError> {
@@ -70,7 +70,7 @@ fn placement<'a>(
         && current.can_manage_seating(actor)
         && current.seat_binding(member) == Some(binding)
     {
-        return member_entry::placement_event_id(rows, member)
+        return member_entry::placement_event_id_in(rows, member)
             .ok_or(LedgerError::SeatBindingChanged);
     }
     Err(LedgerError::SeatBindingChanged)
@@ -107,7 +107,13 @@ impl Storage {
         if rows.is_empty() {
             return Err(LedgerError::SeatBindingChanged);
         }
-        placement(&projection(&rows)?, &rows, actor, binding).map(str::to_owned)
+        placement(
+            &projection(&rows)?,
+            HistoryEvents::from_slice(&rows),
+            actor,
+            binding,
+        )
+        .map(str::to_owned)
     }
 
     /// Rename an owned Team under the writer fence, or return its recorded result.
@@ -148,16 +154,17 @@ impl Storage {
             if let Some(admission) = &admission {
                 admit_member_write_in_transaction(&mut tx, admission).await?;
             }
-            let rows = read_run_events_through(tx.connection(), request.run, i64::MAX).await?;
-            if rows.is_empty() {
+            let history = tx.0.current_writer_history(request.run).await?;
+            let rows = history.events();
+            if rows.iter().next().is_none() {
                 return Err(LedgerError::RunActorRequired);
             }
-            let current = projection(&rows)?;
+            let current = history.projection()?;
             let owner = current.operator_id().ok_or(LedgerError::RunActorRequired)?;
             let placement_event_id = match (request.actor, request.member) {
                 (SeatingActor::Operator { operator_id }, None) if operator_id == owner => None,
                 (SeatingActor::Member { .. }, Some((binding, expected))) => {
-                    if placement(&current, &rows, request.actor, binding)? != expected {
+                    if placement(current, rows, request.actor, binding)? != expected {
                         return Err(LedgerError::SeatBindingChanged);
                     }
                     Some(expected)
@@ -372,14 +379,15 @@ pub(super) async fn team_name_storage_contract(
         actor: &owner,
         member: None,
     };
-    assert_eq!(
-        storage.rename_team(rename(), || Ok(())).await.unwrap(),
-        new_name
-    );
-    assert_eq!(
-        storage.rename_team(rename(), || Ok(())).await.unwrap(),
-        new_name
-    );
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&first).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    for _ in 0..2 {
+        let (renamed, _, rows) =
+            member_discovery_tests::counted_rows(storage.rename_team(rename(), || Ok(()))).await;
+        assert_eq!(renamed.unwrap(), new_name);
+        assert!(rows <= 1, "rename decoded {rows} history rows");
+    }
     let renamed_history = storage.read_run_events(&first).await.unwrap();
     assert_eq!(renamed_history.len(), original_history.len() + 1);
     assert_eq!(
