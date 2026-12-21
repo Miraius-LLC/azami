@@ -3561,13 +3561,26 @@ pub mod native_input {
     }
     #[cfg(all(test, target_os = "macos"))]
     mod macos_socket_fixture {
-        use std::num::NonZeroU64;
-        use tokio::{
-            io::AsyncReadExt as _,
-            net::{UnixListener, UnixStream},
+        use std::{
+            io::{ErrorKind, Read as _},
+            num::NonZeroU64,
         };
+        use tokio::net::{UnixListener, UnixStream};
 
         use super::*;
+
+        fn buffered_input(peer: UnixStream) -> Vec<u8> {
+            // The sender has finished. Read the bytes it queued without waiting
+            // for EOF, which also depends on any inherited sender descriptors.
+            let mut peer = peer.into_std().unwrap();
+            let mut bytes = Vec::new();
+            match peer.read_to_end(&mut bytes) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => panic!("could not read fixture input: {error}"),
+            }
+            bytes
+        }
 
         #[tokio::test]
         async fn macos_switch_during_final_input_check_sends_zero_bytes() {
@@ -3616,7 +3629,7 @@ pub mod native_input {
             let host = Switched(expected.clone());
             let offer = Delivery::default();
             let mut stage = DeadlineStage::Connect;
-            let (outcome, received) = tokio::join!(
+            let (outcome, accepted) = tokio::join!(
                 submit_macos_claude(
                     &offer,
                     &host,
@@ -3630,18 +3643,14 @@ pub mod native_input {
                     || false,
                     &mut stage,
                 ),
-                async {
-                    let (mut connection, _) = listener.accept().await.unwrap();
-                    let mut bytes = Vec::new();
-                    connection.read_to_end(&mut bytes).await.unwrap();
-                    bytes
-                },
+                listener.accept(),
             );
             assert_eq!(
                 outcome,
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
             );
-            assert!(received.is_empty());
+            let (peer, _) = accepted.unwrap();
+            assert!(buffered_input(peer).is_empty());
         }
 
         #[tokio::test(start_paused = true)]
@@ -3684,7 +3693,13 @@ pub mod native_input {
             cases.push(("partial", uid, expected.clone(), Some(expected.clone())));
 
             for (name, uid, expected, observed) in cases {
-                let stream = UnixStream::connect(&path).await.unwrap();
+                let connected = UnixStream::connect(&path)
+                    .await
+                    .unwrap()
+                    .into_std()
+                    .unwrap();
+                // Reproduce a child retaining the descriptor after the writer returns.
+                let stream = UnixStream::from_std(connected.try_clone().unwrap()).unwrap();
                 let (peer, _) = listener.accept().await.unwrap();
                 let large_payload;
                 let payload = if name == "partial" {
@@ -3709,16 +3724,8 @@ pub mod native_input {
                     ),
                 )
                 .await;
-                // The writer has returned and dropped its stream. Inspect the
-                // bytes already queued by the kernel without waiting for reactor
-                // readiness on the paused clock or for an inherited writer descriptor to close.
-                let mut received = Vec::new();
-                let mut peer = peer.into_std().unwrap();
-                match std::io::Read::read_to_end(&mut peer, &mut received) {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => panic!("read socket bytes for {name}: {error}"),
-                }
+                let received = buffered_input(peer);
+                drop(connected);
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
