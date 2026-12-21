@@ -1,5 +1,6 @@
 use azami_cli::{
-    Failure, MemberAddition, MemberArgs, added_member_id, enrolled_create_id, member_add_intent,
+    Failure, MemberAddRecovery, MemberAddition, MemberArgs, added_member_id, enrolled_create_id,
+    member_add_intent,
 };
 use azami_client::{
     ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
@@ -387,8 +388,30 @@ impl Team {
                 formation_notice_language: Some(language.tag().into()),
                 ..Default::default()
             },
+            inputs: intent,
             attempted: false,
+            failure: None,
         })
+    }
+
+    pub(super) async fn recorded(
+        &self,
+        enrolled: &Enrolled,
+        addition: &Addition,
+    ) -> Result<bool, Failure> {
+        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
+        let client = enrolled
+            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
+            .await?;
+        let intent = addition
+            .request
+            .seating_intent
+            .as_deref()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        addition
+            .recovery(&self.actor)
+            .confirmed(&client, intent)
+            .await
     }
 
     pub(super) async fn confirm(
@@ -453,7 +476,20 @@ impl ClosureReview {
 pub(super) struct Addition {
     pub(super) rows: Vec<(String, String, String, azami_plugin_herdr::picker::Activity)>,
     request: ApplySeatingPlanRequest,
+    inputs: Vec<MemberAddition>,
     pub(super) attempted: bool,
+    pub(super) failure: Option<Failure>,
+}
+
+impl Addition {
+    pub(super) fn recovery<'a>(&'a self, actor: &'a MemberArgs) -> MemberAddRecovery<'a> {
+        MemberAddRecovery {
+            actor,
+            operator: false,
+            additions: &self.inputs,
+            command_id: &self.request.command_id,
+        }
+    }
 }
 
 #[cfg(test)]

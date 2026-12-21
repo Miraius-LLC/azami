@@ -4971,7 +4971,11 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(popup, Some(picker::Scenario::Create("ja", _))) {
+        let proxy = if matches!(
+            popup,
+            Some(picker::Scenario::Create("ja", _))
+                | Some(picker::Scenario::Create("en", picker::Guide::Supported))
+        ) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;

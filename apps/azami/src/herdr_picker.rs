@@ -750,27 +750,53 @@ impl Popup {
     }
 
     async fn confirm_addition(&mut self) {
-        if let (Some(team), Some(enrolled), Some(addition)) =
-            (&self.team, &self.enrolled, &self.addition)
-            && let Err(message) = recheck_local_seats(
-                self.origin.pane.as_deref(),
-                enrolled.node(),
-                team.selected_bindings(),
-                "herdr-picker-add-changed",
-            )
-            .await
-        {
-            if !addition.attempted {
-                self.addition = None;
-            }
-            self.message = Some(message);
-            return;
-        }
         let (Some(team), Some(enrolled), Some(addition)) =
             (&self.team, &self.enrolled, &mut self.addition)
         else {
             return;
         };
+        let (actor, _) = team.source();
+        addition.failure = None;
+        if addition.attempted {
+            // A committed addition is independent of the selected windows' current bindings.
+            match team.recorded(enrolled, addition).await {
+                Ok(true) => {
+                    if let Some(addition) = self.addition.take() {
+                        self.addition_result = Some((addition, None));
+                    }
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    addition.failure = Some(error);
+                    self.message = Some("herdr-picker-add-unknown");
+                    return;
+                }
+            }
+        }
+
+        if let Err(message) = recheck_local_seats(
+            self.origin.pane.as_deref(),
+            enrolled.node(),
+            team.selected_bindings(),
+            "herdr-picker-add-changed",
+        )
+        .await
+        {
+            if addition.attempted {
+                addition.failure = Some(
+                    addition
+                        .recovery(actor)
+                        .failure(azami_client::ClientError::OutcomeUnknown),
+                );
+                self.message = Some("herdr-picker-add-unknown");
+            } else {
+                self.addition = None;
+                self.message = Some(message);
+            }
+            return;
+        }
+
         addition.attempted = true;
         match team.confirm(enrolled, addition).await {
             Ok(notice) => {
@@ -778,14 +804,20 @@ impl Popup {
                     self.addition_result = Some((addition, notice));
                 }
             }
-            Err(Failure::MemberConnection(
-                azami_client::ClientError::OutcomeUnknown
-                | azami_client::ClientError::DeadlineExceeded
-                | azami_client::ClientError::Unavailable
-                | azami_client::ClientError::ServerErrorUnknown,
-            )) => self.message = Some("herdr-picker-add-unknown"),
-            Err(Failure::MemberConnection(error)) => self.message = Some(create::refusal(error)),
-            Err(_) => self.message = Some("herdr-picker-source-unavailable"),
+            Err(Failure::MemberConnection(error)) => {
+                self.message = Some(match error {
+                    azami_client::ClientError::OutcomeUnknown
+                    | azami_client::ClientError::DeadlineExceeded
+                    | azami_client::ClientError::Unavailable
+                    | azami_client::ClientError::ServerErrorUnknown => "herdr-picker-add-unknown",
+                    _ => create::refusal(error),
+                });
+                addition.failure = Some(addition.recovery(actor).failure(error));
+            }
+            Err(error) => {
+                self.message = Some("herdr-picker-source-unavailable");
+                addition.failure = Some(error);
+            }
         }
     }
 

@@ -2584,6 +2584,111 @@ pub fn member_add_intent(
     intent.to_string().into_bytes()
 }
 
+/// The original authority and inputs used to look up an add-only seating command.
+pub struct MemberAddRecovery<'a> {
+    pub actor: &'a MemberArgs,
+    pub operator: bool,
+    pub additions: &'a [MemberAddition],
+    pub command_id: &'a str,
+}
+
+impl MemberAddRecovery<'_> {
+    fn retry_command(&self) -> String {
+        let mut command = format!(
+            "azami member add --team={} --command-id={}",
+            quote_shell_word(&self.actor.run),
+            quote_shell_word(self.command_id),
+        );
+        if self.operator {
+            command.push_str(" --operator");
+        }
+        for item in self.additions {
+            let flag = if item.creates_role {
+                "--new-role"
+            } else {
+                "--add"
+            };
+            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
+            command.push_str(&format!(" {flag}={pair}"));
+        }
+        command
+    }
+
+    /// Report a seating failure with the same-command guidance used by the CLI.
+    pub fn failure(&self, error: ClientError) -> Failure {
+        let failure = run_write_failure(error, "member-add", self.command_id, &self.actor.run);
+        let failure = if self.operator {
+            failure.for_operator()
+        } else {
+            failure
+        };
+        failure.with_same_command_retry(self.retry_command(), false)
+    }
+
+    async fn read_view(
+        &self,
+        client: &Client,
+        team_name: Option<String>,
+        intent: &[u8],
+    ) -> Result<ReadPickerViewResponse, Failure> {
+        client
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: team_name.is_none().then(|| self.actor.run.clone()),
+                team_name,
+                seating_command_id: Some(self.command_id.into()),
+                seating_intent: Some(intent.to_vec()),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| {
+                if error.code() == "team_name_not_found" {
+                    Failure::TeamNameNotFound {
+                        operator: self.operator,
+                    }
+                } else {
+                    self.failure(error)
+                }
+            })
+    }
+
+    /// Look up the original command without resolving current panes or writing seats.
+    pub async fn confirmed(&self, client: &Client, intent: &[u8]) -> Result<bool, Failure> {
+        let view = self.read_view(client, None, intent).await?;
+        if view.committed_seating_run_id.is_none() {
+            return Ok(false);
+        }
+        self.recorded_additions(&view)
+            .map(|_| true)
+            .ok_or_else(|| self.failure(ClientError::OutcomeUnknown))
+    }
+
+    fn additions_from_seats(&self, seats: &[azami_client::PickerSeat]) -> Option<Vec<AddedMember>> {
+        self.additions
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let member_id = added_member_id(self.command_id, index, &item.role);
+                let seat = seats
+                    .iter()
+                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)?;
+                Some(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn recorded_additions(&self, view: &ReadPickerViewResponse) -> Option<Vec<AddedMember>> {
+        if view.committed_seating_run_id.as_deref() != Some(self.actor.run.as_str()) {
+            return None;
+        }
+        self.additions_from_seats(&view.seating.as_option()?.seats)
+    }
+}
+
 impl MemberAddArgs {
     fn intent(&self) -> Result<Vec<u8>, Failure> {
         let invalid = || Failure::InvalidSeatingSelection {
@@ -2610,59 +2715,13 @@ impl MemberAddArgs {
         Ok(intent)
     }
 
-    fn retry_command(&self, id: &str) -> String {
-        let mut command = format!(
-            "azami member add --team={} --command-id={}",
-            quote_shell_word(&self.actor.run),
-            quote_shell_word(id),
-        );
-        if self.operator {
-            command.push_str(" --operator");
+    fn recovery<'a>(&'a self, id: &'a str) -> MemberAddRecovery<'a> {
+        MemberAddRecovery {
+            actor: &self.actor,
+            operator: self.operator,
+            additions: &self.additions,
+            command_id: id,
         }
-        for item in &self.additions {
-            let flag = if item.creates_role {
-                "--new-role"
-            } else {
-                "--add"
-            };
-            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
-            command.push_str(&format!(" {flag}={pair}"));
-        }
-        command
-    }
-
-    fn additions_from_seats(
-        &self,
-        id: &str,
-        seats: &[azami_client::PickerSeat],
-    ) -> Option<Vec<AddedMember>> {
-        self.additions
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let member_id = added_member_id(id, index, &item.role);
-                let seat = seats
-                    .iter()
-                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)?;
-                Some(AddedMember {
-                    role_id: item.role.clone(),
-                    member_id,
-                    node_id: seat.node_id.clone(),
-                    pane_id: seat.pane_id.clone(),
-                })
-            })
-            .collect()
-    }
-
-    fn recorded_additions(
-        &self,
-        id: &str,
-        view: &ReadPickerViewResponse,
-    ) -> Option<Vec<AddedMember>> {
-        if view.committed_seating_run_id.as_deref() != Some(self.actor.run.as_str()) {
-            return None;
-        }
-        self.additions_from_seats(id, &view.seating.as_option()?.seats)
     }
 
     /// Execute one add-only batch, looking up historical intent before labels.
@@ -2688,30 +2747,10 @@ impl MemberAddArgs {
             return Err(Failure::InvalidArguments);
         }
         let naming = team_name.is_some();
-        let failure = |error, run: &str| {
-            let failure = run_write_failure(error, "member-add", &id, run);
-            if self.operator {
-                failure.for_operator()
-            } else {
-                failure
-            }
-        };
-        let view = client
-            .read_picker_view(ReadPickerViewRequest {
-                run_id: (!naming).then(|| self.actor.run.clone()),
-                team_name,
-                seating_command_id: Some(id.clone()),
-                seating_intent: Some(intent.clone()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                if error.code() == "team_name_not_found" {
-                    Failure::TeamNameNotFound { operator: true }
-                } else {
-                    failure(error, &self.actor.run)
-                }
-            })?;
+        let view = self
+            .recovery(&id)
+            .read_view(client, team_name, &intent)
+            .await?;
         let seating = view
             .seating
             .as_option()
@@ -2720,12 +2759,10 @@ impl MemberAddArgs {
             self.actor.run.clone_from(&seating.run_id);
             intent = self.intent()?;
         }
-        let unknown = || {
-            failure(ClientError::OutcomeUnknown, &self.actor.run)
-                .with_same_command_retry(self.retry_command(&id), false)
-        };
+        let recovery = self.recovery(&id);
+        let unknown = || recovery.failure(ClientError::OutcomeUnknown);
         let added = if view.committed_seating_run_id.is_some() {
-            self.recorded_additions(&id, &view).ok_or_else(unknown)?
+            recovery.recorded_additions(&view).ok_or_else(unknown)?
         } else {
             let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
@@ -2774,31 +2811,23 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .await
-                .map_err(|error| {
-                    failure(error, &self.actor.run)
-                        .with_same_command_retry(self.retry_command(&id), false)
-                })?;
+                .map_err(|error| recovery.failure(error))?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
             if result.added_seats.is_empty() && !creates_role {
                 // Older Servers omit the receipt for existing Roles.
-                let recorded = client
-                    .read_picker_view(ReadPickerViewRequest {
-                        run_id: Some(self.actor.run.clone()),
-                        seating_command_id: Some(id.clone()),
-                        seating_intent: Some(intent),
-                        ..Default::default()
-                    })
+                let recorded = recovery
+                    .read_view(client, None, &intent)
                     .await
                     .map_err(|_| unknown())?;
-                self.recorded_additions(&id, &recorded)
-                    .ok_or_else(unknown)?
+                recovery.recorded_additions(&recorded).ok_or_else(unknown)?
             } else {
                 if result.added_seats.len() != self.additions.len() {
                     return Err(unknown());
                 }
-                self.additions_from_seats(&id, &result.added_seats)
+                recovery
+                    .additions_from_seats(&result.added_seats)
                     .ok_or_else(unknown)?
             }
         };

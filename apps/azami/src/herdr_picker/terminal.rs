@@ -536,6 +536,11 @@ fn review(
                 .iter()
                 .map(|(_, role, pane, _)| format!("{role}  →  {pane}")),
         );
+        if let Some(failure) = &addition.failure {
+            let report = failure.report();
+            // Keep retries inside the Picker so they retain the confirmed window bindings.
+            lines.extend(report.next_commands.into_iter().map(str::to_owned));
+        }
         if let Some(seat) = popup.seats.get(popup.team_index) {
             let rows = addition
                 .rows

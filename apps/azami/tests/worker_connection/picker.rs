@@ -449,8 +449,9 @@ pub(super) async fn exercise(
     assert!(refreshed.contains("demo") && refreshed.contains("lead"));
     popup.press(b"E\r");
     tokio::task::block_in_place(|| popup.frame(review));
-    let lost =
-        proxy.map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
+    let lost = proxy
+        .filter(|_| ja)
+        .map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
     popup.press(b"c");
     if let Some(lost) = lost {
         tokio::time::timeout(Duration::from_secs(5), lost.arrived)
@@ -686,8 +687,66 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| seated.ready_pane("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
         tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        let lost = proxy
+            .expect("the supported English fixture has a response proxy")
+            .hold_next("POST /azami.v1.FormationService/ApplySeatingPlan ".into());
         seated.press(b"c");
+        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lost.forward.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.contains(" 200 "), "{response}");
+        let unconfirmed =
+            tokio::task::block_in_place(|| seated.frame("Seating result is unconfirmed."));
+        assert!(
+            unconfirmed.contains("check the same command"),
+            "{unconfirmed}"
+        );
+        assert!(
+            !unconfirmed.contains("azami member add --team"),
+            "{unconfirmed}"
+        );
+        drop(lost.return_response);
+        let committed = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(committed.seated_roles, 4);
+        change_addition_window(true);
+        let lookup = proxy
+            .unwrap()
+            .hold_next("POST /azami.v1.FormationService/ReadPickerView ".into());
+        seated.press(b"c");
+        tokio::time::timeout(Duration::from_secs(5), lookup.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lookup.forward.send(()).unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), lookup.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(read.contains(" 200 "), "{read}");
+        lookup.return_response.send(()).unwrap();
         tokio::task::block_in_place(|| seated.frame("Seats added."));
+        let reconciled = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(reconciled.seated_roles, committed.seated_roles);
+        assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
+        change_addition_window(false);
         let mut added_seats =
             collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let delta = added_seats.remove("lead-pane").unwrap();
