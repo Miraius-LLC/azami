@@ -676,7 +676,7 @@ mod tests {
             fs::create_dir(&directory).unwrap();
             plan.working_directory = directory.clone();
             plan.executable = directory.join("worker binary");
-            super::executable_fixture::write_executable(
+            crate::executable_fixture::write_executable(
                 &plan.executable,
                 b"#!/bin/sh\nexit 0\n",
                 0o700,
@@ -914,7 +914,3 @@ mod tests {
         assert_eq!(fs::read(&paths.plist).unwrap(), b"independent definition");
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "../../../../tests/support/executable.rs"]
-mod executable_fixture;

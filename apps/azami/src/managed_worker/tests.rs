@@ -187,7 +187,7 @@ impl Fixture {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = std::fs::canonicalize(directory.path()).unwrap();
         let executable = root.join("candidate");
-        executable_fixture::write_executable(
+        crate::executable_fixture::write_executable(
             &executable,
             format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
             0o500,
@@ -562,7 +562,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     }
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    executable_fixture::write_executable(
+    crate::executable_fixture::write_executable(
         candidate,
         "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n",
         0o700,
@@ -604,7 +604,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             .await
             .is_err()
     );
-    executable_fixture::write_executable(
+    crate::executable_fixture::write_executable(
         candidate,
         format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
         0o700,
@@ -1028,7 +1028,3 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     .unwrap();
     result.unwrap();
 }
-
-#[cfg(unix)]
-#[path = "../../../../tests/support/executable.rs"]
-mod executable_fixture;

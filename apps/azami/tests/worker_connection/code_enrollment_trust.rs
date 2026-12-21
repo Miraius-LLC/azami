@@ -388,7 +388,7 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     let home = scratch.path().join("requester");
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    executable_fixture::write_executable(bin.join("claude"), "#!/bin/sh\nexit 1\n", 0o755);
+    crate::executable_fixture::write_executable(bin.join("claude"), "#!/bin/sh\nexit 1\n", 0o755);
 
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
@@ -503,7 +503,7 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
     let home = scratch.path().join("requester");
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    executable_fixture::write_executable(bin.join("claude"), "#!/bin/sh\nexit 1\n", 0o755);
+    crate::executable_fixture::write_executable(bin.join("claude"), "#!/bin/sh\nexit 1\n", 0o755);
     let ca = FixtureCa::new();
     let first = Server::start(&scratch.path().join("first"), &ca, false).await;
     let second = Server::start(&scratch.path().join("second"), &ca, false).await;
@@ -595,7 +595,3 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
     );
     assert_eq!(load_worker_origin(&saved_origin).unwrap(), second.origin);
 }
-
-#[cfg(unix)]
-#[path = "../../../../tests/support/executable.rs"]
-mod executable_fixture;

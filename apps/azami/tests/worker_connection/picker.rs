@@ -1207,7 +1207,7 @@ pub(super) async fn exercise_read_guards(
 
     let stub = fixture.directory.0.join("slow-git");
     std::fs::create_dir(&stub).unwrap();
-    executable_fixture::write_executable(
+    crate::executable_fixture::write_executable(
         stub.join("git"),
         "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
         0o700,
@@ -1965,7 +1965,3 @@ pub(super) async fn exercise_legacy_language(
             .contains("Seats added to Team \"demo\".")
     );
 }
-
-#[cfg(unix)]
-#[path = "../../../../tests/support/executable.rs"]
-mod executable_fixture;

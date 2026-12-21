@@ -874,7 +874,7 @@ mod tests {
                 process_generation = process_generation.saturating_add(1);
             }
             let fallback = directory.path().join("fallback");
-            super::executable_fixture::write_executable(
+            crate::delivery::executable_fixture::write_executable(
                 &fallback,
                 "#!/bin/sh\n: > \"$(dirname \"$0\")/stdio-started\"\n",
                 0o700,
@@ -1300,7 +1300,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "../../../../../tests/support/executable.rs"]
-mod executable_fixture;

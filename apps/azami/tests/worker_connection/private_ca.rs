@@ -324,7 +324,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir(&approver).unwrap();
     let claude = bin.join("claude");
-    executable_fixture::write_executable(&claude, "#!/bin/sh\nexit 1\n", 0o755);
+    crate::executable_fixture::write_executable(&claude, "#!/bin/sh\nexit 1\n", 0o755);
 
     let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
     let bundle = success(
@@ -478,7 +478,3 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         )]),
     );
 }
-
-#[cfg(unix)]
-#[path = "../../../../tests/support/executable.rs"]
-mod executable_fixture;
