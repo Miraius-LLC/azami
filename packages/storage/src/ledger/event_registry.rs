@@ -1518,7 +1518,7 @@ mod tests {
             .unwrap();
     }
 
-    async fn postgres_fixture_name(admin: &sqlx::PgPool) -> String {
+    async fn postgres_fixture_name<'e>(admin: impl sqlx::postgres::PgExecutor<'e>) -> String {
         let name: String =
             sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
                 .fetch_one(admin)

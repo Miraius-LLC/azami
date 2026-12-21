@@ -1794,9 +1794,9 @@ mod tests {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");
         let options: PgConnectOptions = url.parse().unwrap();
-        let setup = super::connect(&url).await.unwrap();
+        let mut setup = PgConnection::connect_with(&options).await.unwrap();
         sqlx::query("CREATE DATABASE azami_fresh_startup")
-            .execute(&setup)
+            .execute(&mut setup)
             .await
             .unwrap();
         #[expect(
@@ -1879,7 +1879,7 @@ mod tests {
         assert_eq!(generation, 1);
         pool.close().await;
         sqlx::query("DROP DATABASE azami_fresh_startup")
-            .execute(&setup)
+            .execute(&mut setup)
             .await
             .unwrap();
     }
