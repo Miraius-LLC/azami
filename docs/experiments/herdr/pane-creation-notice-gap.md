@@ -45,6 +45,15 @@ socket. Wait for its initial snapshot before each report, then time the
 actual published `PaneUpdated` carrying the new identity. The probe only
 emits milestone timestamps and leaves the production wait unchanged.
 
+For a targeted-read follow-up, reuse the ten-pane fixture with
+`HERDR_GAP_CHECK_ORDERING=1`. On each pane, call `pane.get` once before
+issuing the report and once immediately after its response, with the same
+ID. Record whether each read contains the new session and the duration
+of the read. The two orders represent an early sibling hook and a
+post-report signal. The criterion is a correct ID on every post-report
+read. Early reads must not supply that ID. This isolates the necessary
+ordering and does not measure full Worker delivery.
+
 ## Conditions
 
 - Baseline Azami revision `6a711055fb1b771f015abb192b711d498bcd5058`,

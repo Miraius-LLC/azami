@@ -2,6 +2,7 @@ import { connect, type Socket } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 
 const [herdr, mode = "before", probe] = process.argv.slice(2);
+const checkOrdering = process.env.HERDR_GAP_CHECK_ORDERING === "1";
 if (!herdr?.startsWith("/") || !["before", "after"].includes(mode)) {
   throw Error("usage: bun run.ts /absolute/path/to/herdr before|after");
 }
@@ -161,12 +162,24 @@ try {
   for (let index = 0; index < created.length; index++) {
     const pane = created[index];
     const id = crypto.randomUUID();
+    const get = async () => {
+      const at = clock();
+      const response = await request("pane.get", { pane_id: pane });
+      if (response.pane?.pane_id !== pane) throw Error("pane.get targets the wrong pane");
+      return { current: response.pane.agent_session?.value === id, ms: elapsed(clock(), at) };
+    };
+    const prior = checkOrdering ? await get() : undefined;
     const at = clock();
     await cli(["pane", "report-agent-session", "--agent", "codex",
       "--source", "herdr:codex", "--agent-session-id", id, pane]);
+    const after = prior ? await get() : undefined;
     const wanted = panes(await request("session.snapshot"))
       .find(candidate => candidate.pane_id === pane)?.agent_session;
     if (wanted?.value !== id) throw Error("snapshot lacks the reported identity");
+    if (prior && after) {
+      if (prior.current || !after.current) throw Error("unexpected pane.get identity");
+      console.log(JSON.stringify({ mode, index, kind: "targeted-read-order", prior, after }));
+    }
     await Bun.sleep(250);
     console.log(JSON.stringify({ mode, index, kind: "identity",
       plugin: plugin.events.filter(event => event.at >= at).map(event => ({ type: event.type, ms: elapsed(event.at, at) })),
