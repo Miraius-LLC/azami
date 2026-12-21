@@ -476,6 +476,7 @@ async fn submit_body(
                     tracking.codex_unconfirmed
                         || (reconciliation != CodexReconciliation::None
                             && message.message_id.starts_with("message:")),
+                    &tracking.history_scans,
                 ),
                 (
                     |session: &str, route| {
@@ -700,6 +701,8 @@ impl DirectWindow {
 pub(super) struct DirectTracking {
     #[cfg(unix)]
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)]
+    history_scans: Arc<std::sync::atomic::AtomicU8>,
     started: Arc<DirectStart>,
     window: Arc<DirectWindow>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
@@ -750,6 +753,8 @@ impl DirectWindows {
 struct Attempt {
     #[cfg(unix)]
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)]
+    history_scans: Arc<std::sync::atomic::AtomicU8>,
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
@@ -863,6 +868,8 @@ impl DirectDeliveries {
         let attempt = Attempt {
             #[cfg(unix)]
             queue_reported: Arc::default(),
+            #[cfg(unix)]
+            history_scans: Arc::default(),
             offer,
             window,
             retry_delay: None,
@@ -1080,6 +1087,8 @@ impl DirectDeliveries {
             DirectTracking {
                 #[cfg(unix)]
                 queue_reported: attempt.queue_reported.clone(),
+                #[cfg(unix)]
+                history_scans: attempt.history_scans.clone(),
                 started: attempt.started.clone(),
                 window: attempt.window.clone(),
                 cancelled: attempt.cancelled.clone(),

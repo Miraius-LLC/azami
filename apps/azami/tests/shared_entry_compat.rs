@@ -8738,13 +8738,25 @@ case "$*" in
         fi
         printf '%s\n' '{"id":3,"result":{"data":[]}}'
         IFS= read -r history
-        case "$history" in *'"method":"thread/read"'*'"includeTurns":true'*) ;; *) exit 1 ;; esac
         status=idle
         if [ -f "$HOME/reviewer-busy" ]; then status=active; fi
-        printf '{"id":4,"result":{"thread":{"id":"%s","status":{"type":"%s"},"turns":[]}}}\n' "$thread" "$status"
+        case "$history" in
+          *'"method":"thread/turns/list"'*)
+            printf '%s\n' '{"id":4,"result":{"data":[],"nextCursor":null}}'
+            IFS= read -r history
+            case "$history" in *'"method":"thread/read"'*'"includeTurns":false'*) ;; *) exit 1 ;; esac
+            printf '{"id":5,"result":{"thread":{"id":"%s","status":{"type":"%s"}}}}\n' "$thread" "$status"
+            queue_id=6
+            ;;
+          *'"method":"thread/read"'*'"includeTurns":true'*)
+            printf '{"id":4,"result":{"thread":{"id":"%s","status":{"type":"%s"},"turns":[]}}}\n' "$thread" "$status"
+            queue_id=5
+            ;;
+          *) exit 1 ;;
+        esac
         IFS= read -r queue
         case "$queue" in *'"method":"thread/queue/list"'*) ;; *) exit 1 ;; esac
-        printf '%s\n' '{"id":5,"result":{"data":[]}}'
+        printf '{"id":%s,"result":{"data":[]}}\n' "$queue_id"
         IFS= read -r queue || exit 0
         ;;
     esac

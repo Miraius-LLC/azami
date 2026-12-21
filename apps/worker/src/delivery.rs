@@ -714,7 +714,7 @@ fn classify(
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
-    use std::{borrow::Cow, path::PathBuf, process::Stdio, time::Duration};
+    use std::{borrow::Cow, path::PathBuf, process::Stdio, sync::atomic::AtomicU8, time::Duration};
 
     use azami_agent_runtime::AgentCatalog;
     use azami_client::{BindDeliverySessionRequest, DeliveryPurpose};
@@ -735,6 +735,11 @@ pub mod native_input {
         None,
         Check,
         WaitForListener,
+    }
+
+    struct CodexHistoryCheck<'a> {
+        reference: &'a str,
+        scans: &'a AtomicU8,
     }
 
     /// Route definitions and presentation messages for native Delivery.
@@ -1000,7 +1005,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
             impl Fn() -> F,
@@ -1012,7 +1022,7 @@ pub mod native_input {
             offer,
             target,
             text,
-            (deadline, reconciliation, codex_unconfirmed),
+            (deadline, reconciliation, codex_unconfirmed, history_scans),
             (codex_queue, watch, check_receipt),
         )
         .await
@@ -1025,7 +1035,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1161,7 +1176,10 @@ pub mod native_input {
                                     }
                                     Ok(())
                                 },
-                                reconcile.then_some(offer.short_reference.as_str()),
+                                reconcile.then_some(CodexHistoryCheck {
+                                    reference: &offer.short_reference,
+                                    scans: history_scans,
+                                }),
                                 (
                                     !offer.recovery_check_id.is_empty(),
                                     host.native_session_is_foreground(&identity),
@@ -1183,7 +1201,7 @@ pub mod native_input {
                             }
                             Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
-                            Ok(codex::QueueReply::NoPickup) => {
+                            Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
                                 return Ok(DirectInput::CodexRecheckOnReconnect);
                             }
                             Ok(codex::QueueReply::Refused) => {
@@ -2751,7 +2769,7 @@ pub mod native_input {
         (permit_expired, verify_window, reconciliation, (held, foreground)): (
             impl Fn() -> bool,
             impl Fn() -> F,
-            Option<&str>,
+            Option<CodexHistoryCheck<'_>>,
             (
                 bool,
                 impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
@@ -2801,7 +2819,7 @@ pub mod native_input {
         } else {
             None
         };
-        if let Some(reference) = reconciliation {
+        if let Some(history) = reconciliation {
             if endpoint.window.is_some()
                 && !checked
                     .flatten()
@@ -2811,7 +2829,13 @@ pub mod native_input {
             }
             let found = until(
                 request.deadline,
-                codex::find_submission(&mut connection, session, delivery_id, reference),
+                codex::find_submission(
+                    &mut connection,
+                    session,
+                    delivery_id,
+                    history.reference,
+                    history.scans,
+                ),
             )
             .await
             .flatten();
@@ -2833,7 +2857,7 @@ pub mod native_input {
                     verify_window().await?;
                     codex::QueueReply::FoundInHistory
                 }
-                _ => codex::QueueReply::Uncertain,
+                _ => codex::QueueReply::ReconciliationIncomplete,
             });
         }
         let message_id = match client_message_id {
@@ -3985,6 +4009,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         Instant::now() + Duration::from_secs(5),
                         CodexReconciliation::None,
                         false,
+                        &AtomicU8::default(),
                     ),
                     (
                         async |session: &str, _: Instant| {
@@ -4040,6 +4065,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Instant::now() + Duration::from_secs(5),
                     CodexReconciliation::None,
                     false,
+                    &AtomicU8::default(),
                 ),
                 (
                     async |_: &str, _: Instant| {
@@ -4231,6 +4257,7 @@ done
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
                             false,
+                            &AtomicU8::default(),
                         ),
                         (
                             async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
@@ -4358,7 +4385,7 @@ done
             use serde_json::{Value, json};
             use tokio_tungstenite::tungstenite::Message;
 
-            let delivery = "delivery:lost-reply";
+            let delivery = "delivery:message:lost-reply";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Message body.", reference);
             let empty = json!({"data": [], "nextCursor": null});
@@ -4374,8 +4401,8 @@ done
                 "items": [{"type": "userMessage", "clientId": delivery}],
             }]});
             use codex::QueueReply;
-            for (reads, expected) in [
-                (vec![queued.clone()], QueueReply::AwaitingPickup),
+            for (reads, expected, prior_scans) in [
+                (vec![queued.clone()], QueueReply::AwaitingPickup, 0),
                 (
                     vec![
                         empty.clone(),
@@ -4383,33 +4410,69 @@ done
                         paged_history,
                     ],
                     QueueReply::FoundInHistory,
+                    0,
                 ),
-                (vec![empty.clone(), in_history], QueueReply::FoundInHistory),
+                (
+                    vec![empty.clone(), in_history],
+                    QueueReply::FoundInHistory,
+                    0,
+                ),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
                     QueueReply::AwaitingPickup,
+                    0,
                 ),
                 (
                     vec![json!({"data": [], "nextCursor": "second-page"}), queued],
                     QueueReply::AwaitingPickup,
+                    0,
                 ),
                 (
                     vec![empty.clone(), Value::Null, empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::ReconciliationIncomplete,
+                    0,
                 ),
                 (
                     vec![empty.clone(), hook_running.clone(), empty.clone()],
-                    QueueReply::Uncertain,
-                ),
-                (
-                    vec![empty.clone(), hook_running, empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::Busy,
+                    0,
                 ),
                 (
                     vec![empty.clone(), idle.clone(), empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::NoPickup,
+                    0,
                 ),
-                (vec![empty.clone(), idle, empty], QueueReply::Uncertain),
+                (
+                    vec![empty.clone(), empty.clone(), idle.clone(), empty.clone()],
+                    QueueReply::NoPickup,
+                    0,
+                ),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data":[{"itemsView":"summary","items":[]}]}),
+                        empty.clone(),
+                    ],
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    std::iter::once(empty.clone())
+                        .chain(
+                            (1..=8).map(
+                                |page| json!({"data": [], "nextCursor": format!("page-{page}")}),
+                            ),
+                        )
+                        .chain(std::iter::once(empty.clone()))
+                        .collect(),
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), empty.clone()],
+                    QueueReply::ReconciliationIncomplete,
+                    2,
+                ),
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
@@ -4420,7 +4483,8 @@ done
                 };
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
-                let reconcile = || {
+                let reconcile = || async {
+                    let history_scans = AtomicU8::new(prior_scans);
                     submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -4436,10 +4500,14 @@ done
                         (
                             || false,
                             async || Ok(()),
-                            Some(reference),
+                            Some(CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
                             (false, std::future::ready(Ok(false))),
                         ),
                     )
+                    .await
                 };
                 assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
                 let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -4452,41 +4520,55 @@ done
                         .await
                         .unwrap();
                     assert!(socket.next().await.unwrap().is_ok());
-                    let mut phase = 0;
+                    let mut history = false;
+                    let mut pages = 0;
                     let mut cursor = Value::Null;
                     for result in reads {
                         let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
                         let mut request: Value = serde_json::from_str(&request).unwrap();
                         assert_eq!(request["params"]["threadId"], SESSION);
-                        if phase == 1 {
-                            assert_eq!(request["method"], "thread/turns/list");
-                            assert_eq!(request["params"]["itemsView"], "summary");
-                            assert_eq!(request["params"]["cursor"], cursor);
-                            if result.get("data").is_some() {
-                                cursor = result["nextCursor"].clone();
-                            } else {
-                                socket
-                                    .send(Message::Text(
-                                        json!({"id": request["id"], "error": {"code": -32601}})
-                                            .to_string()
-                                            .into(),
-                                    ))
-                                    .await
-                                    .unwrap();
-                                request = serde_json::from_str(
-                                    &socket.next().await.unwrap().unwrap().into_text().unwrap(),
-                                )
-                                .unwrap();
-                                assert_eq!(request["method"], "thread/read");
-                                assert_eq!(request["params"]["includeTurns"], true);
-                                phase = 2;
-                            }
-                        } else {
+                        if !history || prior_scans == 2 {
                             assert_eq!(request["method"], "thread/queue/list");
                             assert_eq!(request["params"]["cursor"], cursor);
                             cursor = result["nextCursor"].clone();
-                            if cursor.is_null() {
-                                phase = (phase + 1) % 3;
+                            history = cursor.is_null();
+                        } else if pages == 0 && result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            socket
+                                .send(Message::Text(
+                                    json!({"id": request["id"], "error": {"code": -32601}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await
+                                .unwrap();
+                            request = serde_json::from_str(
+                                &socket.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], true);
+                            history = false;
+                        } else if result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], false);
+                            history = false;
+                        } else {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            assert_eq!(request["params"]["itemsView"], "summary");
+                            assert_eq!(request["params"]["limit"], 16);
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            pages += 1;
+                            cursor = result["nextCursor"].clone();
+                            if pages == 8
+                                || result.is_null()
+                                || (cursor.is_null()
+                                    && result["data"]
+                                        .as_array()
+                                        .is_some_and(|data| !data.is_empty()))
+                            {
+                                history = false;
+                                cursor = Value::Null;
                             }
                         }
                         let reply = if result.is_null() {
@@ -4682,6 +4764,7 @@ done
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
                 ] {
+                    let history_scans = AtomicU8::default();
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -4697,7 +4780,10 @@ done
                         (
                             || false,
                             async || Ok(()),
-                            reconciliation,
+                            reconciliation.map(|reference| CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
                             (false, std::future::ready(Ok(false))),
                         ),
                     )
@@ -4817,6 +4903,7 @@ done
                 stream.read_to_end(&mut bytes).await.unwrap();
                 serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
             };
+            let history_scans = AtomicU8::default();
             let (outcome, payload) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     try_direct_input(
@@ -4829,6 +4916,7 @@ done
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
                             false,
+                            &history_scans,
                         ),
                         (
                             |session: &str, route| {
@@ -4869,6 +4957,7 @@ done
                     Instant::now() + Duration::from_secs(5),
                     CodexReconciliation::None,
                     false,
+                    &history_scans,
                 ),
                 (
                     |_: &str, _| panic!("an uncertain Task notice must not start another input"),
@@ -4898,6 +4987,7 @@ done
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
                             false,
+                            &history_scans,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
                     ),

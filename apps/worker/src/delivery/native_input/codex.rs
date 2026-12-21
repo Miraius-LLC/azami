@@ -1,5 +1,6 @@
 use std::{
     path::Path,
+    sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
 
@@ -279,6 +280,7 @@ pub(super) enum QueueReply {
     Busy,
     FoundInHistory,
     NoPickup,
+    ReconciliationIncomplete,
     Refused,
     Uncertain,
     EndpointUnavailable,
@@ -318,10 +320,17 @@ pub(super) async fn thread_status(
     connection: &mut super::CodexConnection,
     session: &str,
 ) -> Option<ThreadStatus> {
-    let mut id = 6;
+    read_thread_status(connection, &mut 6, session).await
+}
+
+async fn read_thread_status(
+    connection: &mut super::CodexConnection,
+    request_id: &mut u64,
+    session: &str,
+) -> Option<ThreadStatus> {
     let result = read(
         connection,
-        &mut id,
+        request_id,
         "thread/read",
         json!({"threadId": session, "includeTurns": false}),
     )
@@ -347,12 +356,25 @@ pub(super) async fn find_submission(
     session: &str,
     delivery: &str,
     reference: &str,
+    history_scans: &AtomicU8,
 ) -> Option<SubmissionEvidence> {
+    const MAX_HISTORY_SCANS_PER_OFFER: u8 = 2;
     let mut request_id = 3;
     let mut incomplete = false;
     let mut busy = false;
     for read_history in [false, true, false] {
         if read_history {
+            // A positive live queue check stays cheap. Bound requests that
+            // replay a legacy rollout even if the thread reports busy.
+            if history_scans
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |scans| {
+                    (scans < MAX_HISTORY_SCANS_PER_OFFER).then(|| scans + 1)
+                })
+                .is_err()
+            {
+                incomplete = true;
+                continue;
+            }
             match read_history_evidence(connection, &mut request_id, session, delivery, reference)
                 .await
             {
@@ -376,10 +398,10 @@ pub(super) async fn find_submission(
             }
         }
     }
-    if busy {
-        Some(SubmissionEvidence::Busy)
-    } else if incomplete {
+    if incomplete {
         None
+    } else if busy {
+        Some(SubmissionEvidence::Busy)
     } else {
         Some(SubmissionEvidence::Idle)
     }
@@ -423,6 +445,7 @@ async fn read_history_evidence(
     // recent input is visible in a small page of turn summaries.
     let mut cursor = Value::Null;
     let mut cursors = std::collections::HashSet::new();
+    let mut complete = true;
     for page in 0..8 {
         let reply = read_reply(
             connection,
@@ -445,32 +468,28 @@ async fn read_history_evidence(
             return history_has_submission(&result, session, delivery, reference);
         }
         let result = reply.get("result")?;
-        if result["data"]
-            .as_array()?
-            .iter()
-            .any(|turn| turn_has_submission(turn, delivery, reference) == Some(true))
-        {
-            return Some(SubmissionEvidence::InHistory);
+        for turn in result["data"].as_array()? {
+            match turn_has_submission(turn, delivery, reference) {
+                Some(true) => return Some(SubmissionEvidence::InHistory),
+                Some(false) if turn["itemsView"] == "full" => {}
+                _ => complete = false,
+            }
         }
         cursor = match result.get("nextCursor") {
-            Some(Value::String(next)) if cursors.insert(next.clone()) => {
+            Some(Value::String(next)) if !next.is_empty() && cursors.insert(next.clone()) => {
                 Value::String(next.clone())
             }
-            None | Some(Value::Null) => break,
+            None | Some(Value::Null) if complete => {
+                return match read_thread_status(connection, request_id, session).await? {
+                    ThreadStatus::Idle => Some(SubmissionEvidence::Idle),
+                    ThreadStatus::Active => Some(SubmissionEvidence::Busy),
+                    ThreadStatus::NotLoaded => None,
+                };
+            }
             _ => return None,
         };
     }
-    // An unmatched summary is insufficient to establish absence.
-    let result = read(
-        connection,
-        request_id,
-        "thread/read",
-        json!({"threadId": session, "includeTurns": false}),
-    )
-    .await?;
-    let thread = &result["thread"];
-    (thread["id"].as_str() == Some(session) && thread["status"]["type"] == "active")
-        .then_some(SubmissionEvidence::Busy)
+    None
 }
 
 async fn queue_has_submission(
@@ -838,7 +857,12 @@ mod tests {
                     &offer,
                     &TargetId(offer.pane_id.clone()),
                     "Dedicated input",
-                    (budget, CodexReconciliation::None, false),
+                    (
+                        budget,
+                        CodexReconciliation::None,
+                        false,
+                        &AtomicU8::default(),
+                    ),
                     (
                         async |_: &str, _: Instant| panic!("must not select the shared route"),
                         |_: &str, _| true,
