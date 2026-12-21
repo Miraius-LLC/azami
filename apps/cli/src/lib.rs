@@ -5,7 +5,6 @@ mod config;
 mod diagnostics;
 mod failure;
 mod formation;
-pub mod formation_picker;
 mod help;
 pub use failure::EnrollmentFailure;
 mod hook_settings;
