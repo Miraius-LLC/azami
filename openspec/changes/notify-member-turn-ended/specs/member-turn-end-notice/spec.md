@@ -55,8 +55,8 @@ Operator SHALL see the applicable facts in Team status.
 
 In stage 2, Azami SHALL notify the current coordinator once per open
 Task Delivery intent when a check published on the current Worker
-subscription receives no matching response by the existing response
-deadline and still qualifies at the write decision. The notice SHALL
+subscription has no matching response that claimed the same entry
+before the existing deadline and still qualifies at the write decision. The notice SHALL
 describe the missed check without asserting input or turn start.
 
 #### Scenario: A published check goes unanswered
@@ -73,7 +73,7 @@ describe the missed check without asserting input or turn start.
 
 #### Scenario: A check was never published or is resolved
 
-- **WHEN** the subscription is unpolled, a schedule is unarmed after restart, a matching response arrives including ordinary capacity or placement waiting, or the check or head is superseded
+- **WHEN** the subscription is unpolled, a schedule is unarmed after restart, a matching response claims the same entry before the deadline, including a response reporting ordinary capacity or placement waiting, or the check or head is superseded
 - **THEN** Azami records no missed-check notice for that schedule or check
 - **AND** overdue capacity waits without a published check and attempted input with an unknown outcome keep their existing display and recovery
 

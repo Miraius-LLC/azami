@@ -40,8 +40,10 @@
   when the response reports capacity or placement waiting.
 - [ ] 2.2 Verify no notice from an unpolled subscription, an unarmed
   schedule after restart, a retired generation or a superseded head.
-  Use a new published check after restart. Verify that late response,
-  duplicate wake and a lost notice acknowledgement cannot duplicate
+  Use a new published check after restart. When expiry claims first
+  and eligibility still holds, verify exactly one notice even if a late
+  matching response arrives before the notice writer runs. Verify that
+  a duplicate wake or lost notice acknowledgement cannot duplicate
   the notice or authorize more input. Preserve existing display for
   overdue capacity waits without publication and unknown input outcome.
   Verify no full-queue scan is introduced.
