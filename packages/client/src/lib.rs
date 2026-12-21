@@ -167,6 +167,8 @@ pub enum ClientError {
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
     RoleAdditionUnsupported,
+    /// The server negotiated a wire version but lacks exact Message recipient selection.
+    ExactMessageRecipientUnsupported,
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
@@ -570,9 +572,9 @@ impl ClientError {
                 "client_member_credential_rejected"
             }
             Self::MemberBinding(stage) => stage.classification().code(),
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
-                "client_protocol_incompatible"
-            }
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::ExactMessageRecipientUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
@@ -623,7 +625,9 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => 12,
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::ExactMessageRecipientUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
@@ -649,9 +653,9 @@ impl ClientError {
             }
             Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
-            Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
-                RecoveryAction::CheckVersion
-            }
+            Self::RoleAdditionUnsupported
+            | Self::ExactMessageRecipientUnsupported
+            | Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded
             | Self::WaitPreparationDeadlineExceeded(_)
             | Self::FormationReportReaderExpired
@@ -3046,10 +3050,12 @@ impl Client {
                 .iter()
                 .any(|capability| capability == required)
         {
-            return Err(if required == azami_protocol::ROLE_ADDITION_CAPABILITY {
-                ClientError::RoleAdditionUnsupported
-            } else {
-                ClientError::ProtocolIncompatible
+            return Err(match required {
+                azami_protocol::ROLE_ADDITION_CAPABILITY => ClientError::RoleAdditionUnsupported,
+                azami_protocol::EXACT_MESSAGE_RECIPIENT_CAPABILITY => {
+                    ClientError::ExactMessageRecipientUnsupported
+                }
+                _ => ClientError::ProtocolIncompatible,
             });
         }
         Ok((version, response))

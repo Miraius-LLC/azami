@@ -900,6 +900,7 @@ cli-message-rate = 送信回数の上限に達し、記録されませんでし�
 cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
 cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
 cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
+cli-message-exact-recipient-unsupported = 接続先の Azami Server は --member-id に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました

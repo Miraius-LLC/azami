@@ -244,6 +244,9 @@ impl MessageFailure {
             } => "cli-message-rate",
             Error::Capacity => "cli-message-capacity",
             Error::Pending { .. } => "cli-message-pending",
+            Error::Connection(ClientError::ExactMessageRecipientUnsupported) => {
+                "cli-message-exact-recipient-unsupported"
+            }
             Error::Connection(ClientError::ProtocolIncompatible) => "cli-message-incompatible",
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",

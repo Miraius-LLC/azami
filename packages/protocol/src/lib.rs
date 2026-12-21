@@ -122,6 +122,9 @@ pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 /// Negotiated support for v1 shared Formation entry.
 pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
 
+/// Exact Member ID selection for private Messages.
+pub const EXACT_MESSAGE_RECIPIENT_CAPABILITY: &str = "formation.message-exact-recipient";
+
 /// Sensitive, issuer-local proof for one prepared Formation invocation.
 pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
 

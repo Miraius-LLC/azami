@@ -900,6 +900,7 @@ cli-message-rate = The write rate limit was reached before recording. Wait befor
 cli-message-capacity = Capacity was exhausted before recording. Maintenance can free capacity for a new send.
 cli-message-pending = The outcome is pending. The preparation has at most { $seconds } seconds remaining. Repeat the lookup.
 cli-message-incompatible = This server does not support the Message operation. Check that the client and server releases match.
+cli-message-exact-recipient-unsupported = The connected Azami Server does not support --member-id. Ask the Operator to update the Server to a release that supports exact Message recipients, then run the original command again. The command below shows the local CLI version.
 cli-message-lookup-connection = The lookup could not obtain a server reply. The write outcome is still unknown.
 cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
 cli-message-recorded = Recorded Message

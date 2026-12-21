@@ -1,11 +1,12 @@
 //! Two-step Formation command entry over the enrolled Worker's connection.
 
 use azami_protocol::{
-    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
-    FORMATION_REPORT_READER_HEADER, FORMATION_REPORT_READER_TTL_HEADER,
+    EXACT_MESSAGE_RECIPIENT_CAPABILITY, FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER,
+    FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
+    FORMATION_REPORT_READER_TTL_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
-        execute_formation_entry_response::Result as WireResult,
+        execute_formation_entry_response::Result as WireResult, prepare_team_message::Destination,
     },
     formation_entry::Route,
 };
@@ -115,6 +116,23 @@ impl Client {
         mut candidates: impl FnMut(Vec<String>) + Send,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
+        if request.message_write.as_option().is_some_and(|draft| {
+            matches!(draft.destination, Some(Destination::OwnExactMemberId(_)))
+        }) {
+            let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+            retry_unavailable(deadline, async |deadline| {
+                self.negotiate(
+                    &handshake,
+                    &bearer,
+                    deadline,
+                    Some(EXACT_MESSAGE_RECIPIENT_CAPABILITY),
+                    None,
+                    &[MEMBER_CREDENTIAL_CAPABILITY],
+                )
+                .await
+            })
+            .await?;
+        }
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
         let route = u8::try_from(request.route.to_i32())
             .ok()

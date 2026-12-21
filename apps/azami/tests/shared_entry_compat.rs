@@ -8140,6 +8140,8 @@ async fn current_worker_delivers_on_the_previous_server() {
         list["messages"].as_array().unwrap().len()
     };
     let before = recorded_count().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
     let (status, refusal) = fixture
         .invoke_from(
             current,
@@ -8157,8 +8159,19 @@ async fn current_worker_delivers_on_the_previous_server() {
             false,
         )
         .await;
-    assert_eq!(status.code(), Some(2), "{refusal}");
-    assert_eq!(refusal["code"], "invalid_arguments", "{refusal}");
+    let calls = trace.take_all();
+    assert!(calls.contains(&HANDSHAKE), "{calls:?}");
+    assert!(!calls.contains(&PREPARE_ENTRY), "{calls:?}");
+    assert!(!calls.contains(&EXECUTE_ENTRY), "{calls:?}");
+    assert_eq!(status.code(), Some(13), "{refusal}");
+    assert_eq!(refusal["code"], "client_protocol_incompatible", "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("update the Server"),
+        "{refusal}"
+    );
     assert_eq!(recorded_count().await, before);
     send_fixture_direct_message(&fixture, current, "New CLI with an ordinary recipient").await;
     await_fixture_native_input(&capture, "New CLI with an ordinary recipient").await;

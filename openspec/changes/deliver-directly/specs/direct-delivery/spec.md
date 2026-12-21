@@ -22,6 +22,11 @@ its stored body expires.
 - **AND** the reply selects only that Member ID and fails if the sender no longer has a seat on the Team
 - **AND** the sender's own Message lookup omits the reply command
 
+#### Scenario: The Server does not support exact Message recipients
+
+- **WHEN** a CLI using an exact Member ID connects to a Server that does not advertise `formation.message-exact-recipient`
+- **THEN** the CLI reports the unsupported operation and directs the caller to update the Server without sending a preparation or retrying with a Role selector
+
 #### Scenario: An older Worker already received an offer
 
 - **WHEN** the Server has reserved an offer on the previous route
