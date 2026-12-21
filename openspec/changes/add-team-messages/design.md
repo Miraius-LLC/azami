@@ -402,6 +402,12 @@ leave automatic submission disabled once control returns to the caller.
 | Lookup sees an open preparation | `message_outcome_pending` | 9 | true | Lookup. Explain that the write is unsettled and give the remaining time to the preparation deadline if known. |
 | Lookup temporarily cannot reach the Server or times out | `client_unavailable` or `client_deadline_exceeded` | 8 or 7 | true | Lookup. Explain the transport failure without implying a write outcome. |
 | Lookup cannot verify the original outcome | `message_outcome_unavailable` | 9 | false | Empty. Explain that a commit remains possible and ask the caller to confirm with the intended recipient through an existing authorized channel before deciding whether to send again. |
+
+Prepare emits the cross-Team refusal as Connect `FailedPrecondition`
+before destination resolution or reservation. With a newer Server and a
+CLI predating this code, Prepare stops the invocation at
+`client_server_error_unknown` (exit 14). Upgrade the CLI for the relay
+guidance and exit 5.
 | Exact read missing or not visible | `message_not_found` | 5 | false | `azami message read --team SOURCE-TEAM-ID` for the verified reader's inbox. |
 
 A recorded write or authorized receipt lookup succeeds independently of the

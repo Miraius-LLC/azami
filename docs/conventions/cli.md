@@ -659,6 +659,9 @@ coordinator to relay the Message. The cross-Team refusal is
 based on your source seat and appears regardless of the target's existence
 or state. Unavailable destinations otherwise use
 `message_destination_unavailable`.
+Upgrade the CLI for the relay guidance and exit 5. An older CLI paired with
+the updated Server stops at Prepare with `client_server_error_unknown`
+and exit 14.
 
 Use `azami message read` for the latest
 received Message, `azami message read --history` for the paged inbox,
