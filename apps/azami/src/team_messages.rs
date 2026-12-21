@@ -1142,6 +1142,15 @@ fn write_page(
             writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
                 .map_err(Failure::OutputFailed)?;
         }
+        if !receipt.operator_sender
+            && let Some(reply) = azami_message::formation::message_reply_command(
+                &receipt.source_team_id,
+                &receipt.source_member_id,
+                &receipt.recipient_team_id,
+            )
+        {
+            writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
+        }
         let body = item
             .body
             .as_deref()

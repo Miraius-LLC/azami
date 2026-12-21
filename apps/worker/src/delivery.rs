@@ -2112,7 +2112,7 @@ pub mod native_input {
                 display_address(
                     &message.source_team_name,
                     &message.source_team_id,
-                    &message_sender_label(&message.source_member_id),
+                    &message.source_member_id,
                 )
             };
             let address = if short.is_some() {
@@ -2128,6 +2128,16 @@ pub mod native_input {
                 } else {
                     format!("{sender} → {recipient}")
                 }
+            };
+            let address = if !message.operator_sender
+                && let Some(reply) = azami_message::formation::message_reply_command(
+                    &message.source_team_id,
+                    &message.source_member_id,
+                    &offer.run_id,
+                ) {
+                format!("{address}\n{reply}")
+            } else {
+                address
             };
             if let Some(body) = private_body {
                 return Ok(append_frame(&format!("{address}\n{body}")));
@@ -2197,20 +2207,6 @@ pub mod native_input {
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
-    }
-
-    fn message_sender_label(member: &str) -> Cow<'_, str> {
-        match member.strip_prefix("member-") {
-            Some(suffix)
-                if suffix.len() == 64
-                    && suffix
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
-            {
-                Cow::Owned(format!("member-{}…", &suffix[..8]))
-            }
-            _ => Cow::Borrowed(member),
-        }
     }
 
     fn display_address(name: &str, team: &str, member: &str) -> String {
@@ -5621,6 +5617,19 @@ done
                     inline,
                     "source-team/lead\n確認してください。\n\n[azami-delivery:v3 5a17c0de]"
                 );
+                let member = format!("member-{}", "a".repeat(64));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id.clone_from(&offer.run_id);
+                message.source_member_id.clone_from(&member);
+                let same_team =
+                    render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
+                        .unwrap();
+                assert!(same_team.contains(&format!(
+                    "azami message write member --member='{member}' --team='run:destination-team'"
+                )));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id = "run:source-team".into();
+                message.source_member_id = "lead".into();
                 offer.short_reference.clear();
             }
         }
@@ -6055,18 +6064,6 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert!(!dir.path().join("transcript").exists());
         }
 
-        #[test]
-        fn message_sender_label_preserves_ordinary_member_ids() {
-            for member in [
-                "lead".to_owned(),
-                "member-8".into(),
-                format!("member-{}", "f".repeat(63)),
-                format!("member-{}", "G".repeat(64)),
-            ] {
-                assert_eq!(message_sender_label(&member), member);
-            }
-        }
-
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_receives_the_whole_private_body() {
@@ -6090,9 +6087,11 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let message = offer.message.get_or_insert_default();
             message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
             message.body.clear();
-            message.source_team_id = "run:source-team".into();
+            let team = offer.run_id.clone();
+            message.source_team_id.clone_from(&team);
             message.source_team_name = "source-team".into();
-            message.source_member_id = format!("member-01234567{}", "a".repeat(56));
+            let sender = format!("member-01234567{}", "a".repeat(56));
+            message.source_member_id.clone_from(&sender);
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
                 agent: "claude",
@@ -6149,7 +6148,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert_eq!(
                 text,
                 format!(
-                    "source-team/member-01234567…
+                    "source-team/{sender}
+azami message write member --member='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"

@@ -8186,6 +8186,15 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
         let sent = send_fixture_direct_message(&fixture, current, body).await;
         await_fixture_native_input(&capture, body).await;
+        let sender = sent["result"]["source_member_id"].as_str().unwrap();
+        let reply_command =
+            format!("azami message write member --member='{sender}' --team='{TEAM}'");
+        assert!(
+            std::fs::read_to_string(&capture)
+                .unwrap()
+                .contains(&reply_command),
+            "native input should include the full reply address"
+        );
         let command = sent["result"]["command_id"].as_str().unwrap();
         let message_id = format!("message:{command}");
         let delivery_id = format!("delivery:{message_id}");
@@ -8388,6 +8397,31 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     .count(),
                 usize::from(drop_from_queue)
             );
+        }
+        if provider == "claude" {
+            let read = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", REVIEW_PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["message", "read", &message_id, "--team", TEAM])
+                .output()
+                .await
+                .unwrap();
+            assert!(read.status.success(), "{read:?}");
+            let stdout = String::from_utf8(read.stdout).unwrap();
+            assert!(stdout.contains(&reply_command), "{stdout}");
+            assert!(stdout.contains(body), "{stdout}");
+            let reply = successful_member(
+                &fixture,
+                current,
+                REVIEW_PANE,
+                &[
+                    "message", "write", "member", "--member", sender, "--team", TEAM,
+                ],
+                Some("Reply to the original sender"),
+            )
+            .await;
+            assert_eq!(reply["result"]["recipient_member_id"], sender);
         }
         stop(&mut worker).await;
         if lose_reply {

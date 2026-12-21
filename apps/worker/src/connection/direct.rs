@@ -426,7 +426,7 @@ async fn submit_body(
     let target = TargetId(offer.pane_id.clone());
     #[cfg(unix)]
     let deadline = Instant::now() + budget;
-    let body = if tracking.retransmission || offer.retransmission {
+    let mut body = if tracking.retransmission || offer.retransmission {
         format!(
             "[再送 / Resent delivery {}]\n\n{}",
             offer.delivery_id, message.body
@@ -434,6 +434,16 @@ async fn submit_body(
     } else {
         message.body.clone()
     };
+    if offer.delivery_id.starts_with("delivery:message:")
+        && !message.operator_sender
+        && let Some(reply) = azami_message::formation::message_reply_command(
+            &message.source_team_id,
+            &message.source_member_id,
+            &offer.run_id,
+        )
+    {
+        body = format!("{reply}\n\n{body}");
+    }
     let text = if offer.short_reference.is_empty() {
         body
     } else {

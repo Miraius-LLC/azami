@@ -15,6 +15,11 @@ its stored body expires.
 - **THEN** the recipient's conversation receives the whole body without reading the Server
 - **AND** one outcome is recorded after the item itself
 
+#### Scenario: Reply to a Member in the same Team
+
+- **WHEN** a Member receives a Message from another Member in the same Team
+- **THEN** the conversation input and human-readable Message lookup show a reply command with the sender's full Member ID and the receiving Team ID
+
 #### Scenario: An older Worker already received an offer
 
 - **WHEN** the Server has reserved an offer on the previous route
