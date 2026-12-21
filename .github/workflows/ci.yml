@@ -95,8 +95,7 @@ jobs:
             exit 1
           fi
           cargo run --quiet --locked -p azami --no-default-features -- team --help
-          cargo check --locked -p azami --no-default-features --tests
-          cargo test --locked -p azami --no-default-features --bin azami install_recovers_missing_definition_with_saved_adapter
+          AZAMI_TEST_WORKER_SQLITE_DIR=/dev/shm cargo nextest run --locked -p azami --no-default-features
       - name: Run workspace checks
         shell: bash
         env:

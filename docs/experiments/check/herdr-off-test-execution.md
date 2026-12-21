@@ -1,0 +1,108 @@
++++
+date = "2026-12-21"
+topic = "check"
+trial_kind = "wall"
+title = "Run the CLI tests without the bundled terminal plugin"
+status = "Adopted"
+result = "Linux checks took 33.75 s and 36.75 s. Nextest took 63.08 s and passed all 387 eligible tests."
+reason = "The Linux run added 29.33 s over the faster check and stayed within the registered 30 s limit."
++++
+
+# Run the CLI tests without the bundled terminal plugin
+
+## Preregistration
+
+Measure the elapsed wall time of replacing the standalone compile check in
+`.github/workflows/ci.yml:98` with a nextest run. Use the same candidate
+source for both arms to isolate the command change. Keep the dependency
+graph and the standalone CLI help checks. The nextest arm must run every
+eligible test successfully.
+
+On one Linux development host, serially prepare three empty Cargo targets
+by running the preceding CI command,
+`cargo run --quiet --locked -p azami --no-default-features -- team --help`.
+Use the checked-in toolchain and default profiles. Use a RAM-backed SQLite
+fixture directory as in the workspace CI stage. Keep queue time and help
+preparation outside the timed commands. Run A, A, B once, with a separate
+prepared target per sample. A is
+`cargo check --locked -p azami --no-default-features --tests`; B is
+`cargo nextest run --locked -p azami --no-default-features`.
+Record command wall time, exit and applicable test counts. If preparation
+fails or a command cannot be measured, record the attempt. Adopt the
+replacement only if all tests pass and the added wall time relative to
+the faster A is at most 30 seconds with an A/A spread at most 10 seconds.
+The estimate applies to this host and does not measure a GitHub Actions
+runner.
+
+Repeat the same comparison on an ARM64 macOS development machine while
+the Linux trial waits for shared capacity. Use its default SQLite
+fixture location. That comparison is diagnostic and cannot establish
+the cost on the Ubuntu CI host.
+
+## Conditions
+
+The feature-neutral fixture changes are at
+`7d1b42c653ca10bcd799ee2b6f6defa2d7b7795d`, based on
+`cb5092d22138334b27119d7354149d1c093cedd8`. The timing arms use
+separate Cargo targets and the preceding help command as their only build
+warm-up. Queue time is excluded. Other workloads can occupy a separate
+slot. VM status and CPU clocks are not measured.
+
+## Results
+
+For the original macOS correctness run, nextest reported 400 passed and
+99 failed out of 499, with 40 ignored. Two of the failures were stopped
+after waiting for Herdr fixture traffic. The corrected macOS run passed
+all 409 eligible tests with 40 ignored. Of the 99 failing tests, 90
+require bundled Herdr and nine also exercise the standalone CLI. The
+focused bundled-feature run passed 56 tests.
+
+The original correctness logs contain workstation paths. The checksums
+below identify the restricted originals, available from the maintainers.
+
+| Correctness log | SHA-256 |
+| --- | --- |
+| Baseline, Herdr off | `a963e59f354473399e48f03d2eb0bb3466a8ec7f1ef753a459962289ff6b0cc8` |
+| Corrected, Herdr off | `e0f9090c17abf08fa97df38b152926e87040295ab01d3f080ac38f7a02f053c8` |
+| Corrected, bundled selection | `9f7e62d1d4b7891994e2f141df7df6b6e5a7df08c6e386d4d89ec56fd546baf0` |
+
+The macOS diagnostic used 18 logical CPUs, an ARM64 host running macOS
+27.3, Rust 1.100.1, and nextest 0.9.154. One-minute load fell from 33.21 to
+12.44. The two checks took 34.53 and 22.67 seconds. Nextest took 49.31
+seconds, including 17.411 seconds of test execution. The increase over
+the faster check was 26.64 seconds, but the 11.86-second A/A spread
+exceeded the registered variance limit.
+
+The Linux comparison used 32 logical CPUs on an x86-64 host with kernel
+7.3.6, Rust 1.100.1, and nextest 0.9.154. One-minute load fell from 20.23
+to 10.02. The checks took 33.75 and 36.75 seconds, a 3.00-second A/A
+spread. Nextest took 63.08 seconds, including 16.506 seconds of test
+execution. All 387 eligible tests passed, with 32 ignored and exit 0.
+The elapsed increase was 29.33 seconds over the faster check and 26.33
+seconds over the other check. Both platforms completed two check samples
+and one nextest sample, all with exit 0.
+
+The [sample journal](herdr-off-test-execution-samples.tsv) includes the
+CLI binary digest after each help warm-up. Its SHA-256 is
+`33e80e6e3da3d4984abfdbbc824290e0193910842824ce2319330292474cf7ff`.
+
+The Linux timing log SHA-256 is
+`30b4d81c2da86983020f4169470bcf82a392c75e6b5b8d86af2e55bb36f170f3`.
+The macOS timing log SHA-256 is
+`3ca0cf51d17d4398a9a0b009b2197c408ae1abe9c655fc06f9b362618027d1cc`.
+
+## Decision
+
+Replace the standalone compile-only check with nextest. The Linux
+comparison passed the correctness and timing criteria. Set the same
+RAM-backed SQLite fixture directory used by the workspace CI stage.
+This result depends on the machine, cache state, and parallel load.
+It is close to the threshold and does not estimate the elapsed time
+of the whole GitHub Actions job.
+
+## Revisit conditions
+
+Compare the same two commands after the same help warm-up on a GitHub
+Actions runner if the standalone step routinely adds more than
+30 seconds. Check the selected test count and exit status alongside
+the elapsed time.
