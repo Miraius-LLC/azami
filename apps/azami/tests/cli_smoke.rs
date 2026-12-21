@@ -4802,13 +4802,16 @@ mod worker_connection {
                 .save_enrollment(&target, Ok(enrollment.credential.clone()))
                 .unwrap();
         }
-        let worker = Client::new(
+        let worker_client = Client::new(
             &fixture.origin,
             4_000,
             Credential::Worker(enrollment.credential),
         )
         .unwrap();
-        let worker = worker.connect_observing_worker(report()).await.unwrap();
+        let worker = worker_client
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
         let _deliveries = worker.subscribe_deliveries().await.unwrap();
         let panes = [
             "coordinator desk",
@@ -4924,7 +4927,7 @@ mod worker_connection {
             "the same seating commits a Message for each verified seat"
         );
 
-        let enrollment = worker.inspect_worker_enrollment().await.unwrap();
+        let enrollment = worker_client.inspect_worker_enrollment().await.unwrap();
         let seated = enrollment
             .teams
             .iter()
