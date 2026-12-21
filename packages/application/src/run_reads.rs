@@ -193,7 +193,8 @@ fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: HistoryEvents<'_
             RunTransition::ChangeSeat(
                 SeatingChange::Add { member, .. } | SeatingChange::Reseat { member, .. },
             )
-            | RunTransition::SeatMember { member, .. } => member == recipient,
+            | RunTransition::SeatMember { member, .. }
+            | RunTransition::MemberRebound { member, .. } => member == recipient,
             RunTransition::ChangeSeat(SeatingChange::Transfer { successor, .. }) => {
                 successor == recipient
             }

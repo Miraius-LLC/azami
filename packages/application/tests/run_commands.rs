@@ -2522,3 +2522,110 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
             .any(|entry| entry.kind == azami_application::InboxKind::TaskCanceled)
     );
 }
+
+#[tokio::test]
+async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
+    let f = seated_run().await;
+    let RunPrincipal::Member {
+        run,
+        member,
+        role,
+        binding,
+        ..
+    } = &f.leader
+    else {
+        unreachable!("the fixture leader is a seated Member");
+    };
+    for id in ["first", "second"] {
+        f.lifecycle
+            .create_task(
+                &RunCommand {
+                    run,
+                    command_id: id,
+                    occurred_at: 2,
+                },
+                &f.leader,
+                Task {
+                    id: TaskId(id.into()),
+                    member: member.clone(),
+                    summary: "Review the change".into(),
+                    touching: vec![],
+                    acceptance: vec!["Record the result".into()],
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let history = f
+        .lifecycle
+        .read_inbox(&f.leader, run, member, None)
+        .await
+        .unwrap();
+    let cursor = history.cursor_after(history.entries[0].sequence);
+    let continuation = f
+        .lifecycle
+        .read_inbox(&f.leader, run, member, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(continuation.entries.len(), 1);
+    assert_eq!(continuation.entries[0].task.0, "second");
+
+    let origin = "http://127.0.0.1:7413";
+    f.storage
+        .create_worker_pairing(
+            &binding.node_id,
+            origin,
+            &[31; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
+        .await
+        .unwrap();
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(run, &authority, member)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "replacement-session".into(),
+        ..binding.clone()
+    };
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run,
+                member,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-revision",
+                command_id: "rebind",
+                occurred_at: 3,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let rebound = RunPrincipal::Member {
+        run: run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: destination,
+        placement_event: None,
+    };
+    let restarted = f
+        .lifecycle
+        .read_inbox(&rebound, run, member, None)
+        .await
+        .unwrap();
+    assert_eq!(restarted.entries.len(), 2);
+    let stale = f
+        .lifecycle
+        .read_inbox(&rebound, run, member, Some(&cursor))
+        .await;
+    assert!(matches!(stale, Err(ReadRunError::InvalidCursor)));
+}
