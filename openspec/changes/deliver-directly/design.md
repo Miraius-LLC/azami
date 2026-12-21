@@ -96,6 +96,14 @@ For a newly recorded placement, the Server can keep the window identity
 from the matching Worker observation. A window mark belongs to the specific
 placement Event. A retried seating command does not mark older placements.
 
+When the terminal adapter and the native Claude observer identify the same
+foreground process and launch, the Worker keeps the window address it first
+published across Worker replacement. A saved adapter address can use the
+native route only while the process and registered conversation still match.
+When only the adapter sees a process previously published at a native
+address, the address stays visible while input waits for native proof. A
+reused adapter target is resolved from its current observation.
+
 A seat can follow a new conversation in the same verified window under the
 same registered Node and OS user when the agent kind stays the same. The new
 conversation needs no lineage link. A changed agent kind or a suspended job

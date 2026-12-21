@@ -2873,7 +2873,20 @@ async fn run_worker(
                 Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
             };
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let local_host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(plugin));
+            let managed_child = std::env::var(managed_worker::CHILD_TOKEN).ok();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let managed_plan = if managed_child.is_some() {
+                None
+            } else {
+                worker_service::managed_plan().map_err(Failure::Service)?
+            };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_host = std::sync::Arc::new(
+                azami_worker::claude::ClaudeHost::new(plugin).with_window_pins(
+                    receipt_socket.with_file_name("claude-windows"),
+                    managed_plan.is_none(),
+                ),
+            );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
             #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -2949,7 +2962,7 @@ async fn run_worker(
                     .to_owned()
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
+            if let Some(token) = managed_child {
                 let provider = host
                     .clone()
                     .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
@@ -3016,7 +3029,7 @@ async fn run_worker(
                 })?
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(plan) = worker_service::managed_plan().map_err(Failure::Service)? {
+            if let Some(plan) = managed_plan {
                 build_identity::log("worker");
                 let notices = worker_notices::WorkerNotices::new(json, language);
                 return worker_output

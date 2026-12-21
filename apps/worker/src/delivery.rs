@@ -8278,7 +8278,7 @@ pub mod hook_receipts {
         }
     }
 
-    fn ensure_private_directory(path: &Path, uid: u32) -> io::Result<()> {
+    pub(crate) fn ensure_private_directory(path: &Path, uid: u32) -> io::Result<()> {
         match fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -8287,7 +8287,7 @@ pub mod hook_receipts {
         check_private_path(path, uid, true)
     }
 
-    fn read_private_file(path: &Path, uid: u32, maximum: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_private_file(path: &Path, uid: u32, maximum: usize) -> io::Result<Vec<u8>> {
         check_private_path(path, uid, false)?;
         let before = fs::symlink_metadata(path)?;
         let file = File::open(path)?;
