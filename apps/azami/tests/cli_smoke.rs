@@ -6228,7 +6228,7 @@ mod worker_connection {
         )
         .await;
         if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_none() {
-            sql.check(keep_active);
+            sql.check(keep_active, additional_teams == 9);
         }
     }
 
@@ -6250,8 +6250,10 @@ mod worker_connection {
     #[derive(Default)]
     struct SqlPhaseCounts {
         statements: usize,
+        history_ranges: usize,
         nonempty_history_ranges: usize,
         single_event_history_ranges: usize,
+        direct_report_inserts: usize,
         commits: usize,
         rollbacks: usize,
     }
@@ -6279,12 +6281,13 @@ mod worker_connection {
             });
         }
 
-        fn check(&self, keep_active: bool) {
+        fn check(&self, keep_active: bool, warm_task_write: bool) {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
                 // Prepare resolves the named Team's visible sequence before reading its suffix.
                 ("task create", 19, 2),
-                // Recording the Report also inserts its direct delivery in the same transaction.
+                // A warm Prepare needs 5 exchanges. Execute needs 12, including
+                // the direct Report insert and one reusable admission history read.
                 ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
@@ -6330,7 +6333,21 @@ mod worker_connection {
                     "member show" | "team show" | "team show --operator"
                 ));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
-                let history_refreshes = if keep_active && command == "member show" {
+                let history_refreshes = if command == "task write" {
+                    // Execute reuses its admission history, and records the direct Report.
+                    assert_eq!(count.body.history_ranges, 1, "{command}");
+                    assert_eq!(count.body.direct_report_inserts, 1, "{command}");
+                    // Prepare reads the named Team suffix only when recovery has not cached it.
+                    assert!(count.entry.history_ranges <= 1, "{command}");
+                    if warm_task_write {
+                        assert_eq!(count.entry.history_ranges, 0, "{command}: warmed Prepare");
+                    }
+                    assert_eq!(
+                        count.entry.history_ranges, count.entry.nonempty_history_ranges,
+                        "{command}"
+                    );
+                    count.entry.history_ranges
+                } else if keep_active && command == "member show" {
                     // If recovery has not read the one-Event suffix, Prepare reads it.
                     // Execute can also see an Event committed after Prepare's snapshot.
                     assert!(count.entry.single_event_history_ranges <= 1, "{command}");
@@ -6421,11 +6438,17 @@ mod worker_connection {
                 } else {
                     &mut command.body
                 };
-                if fields.history_range && fields.rows > 0 {
-                    counts.nonempty_history_ranges += 1;
-                    if fields.rows == 1 {
-                        counts.single_event_history_ranges += 1;
+                if fields.history_range {
+                    counts.history_ranges += 1;
+                    if fields.rows > 0 {
+                        counts.nonempty_history_ranges += 1;
+                        if fields.rows == 1 {
+                            counts.single_event_history_ranges += 1;
+                        }
                     }
+                }
+                if fields.direct_report_insert {
+                    counts.direct_report_inserts += 1;
                 }
                 match kind {
                     Statement::Commit => counts.commits += 1,
@@ -6456,6 +6479,7 @@ mod worker_connection {
         statement: Option<Statement>,
         rows: u64,
         history_range: bool,
+        direct_report_insert: bool,
         worker_name_lookup: bool,
     }
 
@@ -6484,6 +6508,10 @@ mod worker_connection {
                     .starts_with("SELECT node_id, display_name FROM azami_worker_registrations");
                 self.history_range = value.contains("FROM azami_ledger_events")
                     && value.contains("AND sequence >= $2 AND sequence <= $3");
+                self.direct_report_insert = value
+                    .trim_start()
+                    .starts_with("INSERT INTO azami_direct_deliveries")
+                    && value.contains("'report'");
             }
             if field.name() == "summary" {
                 self.statement = Some(match value.split_whitespace().next() {
@@ -8674,6 +8702,17 @@ mod worker_connection {
                 ),
             ];
             for (name, pane, args, body) in commands {
+                if name == "task write" && additional_teams == 9 {
+                    sql.start("warm Task write history");
+                    let inspected =
+                        invoke("lead-pane", &["team", "show", "--team", "member-cli"], None)
+                            .await
+                            .unwrap();
+                    assert!(inspected.status.success(), "{inspected:?}");
+                    assert!(String::from_utf8_lossy(&inspected.stdout).contains(run));
+                    let setup = sql.0.lock().unwrap().pop().unwrap();
+                    assert_eq!(setup.command, "warm Task write history");
+                }
                 sql.start(name);
                 let output = invoke(pane, args, body).await.unwrap();
                 assert!(output.status.success(), "{name}: {output:?}");

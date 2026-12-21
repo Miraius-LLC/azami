@@ -151,6 +151,7 @@ async fn contract(storage: Storage) {
         Err(LedgerError::WorkerCredentialRejected)
     ));
     committed_history_snapshot_contract(&storage, origin, &digest).await;
+    named_report_prepare_history_contract(&storage, origin, &digest, &binding).await;
     member_entry_placement_contract(&storage, origin, &digest).await;
     discovery_integrity_contract(&storage, &binding).await;
     let team = RunId("first".into());
@@ -313,6 +314,54 @@ async fn contract(storage: Storage) {
         read().await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+}
+
+async fn named_report_prepare_history_contract(
+    storage: &Storage,
+    origin: &str,
+    digest: &[u8; 32],
+    binding: &SeatBinding,
+) {
+    let name = azami_formation::TeamName::parse("report-prepare").unwrap();
+    let team = RunId("report-prepare".into());
+    seed_placement(
+        storage,
+        &team.0,
+        "operator",
+        Some(name.clone()),
+        binding,
+        false,
+    )
+    .await;
+    let prepare = || {
+        storage.with_member_entry_authority(
+            MemberEntryQuery {
+                binding,
+                team: None,
+                team_name: Some(&name),
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, digest),
+            MemberEntryAccess::SharedReadSnapshot,
+            false,
+            |_, _| true,
+            |placements, _, authorized| {
+                assert!(authorized);
+                Ok(placements)
+            },
+        )
+    };
+    let (cold, statements, rows) = counted_rows(prepare()).await;
+    let cold = cold.unwrap();
+    assert_eq!(cold.len(), 1);
+    assert_eq!(cold[0].seat.run, team);
+    assert_eq!((statements, rows), (1, 2));
+
+    let (warm, statements, rows) = counted_rows(prepare()).await;
+    assert_eq!(warm.unwrap(), cold);
+    assert_eq!((statements, rows), (0, 0));
 }
 
 async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {
