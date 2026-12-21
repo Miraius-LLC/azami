@@ -2724,6 +2724,11 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     ///
     /// Field 8: `direct_offer_reference`
     pub direct_offer_reference: ::core::option::Option<::buffa::alloc::string::String>,
+    /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
+    /// original offer. Older Workers omit the field.
+    ///
+    /// Field 9: `reconciliation_pending`
+    pub reconciliation_pending: ::core::option::Option<bool>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -2738,6 +2743,7 @@ impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
             .field("window_id", &self.window_id)
             .field("codex_check", &self.codex_check)
             .field("direct_offer_reference", &self.direct_offer_reference)
+            .field("reconciliation_pending", &self.reconciliation_pending)
             .finish()
     }
 }
@@ -2767,6 +2773,13 @@ impl ReportDirectDeliveryOutcomeRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.direct_offer_reference = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::reconciliation_pending`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_reconciliation_pending(mut self, value: bool) -> Self {
+        self.reconciliation_pending = Some(value);
         self
     }
 }
@@ -2828,6 +2841,9 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         if let Some(ref v) = self.direct_offer_reference {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.reconciliation_pending.is_some() {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2872,6 +2888,9 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         }
         if let Some(ref v) = self.direct_offer_reference {
             ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        if let Some(v) = self.reconciliation_pending {
+            ::buffa::types::put_bool_field(9u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2960,6 +2979,15 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
                     buf,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.reconciliation_pending = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2976,6 +3004,7 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         self.window_id = ::core::option::Option::None;
         self.codex_check = ::buffa::MessageField::none();
         self.direct_offer_reference = ::core::option::Option::None;
+        self.reconciliation_pending = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -36895,6 +36924,11 @@ pub mod __buffa {
             ///
             /// Field 8: `direct_offer_reference`
             pub direct_offer_reference: ::core::option::Option<&'a str>,
+            /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
+            /// original offer. Older Workers omit the field.
+            ///
+            /// Field 9: `reconciliation_pending`
+            pub reconciliation_pending: ::core::option::Option<bool>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a>
@@ -37016,6 +37050,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.reconciliation_pending = Some(
+                            ::buffa::types::decode_bool(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -37063,6 +37106,7 @@ pub mod __buffa {
                     direct_offer_reference: self
                         .direct_offer_reference
                         .map(|s| s.to_string()),
+                    reconciliation_pending: self.reconciliation_pending,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -37121,6 +37165,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.direct_offer_reference {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.reconciliation_pending.is_some() {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -37170,6 +37217,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.direct_offer_reference {
                     ::buffa::types::put_string_field(8u32, v, buf);
+                }
+                if let Some(v) = self.reconciliation_pending {
+                    ::buffa::types::put_bool_field(9u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -37327,6 +37377,14 @@ pub mod __buffa {
             #[must_use]
             pub fn direct_offer_reference(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().direct_offer_reference
+            }
+            /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
+            /// original offer. Older Workers omit the field.
+            ///
+            /// Field 9: `reconciliation_pending`
+            #[must_use]
+            pub fn reconciliation_pending(&self) -> ::core::option::Option<bool> {
+                self.0.reborrow().reconciliation_pending
             }
         }
         impl ::core::convert::From<

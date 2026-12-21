@@ -831,6 +831,85 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             lookup(&id).await.delivery_stage.as_deref(),
             Some("handed_off")
         );
+
+        let id = send(
+            "run:b",
+            "Stop checking this offer after reading the history",
+        )
+        .await;
+        let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+        let report_check = async |pending: bool| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: offer.delivery_id.clone(),
+                        connection_generation: "codex-after-input".into(),
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                        route: DirectDeliveryRoute::SessionQueue.into(),
+                        reason: "Could not confirm input in the original conversation.".into(),
+                        reconciliation_pending: Some(pending),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        report_check(true).await;
+        let deadline =
+            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                .await
+                .unwrap();
+        let collect_expired = || {
+            fixture.transport.connections.forget_completed_direct(
+                "node",
+                "codex-after-input",
+                Some("run:b"),
+                &Default::default(),
+                deadline,
+            )
+        };
+        collect_expired();
+        assert!(
+            fixture
+                .transport
+                .connections
+                .direct_offer_placement(
+                    "node",
+                    "codex-after-input",
+                    &offer.delivery_id,
+                    "recipient-window",
+                    offer.direct_offer_reference.as_deref(),
+                )
+                .unwrap()
+                .is_some()
+        );
+        report_check(false).await;
+        collect_expired();
+        assert!(
+            fixture
+                .transport
+                .connections
+                .direct_offer_placement(
+                    "node",
+                    "codex-after-input",
+                    &offer.delivery_id,
+                    "recipient-window",
+                    offer.direct_offer_reference.as_deref(),
+                )
+                .is_err(),
+            "a finished history check must be collected after expiry"
+        );
+        assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         return;
     }
 

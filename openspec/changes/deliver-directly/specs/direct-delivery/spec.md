@@ -153,6 +153,14 @@ told once with the reason.
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server offers the same delivery ID after the Worker returns
 
+#### Scenario: A Codex Message expires while the input outcome is unknown
+
+- **WHEN** the Worker reports an unknown outcome on the Codex route
+- **THEN** it indicates whether the same subscription will continue to check the original offer
+- **AND** expiry stops new body offers and permits the existing read-only check to report its result
+- **AND** once the Worker reports that this check has ended, the Server can discard the expired offer while retaining the unknown outcome
+- **AND** if an older Worker omits the indication, the Server preserves the existing behavior for an unknown Codex outcome
+
 #### Scenario: A local retry follows a definitive pre-input refusal
 
 - **WHEN** a Worker retries a direct Message after a definitive pre-input refusal

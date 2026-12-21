@@ -1194,6 +1194,7 @@ impl DirectDeliveryService for WorkerTransport {
             DirectOfferOutcome::HandedOff
         } else if message
             && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
+            && request.reconciliation_pending.unwrap_or(true)
             && matches!(
                 reported_route,
                 Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)

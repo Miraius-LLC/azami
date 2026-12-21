@@ -321,6 +321,12 @@ async fn report_attempt(
         }
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
+    let reconciliation_pending = (outcome == DirectDeliveryOutcome::InputUnknown
+        && matches!(
+            route,
+            DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued
+        ))
+    .then_some(awaiting_endpoint || disposition == AttemptOutcome::CodexRetryUnconfirmed);
     worker
         .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
             delivery_id: offer.delivery_id,
@@ -335,6 +341,7 @@ async fn report_attempt(
                 })
                 .into(),
             direct_offer_reference: offer.direct_offer_reference,
+            reconciliation_pending,
             ..Default::default()
         })
         .await?;
@@ -2159,6 +2166,65 @@ mod tests {
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_unknown_reports_whether_the_same_offer_stays_live() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+            &FIXTURE_DELIVERY_CAPABILITIES
+                .iter()
+                .copied()
+                .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            window_id: Some("window".into()),
+            direct_offer_reference: Some("original-offer".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        for (failure, expected) in [
+            (
+                DirectFailure::CodexEndpointUnavailable,
+                AttemptOutcome::AwaitCodexEndpoint,
+            ),
+            (
+                DirectFailure::CodexRecheckOnReconnect,
+                AttemptOutcome::RecheckOnReconnect,
+            ),
+        ] {
+            let outcome = report_attempt(
+                &worker,
+                offer.clone(),
+                false,
+                &DirectTracking::default(),
+                (DirectDeliveryRoute::SessionQueue, Err(failure)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, expected);
+        }
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for (bytes, pending) in requests.into_iter().zip([true, false]) {
+            let request = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            assert_eq!(
+                request.outcome.as_known(),
+                Some(DirectDeliveryOutcome::InputUnknown)
+            );
+            assert_eq!(request.reconciliation_pending, Some(pending));
+            assert_eq!(request.direct_offer_reference, offer.direct_offer_reference);
+        }
     }
 
     #[cfg(unix)]
