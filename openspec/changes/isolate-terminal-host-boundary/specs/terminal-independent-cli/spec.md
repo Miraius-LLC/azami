@@ -25,8 +25,8 @@ the caller and placement.
 #### Scenario: First Team creation lacks a verified unseated caller
 
 - **GIVEN** both target references resolve to eligible vacant targets
-- **WHEN** a process without current caller proof submits a creation request using those references
-- **THEN** creation is refused for missing proof and no Team, seats, Events or Command range are created
+- **WHEN** a shell outside the owned launch invokes the CLI creation command using those references
+- **THEN** the CLI refuses the invocation and no Team, seats, Events or Command range are created
 
 #### Scenario: Initial seating differs from the verified source or vacancy
 

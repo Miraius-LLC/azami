@@ -676,9 +676,10 @@ are current on the enrolled connection, before any Team exists.
 Advertisement has no acting authority. Preserve the enrolled unseated
 creation path in the [CLI conventions](../../../docs/conventions/cli.md)
 and the scope of [ADR 0011](../../../docs/adr/0011-seated-run-authority.md).
-The foreground launch sends its local caller proof through the existing
-enrolled Worker path to list eligible vacant targets and create a new
-Team. Use the saved enrollment origin and existing enrolled creation,
+The CLI obtains its current launch from the local Worker before it lists
+eligible vacant targets or creates a new Team. The Server checks the
+enrolled Worker and the current observation for that launch. Use the
+saved enrollment origin and existing enrolled creation,
 vacancy and Command ID reconciliation paths. The caller supplies no
 Operator credential or additional approval.
 
