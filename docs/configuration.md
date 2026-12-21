@@ -97,8 +97,14 @@ moving the separate v0.0.1 working-directory deployment file.
 ### Keep credentials separate
 
 Keep Client and Worker token values out of both configuration files.
-Configured Operator commands can use the login Keychain on macOS or Secret
-Service on Linux. Workers use owner-only files, independent of a desktop session.
+On Windows, approval-code enrollment stores Client and Worker credentials
+in Windows Credential Manager. The Worker keeps its saved origin and private
+CA trust under protected LocalAppData. See the
+[Windows Worker walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
+On macOS and Linux, configured Operator commands can use the login Keychain
+or Secret Service, respectively. On those systems, Workers use owner-only
+files, independent of a desktop session.
 A Client without a usable keyring can use an existing owner-only
 file for the configured origin. These files are under
 `$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
@@ -114,8 +120,8 @@ It only checks saved credentials when standard input is a TTY.
 On headless Linux, `protected_file` confirms the Client selected an
 existing protected file.
 
-Run `azami operator save` from the Operator's own account and enter the
-token at the hidden prompt. This saves locally for the effective
+On Linux or macOS, run `azami operator save` from the Operator's own account
+and enter the token at the hidden prompt. This saves locally for the effective
 `server_url`. The next Operator request checks whether the server accepts
 the token. For example, run `azami team list --operator` directly in a
 terminal without setting `AZAMI_TOKEN`. Saved tokens are selected only when
@@ -139,8 +145,8 @@ and retry from a terminal in the logged-in macOS session. For a permission
 refusal, check that the Keychain is writable and that the Azami process
 has permission to save the item.
 
-Run `azami operator forget` for the same server origin to remove its saved
-Client token. The command reports the outcome for each store. If keyring
+On Linux or macOS, run `azami operator forget` for the same server origin to
+remove its saved Client token. The command reports the outcome for each store. If keyring
 removal cannot be confirmed, run it again from a session with access to
 that keyring. An unknown protected file location also reports unconfirmed.
 Check `HOME` or an absolute `XDG_DATA_HOME` before retrying. An explicit `AZAMI_TOKEN` still takes
