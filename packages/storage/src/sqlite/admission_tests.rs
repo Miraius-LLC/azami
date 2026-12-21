@@ -30,7 +30,7 @@ async fn admission_refuses_unknown_and_mismatched_ledgers_without_migration_writ
     let mut connection = SqliteConnection::connect(&url).await.unwrap();
     sqlx::raw_sql(
         "CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, checksum BLOB, success INTEGER);
-         INSERT INTO _sqlx_migrations VALUES (1, zeroblob(48), 1);",
+         INSERT INTO _sqlx_migrations VALUES (1, zeroblob(48), 1), (2, zeroblob(48), 1);",
     )
     .execute(&mut connection)
     .await
@@ -59,7 +59,7 @@ async fn admission_refuses_unknown_and_mismatched_ledgers_without_migration_writ
             .unwrap(),
     );
     let mut connection = SqliteConnection::connect(&url).await.unwrap();
-    sqlx::query("UPDATE _sqlx_migrations SET checksum = zeroblob(48) WHERE version = 27")
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = zeroblob(48) WHERE version = 1")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -239,7 +239,7 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(versions, [27]);
+    assert_eq!(versions, [1]);
     sqlx::raw_sql(
         "UPDATE azami_enrollment_control SET recovery = 1;
         UPDATE azami_message_body_usage SET bytes = 100 WHERE team = '' AND member = ''",

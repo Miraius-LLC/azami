@@ -561,15 +561,15 @@ mod tests {
     #[tokio::test]
     async fn sqlite_sent_lists_use_existing_indexes_and_read_only_bounded_candidates() {
         let source_index = index_from(
-            include_str!("../../../migrations/sqlite/0027_v003_baseline.sql"),
+            include_str!("../../../migrations/sqlite/0001_v003_baseline.sql"),
             "azami_messages_source_rate",
         );
         let waiting_index = index_from(
-            include_str!("../../../migrations/sqlite/0027_v003_baseline.sql"),
+            include_str!("../../../migrations/sqlite/0001_v003_baseline.sql"),
             "azami_direct_deliveries_waiting",
         );
         let ledger_index = index_from(
-            include_str!("../../../migrations/sqlite/0027_v003_baseline.sql"),
+            include_str!("../../../migrations/sqlite/0001_v003_baseline.sql"),
             "azami_ledger_events_run_sequence",
         );
         let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();

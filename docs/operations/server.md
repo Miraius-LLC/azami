@@ -65,8 +65,8 @@ For the historical in-place upgrade and restore policy, use the
 
 ### Startup migrations
 
-The v0.0.3 Server initializes SQLite baseline 0027 or PostgreSQL baseline
-0023 on a separate empty destination. Startup and explicit migration
+The v0.0.3 Server initializes baseline 0001 on a separate empty
+SQLite or PostgreSQL destination. Startup and explicit migration
 verify the current baseline before opening it. An earlier, unrelated or
 incomplete database is refused without altering its schema or records.
 See the [Ledger cutover decision](../adr/0013-fresh-ledger-release-cutover.md)

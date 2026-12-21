@@ -99,8 +99,8 @@ database.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
-- [x] 3.1 Fold the approved authentication removals into the single SQLite
-  0027 and PostgreSQL 0023 baselines. Compare retained schema and seeds
+- [x] 3.1 Fold the approved authentication removals into baseline 0001
+  for both SQLite and PostgreSQL. Compare retained schema and seeds
   and verify credential reopen and reset behavior on both backends.
   Verify startup refuses a Ledger with an earlier migration history
   without modifying it. Fresh initialization copies no prior registration,
