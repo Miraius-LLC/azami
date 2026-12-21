@@ -238,10 +238,14 @@ impl WorkerTransport {
         }
     }
 
-    pub(super) async fn withdraw_confirmed_direct_offer(&self, delivery: &str) {
+    pub(super) async fn withdraw_confirmed_direct_offer(
+        &self,
+        delivery: &str,
+        withdraw_original: bool,
+    ) {
         let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
         self.connections.withdraw_direct_where(|id, _, _, _, _, _| {
-            id == delivery
+            (withdraw_original && id == delivery)
                 || (delivery.starts_with("delivery:message:")
                     && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
                         == Some(delivery))
@@ -1221,7 +1225,7 @@ impl DirectDeliveryService for WorkerTransport {
         }
         drop(dispatch);
         if withdraw_notice {
-            self.withdraw_confirmed_direct_offer(delivery).await;
+            self.withdraw_confirmed_direct_offer(delivery, false).await;
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;

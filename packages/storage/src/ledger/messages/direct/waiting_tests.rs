@@ -151,9 +151,8 @@ async fn postgres_waiting_delivery_skips_resolved_message_notices() {
     assert_waiting_notices(storage, true).await;
 }
 
-async fn assert_waiting_notices(storage: Storage, postgres: bool) {
-    let mut tx = waiting_fixture(&storage, 7, 4).await;
-    execute!(&mut tx, |conn| sqlx::raw_sql(
+async fn seed_waiting_notices(tx: &mut LedgerWriteTx) {
+    execute!(tx, |conn| sqlx::raw_sql(
         "UPDATE azami_direct_deliveries SET state = 'handed_off'
          WHERE delivery_id = 'delivery:waiting-fixture-1';
          UPDATE azami_direct_deliveries SET started_ms = 12
@@ -169,6 +168,11 @@ async fn assert_waiting_notices(storage: Storage, postgres: bool) {
     )
     .execute(conn))
     .unwrap();
+}
+
+async fn assert_waiting_notices(storage: Storage, postgres: bool) {
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    seed_waiting_notices(&mut tx).await;
     let rows = waiting_rows(&mut tx, &waiting_statement(postgres), Some("pane-1")).await;
     let notices: Vec<_> = rows
         .iter()
@@ -204,6 +208,7 @@ async fn waiting_delivery_large_postgres_plan() {
 
     let storage = Storage::connect(&url).await.unwrap();
     let mut tx = waiting_fixture(&storage, 93_256, 720).await;
+    seed_waiting_notices(&mut tx).await;
     let LedgerConnection::Postgres(conn) = tx.connection() else {
         panic!("the waiting SQL trial requires PostgreSQL");
     };
@@ -220,9 +225,10 @@ async fn waiting_delivery_large_postgres_plan() {
     .fetch_one(conn)
     .await
     .unwrap();
-    // Only the Report and the Task failure notice need the Team's first event.
+    // Only the Report, Task notice, and unresolved Message notice need the
+    // first Event. The two resolved notices are present in the waiting index.
     assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(722.0));
-    assert_eq!(team_start_loops(&plan[0]["Plan"]), Some(2), "{plan}");
+    assert_eq!(team_start_loops(&plan[0]["Plan"]), Some(3), "{plan}");
     tx.0.complete(false).await.unwrap();
 }
 

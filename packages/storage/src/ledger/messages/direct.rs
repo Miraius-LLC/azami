@@ -1490,7 +1490,33 @@ impl Storage {
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice)) = row else {
-                return Ok((false, None, false));
+                let withdraw_notice = if state == "handed_off"
+                    && let Some(placement) = placement
+                {
+                    // The prior commit may have succeeded without an acknowledgement.
+                    // Retry the withdrawal without rewriting the confirmed outcome.
+                    query!(&mut tx, |conn| {
+                        sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS (
+                                 SELECT 1 FROM azami_direct_deliveries original
+                                 JOIN azami_delivery_seats s USING (team_id, member_id)
+                                 JOIN azami_direct_deliveries notice ON notice.delivery_id = $2
+                                 WHERE original.delivery_id = $1 AND original.kind = 'message'
+                                   AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
+                                   AND s.node_id = $3 AND s.window_id = $4 AND s.placement_event_id = $5
+                                   AND notice.state = 'waiting' AND notice.offer_route = 'direct')",
+                        )
+                        .bind(delivery)
+                        .bind(&notice)
+                        .bind(node)
+                        .bind(window)
+                        .bind(placement)
+                        .fetch_one(conn)
+                    })?
+                } else {
+                    false
+                };
+                return Ok((false, None, withdraw_notice));
             };
             if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
                 && let Some(reason) = failure
@@ -1508,7 +1534,16 @@ impl Storage {
             Ok((true, None, unoffered_notice == Some(false)))
         }
         .await;
-        finish(tx, result, true).await
+        let outcome = finish(tx, result, true).await?;
+        #[cfg(feature = "test-fixtures")]
+        if outcome.0
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(MessageError::CommitUnknown);
+        }
+        Ok(outcome)
     }
 }
 

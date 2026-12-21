@@ -118,7 +118,9 @@ When a Message is handed off or its turn starts, the Server excludes its
 pending failure notice from selection and claim. The same Ledger write
 marks an unoffered notice as suppressed. The Server withdraws an
 outstanding notice offer so the Worker can stop before input. Delivery rows
-stay in the Ledger.
+stay in the Ledger. If an outcome commit loses its acknowledgement, a
+repeated confirmation of the same offer can still withdraw the outstanding
+notice without rewriting the committed outcome.
 
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that

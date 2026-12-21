@@ -1584,17 +1584,44 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .as_slice(),
         std::slice::from_ref(&started.delivery_id)
     );
-    for _ in 0..2 {
-        report(
+    let storage = &fixture.transport.storage;
+    let row_counts = azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+        .await
+        .unwrap();
+    let settle = async |reference| {
+        report_with_reference(
             "unrelated",
             &started.delivery_id,
             "independent-window",
             DirectDeliveryOutcome::HandedOff,
             "",
+            reference,
         )
+        .await
+    };
+    storage.lose_next_prepared_commit_acknowledgement();
+    let lost = settle(started.direct_offer_reference.as_deref()).await;
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
+    assert_eq!(diagnostic["message"], "message_commit_unknown");
+    assert_eq!(
+        lookup(&independent_message).await.delivery_stage.as_deref(),
+        Some("handed_off"),
+    );
+    settle(Some("not-the-current-offer"))
         .await
         .error_for_status()
         .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        settle(started.direct_offer_reference.as_deref())
+            .await
+            .error_for_status()
+            .unwrap();
     }
     let withdrawn = next(&mut unrelated).await;
     assert_eq!(
@@ -1628,6 +1655,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .unwrap(),
         notice_evidence,
         "withdrawing a notice preserves its Ledger row and input evidence"
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+            .await
+            .unwrap(),
+        row_counts,
     );
     assert!(
         fixture

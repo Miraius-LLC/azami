@@ -407,6 +407,20 @@ pub async fn fixture_pending_notice_counts(storage: &Storage) -> Result<(i64, i6
     tx.finish(result).await
 }
 
+/// Count direct delivery rows and Events in a disposable Ledger.
+/// # Errors
+/// Returns a Ledger error if either count cannot be read.
+pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT (SELECT COUNT(*) FROM azami_direct_deliveries),
+                      (SELECT COUNT(*) FROM azami_ledger_events)";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
 /// Replace the first Event's schema version in a disposable Team and return its prior value.
 ///
 /// # Errors
