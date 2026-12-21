@@ -243,6 +243,12 @@ impl Windows {
                 true
             }
         });
+        let alias_may_still_own_target = |target: &TargetId, process| {
+            plugin
+                .get(target)
+                .and_then(|pane| pane.process)
+                .is_none_or(|current| Some(current) == process)
+        };
         let Choices {
             canonical, hidden, ..
         } = &mut *choices;
@@ -251,8 +257,10 @@ impl Windows {
             if let Some(alias) = &choice.alias
                 && ambiguous(Some(alias.process))
             {
-                current.remove(&observation.target);
-                hidden.insert(observation.target.clone());
+                if alias_may_still_own_target(&observation.target, Some(alias.process)) {
+                    current.remove(&observation.target);
+                    hidden.insert(observation.target.clone());
+                }
                 return true;
             }
             native.contains_key(target)
@@ -368,10 +376,17 @@ impl Windows {
                 // Keep the saved choice for recovery, but publish only the
                 // independently verified TTY while the plugin claims conflict.
                 let alias_target = choice.observation.target.clone();
+                let alias_process = choice
+                    .alias
+                    .as_ref()
+                    .map(|alias| alias.process)
+                    .or(choice.process);
                 if alias_target != *target {
-                    choices.hidden.insert(alias_target.clone());
                     choices.fallback.remove(&alias_target);
-                    current.remove(&alias_target);
+                    if alias_may_still_own_target(&alias_target, alias_process) {
+                        choices.hidden.insert(alias_target.clone());
+                        current.remove(&alias_target);
+                    }
                 }
                 if evidence.is_some() {
                     current.insert(target.clone(), local.clone());
@@ -721,6 +736,26 @@ mod tests {
                 replacement.merge(&native, &plugin, replacement.pins.as_deref(), evidence);
             assert_eq!(current.len(), 1);
             assert_eq!(current[&target].observation, before[&target].observation);
+            if expected == "pane" {
+                let mut ambiguous = plugin.clone();
+                ambiguous.extend([pane("other-pane", "other-window", 1)]);
+                let pinned = replacement.pins.as_deref();
+                let duplicates = replacement.merge(&native, &ambiguous, pinned, evidence);
+                assert!(duplicates.contains_key(&TargetId("tty:plain".into())));
+                assert!(replacement.alias(&target).is_none());
+
+                let recovered = replacement.merge(&native, &Panes::new(), pinned, evidence);
+                assert_eq!(recovered[&target].observation, before[&target].observation);
+                assert!(replacement.alias(&target).is_some());
+
+                let switched = replacement.merge(&native, &Panes::new(), pinned, |target| {
+                    let (leader, mut owner) = evidence(target).unwrap();
+                    owner.session_id = "new-conversation".into();
+                    Some((leader, owner))
+                });
+                assert!(switched[&target].observation.session.is_none());
+                assert!(replacement.alias(&target).is_none());
+            }
         }
 
         let replacement = Windows::persistent(root.path().join("pane"), true);

@@ -1348,6 +1348,7 @@ mod tests {
         UnavailableDirectory,
         AmbiguousPlugin,
         SavedAlias { still_reported: bool },
+        ReusedAlias,
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1392,6 +1393,13 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    async fn a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity() {
+        check_claude_pin_delivery(ClaudePinFixture::ReusedAlias).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_claude_pin_delivery(fixture: ClaudePinFixture) {
         use std::{
             io::{BufRead as _, BufReader, Read as _, Write as _},
@@ -1402,15 +1410,34 @@ mod tests {
             HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
             ObservationSubscription, PaneObservation, SessionObservation,
             claude_process::{process_stamp, worker_effective_uid},
-            worker::{ContinuityLost, NativeSessionIdentity, ObservationUpdates},
+            worker::{
+                ContinuityLost, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
+                ObservationUpdates,
+            },
         };
         use sha2::{Digest as _, Sha256};
 
         use crate::claude::ClaudeHost;
 
+        const REUSED_TARGET: &str = "plugin-a";
+        const REUSED_WINDOW: &str = "new-plugin-a-window";
+
+        #[derive(Clone)]
         struct Terminal {
             process: (u32, std::num::NonZeroU64),
             panes: &'static [&'static str],
+            reused: Option<(NativeSocket, NativeSessionIdentity)>,
+        }
+
+        impl Terminal {
+            fn reused_at(
+                &self,
+                target: &TargetId,
+            ) -> Option<&(NativeSocket, NativeSessionIdentity)> {
+                self.reused
+                    .as_ref()
+                    .filter(|(_, identity)| &identity.target == target)
+            }
         }
 
         impl ObservationUpdates for Terminal {
@@ -1420,13 +1447,18 @@ mod tests {
 
             fn foreground_claude_launch(
                 &self,
-                _: &TargetId,
+                target: &TargetId,
             ) -> Option<(u32, std::num::NonZeroU64)> {
-                Some(self.process)
+                Some(self.reused_at(target).map_or(self.process, |(socket, _)| {
+                    (socket.process_id, socket.process_generation)
+                }))
             }
 
-            fn foreground_claude_conversation(&self, _: &TargetId) -> Option<&str> {
-                Some("broken")
+            fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+                Some(
+                    self.reused_at(target)
+                        .map_or("broken", |(_, identity)| identity.id.as_str()),
+                )
             }
         }
 
@@ -1438,7 +1470,14 @@ mod tests {
                     .copied()
                     .map(|id| PaneObservation {
                         target: TargetId(id.into()),
-                        window_id: Some(id.into()),
+                        window_id: Some(
+                            if id == REUSED_TARGET && self.reused.is_some() {
+                                REUSED_WINDOW
+                            } else {
+                                id
+                            }
+                            .into(),
+                        ),
                         label: None,
                         session: Some(SessionObservation {
                             id: SessionId(id.into()),
@@ -1450,18 +1489,50 @@ mod tests {
                     .collect();
                 Box::pin(std::future::ready(Ok(ObservationSubscription {
                     initial: ObservationSnapshot { panes },
-                    updates: Box::new(Terminal {
-                        process: self.process,
-                        panes: self.panes,
-                    }),
+                    updates: Box::new(self.clone()),
                 })))
+            }
+
+            fn native_sessions(
+                &self,
+            ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                let identities = self
+                    .reused
+                    .iter()
+                    .map(|(_, identity)| identity.clone())
+                    .collect();
+                Box::pin(std::future::ready(Ok(identities)))
             }
 
             fn native_sessions_at<'a>(
                 &'a self,
-                _: &'a TargetId,
+                target: &'a TargetId,
             ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-                panic!("direct delivery must not delegate to an ambiguous plugin target");
+                let (_, identity) = self
+                    .reused_at(target)
+                    .expect("direct delivery must not delegate to an ambiguous plugin target");
+                Box::pin(std::future::ready(Ok(vec![identity.clone()])))
+            }
+
+            fn native_socket_with_identity<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>>
+            {
+                let route = self
+                    .reused_at(target)
+                    .cloned()
+                    .ok_or(NativeRouteRejection::SocketMissing);
+                Box::pin(std::future::ready(route))
+            }
+
+            fn window_id_at<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(self
+                    .reused_at(target)
+                    .map(|_| REUSED_WINDOW.into()))))
             }
 
             fn submit<'a>(
@@ -1508,6 +1579,8 @@ while True:
         std::fs::create_dir(&sessions).unwrap();
         let mut terminals = Vec::new();
         let mut broken_process = None;
+        let reused_alias = matches!(fixture, ClaudePinFixture::ReusedAlias);
+        let mut delayed_registration = None;
         for session in ["broken", "healthy"] {
             let socket = root.path().join(format!("{session}.sock"));
             let mut terminal = Command::new("python3")
@@ -1531,18 +1604,20 @@ while True:
                 "sessionId": session,
                 "messagingSocketPath": socket,
             });
-            std::fs::write(
-                sessions.join(format!("{}.json", pid.trim())),
-                registration.to_string(),
-            )
-            .unwrap();
+            let path = sessions.join(format!("{}.json", pid.trim()));
+            if reused_alias && session == "healthy" {
+                delayed_registration = Some((path, registration));
+            } else {
+                std::fs::write(path, registration.to_string()).unwrap();
+            }
             terminals.push((terminal, output));
         }
 
-        let host = |panes: &'static [&'static str]| {
+        let host = |panes: &'static [&'static str], reused| {
             let terminal = Arc::new(Terminal {
                 process: broken_process.unwrap(),
                 panes,
+                reused,
             });
             ClaudeHost::new(Some(terminal))
                 .with_window_pins(pins.clone(), true)
@@ -1560,7 +1635,6 @@ while True:
                 .clone()
         };
         let broken = target("broken");
-        let healthy = target("healthy");
         let offer = |target: &TargetId, reference: &str| {
             let mut offer = Delivery {
                 delivery_id: format!("offer-{reference}"),
@@ -1575,8 +1649,8 @@ while True:
             offer
         };
         let issued = offer(&broken, "1234abcd");
-        let saved_alias = matches!(fixture, ClaudePinFixture::SavedAlias { .. });
-        let original = host(if saved_alias { &["plugin-a"] } else { &[] });
+        let saved_alias = reused_alias || matches!(fixture, ClaudePinFixture::SavedAlias { .. });
+        let original = host(if saved_alias { &[REUSED_TARGET] } else { &[] }, None);
         let published = original.observe().await.unwrap().initial;
         let pin = pins.join(hex::encode(Sha256::digest(&broken.0)));
         let saved = std::fs::read(&pin).unwrap();
@@ -1607,6 +1681,30 @@ while True:
             }
         }
 
+        let (healthy, reused) = if let Some((path, registration)) = delayed_registration {
+            std::fs::write(path, registration.to_string()).unwrap();
+            drop(plain.observe().await.unwrap());
+            let target = plain
+                .native_sessions()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|identity| identity.id == "healthy")
+                .unwrap()
+                .target;
+            let (socket, mut identity) = plain.native_socket_with_identity(&target).await.unwrap();
+            identity.target = TargetId(REUSED_TARGET.into());
+            identity.binding = SessionId(REUSED_TARGET.into());
+            #[cfg(target_os = "macos")]
+            let socket = NativeSocket {
+                identity: identity.clone(),
+                ..socket
+            };
+            (identity.target.clone(), Some((socket, identity)))
+        } else {
+            (target("healthy"), None)
+        };
+
         let (plugin_panes, blocked): (&[_], &[_]) = match fixture {
             ClaudePinFixture::AmbiguousPlugin
             | ClaudePinFixture::SavedAlias {
@@ -1618,9 +1716,13 @@ while True:
                 &["plugin-b", "plugin-c"],
                 &["plugin-a", "plugin-b", "plugin-c"],
             ),
+            ClaudePinFixture::ReusedAlias => (
+                &[REUSED_TARGET, "plugin-b", "plugin-c"],
+                &["plugin-b", "plugin-c"],
+            ),
             _ => (&[], &[]),
         };
-        let replacement = Arc::new(host(plugin_panes));
+        let replacement = Arc::new(host(plugin_panes, reused));
         let subscription = replacement.observe().await.unwrap();
         let published = &subscription.initial;
         let mut published_targets: Vec<_> = published
@@ -1681,7 +1783,12 @@ while True:
         let mut deliveries = DirectDeliveries::default();
         deliveries.push(issued.clone(), &send);
         deliveries.push(issued, &send);
-        deliveries.push(offer(&healthy, "abcd1234"), &send);
+        let mut healthy_offer = offer(&healthy, "abcd1234");
+        if reused_alias {
+            healthy_offer.window_id = Some(REUSED_WINDOW.into());
+            healthy_offer.message.get_or_insert_default().body = "Offer for reused pane".into();
+        }
+        deliveries.push(healthy_offer, &send);
         for (&target, reference) in blocked.iter().zip(["aa11aa11", "bb22bb22", "cc33cc33"]) {
             let mut denied = offer(&TargetId(target.into()), reference);
             denied.message.get_or_insert_default().body = "Ambiguous offer body".into();
@@ -1721,7 +1828,12 @@ while True:
             let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(payload["session_id"], session);
             let content = payload["message"]["content"].as_str().unwrap();
-            assert!(content.contains("Offer body"));
+            let expected = if reused_alias && session == "healthy" {
+                "Offer for reused pane"
+            } else {
+                "Offer body"
+            };
+            assert!(content.contains(expected));
             assert!(!content.contains("Ambiguous offer body"));
         }
     }
