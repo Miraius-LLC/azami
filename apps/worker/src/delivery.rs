@@ -6464,7 +6464,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             assert!(text.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nWhen waiting for a reply or signal, end your turn without sleeping or polling.\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -6702,7 +6702,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let token = "A".repeat(22);
             let short = render_delivery_text(&offer, &token, &catalog).unwrap();
             let expected = format!(
-                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
+                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
                 "A".repeat(16)
             );
             assert_eq!(short, expected);
@@ -7429,7 +7429,7 @@ azami message write member --member-id='{sender}' --team='{team}'
             assert!(body.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")

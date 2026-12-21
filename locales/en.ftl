@@ -4,7 +4,9 @@ worker-task-delivery =
     Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
-    When waiting for a reply or signal, end your turn without sleeping or polling.
+    For updates, replace result with progress and keep working in this turn while you can.
+    Submit a Result only when every acceptance criterion is met.
+    If blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
