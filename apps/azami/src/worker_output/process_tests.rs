@@ -275,7 +275,7 @@ async fn serve_request(
         }
     } else if path.ends_with("/SubscribeDeliveries") {
         let (send, mut commands) = async_mpsc::unbounded_channel();
-        let generation = SubscribeDeliveriesRequest::decode(request.as_slice())
+        let generation = SubscribeDeliveriesRequest::decode_from_slice(&request)
             .unwrap()
             .connection_generation
             .unwrap();
@@ -306,7 +306,7 @@ async fn serve_request(
         events.send(Event::Deferral(request)).unwrap();
         field(&mut body, 10, b"fixture-event");
     } else if path.ends_with("/WorkerHeartbeat") {
-        let generation = WorkerHeartbeatRequest::decode(request.as_slice())
+        let generation = WorkerHeartbeatRequest::decode_from_slice(&request)
             .unwrap()
             .connection_generation;
         events.send(Event::Heartbeat(generation)).unwrap();
