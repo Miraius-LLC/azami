@@ -7570,6 +7570,23 @@ mod worker_connection {
                     .unwrap()
                     .unwrap();
                 assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
+                let hold_receipt = || {
+                    proxy.hold_next("POST /azami.v1.WorkerService/RecordDeliveryReceipt ".into())
+                };
+                let finish_receipt = async |receipt: response_loss::HeldRequest| {
+                    timeout(Duration::from_secs(5), receipt.arrived)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    receipt.forward.send(()).unwrap();
+                    let response = timeout(Duration::from_secs(5), receipt.responded)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+                    receipt.return_response.send(()).unwrap();
+                };
+                let receipt = hold_receipt();
                 resumed.return_response.send(()).unwrap();
                 assert_eq!(
                     offer.purpose.as_known(),
@@ -7595,6 +7612,22 @@ mod worker_connection {
                     .unwrap();
                 let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                 assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
+                let unknown = notice_lookup().await;
+                assert_eq!(unknown["notice_state"], "input_unknown");
+                assert_eq!(unknown["notice_status"], "unknown");
+                let storage = azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap();
+                let reopened = storage
+                    .message_notice_candidates(&recipient.node_id, "later-generation")
+                    .await
+                    .unwrap();
+                assert!(
+                    reopened
+                        .iter()
+                        .all(|candidate| candidate.delivery.0 != offer.delivery_id)
+                );
+                finish_receipt(receipt).await;
                 let rendered = native["message"]["content"].as_str().unwrap();
                 let reference = message
                     .message_id
@@ -7694,8 +7727,8 @@ mod worker_connection {
                 print_count();
                 let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
                 assert_eq!(result["result"]["message_id"], message.message_id);
-                assert_eq!(result["result"]["notice_state"], "input_unknown");
-                assert_eq!(result["result"]["notice_status"], "unknown");
+                assert_eq!(result["result"]["notice_state"], "received");
+                assert_eq!(result["result"]["notice_status"], "delivered");
                 assert_eq!(result["result"]["command_id"], command);
                 let mut short_lookup = fixture.directory.azami();
                 short_lookup
@@ -7710,36 +7743,6 @@ mod worker_connection {
                 let short_result: serde_json::Value =
                     serde_json::from_slice(&output.stdout).unwrap();
                 assert_eq!(short_result, result);
-                let storage = azami_storage::Storage::connect(&fixture.database_url)
-                    .await
-                    .unwrap();
-                let reopened = storage
-                    .message_notice_candidates(&recipient.node_id, "later-generation")
-                    .await
-                    .unwrap();
-                assert!(
-                    reopened
-                        .iter()
-                        .all(|candidate| candidate.delivery.0 != offer.delivery_id)
-                );
-                let record_handoff = async |worker: &azami_client::ConnectedWorker, id: &str| {
-                    worker
-                        .record_delivery_receipt(RecordDeliveryReceiptRequest {
-                            command_id: format!("fixture-handoff:{id}"),
-                            receipt: DeliveryReceipt {
-                                delivery_id: id.into(),
-                                stage: ReceiptStage::Received.into(),
-                                source: ReceiptSource::Worker.into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        })
-                        .await
-                        .unwrap();
-                };
-                record_handoff(&receiving_worker, &offer.delivery_id).await;
-                assert_eq!(notice_lookup().await["notice_status"], "delivered");
                 let events = storage
                     .read_run_events(&azami_formation::RunId(target.into()))
                     .await
@@ -7831,16 +7834,16 @@ mod worker_connection {
                             .await
                             .unwrap();
                     }
+                    let announcement_receipt = hold_receipt();
                     let output = invoke("lead-pane", args, Some(body)).await.unwrap();
                     assert!(output.status.success(), "{output:?}");
                     assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
                     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                     assert_eq!(result["result"]["recorded"], 1);
-                    let (announcement_worker, offer) =
-                        timeout(Duration::from_secs(8), observed.recv())
-                            .await
-                            .expect("announcement reaches target Worker")
-                            .unwrap();
+                    let (_, offer) = timeout(Duration::from_secs(8), observed.recv())
+                        .await
+                        .expect("announcement reaches target Worker")
+                        .unwrap();
                     assert_eq!((&*offer.run_id, &*offer.member_id), (target, "target-lead"));
                     let message = offer.message.as_option().unwrap();
                     assert!(message.announcement && message.body.is_empty());
@@ -7915,7 +7918,9 @@ mod worker_connection {
                             assert!(result.get("notice_next").is_none());
                         };
                         assert_operator_receipt(&result["result"], false);
-                        record_handoff(&announcement_worker, &offer.delivery_id).await;
+                    }
+                    finish_receipt(announcement_receipt).await;
+                    if operator_sender {
                         let id = result["result"]["command_id"].as_str().unwrap();
                         let verify = ["message", "write", "--operator", "--command-id", id];
                         for (flags, skipped, delivered) in [
