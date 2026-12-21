@@ -2,33 +2,38 @@
 
 ## Why
 
-A coordinator can wait indefinitely when the window of a Member with open
-Tasks disappears. Start with that observable loss. A turn ending without a
-Report, a stalled Task delivery and an unverified coordinator seat are
-separate follow-ups.
+A coordinator can wait indefinitely when a Member ends a turn with an open
+Task and no new Report, or when an undelivered Task stops progressing past
+its scheduled recovery check. Both conditions need a timely signal to the
+coordinator.
 
 ## What Changes
 
-- First, send one direct Message after current observations confirm that
-  a seated window with unfinished work disappeared. Name the Member and
-  Tasks and show how to start recovery. Use the Team's language.
-- Later, consider a direct Message for the first qualifying verified turn
-  end since the latest Report on the same Team and Task.
-- Surface a Task whose scheduled recovery failed to make progress, and
-  preserve Reports and Messages waiting for a coordinator seat.
-- Keep the Task and its seat as they were. Use the existing Message
-  record, Command ID, and direct delivery route across terminal providers.
+- Stage 1 sends a direct Message for the first qualifying verified turn
+  end since the latest Report on the same Team and Task. It also sends one
+  notice when a Task makes no progress by the scheduled recovery check's
+  response deadline.
+- Stage 2 includes confirmed loss of a seated window with unfinished work.
+  The notice uses the Team's language, names the Member and Tasks, and
+  shows how to start recovery. The implementation and its verification
+  already exist.
+- A separate follow-up preserves Reports and Messages waiting for a
+  verified coordinator seat and exposes the wait to the author.
+- Use the existing Message record, Command ID, and direct delivery route
+  across terminal providers. Notices leave Task and seat decisions with
+  the coordinator.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `member-turn-end-notice`: Coordinator notices for confirmed window loss,
-  with a separate follow-up for unreported turn completion.
+- `member-turn-end-notice`: Coordinator notices for verified turn ends
+  without a Report, missed Task recovery checks, and confirmed window loss.
 
 ## Impact
 
-The first stage uses the existing observation and direct Message paths.
-The turn-end follow-up may change hook installation and intake. The first
-stage needs no new hook, periodic observation pass, per-turn request, or
-Ledger migration.
+Stage 1 extends hook installation and intake for verified turn evidence and
+uses the existing recovery schedule for stalled deliveries. Both notices
+use the existing direct Message path. Stage 2 uses the existing complete
+observation baseline. Neither stage adds periodic window observation or
+requires a Ledger migration.
