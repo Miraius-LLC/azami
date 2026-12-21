@@ -298,6 +298,12 @@ refuse a Report from the new conversation. Delivery alone does not settle that.
 
 ## Codex turn ownership and queue status
 
+For a Herdr window, check the foreground Codex arguments before choosing
+the shared App Server. An explicit remote uses only a verified dedicated
+endpoint for that window. If that endpoint is missing or does not match,
+defer the input. Ordinary launches can use the shared App Server.
+
+
 A compatible Codex TUI automatically discovers the local shared App Server
 for the same profile. An embedded or separately launched server can read
 persistent history and write to the shared queue without owning the live
