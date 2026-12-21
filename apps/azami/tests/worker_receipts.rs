@@ -4,7 +4,7 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
@@ -17,11 +17,7 @@ use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
-use azami_message::{
-    HandoffAdapter, HandoffEvidence, HandoffKey, HandoffOutcome, HandoffRequest, MessageFuture,
-};
 use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
-use azami_worker::DeliveryDisposition;
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use support::ServerListeners;
@@ -2677,7 +2673,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     // The harness observes the committed reply, then loses it at the
     // caller boundary. Recovery receives neither the reply nor its Event ID.
     let (forward_reply, worker_reply) = oneshot::channel();
-    let reply = reconcile(&worker).await;
+    let reply = replay_confirmed_receipt(&worker).await;
     assert_eq!(
         receipt_events(&database_url, &run).await,
         std::slice::from_ref(&reply)
@@ -2715,7 +2711,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     assert_eq!(worker.node_id(), node);
     assert_ne!(worker.generation(), generation);
     let subscription = worker.subscribe_deliveries().await.unwrap();
-    let replayed = reconcile(&worker).await;
+    let replayed = replay_confirmed_receipt(&worker).await;
     assert_eq!(replayed, committed);
     assert_eq!(receipt_events(&database_url, &run).await, [committed]);
     drop(subscription);
@@ -2803,44 +2799,22 @@ async fn wait_for_disconnect(worker: &ConnectedWorker) {
     .expect("closing the subscription should retire its generation");
 }
 
-struct CompletedHandoff;
-
-impl HandoffAdapter for CompletedHandoff {
-    fn submit<'a>(&'a self, _request: HandoffRequest<'a>) -> MessageFuture<'a, HandoffOutcome> {
-        panic!("reconciling a completed handoff must send no agent input")
-    }
-
-    fn lookup_evidence<'a>(
-        &'a self,
-        key: HandoffKey<'a>,
-        _deadline: Instant,
-    ) -> MessageFuture<'a, HandoffOutcome> {
-        assert_eq!(key.correlation_key, DELIVERY);
-        assert_eq!(key.destination, SESSION);
-        Box::pin(async {
-            HandoffOutcome::Confirmed(HandoffEvidence {
-                source: "fixture".into(),
-                reference: Some(DELIVERY.into()),
-                observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
-            })
+async fn replay_confirmed_receipt(worker: &ConnectedWorker) -> String {
+    let mut receipt = azami_client::DeliveryReceipt {
+        delivery_id: DELIVERY.into(),
+        stage: azami_client::ReceiptStage::Received.into(),
+        source: azami_client::ReceiptSource::Worker.into(),
+        ..Default::default()
+    };
+    receipt.source_at.get_or_insert_default().seconds = 1;
+    worker
+        .record_delivery_receipt(azami_client::RecordDeliveryReceiptRequest {
+            command_id: RECEIPT_COMMAND.into(),
+            receipt: receipt.into(),
+            ..Default::default()
         })
-    }
-}
-
-async fn reconcile(worker: &ConnectedWorker) -> String {
-    DeliveryDisposition::reconcile_receipt(
-        &CompletedHandoff,
-        worker,
-        RECEIPT_COMMAND,
-        HandoffKey {
-            correlation_key: DELIVERY,
-            destination: SESSION,
-        },
-        Instant::now() + Duration::from_millis(RPC_DEADLINE_MS),
-    )
-    .await
-    .expect("reconciliation should persist the receipt")
-    .expect("the adapter supplied evidence for the delivery")
+        .await
+        .expect("the original Receipt command should be replayable")
 }
 
 async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {

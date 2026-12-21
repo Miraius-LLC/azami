@@ -12,7 +12,7 @@ use azami_client::{
     DeliveryWaitingDetail, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
     ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
 };
-use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
+use azami_message::DeliveryFrame;
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
@@ -593,39 +593,6 @@ impl DeliveryDisposition {
             ),
         )
         .await
-    }
-
-    /// Look up proof for an earlier offer without sending input.
-    ///
-    /// Use the Delivery ID as the handoff key's correlation key, and reuse the
-    /// original receipt command ID if it may already have committed.
-    /// # Errors
-    /// Returns a client error if confirmed evidence cannot be recorded.
-    pub async fn reconcile_receipt(
-        adapter: &dyn HandoffAdapter,
-        worker: &ConnectedWorker,
-        command_id: &str,
-        key: HandoffKey<'_>,
-        deadline: Instant,
-    ) -> Result<Option<String>, ClientError> {
-        match lookup_receipt(adapter, command_id, key, deadline).await? {
-            Some(receipt) => worker.record_delivery_receipt(receipt).await.map(Some),
-            None => Ok(None),
-        }
-    }
-}
-
-async fn lookup_receipt(
-    adapter: &dyn HandoffAdapter,
-    command_id: &str,
-    key: HandoffKey<'_>,
-    deadline: Instant,
-) -> Result<Option<RecordDeliveryReceiptRequest>, ClientError> {
-    match adapter.lookup_evidence(key, deadline).await {
-        HandoffOutcome::Confirmed(evidence) => {
-            pane_receipt(command_id, key.correlation_key, evidence.observed_at).map(Some)
-        }
-        HandoffOutcome::Uncertain | HandoffOutcome::ProvenNonSubmission(_) => Ok(None),
     }
 }
 
@@ -8396,52 +8363,26 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn reconcile_builds_a_receipt_only_from_existing_proof_without_submitting() {
-        use azami_message::{HandoffEvidence as Evidence, HandoffRequest, MessageFuture};
-
-        struct EvidenceLookup(Option<Evidence>);
-
-        impl HandoffAdapter for EvidenceLookup {
-            fn submit<'a>(&'a self, _: HandoffRequest<'a>) -> MessageFuture<'a, HandoffOutcome> {
-                panic!("receipt reconciliation must not submit input");
-            }
-
-            fn lookup_evidence<'a>(
-                &'a self,
-                key: HandoffKey<'a>,
-                _: Instant,
-            ) -> MessageFuture<'a, HandoffOutcome> {
-                assert_eq!(key.correlation_key, "delivery");
-                assert_eq!(key.destination, "destination");
-                let result = self
-                    .0
-                    .clone()
-                    .map_or(HandoffOutcome::Uncertain, HandoffOutcome::Confirmed);
-                Box::pin(std::future::ready(result))
-            }
-        }
-
-        let key = HandoffKey {
-            correlation_key: "delivery",
-            destination: "destination",
-        };
-        let deadline = Instant::now() + Duration::from_secs(1);
+    #[test]
+    fn only_confirmed_handoff_builds_a_receipt() {
+        let route = NativeRoute::SessionQueue;
+        let command = "original-command";
         assert!(
-            lookup_receipt(&EvidenceLookup(None), "original-command", key, deadline)
-                .await
+            DeliveryDisposition::Reconcile(route)
+                .receipt_request(command)
                 .unwrap()
                 .is_none()
         );
-        let adapter = EvidenceLookup(Some(Evidence {
-            source: "pane handoff".into(),
-            reference: None,
-            observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
-        }));
-        let request = lookup_receipt(&adapter, "original-command", key, deadline)
-            .await
-            .unwrap()
-            .unwrap();
+        let confirmed = classify(
+            route,
+            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                receipt_id: None,
+                observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
+            }),
+            "delivery",
+            "admission",
+        );
+        let request = confirmed.receipt_request(command).unwrap().unwrap();
         let receipt = request.receipt.as_option().unwrap();
         assert_eq!(request.command_id, "original-command");
         assert_eq!(receipt.delivery_id, "delivery");

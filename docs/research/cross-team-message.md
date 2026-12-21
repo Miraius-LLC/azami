@@ -93,7 +93,7 @@ route is available and the native attempt is known to have submitted
 nothing. An uncertain native result never authorizes another input.
 [Wire Message and purpose](../../packages/protocol/proto/azami/v1/formation.proto#L428) ·
 [Worker renderer](../../apps/worker/src/delivery.rs#L1101) ·
-[Handoff adapter](../../packages/message/src/lib.rs#L34)
+[Delivery correlation markers](../../packages/message/src/lib.rs)
 
 ### Addressing and evidence shared by the alternatives
 
