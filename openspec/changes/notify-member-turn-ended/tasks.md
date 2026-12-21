@@ -9,7 +9,7 @@
   Message. Cover moves, repeated reports, rebind, Team end, restart and
   a planned close preceding rebind. Verify isolated Herdr delivery and
   the existing recovery command.
-- [ ] 1.3 In an ordinary terminal without Herdr, verify one confirmed
+- [x] 1.3 In an ordinary terminal without Herdr, verify one confirmed
   native window closure and zero notices across observation disconnect,
   restoration, conversation exit and pane reuse. Leave unsupported
   observations disabled.
@@ -27,6 +27,18 @@
   input across rotation and restart. Verify authorized Team status,
   original author access, and zero notices about notice expiry or
   failure.
+
+Stage 1 verification uses a real disposable Linux PTY hangup and the
+Server's Worker observation RPC. The 30-window fixture records no
+notice across Worker replacement or an observation gap and uses both
+the complete host layout and the native close report for positive
+cases. The SQLite and PostgreSQL 19 fixture covers duplicate
+observation, pending placement, reopening the Ledger, promotion to one
+Message, body sweep, retargeting after verified non-submission, and
+preservation of the previous recipient and input reference on unknown
+outcome. The Server fixture compares the coordinator and Operator
+status views. The remaining acceptance cases in 1.4 and 1.5 still
+require dedicated verification.
 
 ## 2. Unanswered published Task recovery check
 
