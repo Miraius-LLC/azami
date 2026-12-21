@@ -302,6 +302,7 @@ fn task_completion_rejection<T>(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunRejection {
     code: &'static str,
+    actor_required: bool,
     exit_code: u8,
     recovery: RecoveryAction,
     abandon_after_unix_ms: Option<i64>,
@@ -405,6 +406,7 @@ impl RunRejection {
         (error.code == status && error.message.as_deref() == Some(code)).then_some(
             ClientError::RunRejected(Self {
                 code,
+                actor_required: code == "run_actor_required",
                 exit_code,
                 recovery: RecoveryAction::InspectOutcome,
                 abandon_after_unix_ms: None,
@@ -442,6 +444,7 @@ impl RunRejection {
         };
         Some(Self {
             code,
+            actor_required: code == "run_actor_required" && error.message.as_deref() == Some(code),
             exit_code,
             recovery,
             abandon_after_unix_ms: if code == Self::INPUT_LEASE_ACTIVE {
@@ -583,6 +586,13 @@ pub enum RecoveryAction {
 }
 
 impl ClientError {
+    /// Whether the server explicitly required an authorized Team actor.
+    ///
+    /// Other permission denials can share the public error code for compatibility.
+    pub const fn explicitly_requires_team_actor(self) -> bool {
+        matches!(self, Self::RunRejected(rejection) if rejection.actor_required)
+    }
+
     /// Earliest abandonment time reported by the server, in Unix milliseconds.
     pub fn delivery_input_abandon_after_unix_ms(self) -> Option<i64> {
         match self {
@@ -3362,6 +3372,7 @@ impl Client {
         {
             return ClientError::RunRejected(RunRejection {
                 code: "run_ended",
+                actor_required: false,
                 exit_code: 5,
                 recovery: RecoveryAction::InspectOutcome,
                 abandon_after_unix_ms: None,
@@ -3535,6 +3546,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
     let exit_code = if code == "invalid_arguments" { 2 } else { 5 };
     ClientError::RunRejected(RunRejection {
         code,
+        actor_required: false,
         exit_code,
         recovery: RecoveryAction::InspectOutcome,
         abandon_after_unix_ms: None,

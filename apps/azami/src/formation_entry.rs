@@ -1424,7 +1424,7 @@ pub(super) async fn dispatch_single_task(
                     azami_cli::TaskReportsArgs::read_failure(&request, error)
                 }
                 Failure::MemberConnection(error)
-                    if error.code() == "run_actor_required"
+                    if error.explicitly_requires_team_actor()
                         && !request.assignment_id.is_empty() =>
                 {
                     azami_cli::TaskReportsArgs::read_failure(&request, error)

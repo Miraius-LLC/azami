@@ -195,7 +195,7 @@ impl Failure {
                     run_guidance(*error, action, "azami task wait --help")
                 })
             }
-            Self::TaskReportsRead { error, command } if error.code() == "run_actor_required" => {
+            Self::TaskReportsRead { error, command } if error.explicitly_requires_team_actor() => {
                 (error.code(), false, command.as_str(), error.exit_code())
             }
             Self::TaskReportsRead { error, command } => {
