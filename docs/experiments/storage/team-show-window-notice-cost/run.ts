@@ -90,7 +90,7 @@ function normalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(normalize);
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
-    .filter(([key, item]) => key !== "window_notices" || !Array.isArray(item) || item.length !== 0)
+    .filter(([key, item]) => key !== "window_loss_notices" || !Array.isArray(item) || item.length !== 0)
     .map(([key, item]) => [key, normalize(item)]));
 }
 function show(arm: Arm, team: string) {
