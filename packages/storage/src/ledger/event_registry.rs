@@ -3,7 +3,7 @@
 use std::sync::RwLock;
 use std::time::Duration;
 
-use sqlx::{Sqlite, Transaction};
+use sqlx::{PgPool, Sqlite, Transaction};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
@@ -602,7 +602,7 @@ impl LedgerReaderLease {
                 return Err(LedgerError::ReaderLeaseExpired);
             }
             attempt.stage = RenewalStage::ActivateVersions;
-            activate(&mut transaction, now).await
+            activate(transaction.connection(), now).await
         }
         .await;
         attempt.finish(transaction, outcome, finish).await
@@ -618,28 +618,65 @@ impl LedgerReaderLease {
             .local_deadline
             .write()
             .map_err(|_| LedgerError::Write)? = None;
+        if let Pool::Postgres(pool) = &self.storage.pool {
+            return retire_postgres(pool, &self.id).await;
+        }
         let mut transaction = crate::ledger::ledger_write!(self.storage).await?;
         let outcome = async {
-            const RETIRE: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
-            match transaction.connection() {
-                LedgerConnection::Sqlite(connection) => sqlx::query(RETIRE)
-                    .bind(&self.id)
-                    .execute(connection)
-                    .await
-                    .map(|_| ()),
-                LedgerConnection::Postgres(connection) => sqlx::query(RETIRE)
-                    .bind(&self.id)
-                    .execute(connection)
-                    .await
-                    .map(|_| ()),
-            }
-            .map_err(|_| LedgerError::Write)?;
+            let LedgerConnection::Sqlite(connection) = transaction.connection() else {
+                unreachable!("PostgreSQL retirement uses its own transaction");
+            };
+            sqlx::query(DELETE_READER)
+                .bind(&self.id)
+                .execute(connection)
+                .await
+                .map_err(|_| LedgerError::Write)?;
             let now = database_time_ms(&mut transaction).await?;
-            activate(&mut transaction, now).await
+            activate(transaction.connection(), now).await
         }
         .await;
         transaction.finish(outcome).await
     }
+}
+
+const DELETE_READER: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
+
+async fn retire_postgres(pool: &PgPool, id: &str) -> Result<(), LedgerError> {
+    let mut transaction = pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let outcome = async {
+        let can_activate = crate::postgres::try_lock_ledger_writer(&mut transaction)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        // The drained reader can remove its own registration independently.
+        // Leave activation to registration or renewal if another writer holds
+        // the lock that serializes changes to the set of active Event versions.
+        sqlx::query(DELETE_READER)
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        if can_activate {
+            let now = sqlx::query_scalar(super::POSTGRES_DATABASE_TIME)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+            activate(LedgerConnection::Postgres(&mut transaction), now).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if outcome.is_ok() {
+        transaction.commit().await.map_err(|_| LedgerError::Write)?;
+    } else {
+        transaction
+            .rollback()
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
+    outcome
 }
 
 async fn advertise(
@@ -717,7 +754,7 @@ async fn advertise(
         }
         .map_err(|_| LedgerError::Write)?;
         progress("activate_event_versions");
-        activate(&mut transaction, now).await?;
+        activate(transaction.connection(), now).await?;
         progress("commit");
         Ok(id)
     }
@@ -741,12 +778,12 @@ async fn advertise(
     })
 }
 
-async fn activate(transaction: &mut LedgerWriteTx, now: i64) -> Result<(), LedgerError> {
+async fn activate(connection: LedgerConnection<'_>, now: i64) -> Result<(), LedgerError> {
     const PRUNE: &str = "DELETE FROM azami_ledger_readers WHERE expires_at <= $1";
 
     // Activate only the intersection of live reader advertisements.
     // Persisted activations are monotonic even after all readers retire.
-    match transaction.connection() {
+    match connection {
         LedgerConnection::Sqlite(connection) => {
             sqlx::query(PRUNE)
                 .bind(now)
@@ -1491,6 +1528,50 @@ mod tests {
     #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_retired_reader_stops_serving_and_cannot_be_renewed() {
         with_postgres_schema(reader_lease_lifecycle).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    async fn postgres_reader_retires_during_writer_contention_without_activating() {
+        with_postgres_schema(async |storage| {
+            let kind = report_content::KIND;
+            let older = advertise(storage, &[(kind, 1)], |_| {}).await.unwrap();
+            let newer = advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
+                .await
+                .unwrap();
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), older.retire())
+                .await
+                .expect("reader removal must finish while the writer holds the lock")
+                .unwrap();
+
+            let LedgerConnection::Postgres(connection) = writer.connection() else {
+                unreachable!();
+            };
+            let still_registered: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM azami_ledger_readers WHERE id = $1)",
+            )
+            .bind(&older.id)
+            .fetch_one(connection)
+            .await
+            .unwrap();
+            assert!(!still_registered);
+            assert_eq!(
+                require_gate(&mut writer, kind, 2).await,
+                Err(LedgerError::EventKindUnavailable)
+            );
+            writer.finish(Ok(())).await.unwrap();
+
+            newer.renew().await.unwrap();
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            assert_eq!(require_gate(&mut writer, kind, 2).await, Ok(()));
+            writer.finish(Ok(())).await.unwrap();
+            assert!(matches!(
+                advertise(storage, &[(kind, 1)], |_| {}).await,
+                Err(LedgerError::ReaderIncompatible)
+            ));
+        })
+        .await;
     }
 
     async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {

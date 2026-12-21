@@ -56,8 +56,47 @@ const PANE: &str = "fixture-pane";
 const REVIEW_SESSION: &str = "6e688cde-8d18-440c-9a85-b77809b99a24";
 const SESSION: &str = r#"["fixture","codex","fixture-session"]"#;
 
+struct FixtureDirectory(TempDir);
+
+impl FixtureDirectory {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for FixtureDirectory {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+
+        const TAIL_BYTES: u64 = 32 * 1024;
+        let mut stderr = std::io::stderr().lock();
+        for name in ["server-startup.log", "native-delivery-server.log"] {
+            let Ok(mut file) = std::fs::File::open(self.path().join(name)) else {
+                continue;
+            };
+            let start = file
+                .metadata()
+                .map_or(0, |metadata| metadata.len().saturating_sub(TAIL_BYTES));
+            let mut tail = Vec::new();
+            if file.seek(SeekFrom::Start(start)).is_ok()
+                && file.take(TAIL_BYTES).read_to_end(&mut tail).is_ok()
+                && !tail.is_empty()
+            {
+                let _ = writeln!(
+                    stderr,
+                    "\n--- fixture {name} (tail) ---\n{}",
+                    String::from_utf8_lossy(&tail)
+                );
+            }
+        }
+    }
+}
+
 struct Fixture {
-    directory: TempDir,
+    directory: FixtureDirectory,
     origin: String,
     socket: PathBuf,
     server: Child,
@@ -108,10 +147,12 @@ impl Fixture {
         before_spawn: impl FnOnce(SocketAddr, SocketAddr),
     ) -> Self {
         // Task wait checks the permissions of every checkpoint ancestor.
-        let directory = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
+        let directory = FixtureDirectory(
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap(),
+        );
         let api = TcpListener::bind("127.0.0.1:0").unwrap();
         let health = TcpListener::bind("127.0.0.1:0").unwrap();
         let (address, health_address) = (api.local_addr().unwrap(), health.local_addr().unwrap());
@@ -228,13 +269,18 @@ impl Fixture {
         if lost_outcome.exists() {
             command.env("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK", lost_outcome);
         }
-        let output = if log.exists() {
-            Stdio::from(std::fs::OpenOptions::new().append(true).open(log).unwrap())
+        let log = if log.exists() {
+            log
         } else {
-            Stdio::null()
+            path.join("server-startup.log")
         };
+        let output = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
         let mut server = command
-            .stdout(output)
+            .stdout(Stdio::from(output))
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
@@ -4728,7 +4774,14 @@ async fn check_message_reads(database: Option<&str>) {
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     assert!(!String::from_utf8_lossy(&output.stderr).contains(MESSAGE_BODY));
     stop(&mut worker).await;
-    stop(&mut fixture.server).await;
+    if database.is_some() {
+        // Hold the real PostgreSQL writer lock until the child has exited.
+        azami_storage::test_fixtures::with_fixture_writer_lock(&storage, stop(&mut fixture.server))
+            .await
+            .unwrap();
+    } else {
+        stop(&mut fixture.server).await;
+    }
     herdr.abort();
 }
 

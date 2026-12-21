@@ -845,13 +845,28 @@ fn postgres_io_failure(error: &std::io::Error, options: &PgConnectOptions) -> Co
     }
 }
 
+// These keys are separate from SQLx's migration session lock.
+const LEDGER_WRITER_LOCK_CLASS: i32 = 1096433997;
+const LEDGER_WRITER_LOCK_OBJECT: i32 = 1;
+
 /// Serialize ledger writes until the caller's PostgreSQL transaction ends.
 pub(super) async fn lock_ledger_writer(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    // This two-integer key is separate from SQLx's migration session lock.
-    sqlx::query("SELECT pg_advisory_xact_lock(1096433997, 1)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(LEDGER_WRITER_LOCK_CLASS)
+        .bind(LEDGER_WRITER_LOCK_OBJECT)
         .execute(connection)
         .await?;
     Ok(())
+}
+
+pub(super) async fn try_lock_ledger_writer(
+    connection: &mut PgConnection,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+        .bind(LEDGER_WRITER_LOCK_CLASS)
+        .bind(LEDGER_WRITER_LOCK_OBJECT)
+        .fetch_one(connection)
+        .await
 }
 
 pub(super) async fn migrate_diagnosed(

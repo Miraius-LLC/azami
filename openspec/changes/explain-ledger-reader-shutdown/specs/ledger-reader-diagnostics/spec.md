@@ -35,6 +35,13 @@ A fatal reader renewal failure SHALL return process exit code 1 and a stable typ
 - **WHEN** renewal initiates shutdown and retiring the reader subsequently fails
 - **THEN** the command returns exit 1 with the original reader diagnostic and records the retirement failure separately
 
+#### Scenario: PostgreSQL writer remains active during clean shutdown
+
+- **WHEN** the server has drained and PostgreSQL's Ledger writer lock is held
+- **THEN** the server commits removal of its own reader registration without waiting for that advisory lock
+- **AND** registration or renewal can activate newly supported Event versions under the existing writer lock
+- **AND** a failed or unconfirmed removal still reports a shutdown failure under the existing deadline
+
 #### Scenario: Historical container exit cannot be verified
 
 - **WHEN** the event history for the incident's container ID and time window contains no matching die event with an exit code
