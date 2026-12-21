@@ -5628,6 +5628,7 @@ mod worker_connection {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
                 ("task create", 19, 2),
+                // Report writes reuse the Team history read for admission in the same transaction.
                 ("task write", 13, 2),
                 ("task read", 12, 4),
                 ("task list", 7, 2),
