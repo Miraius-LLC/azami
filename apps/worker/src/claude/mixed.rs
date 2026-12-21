@@ -687,6 +687,23 @@ mod tests {
     }
 
     #[test]
+    fn keeps_verified_codex_visible_across_worker_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let (target, mut codex) = pane("tty:codex", "tty:codex", 1);
+        codex.observation.session.as_mut().unwrap().agent_label = Some("codex".into());
+        codex.process = None;
+        let native = Panes::from([(target.clone(), codex.clone())]);
+
+        for _ in 0..2 {
+            let windows = Windows::persistent(root.path().join("pins"), true);
+            windows.pins.as_ref().unwrap().prepare().unwrap();
+            let result = windows.merge(&native, &Panes::new(), |_| None).unwrap();
+            assert_eq!(result, native);
+            assert!(windows.alias(&target).is_none());
+        }
+    }
+
+    #[test]
     fn keeps_the_published_window_after_replacing_the_worker() {
         use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
 
