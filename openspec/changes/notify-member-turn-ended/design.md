@@ -215,4 +215,4 @@ request remains current. Repeated observations would use the same
 notice identity. Keep this outside the first implementation, where
 the structured wait only suppresses a completion notice.
 [Owned approval input](../../../apps/azami/src/owned_codex.rs#L449-L460),
-[Delivery evidence](../../../docs/adr/0004-delivery-and-state.md#delivery-and-state).
+[Delivery evidence](../../../docs/adr/0004-delivery-and-state.md#worker-and-delivery).
