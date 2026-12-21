@@ -6714,7 +6714,12 @@ async fn idle_message_notice_replays(url: &str) {
 
 #[tokio::test]
 async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
-    window_loss_waits_for_a_coordinator("sqlite://:memory:").await;
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.sqlite").display()
+    );
+    window_loss_waits_for_a_coordinator(&url).await;
 }
 
 #[tokio::test]
@@ -6788,17 +6793,46 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     let without_session = MemberId("coordinator-awaiting-session".into());
-    let seating_plan = |change: NewLedgerEvent| {
-        let command = change.command_id.as_deref().unwrap();
-        [
-            event(command, RunTransition::SeatingPlanApplied { entries: 1 }),
-            NewLedgerEvent {
-                event_id: format!("{command}-seat"),
-                ..change
-            },
-        ]
-    };
+    let seating_plan =
+        |mut change: NewLedgerEvent| {
+            let command = change.command_id.clone().unwrap();
+            let handovers = match &mut change.event.transition {
+                RunTransition::ChangeSeat(SeatingChange::Transfer {
+                    successor, tasks, ..
+                }) => std::mem::take(tasks)
+                    .into_iter()
+                    .map(|task| RunTransition::SeatingHandover {
+                        task,
+                        successor: successor.clone(),
+                        by: None,
+                    })
+                    .collect::<Vec<_>>(),
+                _ => unreachable!(),
+            };
+            change.event_id = format!("{command}-seat");
+            let mut entries = vec![
+                event(
+                    &command,
+                    RunTransition::SeatingPlanApplied {
+                        entries: 1 + handovers.len(),
+                    },
+                ),
+                change,
+            ];
+            entries.extend(handovers.into_iter().enumerate().map(|(index, handover)| {
+                NewLedgerEvent {
+                    event_id: format!("{command}-handover-{index}"),
+                    ..event(&command, handover)
+                }
+            }));
+            entries
+        };
     let seating = |id: &str, outgoing: &MemberId, incoming: &MemberId, session: &str| {
+        let (pane, window) = if session.is_empty() {
+            ("pending-lead-pane", "pending-lead-window")
+        } else {
+            ("later-pane", lead_window)
+        };
         seating_plan(event(
             id,
             RunTransition::ChangeSeat(SeatingChange::Transfer {
@@ -6806,8 +6840,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 outgoing: outgoing.clone(),
                 successor: incoming.clone(),
                 binding: SeatBinding {
-                    pane_id: "later-pane".into(),
-                    window_id: Some(lead_window.into()),
+                    pane_id: pane.into(),
+                    window_id: Some(window.into()),
                     session_id: session.into(),
                     node_id: node.into(),
                 },
@@ -6815,20 +6849,43 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             }),
         ))
     };
-    storage
-        .append_seating_command(
-            &seating(
-                "window-loss-pending-seat",
-                &lead.placement.seat.member,
-                &without_session,
-                "",
-            ),
-            &owner,
-            None,
-            |_| true,
-        )
-        .await
-        .unwrap();
+    let apply_seating = async |entries: Vec<NewLedgerEvent>| {
+        let RunTransition::ChangeSeat(change) = &entries[1].event.transition else {
+            unreachable!()
+        };
+        let history: Vec<_> = storage
+            .read_run_events(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect();
+        let projected = Run::replay(&history).unwrap();
+        let revision = projected.seating_revision(std::slice::from_ref(change));
+        let result = storage
+            .append_seating_command(&entries, &owner, Some(&revision), |_| true)
+            .await;
+        assert!(result.is_ok(), "{}: {result:?}", entries[0].event_id);
+        let (_, _, binding) = change.placement().unwrap();
+        if !binding.session_id.is_empty() {
+            storage
+                .remember_direct_window(
+                    &binding.node_id,
+                    &binding.pane_id,
+                    &binding.session_id,
+                    binding.window_id.as_deref().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    apply_seating(seating(
+        "window-loss-pending-seat",
+        &lead.placement.seat.member,
+        &without_session,
+        "",
+    ))
+    .await;
 
     let render: WindowTaskNoticeRenderer = |_, _, member, count, tasks| {
         assert_eq!(count, 1);
@@ -6859,22 +6916,16 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     assert_eq!(waiting[0].state, "waiting_for_placement");
     assert_eq!(waiting[0].task_ids, ["task:lost-storage-work"]);
     let successor = MemberId("window-loss-successor".into());
-    storage
-        .append_seating_command(
-            &seating(
-                "window-loss-recover",
-                &without_session,
-                &successor,
-                "later-session",
-            ),
-            &owner,
-            None,
-            |_| true,
-        )
-        .await
-        .unwrap();
+    apply_seating(seating(
+        "window-loss-recover",
+        &without_session,
+        &successor,
+        "later-session",
+    ))
+    .await;
+    let recovered = Storage::connect(url).await.unwrap();
     for _ in 0..2 {
-        storage
+        recovered
             .address_pending_window_notices(node, Some("later-pane"), render)
             .await
             .unwrap();
@@ -6915,15 +6966,22 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .0
     );
     let next_lost_window = "second-lost-storage-window";
-    storage
-        .remember_direct_window(
-            node,
-            &assignee.binding.pane_id,
-            &assignee.binding.session_id,
-            next_lost_window,
-        )
-        .await
-        .unwrap();
+    apply_seating(seating_plan(event(
+        "move-loss-worker",
+        RunTransition::ChangeSeat(SeatingChange::Transfer {
+            role: assignee.placement.seat.role.clone(),
+            outgoing: member,
+            successor: MemberId("second-loss-worker".into()),
+            binding: SeatBinding {
+                window_id: Some(next_lost_window.into()),
+                pane_id: "second-loss-pane".into(),
+                session_id: "second-loss-session".into(),
+                node_id: node.into(),
+            },
+            tasks: vec![TaskId("task:lost-storage-work".into())],
+        }),
+    )))
+    .await;
     assert_eq!(
         storage
             .record_window_task_notices(
@@ -6986,10 +7044,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             },
         }),
     );
-    storage
-        .append_seating_command(&seating_plan(rotate), &owner, None, |_| true)
-        .await
-        .unwrap();
+    apply_seating(seating_plan(rotate)).await;
     let final_status = status(true).await;
     assert_eq!(final_status.len(), 2);
     assert!(

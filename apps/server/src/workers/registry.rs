@@ -1818,6 +1818,12 @@ impl WorkerConnections {
                     .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY));
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
+        if request.native_window_closed && !matches!(request.report, Some(Report::PaneRemovedId(_)))
+        {
+            return Err(ConnectError::invalid_argument(
+                "Invalid Worker observation report",
+            ));
+        }
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
                 snapshot

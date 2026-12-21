@@ -444,21 +444,22 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
     let now = database_time_ms(tx).await.map_err(|_| LedgerError::Write)?;
     const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting' AND (
-        (d.kind = 'report' AND e.occurred_at > $2 AND EXISTS (
-            SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
-        OR (
-            d.started_ms IS NULL AND (d.input_unknown = 2 OR
+        (e.occurred_at > $2 AND (
+            (d.kind = 'report' AND EXISTS (
+                SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
+            OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued')))
+        OR (d.kind = 'message' AND d.started_ms IS NULL
+            AND (d.input_unknown = 2 OR
                 (d.input_unknown = 0 AND d.offer_route IS NULL AND d.outcome_ms IS NULL))
-            AND ((d.kind = 'non_delivery' AND e.event_type = 'assignment_issued' AND e.occurred_at > $2)
-                OR (d.kind = 'message' AND EXISTS (
-                    SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
-                      AND m.command_id LIKE 'window-task-notice:%' AND m.expires_ms > $3))))
+            AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
+                AND m.command_id LIKE 'window-task-notice:%' AND m.expires_ms > $3))
     )";
     let ids = format!(
         "SELECT d.delivery_id FROM azami_direct_deliveries d
          JOIN azami_ledger_events e ON e.sequence = COALESCE(d.event_sequence, d.message_sequence)
          WHERE {MOVABLE}"
     );
+    // Keep the old digest reserved for a late hook after moving a known-unsubmitted offer.
     let references = format!(
         "UPDATE azami_delivery_references SET direct_reference = NULL
          WHERE direct_reference IS NOT NULL AND delivery_id IN ({ids})"
