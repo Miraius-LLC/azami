@@ -73,6 +73,18 @@ use crate::{
     postgres::direct_delivery_fixture_url,
 };
 
+/// Create an isolated PostgreSQL Ledger for direct delivery row-count assertions.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn direct_delivery_outcomes_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_delivery_outcomes_fixture",
+        "CREATE SCHEMA azami_direct_delivery_outcomes_fixture",
+    )
+    .await
+}
+
 /// Create the direct-delivery fault fixture in its own PostgreSQL schema.
 ///
 /// # Panics

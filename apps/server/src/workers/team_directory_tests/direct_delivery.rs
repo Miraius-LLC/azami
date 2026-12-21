@@ -150,7 +150,7 @@ async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let url = azami_storage::test_fixtures::direct_delivery_outcomes_fixture_url().await;
     direct_delivery(&url, false, false).await;
 }
 
