@@ -4,9 +4,7 @@ worker-task-delivery =
     Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
-    For updates, replace result with progress and keep working in this turn while you can.
-    Submit a Result only when every acceptance criterion is met.
-    If blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.
+    When waiting for a reply or signal, end your turn without sleeping or polling.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -27,13 +25,6 @@ cli-option-trust-import-file = Trust export file received from the Server admini
 cli-command-recover = Verify the saved Worker credential and restore its Server origin.
 cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
-cli-command-server-admin = Administer this Server through its private local socket.
-cli-command-server-admin-approve = Review and approve a registration from a verified device.
-cli-command-server-admin-client-status = Read the enrolled Client's current status.
-cli-command-server-admin-revoke-client = Revoke a Client credential belonging to this deployment.
-cli-command-server-admin-revoke-worker = Revoke a Worker Node belonging to this deployment.
-cli-command-server-admin-cancel = Cancel a pending or approved enrollment attempt.
-cli-command-server-admin-reset = Reset the enrollment registry while the Server is in backup recovery mode.
 cli-command-install = Install local agent integrations.
 cli-command-uninstall = Remove local agent integrations.
 cli-command-uninstall-hooks = Remove Azami delivery receipt hooks for Claude Code and Codex.
@@ -81,10 +72,6 @@ cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
-cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
-cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
-cli-option-task-read-history = Read Report history in Ledger order.
-cli-option-worker-join-code = Register the Worker with a live approval code.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
@@ -196,11 +183,13 @@ cli-delivery-pending-guidance =
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
-cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
+cli-delivery-check-observation = Check the Worker's observation of the intended target with { $command }. If it is missing or stale, check the Worker connection and the running agent.
 cli-delivery-payload-size-guidance = The assignee can read the original Task with azami task list. Shorten the body for future handoffs.
 cli-delivery-payload-size-task-list = See { $command } for Task list usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
+cli-command-run = Manage a Team.
+cli-command-panes = List observed panes before choosing seats.
 cli-command-start = Start a Team with its initial seating.
 cli-command-seat = Apply one seating plan to a Team.
 cli-command-end = End a Team that satisfies the closure conditions.
@@ -225,7 +214,7 @@ cli-example =
       azami pane list --help
       azami team create --help
       azami task create --help
-    For Herdr and hooks preparation, see docs/getting-started.md.
+    For setup and receipt hooks, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
       azami task create --team team-id --member member-2 \
@@ -303,15 +292,15 @@ cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
-cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
-cli-member-no-pane = This terminal has no pane context for a Member seat, so verification stopped before observation. If you already have a seat, move to your seated agent pane before trying again. To join an existing Team, ask its coordinator to seat your agent.
+cli-error-member-preparation-timeout = Verifying the Member seat timed out. Check that the agent is still in the seated conversation and that its Worker is connected, then run azami member show.
+cli-member-no-pane = This command has no verified agent context for a Member seat. Run it from the seated agent's conversation, or ask the coordinator to check your seat.
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
-cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
+cli-member-observation-missing = The Worker has no current observation that verifies this target. Run azami worker status and check that the intended agent is running.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
-cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
+cli-member-caller-session-mismatch = The running conversation differs from the one the Worker observed for this target. If the conversation is correct, wait for the Worker to observe it and run azami member show again. Otherwise ask a person to restore the intended conversation.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
 cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
@@ -350,7 +339,6 @@ cli-run-started = Started Team { $run } (command { $command }).
 cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
-cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. From a verified seat, check labels with azami pane list. If you have no seat, ask an Operator to inspect the panes with azami pane list --operator.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
 cli-error-task-create-reconcile = The server may have recorded command { $command }. To look it up, use the original inputs and Command ID without --team. That form creates no Task.
 cli-error-task-create-reconcile-unscoped = { cli-error-task-create-reconcile } If several Tasks share the same assignee and summary, match command_id in azami --json task list --all. If the first page has no match and returns next_after, select its Team with --team and pass the cursor to --after to check the next page.
@@ -401,8 +389,8 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
-cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check the adapter settings and start it before retrying, or leave the optional integration disabled.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default adapter could not verify the current target. Check the socket for the terminal session, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that socket.
 
 cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
 
@@ -414,7 +402,7 @@ cli-command-worker-uninstall = Remove the owned login service, retaining enrollm
 
 cli-service-plan = Worker login service plan:
 
-cli-service-verified = Herdr verified. This socket will be saved.
+cli-service-verified = The terminal adapter responded. This socket will be saved.
 
 cli-service-selected = Selected build
 
@@ -428,7 +416,7 @@ cli-service-absent = No login service is installed. Enrollment and logs are reta
 
 cli-service-unknown = unknown
 
-cli-service-provider-wait = Herdr is unavailable. Start Herdr at the saved socket. If its location changed, uninstall and install with the intended socket; enrollment and receipts remain.
+cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami worker uninstall, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami worker install. Enrollment and receipts are retained.
 
 cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 
@@ -506,7 +494,7 @@ cli-command-create = Give a Member a bounded Task.
 
 cli-command-member = Show and manage Team membership.
 cli-command-current = Discover active seats for the current local pane.
-cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent. Confirm your seat from the agent pane after seating. Keep Operator credentials with the Operator.
+cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member show again. Do not obtain an Operator token.
 cli-member-current-one = One active seat was found. Later operations verify the seat again.
 cli-member-current-many = Several seats were found. Use --team for the intended Team and run from the intended pane.
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
@@ -541,7 +529,6 @@ cli-option-agent = Select codex or claude; both role skills are included.
 cli-skills-agent-required = No supported agent detected; select --agent codex or --agent claude.
 cli-skills-home = HOME must be an absolute existing directory.
 cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
-cli-skills-codex-home = CODEX_HOME does not resolve to an existing directory. Set it to the Codex directory you intend to use, or unset it to use the default. Then run azami skills status.
 cli-skills-codex-disabled = Codex configuration disables { $skill }. Review { $path } before installing, or read azami skills show.
 cli-skills-codex-disabled-status = Disabled in Codex configuration at { $path }. Review the rule before installing for Codex.
 cli-skills-codex-disabled-skipped = Skipping { $skill } for Codex. It is disabled at { $path }.
@@ -590,7 +577,6 @@ cli-service-minimal-path = The saved PATH contains only system directories. To i
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
 cli-error-team-actor-required = Use a credential authorized for this Team operation.
-cli-error-task-read-actor-required = This seat cannot read the requested Task Reports. Ask the Task assignee or Team coordinator to run the command below from their seat and share the Report.
 
 cli-error-team-ended = The Team has already ended.
 cli-error-ledger-read = The server could not read the Team Ledger. Ask the Operator to check the storage connection. { -cli-server-check-ready-location }
@@ -839,7 +825,7 @@ cli-service-admission-connecting = Delivery is paused while the Worker connects 
 cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is paused because the Worker and server do not share the required delivery or pane monitoring features. Check their versions and the Worker logs below.
 cli-service-admission-preparing-observations = Delivery is paused while the Worker checks the available panes.
-cli-service-admission-observation-failed = The Worker could not check the available panes, so delivery remains paused. Check that Herdr is running and inspect the Worker logs below.
+cli-service-admission-observation-failed = The Worker could not refresh its observations, so delivery remains paused. Check the running agents, the terminal adapter if configured, and the Worker logs below.
 cli-service-admission-child-ready = Delivery is still paused while the service verifies Worker readiness.
 cli-service-admission-origin-mismatch = Delivery is paused because the running Worker and the service are configured for different server addresses. Check the saved Worker configuration and the logs below.
 cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
@@ -867,9 +853,6 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
-cli-command-message-list = List Messages you sent and their latest recorded delivery status.
-cli-option-message-list-sent = List sent Messages.
-cli-option-message-list-undelivered = Show only Messages still waiting or with an unknown delivery outcome.
 cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
@@ -877,15 +860,14 @@ cli-example-message-write =
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
-    Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
-    Reply to the sender shown by azami message read: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
-    Use azami member list --team TEAM to find other recipient Roles and Member IDs.
+    Send to a Role or Member ID on the same active Team: azami message write member lead < reply.txt
+    Use azami member list --team TEAM to find recipient Roles and Member IDs, or use the sender ID shown by azami message read.
     Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     To reply across Teams, pass the source Team ID shown on the left as the destination:
     azami message write run:original-source < reply.txt
-    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member --member-id MEMBER_ID --team TEAM < reply.txt.
+    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member MEMBER_ID.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
@@ -900,7 +882,6 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     To look up the earlier write, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
-cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member with --member-id.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
 cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.
@@ -1126,15 +1107,12 @@ cli-message-announcement-expired = No Messages recorded. The preparation expired
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
 cli-command-member-rebind = Restore an existing Member's seat after its agent session changes.
-cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
 cli-member-rebind-preview = The replacement session will receive this Member's seat and access to its unexpired private Messages.
-cli-member-rebind-other-team-seats = Other Team seats:
 cli-member-rebind-no-candidates = No verified replacement is available. Start the replacement session on the Member's Worker and run this preview again.
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
 cli-error-member-rebind-ineligible = The replacement could not be verified. The reference may have expired, the previous session may still be active, or the selected placement or observation changed.
-cli-error-member-rebind-target-not-found = No seated Member matches that Member or Role ID in this Team. Check the Members and Roles, then try again.
 cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Use the read-only reconciliation command before submitting another recovery.
 cli-member-rebind-registered = Replacement Deliveries were registered. Input was unconfirmed at registration. Check the current Delivery status with
 cli-option-reconcile = Inspect the original Command ID and confirmed TARGET without writing. Use the immutable Team ID.
@@ -1149,11 +1127,6 @@ cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET
 
 cli-command-agent = Launch an interactive agent in this terminal.
 cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
-cli-option-agent-run-arguments = Pass arguments following -- to Codex.
-cli-command-config-plugin = Manage a bundled integration and its agent skill.
-cli-command-plugin-enable = Enable or repair the named integration.
-cli-command-plugin-disable = Disable the named integration and retain its registration.
-cli-command-plugin-remove = Remove the named integration's managed registration.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
@@ -1509,7 +1482,7 @@ cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID w
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] The local Herdr observation could not be read. Check the Herdr session.
+        [local_herdr] The local observation could not be read. Check the running agent and its Worker connection.
         [server_prepare] The Server could not verify the observation while preparing the command.
        *[server_execute] The Server could not verify the observation when executing the prepared command.
     }
@@ -1570,7 +1543,7 @@ cli-error-reconnect-source-unknown = The Worker could not confirm that every old
 
 cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to restore a Member, or the owning Operator to recover the coordinator.
 
-cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+cli-error-reconnect-different-herdr = The original and current terminal instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to another target needs existing seat setup.
 
 cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID or ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
 

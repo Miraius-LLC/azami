@@ -4,9 +4,7 @@ worker-task-delivery =
     Task { $task }{ $scope }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $task_list } --json
-    途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。
-    すべての受け入れ条件を満たしたら Result を送ってください。
-    合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。
+    合図や返事を待つときは、sleep や見回りのループを続けず、ターンを終えてください。
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -27,13 +25,6 @@ cli-option-trust-import-file = サーバー管理者から受け取った信頼�
 cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
-cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
-cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
-cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
-cli-command-server-admin-revoke-client = このサーバーに登録されたクライアントの資格情報を失効させます。
-cli-command-server-admin-revoke-worker = このサーバーに登録された Worker の Node を失効させます。
-cli-command-server-admin-cancel = 承認待ちまたは承認済みの登録の試行を取り消します。
-cli-command-server-admin-reset = バックアップから復旧中のサーバーで、登録情報を初期化します。
 cli-command-install = ローカルのエージェント連携をインストールします。
 cli-command-uninstall = ローカルのエージェント連携をアンインストールします。
 cli-command-uninstall-hooks = Claude Code と Codex から Azami の受領フックを削除します。
@@ -81,10 +72,6 @@ cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。
-cli-option-task-wait-timeout = 待機全体の期限を秒で指定します。取り消された Task に Report がなければ、期限切れになることがあります。
-cli-option-task-wait-progress = 未確認の Progress があれば、その時点で返ります。Task の完了は別に確認してください。
-cli-option-task-read-history = Report の履歴を台帳の記録順に読みます。
-cli-option-worker-join-code = 承認コードを使って Worker を登録します。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
 cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-option-task-list-all = 終了済み・取り消し済みの Task と、取り消しや配送の履歴を表示します。
@@ -196,11 +183,13 @@ cli-delivery-pending-guidance =
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
-cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
+cli-delivery-check-observation = { $command } で対象の Worker の観測状況を確認してください。観測がないか古い場合は、Worker の接続とエージェントの稼働を確認してください。
 cli-delivery-payload-size-guidance = 担当 Member は azami task list で元の Task を読めます。次回の配送では本文を短くしてください。
 cli-delivery-payload-size-task-list = Task の一覧の使い方は { $command } で確認できます。
 cli-delivery-abandoned = Task { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
+cli-command-run = Team を操作します。
+cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-start = Team を初期配席とともに開始します。
 cli-command-seat = Team に配席計画をまとめて適用します。
 cli-command-end = 終了条件を満たした Team を終了します。
@@ -225,7 +214,7 @@ cli-example =
       azami pane list --help
       azami team create --help
       azami task create --help
-    Herdr と hooks の準備は docs/getting-started.md を参照してください。
+    初期設定と受領 hook は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
       azami task create --team team-id --member member-2 \
@@ -303,15 +292,15 @@ cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
-cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
-cli-member-no-pane = この端末には Member の席を確認するための窓情報がなく、観察に進む前に確認が止まりました。すでに席がある場合は、着席済みのエージェントの窓に移ってから実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
+cli-error-member-preparation-timeout = Member の席の確認が制限時間を超えました。エージェントが着席時の会話にいて Worker が接続していることを確認し、azami member show を実行してください。
+cli-member-no-pane = Member の席を確認するためのエージェントの情報がありません。着席しているエージェントの会話から実行するか、司令塔に席の確認を頼んでください。
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
-cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
+cli-member-observation-missing = Worker に対象を確認できる現在の観測がありません。azami worker status を実行し、対象のエージェントが稼働していることを確認してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
-cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
+cli-member-caller-session-mismatch = 実行中の会話と Worker が対象で観測した会話が異なります。会話が正しければ Worker の観測が更新されてから azami member show を実行してください。会話が違う場合は、人に元の会話の復旧を頼んでください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
 cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
@@ -350,7 +339,6 @@ cli-run-started = Team { $run } を開始しました（コマンド { $command 
 cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
-cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。着席済みの窓では azami pane list でラベルを確認できます。席がない場合は、Operator に azami pane list --operator での確認を頼んでください。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。元の入力と Command ID で --team を省くと照合だけを行い、Task は作成しません。
 cli-error-task-create-reconcile-unscoped = { cli-error-task-create-reconcile } 同じ宛先・件名の Task が複数あるときは、azami --json task list --all の command_id で照合してください。next_after があれば、該当する Team を --team で指定し、カーソルを --after に渡して次のページを確認してください。
@@ -401,8 +389,8 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
-cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
-cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
+cli-error-service-provider-unavailable = 設定した端末アダプターが socket で応答しませんでした。設定を確認してアダプターを起動するか、任意の連携を無効にしてから再実行してください。
+cli-error-service-provider-pane-unverified = 既定の端末アダプターで現在の対象を確認できず、Worker の登録前に停止しました。対象の端末セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
 
 cli-command-worker-install = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
 
@@ -414,7 +402,7 @@ cli-command-worker-uninstall = 登録したサービスを削除します。登�
 
 cli-service-plan = ログイン時に起動する Worker の設定:
 
-cli-service-verified = Herdr の応答を確認しました。この socket を保存します。
+cli-service-verified = 端末アダプターの応答を確認しました。この socket を保存します。
 
 cli-service-selected = 選択中の版
 
@@ -428,7 +416,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = Herdr を利用できません。保存した socket で Herdr を起動してください。場所を変えた場合は uninstall してから目的の socket で install してください。登録情報と receipt は残ります。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami worker uninstall を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami worker install を実行してください。登録情報と受領記録は保持されます。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
@@ -506,7 +494,7 @@ cli-command-create = Member に範囲を決めた Task を割り当てます。
 
 cli-command-member = Team の Member を確認し、配席を管理します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
-cli-member-current-empty = 有効な席がありません。Operator またはコーディネーターにエージェントの配席を依頼してください。配席されたら、そのエージェントの窓で席を確認してください。Operator の資格情報は Operator が管理します。
+cli-member-current-empty = 有効な席がありません。このエージェントの配席を Operator またはコーディネーターに依頼し、azami member show で再確認してください。Operator のトークンは取得しないでください。
 cli-member-current-one = 有効な席が1つあります。後続の操作では席を再検証します。
 cli-member-current-many = 複数の席があります。対象の Team は --team で選び、目的の窓から実行してください。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
@@ -541,7 +529,6 @@ cli-option-agent = codex または claude を選びます。両方の役割を�
 cli-skills-agent-required = 対応するエージェントが見つかりません。--agent codex または --agent claude を指定してください。
 cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
 cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
-cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills status で確認してください。
 cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills show で読めます。
 cli-skills-codex-disabled-status = Codex の設定 { $path } で無効です。Codex に導入する場合は該当する設定を確認してください。
 cli-skills-codex-disabled-skipped = Codex の { $skill } は { $path } で無効に設定されているため、導入を飛ばします。
@@ -590,7 +577,6 @@ cli-service-minimal-path = 保存済み PATH はシステムのディレクト�
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
 cli-error-team-actor-required = この Team の操作を許可された資格情報を使用してください。
-cli-error-task-read-actor-required = この席からは指定した Task の報告を読めません。Task の担当者かチームのコーディネーターに、自分の席で次のコマンドを実行して報告を共有してもらってください。
 
 cli-error-team-ended = この Team はすでに終了しています。
 cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
@@ -839,7 +825,7 @@ cli-service-admission-connecting = Worker がサーバーに接続するまで�
 cli-service-admission-server-unavailable = サーバーとの接続を待っています。Worker が再接続するまで配送受付を一時停止しています。
 cli-service-admission-server-incompatible = Worker とサーバーが配送やペイン確認に必要な機能に対応していないため、配送できません。双方のバージョンと下の Worker ログを確認してください。
 cli-service-admission-preparing-observations = Worker が利用できるペインを確認するまで配送を待っています。
-cli-service-admission-observation-failed = Worker がペインを確認できず、配送を一時停止しています。Herdr が動いていることを確認し、下の Worker ログを調べてください。
+cli-service-admission-observation-failed = Worker が観測を更新できず、配送を一時停止しています。エージェントの稼働と、設定済みの端末アダプターがあればその状態を確認し、下の Worker ログを調べてください。
 cli-service-admission-child-ready = Worker の起動を確認しているため、配送はまだ始まっていません。
 cli-service-admission-origin-mismatch = 実行中の Worker とサービスでサーバーのアドレスが異なるため、配送できません。保存済みの Worker 設定と下のログを確認してください。
 cli-service-admission-retirement-unsupported = 配送受付を一時停止しています。サーバーは Worker の安全な入れ替えに必要な機能に対応していません。下に表示されたコマンドで Worker ログを確認してください。
@@ -867,9 +853,6 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
-cli-command-message-list = 自分が送った Message と、記録されている最新の配送状況を表示します。
-cli-option-message-list-sent = 送信済みの Message を一覧表示します。
-cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明な Message だけを表示します。
 cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
     コーディネーターは、別 Team のコーディネーターへの宛先を azami team list の team_name または team_id 列から選べます。
@@ -877,15 +860,14 @@ cli-example-message-write =
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全コーディネーターへ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
-    同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
-    azami message read に表示された送り主に返信する: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
-    ほかの宛先の役名と Member ID は azami member list --team TEAM で確認できます。
+    同じ稼働中の Team の役名または Member ID で送信できます。azami message write member lead < reply.txt
+    宛先の役名と Member ID は azami member list --team TEAM で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
+    返信先はその Team のコーディネーターです。同じ Team の Member への返信は、表示された送信元 Member ID を message write member MEMBER_ID に指定します。
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
@@ -900,7 +882,6 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     照合には元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
-cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member と --member-id で完全な Member ID を指定します。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
 cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
@@ -1126,15 +1107,12 @@ cli-message-announcement-expired = 記録は0件です。準備は期限切れ�
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
 cli-command-member-rebind = エージェントの会話が変わった Member の席を立て直します。
-cli-command-member-reconnect = 同じペインで Claude Code を起動し直した後、自分の席をつなぎ直します。
 cli-member-rebind-preview = 新しい会話にこの Member の席と、有効期限内の非公開 Message を読む権限が移ります。
-cli-member-rebind-other-team-seats = 他の Team の席:
 cli-member-rebind-no-candidates = 確認済みの候補がありません。Member の Worker で新しい会話を始め、候補を表示し直してください。
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
 cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。参照の期限が切れたか、元の会話がまだ動いているか、選んだ席や観測が変わりました。
-cli-error-member-rebind-target-not-found = この Team に、指定された Member ID または Role ID に一致する着席済みの Member はいません。Member と Role を確認してからやり直してください。
 cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、読み取り専用の照合コマンドで結果を確認してください。
 cli-member-rebind-registered = 後継の Delivery を登録しました。登録時点では入力は未確認です。現在の配送状態を確認してください
 cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。
@@ -1149,11 +1127,6 @@ cli-option-rebind-command-id = Command ID を指定します。--operator を付
 
 cli-command-agent = この端末で対話型エージェントを起動します。
 cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
-cli-option-agent-run-arguments = -- より後の引数を Codex に渡します。
-cli-command-config-plugin = 同梱の連携機能とエージェント用の skill を管理します。
-cli-command-plugin-enable = 指定した連携機能を有効にするか、設定を修復します。
-cli-command-plugin-disable = 指定した連携機能を無効にします。登録は保持します。
-cli-command-plugin-remove = 指定した連携機能の管理対象の登録を削除します。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
@@ -1505,7 +1478,7 @@ cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID �
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] ローカルの Herdr から観測を取得できませんでした。Herdr のセッションを確認してください。
+        [local_herdr] ローカルの観測を取得できませんでした。エージェントの稼働と Worker の接続を確認してください。
         [server_prepare] Server がコマンドを準備する段階で観測を確認できませんでした。
        *[server_execute] Server が準備済みのコマンドを実行する段階で観測を確認できませんでした。
     }
@@ -1566,7 +1539,7 @@ cli-error-reconnect-source-unknown = 元の会話に対応するすべての起�
 
 cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
 
-cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-different-herdr = 元と現在の端末が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の対象に移る場合は既存の着席手順を使ってください。
 
 cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認するか、司令塔または所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
 

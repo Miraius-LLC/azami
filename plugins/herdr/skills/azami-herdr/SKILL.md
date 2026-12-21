@@ -20,3 +20,9 @@ disable-model-invocation: true
   again. A visible pane can still show an earlier observation. Use the
   recovery instructions returned by Azami and keep the original Command ID
   when checking whether a prior action completed.
+- Run `azami worker status` and compare the saved adapter socket with the
+  socket of the Herdr session containing the pane. For a first installation,
+  set `AZAMI_WORKER_PROVIDER_SOCKET` to the intended socket when running
+  `azami worker install`. To change the socket saved by an existing service,
+  run `azami worker uninstall` first, then install with the new socket.
+  Enrollment and receipts are retained.
