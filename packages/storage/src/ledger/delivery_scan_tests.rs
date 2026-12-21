@@ -11,6 +11,7 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
