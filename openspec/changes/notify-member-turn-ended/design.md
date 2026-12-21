@@ -1,170 +1,153 @@
 # Notify the coordinator when work stops progressing
 
-## Stage 1: Unreported turn ends and stalled Task delivery
+## Stage 1: Confirmed window loss and visibility of notices
 
-### Verified turn ending without a Report
+### Confirm the loss
 
-Limit notices to the first qualifying turn end
-since the latest committed Progress or Result for the same Team and Task.
-Before the first Report, allow at most one qualifying turn-end notice.
+Keep the existing Herdr path. Compare complete layouts in a continuous
+Worker generation, after the deltas of a layout change have settled.
+Window IDs distinguish moves and reused pane numbers. An unidentified
+pane leaves the candidate open. An initial snapshot, an observation
+gap, and Worker or Server replacement establish a new baseline.
 
-#### Context
+For an ordinary terminal, use positive closure evidence from a
+verified native window attachment while its observer remains live.
+Match the previous window identity and its lifetime. Process or
+conversation exit alone, a broken relay, a Worker disconnect and a
+reattachment supply insufficient evidence. Keep native window-loss
+notices disabled where the attachment cannot distinguish these cases.
+Require an ordinary-terminal positive case and a disconnect/recovery
+negative case before declaring this stage complete.
+[Worker observation](../../../apps/worker/src/host.rs#L330-L357),
+[optional host contract](../../../packages/plugin/src/worker.rs#L688-L692),
+[ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md).
 
-| Signal at the inspected baseline | What it establishes |
+Under the existing writer, recheck the current Member placement, active
+Team and unfinished Tasks. A window move or a completed rebind, vacate
+or Team end makes the old candidate ineligible. A confirmed close can
+be recorded before a planned rebind. Key it by Team, Member, placement
+and window. Use the Team language and include the Member, Task count,
+first five Task IDs, remaining count and the existing rebind command.
+The line describes the window loss and leaves the status of the work
+open.
+
+### Retain the outcome independently of the recipient and body
+
+Today the window-loss writer skips the Message when the coordinator has
+no placement, and the caller releases the candidate even after a write
+error. Make the write distinguish a committed or already-known incident,
+source evidence that no longer qualifies, and a failed commit. In the
+last case the live observation retains the candidate for the next
+ordinary observation or recovery wake while the proof remains current.
+On an ambiguous commit, resolve the original identity before any
+further write. A restart before a commit can lose an in-memory
+observation.
+[Writer](../../../packages/storage/src/ledger/messages/direct.rs#L605-L686),
+[observation caller](../../../apps/server/src/workers/direct_delivery.rs#L74-L137).
+
+Use one durable, compact Team-scoped record per qualifying incident,
+keyed by its stable notice identity. Keep the incident kind, affected
+work references, observation time, routing outcome and any Message
+reference. This record bridges the cases where an addressed Message
+cannot yet exist or its body has expired. An addressed Message and its
+Delivery still use the existing storage, Command ID and dispatch.
+Write the incident and any immediately addressable Message together
+through the existing Ledger writer. Define and verify storage and
+migration for both backends in stage 1. Keep routing state with this
+record and reuse existing Delivery evidence for addressed outcomes.
+
+| Coordinator state at the write or wake | Record and next step |
 | --- | --- |
-| Hook registration and intake | Azami registers `UserPromptSubmit` and Claude's clear hooks. The parser rejects `Stop`. The prompt hook establishes input or a receipt; it supplies neither a completed turn nor a wait reason. [Installer](../../../apps/cli/src/hook_settings.rs#L337-L362), [parser](../../../apps/cli/src/lib.rs#L1451-L1518), [forwarding](../../../apps/azami/src/main.rs#L151-L192). |
-| Live Worker observation | Herdr's optional `agent_status` flows through the Worker as activity. It has no turn identity, Report boundary, human response, or detached process state. Existing hook peer checks can bind input to a caller; a session ID alone cannot do that. [Adapter](../../../plugins/herdr/src/observation.rs#L934-L952), [projection](../../../apps/worker/src/host.rs#L330-L346), [hook peer](../../../apps/worker/src/delivery.rs#L6495-L6501). |
-| Provider turn signals | Claude Code's `Stop` marks a main response reaching its stopping hooks. Documented payloads can describe running background tasks or scheduled wakeups. Codex's `Stop` carries a turn ID. Both can be followed by hook-driven continuation. Codex App Server's final turn status and pending input requests are separate signals. Azami's hook path currently consumes neither provider's `Stop` nor Codex App Server's turn-completed stream. [Claude hooks](https://code.claude.com/docs/en/hooks#stop), [Codex hooks](https://learn.chatgpt.com/docs/hooks#stop), [Codex turn events](https://learn.chatgpt.com/docs/app-server). |
-| Committed work and Reports | The Ledger owns open Task, assignee and Report facts. It does not record which provider turn produced a Report. [Task projection](../../../domain/formation/src/run.rs#L683-L699), [Report write](../../../packages/storage/src/ledger/member_entry.rs#L487-L515). |
+| No current authorized coordinator can be addressed | Record the Team incident as waiting for a coordinator. The Team Operator can inspect it without a coordinator seat. Recheck after a committed seating change. |
+| Coordinator identified, placement missing | Record waiting for placement, distinct from an unreachable placement. When the seat is committed, resolve the current coordinator and create an addressed Message if the incident is still within ordinary notice retention. |
+| Current placement exists, verified route temporarily unavailable | Commit the Message and original Delivery, and show the route wait. Wake the existing queue on verified placement or connection evidence. |
+| Coordinator changes before handoff | Recheck the role and placement before any further input. If existing Delivery evidence establishes no input was admitted, retire the stale route and allow one addressed rendering for the current coordinator from the same incident and a recipient-scoped Command ID. Preserve the old private Message and its recipient. With admitted or unresolved input, preserve the outcome and expose it to the successor through Team status. |
+| Notice body or pending rendering expires | Keep the routing outcome and minimal incident facts as long as the underlying Team record is retained. Show expiry before input if proven, and keep an unresolved outcome unresolved. The expiry cannot create another notice or recreate the expired body. |
 
-A structured open approval or input request can establish waiting where
-the same attachment exposes that signal. Silence, `idle`, or a final
-question in ordinary text cannot distinguish a wait for a person from a
-normal turn ending. Runtime-reported background work is useful positive
-evidence. A build launched outside that runtime may be invisible.
+Use the authorized `azami team show --team <TEAM>` coordinator view and
+`azami team show --operator --team <TEAM>` Team Operator view for these
+facts, including absence of a seat, expiry, and unknown input. A later
+coordinator sees the minimal incident facts through current Team
+authorization, including after a long vacancy. Limit regular authors
+to their own committed Reports and Messages and existing result and
+history views. Keep their original Delivery and recipient while blocked
+and wake it on verified placement. An incident never transfers a
+private Report or Message to another recipient.
 
-#### Decisions
+After a Server restart, committed incident and Delivery outcomes are
+visible in the same authorized reads. Existing seating, reconnect and
+dispatch recovery entry points resume eligible work from the durable
+incident or its addressed Message. A lost wake after COMMIT cannot lose
+the incident. Apply existing handoff and unknown-input rules and use
+the original identities for lookup. Suppress delivery-failure notices
+about any automated notice. Keep the existing bounded dispatch and
+expiry paths without a periodic scan of Teams or windows.
 
-1. Extend the existing local hook ingress with start and end evidence only.
-   Forward identifiers and structured flags, omitting prompt, transcript,
-   tool arguments and assistant text. Reuse same-user peer and native
-   attachment checks at both edges. Support Codex by attachment and
-   `turn_id`. For Claude, correlate a synchronous, verified prompt and
-   end on the same attachment with one in-flight start. Enable that path
-   only for versions whose hook ordering can be demonstrated. Reject
-   ambiguous, late, interrupted or continued turns where the available
-   signals identify them. Never replay a Claude end against a later start.
-2. On the start edge, capture a Server Ledger watermark before the hook
-   releases the turn. Keep one bounded, in-memory candidate per eligible
-   attachment with a single open Task, anchored to the Member's placement,
-   Task assignment and Worker generation. Missing, overlapping or late
-   start evidence yields no notice. Clear the candidate on turn completion,
-   replacement, or connection loss. The hook has a bounded best-effort
-   budget and always lets the agent proceed. There is no idle timer.
-3. At the end edge, suppress the notice when a current structured wait,
-   background job, or scheduled continuation is known. Under the existing
-   Ledger writer, recheck eligibility, the same assignment and placement,
-   the active Team and its current coordinator. Check committed Progress
-   and Result Events for this Member and Task after the start watermark
-   through the write decision. A Report committed before the decision
-   suppresses the notice, including a Report from a parallel process on
-   the same seat. An earlier turn's Report does not suppress it.
-4. Record an ordinary one-line Message with a Server-derived Command ID
-   keyed by the Team, Task and latest committed Report, or the absence of
-   a Report. Verify the original turn evidence and current placement.
-   Bind the source to the verified Member, clearly label the text as
-   automatic, and allow only the Server-generated line and same-Team
-   coordinator destination. Reuse the Message commit, retention and
-   direct dispatch. Duplicate evidence or a lost acknowledgement reuses
-   the original record. A notice-triggered turn cannot generate another
-   such notice. Recognize it from the recorded delivery identity.
-   Existing direct handoff evidence governs retries. [Message writer](../../../packages/storage/src/ledger/messages.rs#L1034-L1074), [queue schema](../../../packages/storage/migrations/sqlite/0020_direct_delivery.sql#L60-L72), [direct dispatch](../../../apps/server/src/workers/direct_delivery.rs#L164-L205).
+## Stage 2: An unanswered Task recovery check
 
-Example line: “Azami · member-6 · task:build · 14:03 UTC — turn end
-observed, with no new Report. The reason is unknown.” A delayed delivery
-still describes the observed time. This gives the coordinator a fact
-they can act on while allowing for a detached build, a question in chat,
-or another provider hook continuing the turn.
+The display schedule gives eligibility for a check. A subscription
+that has not been polled, an unbound seat and an unarmed schedule after
+restart can all leave work waiting without publishing a check.
+[Recovery selection](../../../apps/server/src/workers/registry/recovery.rs#L310-L399).
+The first version covers an explicit, read-only `CheckRecovery` offer
+published on the current Worker subscription for an open Task. Publishing
+establishes that the Server offered the check, even if the Worker never
+received it. An allocation, an in-memory schedule time or a waiting
+row alone establishes no check.
 
-#### Alternatives considered
+At publication, arm the existing check-response budget on the current
+Node, generation, check ID and Delivery head. The wake can run even if
+the stream is no longer polled. Reuse the in-flight check slot and at
+the decision recheck that the deadline passed with no matching response
+and that the check, current Delivery head and Task still qualify. A
+matching response, including capacity or placement waiting, resolves
+this check. Remove a wake for a superseded head or retired generation.
+Recovery after restart can issue a fresh check. It cannot infer that a
+previous check was published from a scheduled time alone.
 
-- Derive a stop from `working` → `idle` or from a disappeared window.
-  These signals cannot tie a Report to a turn or distinguish reader
-  loss, active background work and pending input.
-- Inspect transcripts, process trees, or idle windows periodically.
-  That expands data access and cost without reliably discovering why a
-  turn ended, especially for detached or remote work.
+Use stage 1's record and ordinary notice dispatch. Key by the original
+Delivery intent. Include the Task, assignee and missed response time.
+This notice describes a check and grants no further input. Capacity
+backoff, seat waits and uncertain input retain their established
+recovery. The variant of G9 in which recovery never publishes a check
+remains outside the initial notice predicate. Preserve or diagnose that
+wait in existing delivery state until there is evidence for a specific
+missed recovery action. No full-queue or per-window scan is needed.
 
-#### Compatibility
+## Stage 3: A verified turn completes without a Report
 
-Use the existing direct Message route once a provider can prove the native
-attachment and deliver to the coordinator without Herdr. The inspected
-baseline still constructs its terminal host through Herdr
-([Worker setup](../../../apps/azami/src/main.rs#L2745-L2756)). Enable the
-notice only on configurations that pass the native acceptance cases.
-An unsupported peer continues normal hook receipts and Message handling.
-The existing Message record provides durable deduplication for notices
-that committed. Process loss before that decision can lose the signal.
-No new Ledger Event, Delivery state, table, or migration is needed.
+Start with owned Codex. Observe native App Server `turn/started` and
+`turn/completed` for the same verified attachment and turn. The
+existing parser identifies the turn. For a notice also require the
+final `completed` status, the same placement and Worker generation,
+and one unambiguous open Task. A provider `Stop` hook can precede
+continuation through another hook, including when `stop_hook_active`
+is set. It alone cannot prove completion. Interrupted, failed,
+unmatched or overlapping turns yield no notice. Keep ordinary Claude
+Code and unowned Codex configurations disabled until equivalent final
+evidence is demonstrated.
+[Owned Codex turn events](../../../apps/azami/src/owned_codex.rs#L1145-L1179).
 
-### Stalled Task delivery
+Observe only attachment and turn identifiers and structured state.
+Establish the Report boundary through an existing or asynchronous
+ordered observation that can distinguish Reports from before this
+turn from those committed during it. Under the existing writer,
+recheck the same Team, Task, assignment and placement and any committed
+Progress or Result from that Member through the write decision. If
+ordering is ambiguous, leave the notice disabled for that path. Keep
+one live candidate per eligible attachment and clear it on completion,
+replacement or lost continuity. The first version has no synchronous
+Server request on the start or end hook. Any future proposal for that
+round trip must first measure input latency on the actual prompt path,
+including against a slow or unavailable Server, and return for review.
+Reuse the native App Server path without changing existing Codex hook
+files or trust settings.
 
-The last displayed recovery time describes when a read-only check becomes
-eligible. It does not establish that a check ran or that input reached the
-agent. Use the existing recovery owner and its deadline to detect a missed
-check, including when the Worker subscription stops being polled. Arm a
-Server-side wake for the earliest outstanding check on the Node when the
-recovery owner publishes the schedule. Allow the existing check-response
-budget after the scheduled time. At that point, compare the same delivery
-head and check identity with current evidence. A current check, new
-readiness outcome, handoff, cancellation, or replacement supersedes the
-old deadline. Leave normal capacity backoff and uncertain input recovery
-unchanged. Reconstruct the wake when ordinary recovery rebuilds the
-schedule after restart. This does not poll agent windows.
-
-If the same delivery has made no progress after that budget, use the
-existing delivery-failure Message writer and dispatcher. Identify the
-Task, assignee and missed check time. Key the notification by the original
-Delivery intent, so another attempt, another overdue time or a retried
-write cannot create another notice for the same intent. Confirm the open
-Task, current head and coordinator at the write decision. This notice
-does not authorize another input or ask the sender to recreate the Task.
-
-## Stage 2: Notify on confirmed window loss
-
-Use the existing window-loss implementation and its verification.
-
-Compare complete window layouts within the same continuous Worker view.
-Herdr emits updates before removals, and the Worker sends an existing
-snapshot report after the last delta of a layout change. A single delta
-can describe part of a move or reuse a pane number. Ordinary activity
-changes do not need a layout snapshot.
-
-Compare the observed layouts against one read of the Node's occupied
-windows. If a pane has no window ID, retain missing windows with seats
-until all panes are identified. Clearing continuity discards candidates.
-An initial snapshot, a snapshot that restores continuity, and a Worker
-or Server replacement establish a baseline. A Worker that reports only
-deltas cannot confirm a disappearance until it supplies a complete
-snapshot.
-
-Only a placement that still owns the disappeared window and has open
-Tasks qualifies. Recheck its placement and the active Team as part of the
-existing Message write, and give the notice a stable identity for that
-placement and window. Record and dispatch notices after the observation
-response and its normal conversation and delivery handling. Send the notice
-to the current coordinator using the existing direct Message path and the Team language. Include the Member,
-the number of remaining Tasks, the first five and how many others remain,
-and the existing rebind command. The notice describes
-the missing window. The work and its process may continue elsewhere.
-A queued notice keeps its original recipient if the coordinator changes before delivery.
-
-A rebind, vacate, or Team end already committed at the notice decision
-makes the old placement ineligible. A planned close followed by a rebind
-and an accidental close have the same evidence before rebind. Record the
-notice immediately if the placement still qualifies at the write decision.
-The rebind command in the notice helps the coordinator recover either case.
-
-## Follow-up: unverified coordinator seat
-
-A recorded Report and a recorded Message remain available even when the
-coordinator's placement cannot be verified. After recording either, use
-the existing direct-dispatch decision for that recipient. If it identifies
-the current coordinator but has no verified route, preserve the original
-delivery and show its waiting reason to the author in the existing result
-or history view. Never treat lack of a verified route as evidence that
-input failed after admission. Include unresolved outcomes in the
-existing exact-ID lookup.
-
-Keep blocked items in the existing durable queue. When current seat
-evidence becomes available, wake that queue and hand off the original
-items using their existing identities. While blocked, a single direct
-notice per unverifiable placement may be recorded for the coordinator
-and held by that same queue. It names the waiting work without copying
-bodies. Suppress it if all affected work already reached a successor,
-and never create a notice about a notice. No unverified destination,
-alternate recipient or external channel is used.
-
-These notices obey [ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md).
-The decision, kept records, and native delivery belong to Azami. A host
-plugin may supply observations through the existing optional contract.
+Suppress the notice for known structured approval, pending input,
+background work, scheduled continuation, or a turn started by a notice.
+Plain chat questions and detached work can be indistinguishable from
+ordinary completion. For an otherwise qualifying turn, send one line
+with the Member, Task, observed completion time and absence of a new
+Report. Use the stage 1 notice record and key by Team, Task and latest
+committed Report, or its absence. Example: “Azami · member-6 ·
+task:build · 14:03 UTC — turn ended with no new Report.”

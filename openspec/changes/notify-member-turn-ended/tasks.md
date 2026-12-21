@@ -1,46 +1,60 @@
 # Tasks
 
-## 1. Unreported turn ends and stalled Task delivery
+## 1. Confirmed window loss and notice delivery
 
-- [ ] 1.1 On the supported Claude Code and Codex builds, capture redacted
-  hook shapes for a normal turn, a continued or interrupted turn, pending
-  input or approval, and a detached build. Confirm that Claude start/end
-  order cannot attach an old end to a new turn. Keep a configuration
-  disabled if its attachment or turn boundary cannot be verified.
-- [ ] 1.2 Extend existing hook ingress with bounded, body-free evidence.
-  Verify a native attachment without Herdr and reject a different pane,
-  session, process generation, or Worker generation.
+- [x] 1.1 Verify zero notices across replacement and observation loss for
+  30 open-Task windows, then one genuine disappearance on the current
+  Herdr generation.
+- [x] 1.2 Recheck current placement and open Tasks for a localized direct
+  Message. Cover moves, repeated reports, rebind, Team end, restart and
+  a planned close preceding rebind. Verify isolated Herdr delivery and
+  the existing recovery command.
+- [ ] 1.3 In an ordinary terminal without Herdr, verify one confirmed
+  native window closure and zero notices across observation disconnect,
+  restoration, conversation exit and pane reuse. Leave unsupported
+  observations disabled.
+- [ ] 1.4 Persist the compact Team incident and any initial addressed
+  Message in the existing writer on SQLite and PostgreSQL. Cover no
+  coordinator, missing placement, a temporary route wait, duplicate
+  observations, write failure, and COMMIT followed by restart before
+  wake. Verify one incident and the correct wake through ordinary
+  placement and connection recovery.
+- [ ] 1.5 Verify Team status for the current coordinator and Team
+  Operator through long vacancy, expiry and coordinator replacement
+  before input, after handoff and with an unresolved admission. Verify
+  another Member cannot read the incident, original authors retain
+  their own outcomes, and multiple blocked items can resume through the
+  existing queue. Verify expiry and notice failure create no recursive
+  notice.
 
-- [ ] 1.3 Capture the start watermark and check current Task, seat and
-  Report history in the existing writer. Cover Progress and Result before
-  the decision, a Report on another Task, an earlier Report, cancellation,
-  closure, reassignment, and ambiguous assignments.
-- [ ] 1.4 Use existing direct Message storage and delivery. Verify at most
-  one notice per Team and Task after the latest Report, including before
-  the first Report. Cover duplicate hooks, a lost acknowledgement and reconnect.
-  Verify known waits and notice-generated turns do not send another
-  notice. Check the one-line wording when background work is unknown.
-- [ ] 1.5 Run one end-to-end coordinator delivery with Claude Code and one
-  with Codex in ordinary terminals without Herdr. Check an unsupported
-  peer and a disappearing seat, and verify no periodic observation pass
-  or schema change is required.
+## 2. Unanswered published Task recovery check
 
-- [ ] 1.6 Reuse the scheduled check and its response budget to wake the
-  existing failure-notice writer. Cover an unpolled Worker subscription,
-  slow but successful readiness, a new head, repeated expiry and restart.
-  Verify that one notice names the Task and missed check without causing
-  another input attempt.
+- [ ] 2.1 Arm the existing response deadline only upon publication on a
+  current Worker subscription. Show one notice when the matching
+  response never comes, including if polling stops after publication.
+  Verify a duplicate expiry, a lost notice acknowledgement, and no
+  extra input attempt.
+- [ ] 2.2 Verify no missed-check notice from an unpolled subscription,
+  an unarmed schedule after restart, a timely response including
+  capacity or placement waiting, a retired generation, or a replaced
+  head. Use a new published check after restart. Verify that a racing
+  matching response or handoff before the write supersedes the
+  candidate and that no full-queue scan is introduced.
 
-## 2. Confirmed window loss (implemented)
+## 3. Verified turn completion
 
-- [x] 2.1 Start with a regression fixture for 30 open-Task windows during Worker replacement. Assert zero notices across replacement and observation loss, then confirm that one genuine disappearance on the current generation produces one notice.
-- [x] 2.2 Compare continuous current observations across the Node and recheck the placement and Tasks before recording a single localized direct Message. Cover window moves, repeated reports, completed rebinds, Team end and Server restart. Send immediately when a planned close precedes its rebind.
-- [x] 2.3 Run the positive path in isolated Herdr and verify the recovery command. Confirm that this stage adds no hook, periodic scan, per-turn request or migration.
-
-## 3. Unverifiable coordinator seat
-
-- [ ] 3.1 Preserve committed Reports and Messages during a coordinator
-  placement failure, expose the reason to their authors and wake their
-  existing queue on verified placement. Cover multiple authors, a
-  replacement seat, direct delivery without a host plugin and one
-  explanatory notice with no recursive notices.
+- [ ] 3.1 With a supported owned Codex build, capture redacted native
+  start and final status, interruption, continuation and structured
+  wait. Test an ordinary terminal without Herdr. Verify Stop, including
+  a continuing Stop hook, cannot qualify by itself. Keep other
+  configurations disabled until equivalent completion and attachment
+  evidence is verified.
+- [ ] 3.2 Verify a trustworthy Report boundary without a synchronous
+  hook round trip or a change to installed Codex hooks and trust. Test
+  Progress and Result during the turn, another Task's Report, earlier
+  Reports, ambiguous ordering or assignment, cancellation, reassignment,
+  replacement, mismatched and overlapping turns.
+- [ ] 3.3 Verify end-to-end notice delivery once per Report boundary,
+  before the first Report and after a new Report. Cover ordinary reply
+  waits with factual wording, structured waits, duplicated events, a
+  lost acknowledgement and a turn started by a notice.
