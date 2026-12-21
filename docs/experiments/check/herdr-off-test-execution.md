@@ -106,3 +106,12 @@ Compare the same two commands after the same help warm-up on a GitHub
 Actions runner if the standalone step routinely adds more than
 30 seconds. Check the selected test count and exit status alongside
 the elapsed time.
+
+## Follow-up preregistration
+
+After review, repeat the Linux A/A and nextest sample with the native
+seated CLI test and the shared managed Worker replacement test. Use the
+same entry points, separate prepared targets, and the original
+30-second increase and 10-second spread criteria. Confirm the new tests
+first on Linux without Herdr and on macOS with Herdr bundled. Record the
+Linux result separately from the original qualification.

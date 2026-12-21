@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "shared_entry_compat/native_seats.rs"]
+mod native_seats;
+
 use std::{
     collections::VecDeque,
     net::{SocketAddr, TcpListener},

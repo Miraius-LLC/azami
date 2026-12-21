@@ -2637,71 +2637,49 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    #[cfg(feature = "bundled-herdr")]
-    use tokio::{
-        io::{AsyncBufReadExt as _, BufReader},
-        net::UnixListener,
-    };
-
-    #[cfg(feature = "bundled-herdr")]
-    let release_replacement = Arc::new(tokio::sync::Notify::new());
-    #[cfg(feature = "bundled-herdr")]
-    let reached_replacement = Arc::new(tokio::sync::Notify::new());
-    #[cfg(feature = "bundled-herdr")]
-    let provider = runtime.join("herdr.sock");
-    #[cfg(feature = "bundled-herdr")]
-    let provider_socket = UnixListener::bind(&provider).unwrap();
-    #[cfg(feature = "bundled-herdr")]
-    let provider_task = {
-        let release = Arc::clone(&release_replacement);
-        let reached = Arc::clone(&reached_replacement);
-        tokio::spawn(async move {
-            let mut subscriptions = Vec::new();
-            let mut original_pid = None;
-            let mut paused_replacement = false;
-            let mut snapshots = 0;
-
-            loop {
-                let (peer, _) = provider_socket.accept().await.unwrap();
-                let mut peer = BufReader::new(peer);
-                let mut line = String::new();
-                if peer.read_line(&mut line).await.unwrap() == 0 {
-                    continue;
-                }
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let method = request["method"].as_str().unwrap();
-                let result = match method {
-                    "events.subscribe" => json!({"type":"subscription_started"}),
-                    "session.snapshot" => {
-                        snapshots += 1;
-                        let pid = peer.get_ref().peer_cred().unwrap().pid().unwrap();
-                        eprintln!(
-                            "Managed Worker fixture: snapshot {snapshots} from PID {pid} at {:?}",
-                            started.elapsed()
-                        );
-                        // The original child can reopen its subscription before
-                        // admission. Pause only the replacement process.
-                        let original = *original_pid.get_or_insert(pid);
-                        if pid != original && !paused_replacement {
-                            paused_replacement = true;
-                            reached.notify_one();
-                            release.notified().await;
-                        }
-                        json!({"type":"session_snapshot","snapshot":{"panes":[]}})
-                    }
-                    other => panic!("unexpected provider method: {other}"),
-                };
-                let reply = format!("{}\n", json!({"id":request["id"], "result":result}));
-                peer.get_mut().write_all(reply.as_bytes()).await.unwrap();
-                if method == "events.subscribe" {
-                    subscriptions.push(peer);
-                }
-            }
-        })
-    };
-
+    use tokio::{io::AsyncBufReadExt as _, net::TcpStream};
     let listeners = ServerListeners::reserve();
-    let origin = format!("http://{}", listeners.api_address());
+    let destination = listeners.api_address();
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", proxy.local_addr().unwrap());
+    let (arrived, reached_replacement) = oneshot::channel();
+    let (release_replacement, released) = oneshot::channel();
+    let gate = Arc::new(std::sync::Mutex::new(Some((arrived, released))));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy_task = tokio::spawn({
+        let armed = Arc::clone(&armed);
+        async move {
+            while let Ok((mut stream, _)) = proxy.accept().await {
+                let gate = Arc::clone(&gate);
+                let armed = Arc::clone(&armed);
+                tokio::spawn(async move {
+                    // A replacement process always starts with a new HTTP connection.
+                    let mut request = tokio::io::BufReader::new(&mut stream);
+                    let mut first_line = Vec::new();
+                    if request.read_until(b'\n', &mut first_line).await? == 0 {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                    let pause = if first_line
+                        == b"POST /azami.v1.HandshakeService/Handshake HTTP/1.1\r\n"
+                        && armed.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        gate.lock().unwrap().take()
+                    } else {
+                        None
+                    };
+                    if let Some((arrived, released)) = pause {
+                        let _ = arrived.send(());
+                        let _ = released.await;
+                    }
+                    let mut server = TcpStream::connect(destination).await?;
+                    server.write_all(&first_line).await?;
+                    server.write_all(request.buffer()).await?;
+                    tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
+                    Ok(())
+                });
+            }
+        }
+    });
     let url = receipt_database_url(&root, None).await;
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
@@ -2767,11 +2745,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("images fingerprinted");
 
     let environment = BTreeMap::from([
-        #[cfg(feature = "bundled-herdr")]
-        (
-            "AZAMI_WORKER_PROVIDER_SOCKET".into(),
-            provider.display().to_string(),
-        ),
         ("HOME".into(), home.display().to_string()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("XDG_CONFIG_HOME".into(), config_home.display().to_string()),
@@ -2849,50 +2822,45 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("original child ready");
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
-    #[cfg(feature = "bundled-herdr")]
-    {
-        let mut installer = send_install(&install, &request(&selected)).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(45), async {
-            tokio::select! {
-                () = reached_replacement.notified() => {},
-                result = installer.read_u32() => {
-                    let mut body = vec![0; result.unwrap() as usize];
-                    installer.read_exact(&mut body).await.unwrap();
-                    panic!("activation ended before replacement startup: {}", String::from_utf8_lossy(&body));
-                }
+    armed.store(true, std::sync::atomic::Ordering::Release);
+    let mut installer = send_install(&install, &request(&selected)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(45), async {
+        tokio::select! {
+            arrived = reached_replacement => arrived.unwrap(),
+            result = installer.read_u32() => {
+                let mut body = vec![0; result.unwrap() as usize];
+                installer.read_exact(&mut body).await.unwrap();
+                panic!("activation ended before replacement startup: {}", String::from_utf8_lossy(&body));
             }
-        })
+        }
+    })
+    .await
+    .unwrap();
+    stage("replacement paused");
+    let record: Value =
+        serde_json::from_slice(&fs::read(state.join("activation.json")).unwrap()).unwrap();
+    assert_eq!(record["phase"], "dispatching");
+    assert_eq!(record["target"], selected);
+    let waiting = managed_worker::status(&receipt, pid)
         .await
-        .unwrap();
-        stage("replacement paused");
-        let waiting = managed_worker::status(&receipt, pid)
-            .await
-            .expect("managed status must answer during a committed activation");
-        assert!(waiting.recovery_pending);
-        assert!(!waiting.delivery_ready);
-        assert!(waiting.running_fingerprint.is_none());
-        // Lose the installer after the host commits, while the new child is
-        // waiting on its first snapshot and cannot yet open admission.
-        drop(installer);
-        assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
-        assert_eq!(
-            fs::read_dir(&state)
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().is_dir())
-                .count(),
-            1
-        );
-        release_replacement.notify_one();
-    }
-    #[cfg(not(feature = "bundled-herdr"))]
-    {
-        let installer = send_install(&install, &request(&selected)).await.unwrap();
-        let activated = tokio::time::timeout(Duration::from_secs(15), response(installer))
-            .await
-            .unwrap();
-        assert_eq!(activated, "activated");
-    }
+        .expect("managed status must answer during a committed activation");
+    assert!(waiting.recovery_pending);
+    assert!(!waiting.delivery_ready);
+    assert!(waiting.running_fingerprint.is_none());
+
+    // The child cannot open admission until the handshake is released.
+    drop(installer);
+    assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
+    assert_eq!(
+        fs::read_dir(&state)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .count(),
+        1
+    );
+    assert!(UnixStream::connect(&receipt).await.is_ok());
+    release_replacement.send(()).unwrap();
 
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -2952,8 +2920,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         .unwrap()
         .unwrap();
     assert!(!receipt.exists());
-    #[cfg(feature = "bundled-herdr")]
-    provider_task.abort();
+    proxy_task.abort();
     stop_server(server).await;
 }
 
