@@ -316,35 +316,10 @@ that will request or approve enrollment or connect to the Server.
    machines. The commands below use `https://server.example.com:7420`.
 2. For a certificate issued by a trusted public CA, continue to enrollment.
    For a private CA, [export and import the trust bundle](#provision-private-ca-trust).
-3. [Set up the agent](../getting-started.md). Select the Herdr plugin if you
-   use Herdr and want its picker. Clear any inherited
-   `AZAMI_TOKEN` in the requesting terminal before enrollment so an
-   Operator login can select the newly enrolled credential. To register a
-   Worker, start code enrollment in a terminal for its account.
-
-   ```sh
-   azami worker join https://server.example.com:7420 --code
-   ```
-
-   For an Operator Client, use `azami login https://server.example.com:7420`.
-   Add `--with-worker` when the same OS account needs both credentials.
-
-   In the approving terminal, set `operator_token_file` to the protected
-   file holding the token that matches the Server's `client_token_sha256`.
-   Pass the token to the approval command for that invocation only.
-
-   ```sh
-   AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example.com:7420
-   ```
-
-   An enrolled Client credential can manage Teams. Use the deployment
-   Operator token to approve enrollment.
-
-   Enter the code, review the origin and each requested effect, then read
-   the verification phrase from the live screen of the verified requesting
-   terminal and enter it at the approval prompt. Confirm the approval and
-   let the requester finish registration.
-4. Start the registered Worker using one foreground or
+3. Follow [live approval-code registration](../getting-started.md#register-with-a-live-approval-code)
+   to request and approve access for the chosen account. Use the Worker
+   request command listed there when enrolling separately from setup.
+4. If setup has not started the Worker, use one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
    same origin and check the observed panes.

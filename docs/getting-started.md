@@ -28,10 +28,20 @@ before setup. Use the same verified origin on both terminals.
    hooks and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
+   Clear any inherited `AZAMI_TOKEN` in the requesting terminal so an
+   Operator login can select the newly enrolled credential.
 2. On the approving terminal, use the deployment Operator token for that
-   origin. If it is not already saved, supply it via `AZAMI_TOKEN` for
-   the approval command.
-   Run `azami approve https://server.example:8443` with the same origin.
+   origin. The token must match the Server's `client_token_sha256`.
+   If the deployment token is unavailable to the CLI, set
+   `operator_token_file` to the protected file containing it and pass it to
+   the approval command for that invocation.
+
+   ```sh
+   AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example:8443
+   ```
+
+   Use the verified origin from the requesting terminal. An enrolled Client
+   credential can manage Teams. Approval uses the deployment Operator token.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen. Confirm
    approval and wait for registration to finish on the requesting terminal.

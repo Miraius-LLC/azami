@@ -228,6 +228,27 @@ listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
 Setup and worker install verify the selected endpoint with a read-only
 Herdr request.
 
+### Saved PATH and Codex delivery
+
+`azami worker install` saves the invoking terminal's absolute PATH entries
+in order. It discards empty and relative entries and adds no working-directory
+fallback. The service saves only allowed, non-secret environment values.
+LaunchAgent and systemd Workers can find Codex and its dependencies, such as
+Node.js, without reading shell profiles. Install refuses a PATH with no usable
+absolute entries.
+
+Run `azami worker install` from a terminal whose PATH can run Codex. It saves
+a changed PATH without stopping the Worker. Run `azami worker restart` to
+apply the PATH to a running Worker. A stopped Worker uses it on its next start.
+The saved socket and other service settings stay in place.
+
+Install and status find Codex with the saved environment, working directory,
+and delivery's `codex queue --help` capability check. JSON exposes
+`codex_executable`, `codex_delivery`, `minimal_service_path`, and
+`codex_repair_commands`. A null executable or unavailable delivery means
+Codex-window delivery is unavailable even if registration succeeds. Verify
+delivery from the registered Worker before relying on the service.
+
 ## Repository policy
 
 Put a repository file in one of these locations at the Git root:

@@ -296,26 +296,8 @@ unit tests or the disposable LaunchAgent fixture.
 
 ## Saved PATH and Codex delivery
 
-Install saves the invoking terminal's absolute PATH entries, in order. Empty
-and relative entries are discarded; no current-directory fallback is added.
-Only the existing non-secret environment allowlist is persisted. This keeps
-Codex and dependencies such as node available to both LaunchAgent and systemd
-Workers without importing shell profiles or credential variables.
-
-Run `azami worker install` from the terminal whose PATH can run Codex. A
-changed PATH is saved for the next Worker start without stopping the service.
-Run `azami worker restart` to apply it to a running Worker. A stopped Worker
-uses it at the next start. The Herdr socket and other settings stay as saved.
-Install refuses a PATH with no usable absolute entries.
-
-Install/status show the Codex executable found with the saved environment
-and working directory, using delivery's `codex queue --help` capability check.
-JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
-`codex_repair_commands`. A null executable and unavailable status mean this
-saved-PATH check found no usable executable. Delivery through an already
-running [dedicated App Server](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server)
-uses separate live checks. Confirm delivery to the intended window from the
-registered Worker before relying on the service.
+See [Saved PATH and Codex delivery](configuration.md#saved-path-and-codex-delivery)
+for installation, PATH changes, and how to check Codex availability.
 
 ### Reboot verification
 
