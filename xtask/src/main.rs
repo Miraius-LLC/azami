@@ -310,6 +310,18 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ("azami-client", "tests::latency::connect_latency"),
     (
         "azami-storage",
+        "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_prepared_write_replay_trial",
+    ),
+    (
+        "azami-storage",
         "ledger::report_content::tests::measure_report_decoders",
     ),
     (
