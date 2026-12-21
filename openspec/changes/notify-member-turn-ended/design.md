@@ -173,3 +173,46 @@ missing Report are useful facts and ordinary reply waits have no
 reliable structured signal. Use the stage 1 Message and Delivery rules
 and key by Team, Task and latest committed Report, or its absence. Example: “Azami · member-6 ·
 task:build · 14:03 UTC — turn ended with no new Report.”
+
+### Alternatives
+
+| Approach | Report interval and cost |
+| --- | --- |
+| Start hook plus verified completion | A start hook can provide an exact lower bound if its Ledger watermark is ordered before turn execution. It adds a provider hook, correlation and one Ledger read per eligible start. A synchronous capture also adds a Server round trip on the input path. An asynchronous capture can race a fast Report, so it needs evidence of ordering or must suppress the notice. |
+| Previous verified completion to current completion | Keep the latest completion identity and Report boundary per verified attachment, placement and Task on the Server. At each valid completion, compare committed Reports after the previous boundary under the existing writer. Advance the boundary even when a Report suppresses the notice. This eliminates the start hook, start watermark read and start candidate, but still needs a completion observation and Ledger comparison for eligible completions. Losing continuity makes the first completion a new baseline. Preserving that boundary across restart would require recoverable ordered evidence. |
+| Existing owned Codex start and final completion | Reuse the two native events to identify the turn and correlate its Report interval. Keep one live candidate per eligible attachment and use an existing or asynchronous ordered boundary. This retains start correlation without installing a start hook or adding a synchronous Server round trip to input. |
+
+Keep the existing native pair for the first implementation. The
+completion-to-completion interval can include a Report committed
+between turns, including a delayed Report from the previous turn. It
+could then suppress the notice for a completed turn that produced no
+Report. A Task or seat change between completions also makes the older
+boundary inapplicable. Losing that boundary on every reconnect would
+skip the first completion even when the verified native pair was
+available. Revisit the smaller alternative if the first version can
+accept the interval semantics explicitly and a fixture covers
+inter-turn Reports, changed assignments, repeated or delayed
+completion and observation gaps. Counting every departure from
+working as final is a separate behavior change. An approval wait,
+interruption, clear, process exit and verified completion convey
+different facts in Azami.
+
+An end-only variant can suppress startup noise by treating a newly
+delivered Task as busy through its first **correlated** turn. A
+Delivery handoff alone does not establish that the next observed
+completion belongs to it. An old or empty completion leaves that
+initial wait in place. Where the provider exposes reliable Task
+input-to-turn evidence, the first matching completion can be
+evaluated normally. This variant would reuse Delivery and turn
+evidence or need an additional correlation signal. It does not
+change coordinator Task-wait semantics in the first implementation.
+
+A transition into a verified approval or input wait could separately
+produce one notice per request, including outside turn completion.
+A pure decision can consume that edge alongside the completion
+edge, but it still needs a provider request identity and evidence the
+request remains current. Repeated observations would use the same
+notice identity. Keep this outside the first implementation, where
+the structured wait only suppresses a completion notice.
+[Owned approval input](../../../apps/azami/src/owned_codex.rs#L449-L460),
+[Delivery evidence](../../../docs/adr/0004-delivery-and-state.md#delivery-and-state).
