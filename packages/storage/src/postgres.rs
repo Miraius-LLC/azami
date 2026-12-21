@@ -585,6 +585,10 @@ mod target_tests {
     }
 }
 
+#[cfg(test)]
+pub(crate) static HISTORICAL_MIGRATIONS: Migrator =
+    sqlx::migrate!("./tests/fixtures/pre-baseline/postgres");
+
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[cfg(test)]
@@ -1432,7 +1436,7 @@ mod tests {
         let options: PgConnectOptions = url.parse().unwrap();
         let setup = super::connect(&url).await.unwrap();
         let previous = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|entry| entry.version <= 15)
                 .cloned()
@@ -1441,7 +1445,7 @@ mod tests {
             ..Migrator::DEFAULT
         };
         let through_seats = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|entry| entry.version <= 16)
                 .cloned()
@@ -1579,7 +1583,9 @@ mod tests {
                 Err(MigrationFailure::RequiresMigration)
             );
             assert_eq!(history().await.unwrap(), applied);
-            migrate(&pool, None).await.unwrap();
+            migrate_with(&pool, &HISTORICAL_MIGRATIONS, None)
+                .await
+                .unwrap();
             let latest = history().await.unwrap();
             assert_eq!(&latest[..applied.len()], applied);
             assert_eq!(latest.last().unwrap().0, 20);
@@ -1605,7 +1611,7 @@ mod tests {
         let upgrade = schema_pool(&options, "azami_schema_upgrade").await;
         let startup = || Some(Instant::now() + Duration::from_secs(10));
         let baseline = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version < 3)
                 .cloned()
@@ -1626,7 +1632,7 @@ mod tests {
         .unwrap();
 
         let formation = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 3)
                 .cloned()
@@ -1641,7 +1647,7 @@ mod tests {
             Err(MigrationFailure::RequiresMigration)
         );
         let batch_36 = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 10)
                 .cloned()
@@ -1658,13 +1664,13 @@ mod tests {
         };
         let mut expected = history().await.unwrap();
         assert_eq!(expected.last().unwrap().0, 10);
-        let rebind = MIGRATIONS
+        let rebind = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 11)
             .unwrap();
         expected.push((11, rebind.checksum.to_vec()));
         let through_rebind = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 11)
                 .cloned()
@@ -1682,13 +1688,13 @@ mod tests {
             Err(MigrationFailure::RequiresMigration)
         );
         assert_eq!(history().await.unwrap(), expected);
-        let guides = MIGRATIONS
+        let guides = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 12)
             .unwrap();
         expected.push((12, guides.checksum.to_vec()));
         let through_picker = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 12)
                 .cloned()
@@ -1699,13 +1705,13 @@ mod tests {
         migrate_with(&upgrade, &through_picker, None).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
 
-        let continuation = MIGRATIONS
+        let continuation = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 13)
             .unwrap();
         expected.push((13, continuation.checksum.to_vec()));
         let through_continuation = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 13)
                 .cloned()
@@ -1726,7 +1732,7 @@ mod tests {
         );
         assert_eq!(history().await.unwrap(), expected);
         let through_enrollment = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 14)
                 .cloned()
@@ -1737,7 +1743,7 @@ mod tests {
         migrate_with(&upgrade, &through_enrollment, None)
             .await
             .unwrap();
-        let enrollment = MIGRATIONS
+        let enrollment = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 14)
             .unwrap();
@@ -1749,13 +1755,13 @@ mod tests {
                 .unwrap();
         assert_eq!(digests, [vec![7; 32], vec![37; 32]]);
         assert_eq!(history().await.unwrap(), expected);
-        let names = MIGRATIONS
+        let names = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 15)
             .unwrap();
         expected.push((15, names.checksum.to_vec()));
         let through_names = Migrator {
-            migrations: MIGRATIONS
+            migrations: HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|migration| migration.version <= 15)
                 .cloned()
@@ -1772,13 +1778,13 @@ mod tests {
             Err(MigrationFailure::RequiresMigration)
         );
         migrate(&upgrade, None).await.unwrap();
-        let seats = MIGRATIONS
+        let seats = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 16)
             .unwrap();
         expected.push((16, seats.checksum.to_vec()));
         expected.extend(
-            MIGRATIONS
+            HISTORICAL_MIGRATIONS
                 .iter()
                 .filter(|entry| entry.version > 16)
                 .map(|entry| (entry.version, entry.checksum.to_vec())),
@@ -1835,7 +1841,10 @@ mod tests {
             .fetch_one(&upgrade)
             .await
             .unwrap();
-        assert_eq!(version, MIGRATIONS.iter().last().unwrap().version);
+        assert_eq!(
+            version,
+            HISTORICAL_MIGRATIONS.iter().last().unwrap().version
+        );
         for pool in [&fresh, &upgrade] {
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations
@@ -1844,7 +1853,7 @@ mod tests {
             .fetch_all(pool)
             .await
             .unwrap();
-            let expected: Vec<_> = MIGRATIONS
+            let expected: Vec<_> = HISTORICAL_MIGRATIONS
                 .iter()
                 .map(|migration| (migration.version, migration.checksum.to_vec()))
                 .collect();
@@ -2043,7 +2052,7 @@ mod tests {
 
         crate::migration_tests::additive_startup_cases!(
             &pool,
-            &MIGRATIONS,
+            &HISTORICAL_MIGRATIONS,
             migrate_with,
             "BEGIN",
             "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE"

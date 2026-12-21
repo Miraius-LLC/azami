@@ -165,7 +165,7 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
     let previous = directory.path().join("previous");
     let base = directory.path().join("baseline");
     let before = connect(&url(&previous)).await.unwrap();
-    MIGRATIONS.run(&before).await.unwrap();
+    HISTORICAL_MIGRATIONS.run(&before).await.unwrap();
     let after = connect(&url(&base)).await.unwrap();
     // Model an unconfirmed outcome where the first attempt left an empty destination.
     compatibility::reconcile_commit(
@@ -222,7 +222,7 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
             .fetch_one(&after)
             .await
             .unwrap(),
-        2
+        7
     );
     for mode in [
         MigrationMode::Explicit,

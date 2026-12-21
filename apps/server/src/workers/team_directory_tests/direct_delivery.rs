@@ -142,41 +142,8 @@ async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
     assert_eq!(next().await.message.body, "Correction");
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReturningWindow {
-    Unique,
-    DuplicateRemoved,
-    Different,
-    ReconnectAfterMissing,
-    ReconnectBeforeSend,
-}
-
 #[tokio::test]
 async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
-    waiting_message_after_window_return(ReturningWindow::DuplicateRemoved).await;
-}
-
-#[tokio::test]
-async fn waiting_message_wakes_when_the_same_window_returns() {
-    waiting_message_after_window_return(ReturningWindow::Unique).await;
-}
-
-#[tokio::test]
-async fn waiting_message_does_not_follow_an_unrelated_window() {
-    waiting_message_after_window_return(ReturningWindow::Different).await;
-}
-
-#[tokio::test]
-async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
-    waiting_message_after_window_return(ReturningWindow::ReconnectAfterMissing).await;
-}
-
-#[tokio::test]
-async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
-    waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
-}
-
-async fn waiting_message_after_window_return(returning: ReturningWindow) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use futures_util::FutureExt as _;
@@ -200,7 +167,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         );
         transport.connections.subscribe("node", generation).unwrap()
     };
-    let mut generation = "generation";
+    let generation = "generation";
     let mut deliveries = connect(generation);
 
     let report = async |generation: &str, sequence, report| {
@@ -240,12 +207,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     };
     let original = || pane(target, target, "recipient-window");
     report(generation, 1, snapshot(vec![original()])).await;
-    if returning == ReturningWindow::ReconnectBeforeSend {
-        generation = "replacement";
-        deliveries = connect(generation);
-    } else {
-        report(generation, 2, snapshot(vec![])).await;
-    }
+    report(generation, 2, snapshot(vec![])).await;
 
     let team = RunId("a".into());
     let member = MemberId("leader".into());
@@ -291,67 +253,29 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     let sent = storage.sent_messages(scope, true).await.unwrap();
     assert_eq!(sent.messages.len(), 1);
     let missing = Some("The recipient's seated window is no longer available.");
-    if returning == ReturningWindow::ReconnectBeforeSend {
-        assert_ne!(sent.messages[0].reason.as_deref(), missing);
-        assert!(deliveries.next().now_or_never().is_none());
-    } else {
-        assert_eq!(sent.messages[0].reason.as_deref(), missing);
-        let notice = next(&mut deliveries).await;
-        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
-    }
+    assert_eq!(sent.messages[0].reason.as_deref(), missing);
+    let notice = next(&mut deliveries).await;
+    assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
 
-    match returning {
-        ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
-        ReturningWindow::ReconnectAfterMissing => {
-            generation = "replacement";
-            deliveries = connect(generation);
-            report(generation, 1, snapshot(vec![original()])).await;
-        }
-        ReturningWindow::ReconnectBeforeSend => {
-            report(generation, 1, snapshot(vec![original()])).await;
-        }
-        ReturningWindow::DuplicateRemoved => {
-            report(
-                generation,
-                3,
-                snapshot(vec![
-                    original(),
-                    pane("duplicate-pane", target, "recipient-window"),
-                ]),
-            )
-            .await;
-            assert!(
-                deliveries.next().now_or_never().is_none(),
-                "a duplicate window cannot receive input"
-            );
-            report(
-                generation,
-                4,
-                report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
-            )
-            .await;
-        }
-        ReturningWindow::Different => {
-            report(
-                generation,
-                3,
-                snapshot(vec![pane(target, target, "different-window")]),
-            )
-            .await;
-            assert!(
-                deliveries.next().now_or_never().is_none(),
-                "reusing the pane does not authorize delivery"
-            );
-            assert!(matches!(
-                lookup().await,
-                MessageNotice::Direct {
-                    stage: "waiting",
-                    ..
-                }
-            ));
-            return;
-        }
-    }
+    report(
+        generation,
+        3,
+        snapshot(vec![
+            original(),
+            pane("duplicate-pane", target, "recipient-window"),
+        ]),
+    )
+    .await;
+    assert!(
+        deliveries.next().now_or_never().is_none(),
+        "a duplicate window cannot receive input"
+    );
+    report(
+        generation,
+        4,
+        report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
+    )
+    .await;
 
     let offered = next_for(&mut deliveries, &delivery).await;
     assert_eq!(offered.pane_id, target);

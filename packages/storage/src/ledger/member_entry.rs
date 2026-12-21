@@ -1013,7 +1013,7 @@ impl Storage {
         {
             crate::ledger::ledger_write!(self).await?.0
         } else {
-            self.begin_ledger_read().await?.0
+            self.begin_ledger_history_read().await?.0
         };
         let result = async {
             let (run_id, ended, inspected) = match target {

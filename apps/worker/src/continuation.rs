@@ -573,12 +573,12 @@ mod tests {
         let (peer, mut hook) = UnixStream::pair().unwrap();
         let session = "10000000-0000-4000-8000-000000000000";
         let ingress = ContinuationIngress::default();
-        ingress.receive_with_evidence(
+        ingress.receive_with(
             HookUseReport::from_session_start_hint(session.into(), "target".into()).unwrap(),
             peer,
             host.clone(),
             "generation".into(),
-            |_| async { panic!("a session start cannot submit continuation use") },
+            |_, _| async { panic!("a session start cannot submit continuation use") },
         );
         timeout_at(Instant::now() + Duration::from_secs(3), async {
             let mut ack = [0; 6];
@@ -591,7 +591,7 @@ mod tests {
             assert_eq!(ingress.pending.available_permits(), MAX_PENDING);
             let (peer, mut prompt) = UnixStream::pair().unwrap();
             let (submit, submitted) = tokio::sync::oneshot::channel();
-            ingress.receive_with_evidence(
+            ingress.receive_with(
                 HookUseReport::from_prompt(
                     "20000000-0000-4000-8000-000000000000",
                     "20000000-0000-4000-8000-000000000001".into(),
@@ -601,7 +601,7 @@ mod tests {
                 peer,
                 host.clone(),
                 "generation".into(),
-                move |use_event| async move {
+                move |use_event, _| async move {
                     submit.send(use_event).unwrap();
                 },
             );
@@ -683,6 +683,7 @@ mod tests {
         let queue = ContinuationIngress::default();
         let host = Arc::new(Host {
             delayed: Notify::new(),
+            observed: None,
         });
         let (sender, mut receiver) = mpsc::channel(1);
         for (suffix, free_capacity) in [("1", true), ("2", false)] {
@@ -761,6 +762,7 @@ mod tests {
                     peer,
                     Arc::new(Host {
                         delayed: Notify::new(),
+                        observed: None,
                     }),
                     "generation".into(),
                     |_, _| async { panic!("no capacity to verify") },

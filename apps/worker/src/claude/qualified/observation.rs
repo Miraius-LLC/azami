@@ -522,10 +522,13 @@ mod tests {
         let pane = |session: &str| PaneObservation {
             target: target.clone(),
             label: None,
+            workspace_id: None,
+            window_id: None,
             session: Some(SessionObservation {
                 id: claude_identity(&target, session.into()).binding,
                 agent_label: Some("claude".into()),
                 activity: None,
+                window_rebind_verified: false,
             }),
         };
         launches.record(

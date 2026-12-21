@@ -5,6 +5,10 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
+#[cfg(test)]
+pub(crate) static HISTORICAL_MIGRATIONS: Migrator =
+    sqlx::migrate!("./tests/fixtures/pre-baseline/sqlite");
+
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 
 #[cfg(test)]
@@ -463,7 +467,7 @@ async fn verifies_sqlite_ledger_compatibility() {
     let pool = connect(&format!("sqlite://{}?mode=rwc", database.display()))
         .await
         .unwrap();
-    crate::migration_tests::ledger_cases!(&pool, &MIGRATIONS, migrate_with);
+    crate::migration_tests::ledger_cases!(&pool, &HISTORICAL_MIGRATIONS, migrate_with);
 }
 
 #[cfg(test)]
@@ -544,7 +548,7 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
         );
     }
     let recorded: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 2")
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 20")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -594,7 +598,7 @@ async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
             let written = Arc::clone(&written);
             move |update| {
                 // The metadata row can only be written after CREATE TABLE.
-                if update.table == "azami_ledger_compatibility" {
+                if update.table == "_sqlx_migrations" {
                     written.store(true, Ordering::Relaxed);
                 }
             }
@@ -699,7 +703,7 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
     let pool = connect(&url).await.unwrap();
     crate::migration_tests::additive_startup_cases!(
         &pool,
-        &MIGRATIONS,
+        &HISTORICAL_MIGRATIONS,
         migrate_with,
         "BEGIN IMMEDIATE",
         "SELECT 1"
@@ -813,12 +817,11 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
         .fetch_one(&mut *connection)
         .await
         .unwrap();
-    let generation: i64 =
-        sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-    assert_eq!(generation, 1);
+    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(version, MIGRATIONS.iter().last().unwrap().version);
     assert_eq!(current, original);
 }
 
@@ -827,7 +830,7 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
 async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     let pool = connect("sqlite://:memory:").await.unwrap();
     let previous = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version < 8)
             .cloned()
@@ -838,7 +841,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     migrate_with(&pool, &previous, None).await.unwrap();
     let startup_deadline = || Some(Instant::now() + std::time::Duration::from_secs(10));
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &HISTORICAL_MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     let unchanged: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
@@ -848,7 +851,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     assert_eq!(unchanged, 7);
 
     let before_task_index = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version < 13)
             .cloned()
@@ -876,7 +879,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     assert_eq!(message_notices, 0);
 
     let batch_36 = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 14)
             .cloned()
@@ -893,13 +896,13 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     };
     let mut expected = history().await.unwrap();
     assert_eq!(expected.last().unwrap().0, 14);
-    let rebind = MIGRATIONS
+    let rebind = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 15)
         .unwrap();
     expected.push((15, rebind.checksum.to_vec()));
     let through_rebind = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 15)
             .cloned()
@@ -929,17 +932,17 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     assert_eq!(before.len(), 2);
 
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &HISTORICAL_MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     assert_eq!(history().await.unwrap(), expected);
-    let guides = MIGRATIONS
+    let guides = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 16)
         .unwrap();
     expected.push((16, guides.checksum.to_vec()));
     let through_picker = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 16)
             .cloned()
@@ -961,13 +964,13 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     .unwrap();
     assert_eq!(guides_for_existing_notices, 0);
 
-    let continuation = MIGRATIONS
+    let continuation = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 17)
         .unwrap();
     expected.push((17, continuation.checksum.to_vec()));
     let through_continuation = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 17)
             .cloned()
@@ -983,12 +986,12 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
                  VALUES ('legacy-node', 'https://legacy.example', $1, 0)")
         .bind(&[37_u8; 32][..]).execute(&pool).await.unwrap();
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &HISTORICAL_MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     assert_eq!(history().await.unwrap(), expected);
     let through_enrollment = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 18)
             .cloned()
@@ -999,7 +1002,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     migrate_with(&pool, &through_enrollment, None)
         .await
         .unwrap();
-    let enrollment = MIGRATIONS
+    let enrollment = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 18)
         .unwrap();
@@ -1010,13 +1013,13 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(digest, [37; 32]);
     assert_eq!(history().await.unwrap(), expected);
-    let names = MIGRATIONS
+    let names = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 19)
         .unwrap();
     expected.push((19, names.checksum.to_vec()));
     let through_names = Migrator {
-        migrations: MIGRATIONS
+        migrations: HISTORICAL_MIGRATIONS
             .iter()
             .filter(|migration| migration.version <= 19)
             .cloned()
@@ -1029,17 +1032,19 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(history().await.unwrap(), expected);
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &HISTORICAL_MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
-    migrate(&pool, None).await.unwrap();
-    let seats = MIGRATIONS
+    migrate_with(&pool, &HISTORICAL_MIGRATIONS, None)
+        .await
+        .unwrap();
+    let seats = HISTORICAL_MIGRATIONS
         .iter()
         .find(|migration| migration.version == 20)
         .unwrap();
     expected.push((20, seats.checksum.to_vec()));
     expected.extend(
-        MIGRATIONS
+        HISTORICAL_MIGRATIONS
             .iter()
             .filter(|entry| entry.version > 20)
             .map(|entry| (entry.version, entry.checksum.to_vec())),
@@ -1061,16 +1066,14 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
 #[tokio::test]
 async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() {
     let pool = connect("sqlite::memory:").await.unwrap();
-    let previous = Migrator {
-        migrations: MIGRATIONS
-            .iter()
-            .filter(|migration| migration.version <= 22)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..Migrator::DEFAULT
-    };
-    migrate_with(&pool, &previous, None).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    tx.ensure_migrations_table(&MIGRATIONS.table_name)
+        .await
+        .unwrap();
+    for migration in MIGRATIONS.iter().take(5) {
+        tx.apply(&MIGRATIONS.table_name, migration).await.unwrap();
+    }
+    tx.commit().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO azami_ledger_events
             (sequence, event_id, run_id, event_type, schema_version, occurred_at, transition)
@@ -1115,7 +1118,7 @@ async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() 
         .migrations
         .to_mut()
         .iter_mut()
-        .find(|migration| migration.version == 23)
+        .find(|migration| migration.version == 25)
         .unwrap();
     migration.sql = sqlx::SqlStr::from_static(concat!(
         include_str!("../migrations/sqlite/0025_direct_report_delivery.sql"),
@@ -1130,12 +1133,12 @@ async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() 
     let version = || {
         sqlx::query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(&pool)
     };
-    assert_eq!(version().await.unwrap(), 22);
+    assert_eq!(version().await.unwrap(), 24);
 
     migrate(&pool, None).await.unwrap();
     assert_eq!(data().await.unwrap(), original);
     assert_eq!(objects().await.unwrap(), schema);
-    assert_eq!(version().await.unwrap(), 24);
+    assert_eq!(version().await.unwrap(), 26);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_pending_window_notices")
             .fetch_one(&pool)

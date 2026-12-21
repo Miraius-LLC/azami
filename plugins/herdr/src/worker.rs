@@ -1012,12 +1012,9 @@ impl TerminalHost for HerdrWorkerHost {
         agent: &'a str,
         session: &'a str,
     ) -> HostFuture<'a, bool> {
-        Box::pin(crate::observation::wait_for_session(
-            &self.socket,
-            target,
-            agent,
-            session,
-        ))
+        Box::pin(async move {
+            crate::observation::wait_for_session(&self.socket_path(), target, agent, session).await
+        })
     }
 
     fn supports_owned_observations(&self) -> bool {

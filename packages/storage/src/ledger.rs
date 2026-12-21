@@ -2479,7 +2479,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             // Writers allocate and commit sequences under the same lock.
             // Read the watermark and candidates in one snapshot.
