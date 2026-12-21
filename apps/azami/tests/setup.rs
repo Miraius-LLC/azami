@@ -568,10 +568,19 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
+        let credentials = azami_config::CredentialStore::new(
+            Some(root.path().join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        );
+        let operator =
+            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Client)
+                .unwrap();
+        credentials
+            .save_enrollment(&operator, Ok("fixture-operator-token".into()))
+            .unwrap();
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", "fixture-operator-token")
                 .args(["--lang", "en", "setup", "--agent", "codex"]),
         );
         terminal.wait_output(&mut child, "Esc Cancel");

@@ -81,14 +81,6 @@ impl FixtureOperator {
         fixture
     }
 
-    #[allow(dead_code)] // Only the CLI Server fixture starts repeatedly.
-    pub fn ensure_saved(root: &Path, origin: &str, bearer: &str) {
-        let fixture = Self::new(root, origin);
-        if fixture.store.resolve(&fixture.target).unwrap().is_none() {
-            fixture.replace(bearer);
-        }
-    }
-
     #[allow(dead_code)] // Some fixture binaries only register an Operator through Storage.
     pub fn replace(&self, bearer: &str) {
         self.store

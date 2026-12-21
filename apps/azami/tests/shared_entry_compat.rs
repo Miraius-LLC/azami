@@ -96,6 +96,7 @@ impl Drop for FixtureDirectory {
 }
 
 struct Fixture {
+    _saved_operator: fixture_operator::FixtureOperator,
     directory: FixtureDirectory,
     origin: String,
     socket: PathBuf,
@@ -201,7 +202,7 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
-        let _saved = fixture_operator::FixtureOperator::save(path, &origin, OPERATOR);
+        let saved_operator = fixture_operator::FixtureOperator::save(path, &origin, OPERATOR);
         if current {
             fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
         }
@@ -210,6 +211,7 @@ impl Fixture {
         before_spawn(address, health_address);
         let server = Self::spawn(path, binary, release, health_address, listeners.as_ref()).await;
         Self {
+            _saved_operator: saved_operator,
             directory,
             origin,
             socket,

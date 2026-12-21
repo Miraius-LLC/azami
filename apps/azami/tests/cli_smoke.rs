@@ -2778,19 +2778,9 @@ fn noninteractive_operator_reports_an_unsafe_saved_store() {
             .stdin(std::process::Stdio::null());
         command
     };
-    for (token, expected) in [
-        (None, serde_json::Value::Null),
-        (Some("fixture-token"), serde_json::json!("environment")),
-    ] {
-        let mut command = explain();
-        if let Some(token) = token {
-            command.env("AZAMI_TOKEN", token);
-        }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["result"]["credential_source"], expected);
-    }
+    let output = explain().output().unwrap();
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("credential store is unsafe"));
 }
 
 #[cfg(unix)]
@@ -3444,6 +3434,7 @@ mod worker_connection {
     const OPERATOR: &str = "local-operator";
 
     struct ServerFixture {
+        saved_operator: std::sync::OnceLock<super::fixture_operator::FixtureOperator>,
         sqlite_fixture: Option<PathBuf>,
         directory: super::ServerConfigFixture,
         config: PathBuf,
@@ -3506,6 +3497,7 @@ mod worker_connection {
             )
             .unwrap();
             Self {
+                saved_operator: std::sync::OnceLock::new(),
                 directory: root,
                 config,
                 database_url,
@@ -3539,11 +3531,13 @@ mod worker_connection {
         }
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
-            super::fixture_operator::FixtureOperator::ensure_saved(
-                &self.directory.0,
-                &self.origin,
-                OPERATOR,
-            );
+            self.saved_operator.get_or_init(|| {
+                super::fixture_operator::FixtureOperator::save(
+                    &self.directory.0,
+                    &self.origin,
+                    OPERATOR,
+                )
+            });
             self.start_without_saved_operator().await
         }
 
@@ -3802,18 +3796,18 @@ mod worker_connection {
         };
         let old_token = "synthetic-operator-from-old-server";
         let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
-        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert_eq!(output.status.code(), Some(78), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
-        let output = invoke(&["config", "explain"], Some(OPERATOR)).await;
+        let output = invoke(&["config", "explain"], None).await;
         assert!(output.status.success(), "{output:?}");
         let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             explanation["result"]["settings"]["server_url"]["value"],
             format!("{}/", fixture.origin)
         );
-        assert_eq!(explanation["result"]["credential_source"], "environment");
+        assert_eq!(explanation["result"]["credential_source"], "protected_file");
         assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
-        let output = invoke(&["team", "list", "--operator"], Some(OPERATOR)).await;
+        let output = invoke(&["team", "list", "--operator"], None).await;
         assert!(output.status.success(), "{output:?}");
 
         let store = CredentialStore::new(
@@ -13354,7 +13348,6 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
                 "AZAMI_SERVER_URL",
                 format!("http://{}", listener.local_addr().unwrap()),
             )
-            .env("AZAMI_TOKEN", "local-fixture-credential")
             .args([
                 "--lang",
                 "en",
