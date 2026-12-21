@@ -115,7 +115,8 @@ successors. The v1 event still requires confirmed non-submission after admission
   non-delivery path and check the current stage with `azami message list --sent`.
 
 When a Message is handed off or its turn starts, the Server excludes its
-pending failure notice from selection and claim. The Server withdraws an
+pending failure notice from selection and claim. The same Ledger write
+marks an unoffered notice as suppressed. The Server withdraws an
 outstanding notice offer so the Worker can stop before input. Delivery rows
 stay in the Ledger.
 

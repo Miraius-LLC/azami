@@ -793,8 +793,9 @@ impl Storage {
             )
             .await?;
             let now = database_time_ms(&mut tx).await?;
+            let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
             let found = query!(&mut tx, |conn| {
-                sqlx::query_scalar::<_, String>(
+                sqlx::query_scalar::<_, Option<bool>>(
                     "UPDATE azami_direct_deliveries AS d
                      SET state = 'handed_off', started_ms = COALESCE(started_ms, $2),
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
@@ -808,7 +809,9 @@ impl Storage {
                        AND EXISTS (SELECT 1 FROM azami_delivery_references r
                            WHERE r.delivery_id = d.delivery_id AND r.digest = $5
                              AND r.direct_reference IS NOT NULL)
-                     RETURNING delivery_id",
+                     RETURNING CASE WHEN kind = 'message' THEN (
+                         SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
+                         WHERE notice.delivery_id = $7 AND notice.state = 'waiting') END",
                 )
                 .bind(&delivery)
                 .bind(now)
@@ -816,8 +819,12 @@ impl Storage {
                 .bind(&offer_window)
                 .bind(reference.as_slice())
                 .bind(original_session)
+                .bind(&notice)
                 .fetch_optional(conn)
             })?;
+            if found == Some(Some(true)) {
+                suppress_unoffered_notice(&mut tx, &notice).await?;
+            }
             Ok(Some((delivery, found.is_some())))
         }
         .await;
@@ -1499,8 +1506,9 @@ impl Storage {
             } else {
                 "handed_off"
             };
+            let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
             let row = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, bool)>(
+                sqlx::query_as::<_, (String, Option<bool>)>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
@@ -1521,10 +1529,10 @@ impl Storage {
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6
                            AND s.placement_event_id = COALESCE($12, s.placement_event_id))
-                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN EXISTS (
-                         SELECT 1 FROM azami_direct_deliveries notice
-                         WHERE notice.delivery_id = $13 AND notice.state = 'waiting')
-                         ELSE FALSE END",
+                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
+                         SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
+                         WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
+                           AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END",
                 )
                 .bind(delivery)
                 .bind(state)
@@ -1538,10 +1546,10 @@ impl Storage {
                 .bind(queued)
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .bind(placement)
-                .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
+                .bind(&notice)
                 .fetch_optional(conn)
             })?;
-            let Some((kind, withdraw_notice)) = row else {
+            let Some((kind, unoffered_notice)) = row else {
                 return Ok((false, None, false));
             };
             if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
@@ -1554,11 +1562,32 @@ impl Storage {
                     false,
                 ));
             }
-            Ok((true, None, withdraw_notice))
+            if unoffered_notice == Some(true) {
+                suppress_unoffered_notice(&mut tx, &notice).await?;
+            }
+            Ok((true, None, unoffered_notice == Some(false)))
         }
         .await;
         finish(tx, result, true).await
     }
+}
+
+async fn suppress_unoffered_notice(
+    tx: &mut LedgerWriteTx,
+    notice: &str,
+) -> Result<(), MessageError> {
+    // Preserve the delivery evidence. The marker also excludes the notice
+    // from the existing route filters after a Server replacement.
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_direct_deliveries SET offer_route = 'suppressed'
+             WHERE delivery_id = $1 AND kind = 'non_delivery'
+               AND state = 'waiting' AND offer_route IS NULL",
+        )
+        .bind(notice)
+        .execute(conn)
+    })?;
+    Ok(())
 }
 
 /// Queue one fallback notice from the same bounded batch that expires the bodies.
