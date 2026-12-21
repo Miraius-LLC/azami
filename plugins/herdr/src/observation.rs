@@ -2498,20 +2498,29 @@ mod tests {
     async fn stale_seating_notices_coalesce_into_one_immediate_observation() {
         use azami_plugin::{SubmissionOutcome, WorkerHost};
 
-        async fn serve_observation(listener: &UnixListener, pane: Value) {
-            serve_snapshot(listener, pane.clone()).await;
-            serve_snapshot(listener, pane).await;
-            let mut wire = accept(listener).await;
-            let request = wire.frame().await.unwrap();
-            assert_eq!(request["method"], "pane.process_info");
+        async fn reply_empty_foreground(wire: &mut Wire, request: Value) {
             send(
-                &mut wire,
+                wire,
                 json!({"id": request["id"], "result": {
                     "type": "pane_process_info", "process_info": {"pane_id": "pane",
                     "foreground_processes": []}
                 }}),
             )
             .await;
+        }
+
+        async fn serve_proof_requests(listener: &UnixListener, pane: &Value) {
+            loop {
+                let mut wire = accept(listener).await;
+                let request = wire.frame().await.unwrap();
+                match request["method"].as_str() {
+                    Some("session.snapshot") => {
+                        reply_snapshot(&mut wire, &request, vec![pane.clone()]).await;
+                    }
+                    Some("pane.process_info") => reply_empty_foreground(&mut wire, request).await,
+                    method => panic!("unexpected observation request {method:?}"),
+                }
+            }
         }
 
         let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -2521,13 +2530,15 @@ mod tests {
             .host(None)
             .unwrap();
         let initial = json!({"pane_id":"pane", "terminal_id":"terminal"});
-        let fixture = async {
-            let subscription = accept_subscription(&listener).await;
-            serve_observation(&listener, initial).await;
-            subscription
+        let mut subscription = None;
+        let mut observation = tokio::select! {
+            result = host.observe() => result.unwrap(),
+            () = async {
+                subscription = Some(accept_subscription(&listener).await);
+                serve_proof_requests(&listener, &initial).await;
+            } => unreachable!(),
         };
-        let (observation, _subscription) = tokio::join!(host.observe(), fixture);
-        let mut observation = observation.unwrap();
+        let _subscription = subscription.unwrap();
         let pane = &observation.initial.panes[0];
         let after = json!({
             "pane_id":"pane", "terminal_id":"terminal",
@@ -2551,7 +2562,8 @@ mod tests {
                     let (mut wire, request) = accept_snapshot(&listener).await;
                     reply_snapshot(&mut wire, &request, vec![after.clone()]).await;
                 }
-                serve_observation(&listener, after).await;
+                serve_snapshot(&listener, after.clone()).await;
+                serve_proof_requests(&listener, &after).await;
             };
             let worker = async {
                 for _ in 0..3 {
@@ -2575,7 +2587,10 @@ mod tests {
                 assert_eq!(observed.window_id, pane.window_id);
                 assert!(observed.session.is_some());
             };
-            tokio::join!(provider, worker);
+            tokio::select! {
+                () = worker => {},
+                () = provider => unreachable!(),
+            }
         })
         .await
         .expect("seating must wake the existing observation stream before its quiet refresh");
