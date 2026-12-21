@@ -9,34 +9,32 @@ use azami_protocol::{
 
 impl DeliveryRecovery {
     pub(super) async fn next_message_notice(&mut self) -> Result<Option<Delivery>, ConnectError> {
-        if self.message_notices.is_empty() {
-            if Instant::now() < self.next_message_scan {
+        if Instant::now() < self.next_message_scan {
+            return Ok(None);
+        }
+        self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
+        let capabilities = self
+            .connections
+            .capabilities(&self.node, &self.generation)?;
+        let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
+        let candidates = match self
+            .storage
+            .scan_message_notice_candidates(
+                &self.node,
+                &self.generation,
+                has(WORKER_COORDINATOR_GUIDE_CAPABILITY),
+                has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
+                &mut self.unreadable_teams,
+            )
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                tracing::debug!(%error, "Message notice discovery failed");
                 return Ok(None);
             }
-            self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-            let capabilities = self
-                .connections
-                .capabilities(&self.node, &self.generation)?;
-            let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
-            match self
-                .storage
-                .scan_message_notice_candidates(
-                    &self.node,
-                    &self.generation,
-                    has(WORKER_COORDINATOR_GUIDE_CAPABILITY),
-                    has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
-                    &mut self.unreadable_teams,
-                )
-                .await
-            {
-                Ok(candidates) => self.message_notices = candidates.into(),
-                Err(error) => {
-                    tracing::debug!(%error, "Message notice discovery failed");
-                    return Ok(None);
-                }
-            }
-        }
-        while let Some(offer) = self.message_notices.pop_front() {
+        };
+        for offer in candidates {
             if offer.continuation.is_some()
                 && !self
                     .connections

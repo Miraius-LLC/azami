@@ -171,33 +171,19 @@ impl Storage {
                     restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
                 else { continue };
                 let delivery = DeliveryId(delivery);
-                if let Some(candidate) = recovery_candidate(projection, run, delivery)? {
-                    candidates.push(candidate);
+                if let Some(destination) = projection.delivery_recovery_target(&delivery) {
+                    let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
+                    candidates.push(DeliveryRecoveryCandidate {
+                        last_outcome: projection.delivery_recovery_outcome(&delivery),
+                        team_name: projection.name().map(|name| name.as_str().to_owned()),
+                        run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),
+                        task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
+                        destination: destination.clone(), delivery,
+                    });
                 }
             }
             Ok((cursor, candidates))
         }.await;
-        tx.finish(result).await
-    }
-
-    /// Recheck a discovered Delivery when its first readiness check becomes due.
-    pub async fn deferred_delivery_candidate(
-        &self,
-        run: RunId,
-        delivery: DeliveryId,
-        skipped: &mut HashSet<RunId>,
-    ) -> Result<Option<DeliveryRecoveryCandidate>, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
-        let result = async {
-            let mut teams = HashMap::new();
-            let Some(projection) =
-                restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
-            else {
-                return Ok(None);
-            };
-            recovery_candidate(projection, run, delivery)
-        }
-        .await;
         tx.finish(result).await
     }
 
@@ -324,35 +310,6 @@ impl Storage {
         .await;
         tx.finish(result).await
     }
-}
-
-fn recovery_candidate(
-    projection: &Run,
-    run: RunId,
-    delivery: DeliveryId,
-) -> Result<Option<DeliveryRecoveryCandidate>, LedgerError> {
-    let Some(destination) = projection.delivery_recovery_target(&delivery) else {
-        return Ok(None);
-    };
-    let (task, _) = projection
-        .delivery_binding(&delivery)
-        .ok_or(LedgerError::InvalidEvent)?;
-    Ok(Some(DeliveryRecoveryCandidate {
-        last_outcome: projection.delivery_recovery_outcome(&delivery),
-        team_name: projection.name().map(|name| name.as_str().to_owned()),
-        run,
-        root: projection
-            .delivery_root(&delivery)
-            .ok_or(LedgerError::InvalidEvent)?
-            .clone(),
-        task: projection
-            .task(task)
-            .ok_or(LedgerError::InvalidEvent)?
-            .task()
-            .clone(),
-        destination: destination.clone(),
-        delivery,
-    }))
 }
 
 fn recovery_entry(

@@ -357,7 +357,6 @@ impl WorkerTransport {
             };
         Ok(match receipt {
             MessageOutcome::Recorded(receipt) => {
-                self.wake_pending_notice(&receipt.notice);
                 self.push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
                     .await;
                 WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
@@ -374,9 +373,6 @@ impl WorkerTransport {
         receipt: AnnouncementReceipt,
         admission: Option<&crate::AdmittedRequest>,
     ) -> WireResult {
-        for recipient in &receipt.recipients {
-            self.wake_pending_notice(&recipient.notice);
-        }
         futures_util::future::join_all(
             receipt
                 .recipients
@@ -390,12 +386,6 @@ impl WorkerTransport {
         )
         .await;
         self.wire_announcement(receipt)
-    }
-
-    fn wake_pending_notice(&self, notice: &MessageNotice) {
-        if let MessageNotice::Pending { destination, .. } = notice {
-            self.connections.message_committed(&destination.node_id);
-        }
     }
 
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
