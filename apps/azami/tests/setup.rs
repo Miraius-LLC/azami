@@ -2537,10 +2537,13 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     credentials
         .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
         .unwrap();
+    let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
+    credentials
+        .save_enrollment(&client, Ok(SecretString::from("fixture-client-credential")))
+        .unwrap();
     let prepare = || {
         let output = env(root.path(), &["claude"])
             .env("AZAMI_SERVER_URL", &origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-client-credential")
             .args(["setup", "--yes", "--json", "--agent", "claude"])
             .output()
             .unwrap();

@@ -3,6 +3,12 @@ use super::*;
 impl Failure {
     pub(super) fn classification(&self) -> (&'static str, bool, &str, u8) {
         match self {
+            Self::LegacyOperatorTokenConfigured => (
+                "legacy_operator_token_configured",
+                false,
+                "azami login --help",
+                78,
+            ),
             Self::SameCommandRetry { .. } => unreachable!("handled above"),
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)

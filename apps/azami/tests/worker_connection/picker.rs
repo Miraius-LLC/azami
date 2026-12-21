@@ -534,10 +534,12 @@ pub(super) async fn exercise(
     assert!(offer.message.coordinator_guide_team_name.is_none());
     if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
-        command
-            .env("AZAMI_SERVER_URL", &fixture.origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
-            .args(["message", "write", "--all", "--operator"]);
+        command.env("AZAMI_SERVER_URL", &fixture.origin).args([
+            "message",
+            "write",
+            "--all",
+            "--operator",
+        ]);
         let output = tokio::process::Command::from(command)
             .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
             .output()
@@ -830,7 +832,6 @@ pub(super) async fn exercise(
             let mut command = fixture.directory.azami();
             command
                 .env("AZAMI_SERVER_URL", &fixture.origin)
-                .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
                 .args(operator_args);
             tokio::process::Command::from(command)
                 .output()
@@ -1918,20 +1919,17 @@ pub(super) async fn exercise_legacy_language(
 
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
     let mut command = fixture.directory.azami();
-    command
-        .env("AZAMI_SERVER_URL", &fixture.origin)
-        .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
-        .args([
-            "--lang",
-            "en",
-            "member",
-            "add",
-            "--operator",
-            "--team",
-            &team.run_id,
-            "--add",
-            "verify@verify desk",
-        ]);
+    command.env("AZAMI_SERVER_URL", &fixture.origin).args([
+        "--lang",
+        "en",
+        "member",
+        "add",
+        "--operator",
+        "--team",
+        &team.run_id,
+        "--add",
+        "verify@verify desk",
+    ]);
     let added = tokio::process::Command::from(command)
         .output()
         .await

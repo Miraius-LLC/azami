@@ -3049,17 +3049,16 @@ async fn operator_status_obeys_its_unary_deadline() {
         "xdg/azami/config.toml",
         &format!("version = 1\nserver_url = '{origin}'\n[client]\nunary_deadline_ms = 500\n"),
     );
+    let _saved = fixture_operator::FixtureOperator::save(&fixture.0, &origin, "fixture-operator");
     let mut command = fixture.azami();
-    command
-        .args([
-            "--json",
-            "team",
-            "show",
-            "--operator",
-            "--team",
-            "fixture-run",
-        ])
-        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator");
+    command.args([
+        "--json",
+        "team",
+        "show",
+        "--operator",
+        "--team",
+        "fixture-run",
+    ]);
     let child = tokio::task::spawn_blocking(move || command.output().unwrap());
     let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
         .await
@@ -3341,6 +3340,11 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config/azami");
     std::fs::create_dir_all(&config).unwrap();
+    let _saved = fixture_operator::FixtureOperator::save(
+        root.path(),
+        &format!("http://{address}"),
+        "formation-notice-fixture",
+    );
     let notice = "Waiting for the Azami server to respond.";
     for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
         std::fs::write(
@@ -3354,7 +3358,7 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
             .env_clear()
             .env("HOME", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("config"))
-            .env(azami_config::CLIENT_TOKEN_ENV, "formation-notice-fixture")
+            .env("XDG_DATA_HOME", root.path().join("data"))
             .args([
                 "--lang",
                 "en",
@@ -3530,11 +3534,20 @@ mod worker_connection {
             let target =
                 azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
                     .unwrap();
-            let credential = store.resolve(&target, None, None, false).unwrap().unwrap();
+            let credential = store.resolve(&target).unwrap().unwrap();
             Client::new(&origin, 1_000, Credential::Worker(credential.secret)).unwrap()
         }
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
+            super::fixture_operator::FixtureOperator::ensure_saved(
+                &self.directory.0,
+                &self.origin,
+                OPERATOR,
+            );
+            self.start_without_saved_operator().await
+        }
+
+        async fn start_without_saved_operator(&self) -> JoinHandle<std::io::Result<()>> {
             if let Some(path) = self.sqlite_fixture.as_deref()
                 && !path.try_exists().unwrap()
             {
@@ -3682,7 +3695,7 @@ mod worker_connection {
     async fn operator_forget_clears_the_disposable_headless_store_and_manual_save_is_retired() {
         use super::pairing_terminal::Terminal;
         let fixture = ServerFixture::new("operator-save");
-        let server = fixture.start().await;
+        let server = fixture.start_without_saved_operator().await;
         let invoke = |args: &[&str]| {
             let mut command = tokio::process::Command::from(fixture.directory.azami());
             command
@@ -3845,7 +3858,7 @@ mod worker_connection {
         for target in [old, selected] {
             assert!(
                 store
-                    .resolve(&target, None, None, false)
+                    .resolve(&target)
                     .unwrap()
                     .unwrap()
                     .secret
@@ -4530,9 +4543,7 @@ mod worker_connection {
                 ])
                 .args(extra);
             if as_operator {
-                command
-                    .arg("--operator")
-                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+                command.arg("--operator");
             }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
@@ -4849,7 +4860,7 @@ mod worker_connection {
 
         let invoke_with_format = |json: bool, args: &[&str]| {
             let mut command = fixture.directory.azami();
-            command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+
             if json {
                 command.arg("--json");
             }
@@ -4892,7 +4903,6 @@ mod worker_connection {
         let status = |args: &[&str], id: &str| {
             let mut command = fixture.directory.azami();
             command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                 .args(args)
                 .args(["team", "show", "--operator", "--team", id]);
             tokio::task::spawn_blocking(move || command.output().unwrap())
@@ -5280,9 +5290,7 @@ mod worker_connection {
         let next = diagnostic["next_commands"][0].as_str().unwrap();
         assert_eq!(next, inspection);
         let mut command = fixture.directory.azami();
-        command
-            .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-            .arg("--json");
+        command.arg("--json");
         let argv = std::process::Command::new("sh")
             .args([
                 "-c",
@@ -6398,7 +6406,6 @@ mod worker_connection {
                     command.env("XDG_DATA_HOME", &recipient_data);
                 }
                 command
-                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                     .env("HERDR_PANE_ID", pane)
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .args(prefix)
@@ -10660,7 +10667,6 @@ mod worker_connection {
             drop(reader);
             let mut command = fixture.directory.azami();
             command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                 .env("HERDR_PANE_ID", "lead-pane")
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .arg("--json")
@@ -11298,7 +11304,7 @@ mod worker_connection {
 
             // A clean Operator environment has no pane context to fall back to.
             let mut cancel = fixture.directory.azami();
-            cancel.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
+            cancel.args([
                 "--json",
                 "task",
                 "cancel",
@@ -11322,14 +11328,7 @@ mod worker_connection {
                 serde_json::json!([format!("azami team show --operator --team='{run}'")])
             );
             let mut inspect = fixture.directory.azami();
-            inspect.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
-                "--json",
-                "team",
-                "show",
-                "--operator",
-                "--team",
-                run,
-            ]);
+            inspect.args(["--json", "team", "show", "--operator", "--team", run]);
             let output = tokio::task::spawn_blocking(move || inspect.output().unwrap())
                 .await
                 .unwrap();
@@ -11492,19 +11491,17 @@ mod worker_connection {
             let teams = async || source_ledger.read_team_directory_snapshot().await.unwrap();
             let before = teams().await;
             let mut create_team = fixture.directory.azami();
-            create_team
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .args([
-                    "--json",
-                    "team",
-                    "create",
-                    "output-failure-team",
-                    "--operator",
-                    "--formation",
-                    "formation.toml",
-                    "--seat",
-                    "lead=leader@lead",
-                ]);
+            create_team.args([
+                "--json",
+                "team",
+                "create",
+                "output-failure-team",
+                "--operator",
+                "--formation",
+                "formation.toml",
+                "--seat",
+                "lead=leader@lead",
+            ]);
             let (writer, reader) = UnixStream::pair().unwrap();
             drop(reader);
             create_team.stdout(Stdio::from(OwnedFd::from(writer)));
@@ -11557,9 +11554,7 @@ mod worker_connection {
                 format!("azami team show --operator --team='{team_id}'")
             );
             let mut inspect_team = fixture.directory.azami();
-            inspect_team
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .args(["--json", "team", "show", "--operator", "--team", team_id]);
+            inspect_team.args(["--json", "team", "show", "--operator", "--team", team_id]);
             let output = tokio::task::spawn_blocking(move || inspect_team.output().unwrap())
                 .await
                 .unwrap();
@@ -13407,6 +13402,7 @@ async fn irreversible_team_names_dispatch_inspection_only() {
 
     let fixture = ServerConfigFixture::new("team-name-pre-dispatch");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     fixture.write(
         "xdg/azami/config.toml",
         &format!(
@@ -13454,6 +13450,11 @@ async fn irreversible_team_names_dispatch_inspection_only() {
         }
     });
 
+    let _saved = fixture_operator::FixtureOperator::save(
+        &fixture.0,
+        &format!("http://{address}"),
+        "fixture-operator",
+    );
     for args in [
         &["close", "reused"][..],
         &["rename", "--team", "reused", "--name", "proposed"],
@@ -13468,11 +13469,11 @@ async fn irreversible_team_names_dispatch_inspection_only() {
         ],
     ] {
         let mut command = fixture.azami();
-        command
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator")
-            .args(["--json", "team"])
-            .args(args)
-            .args(["--operator", "--command-id", "uncommitted-original"]);
+        command.args(["--json", "team"]).args(args).args([
+            "--operator",
+            "--command-id",
+            "uncommitted-original",
+        ]);
         let output = timeout(
             Duration::from_secs(5),
             tokio::task::spawn_blocking(move || command.output().unwrap()),

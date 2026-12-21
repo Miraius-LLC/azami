@@ -201,6 +201,7 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
+        let _saved = fixture_operator::FixtureOperator::save(path, &origin, OPERATOR);
         if current {
             fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
         }
@@ -517,8 +518,10 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         )
         .env("XDG_CONFIG_HOME", path.join("config"))
         .env("XDG_DATA_HOME", path.join("data"))
-        .env("XDG_RUNTIME_DIR", path.join("runtime"))
-        .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+        .env("XDG_RUNTIME_DIR", path.join("runtime"));
+    if binary != Path::new(CURRENT) {
+        command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+    }
     let native_bin = path.join("native-bin");
     if native_bin.is_dir() {
         command.env("PATH", native_bin);
@@ -2130,7 +2133,7 @@ async fn check_seated_lists(database: Option<&str>) {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&worker_target, None, None, false)
+    .resolve(&worker_target)
     .unwrap()
     .unwrap();
     let team = RunId(TEAM.into());
@@ -5026,7 +5029,7 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap()
     .secret;
@@ -5672,7 +5675,7 @@ async fn prepared_wait_reader_denies_body_after_team_ends() {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap();
     let client = Client::new(
@@ -6699,7 +6702,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap();
     let digest: [u8; 32] = Sha256::digest(credential.secret.expose_secret()).into();
@@ -6977,7 +6980,7 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap();
     let tasks = vec!["task:matrix-task".to_owned()];
@@ -7352,7 +7355,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&credential_target, None, None, false)
+    .resolve(&credential_target)
     .unwrap()
     .unwrap()
     .secret;
@@ -8302,13 +8305,7 @@ async fn check_member_rebind(database: Option<&str>) {
     let client = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Worker(
-            credentials
-                .resolve(&address, None, None, false)
-                .unwrap()
-                .unwrap()
-                .secret,
-        ),
+        Credential::Worker(credentials.resolve(&address).unwrap().unwrap().secret),
     )
     .unwrap()
     .with_delivery_offers();
@@ -10092,7 +10089,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap()
     .secret;
@@ -10351,7 +10348,7 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap();
     let client = Client::new(
@@ -11269,7 +11266,7 @@ async fn same_session_revision_change_keeps_report_proof_and_directory_requires_
         Some(fixture.directory.path().join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .resolve(&target, None, None, false)
+    .resolve(&target)
     .unwrap()
     .unwrap()
     .secret;

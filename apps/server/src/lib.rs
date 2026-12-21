@@ -42,14 +42,18 @@ use azami_storage::{
     Backend, LedgerError, LedgerReaderLease, MIGRATION_STARTUP_BUDGET, MigrationMode, Storage,
 };
 use secrecy::{ExposeSecret as _, SecretString};
+#[cfg(test)]
 use sha2::{Digest as _, Sha256};
+#[cfg(test)]
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
-use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
+#[cfg(test)]
+use config::TokenHash;
+use config::{DEFAULT_DATABASE_URL, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -173,6 +177,7 @@ fn workers_for_member(
         .ok_or(workers::MemberAuthFailure::Rejected)
 }
 
+#[cfg(test)]
 fn bearer_principal(
     hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
@@ -190,6 +195,11 @@ fn bearer_principal(
         (false, true) => Ok(RunPrincipal::Worker),
         _ => Err(StatusCode::UNAUTHORIZED),
     }
+}
+
+#[cfg(not(test))]
+fn bearer_principal(_: TokenHashes, _: &axum::http::HeaderMap) -> Result<RunPrincipal, StatusCode> {
+    Err(StatusCode::UNAUTHORIZED)
 }
 
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -734,10 +744,7 @@ async fn serve_inner(
         return Err(ListenerConfigError::PortConflict.into());
     }
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    if remote
-        && (config.tls.is_none()
-            || (config.token_hashes.is_empty() && config.enrollment_admin.is_none()))
-    {
+    if remote && (config.tls.is_none() || config.enrollment_admin.is_none()) {
         return Err(invalid(
             "Non-loopback API listeners require TLS and bearer authentication",
         ));

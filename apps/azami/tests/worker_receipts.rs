@@ -1272,6 +1272,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 
     let enrollment = seed_receipt_worker(&database_url, &origin).await;
     fixture_operator::FixtureOperator::register(&database_url, &origin, "test-operator").await;
+    let _saved = fixture_operator::FixtureOperator::save(root.path(), &origin, "test-operator");
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -1386,7 +1387,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                 .args(options)
                 .args(["team", "show", "--operator", "--team", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
+                .env("XDG_DATA_HOME", root.path().join("data"))
                 .output()
                 .await
                 .unwrap();
@@ -3526,7 +3527,7 @@ async fn stop_server(server: JoinHandle<std::io::Result<()>>) {
 #[cfg(unix)]
 fn load_worker(target: &CredentialTarget, directory: &Path) -> Client {
     let credential = CredentialStore::new(Some(directory.to_owned()), OsKeyring)
-        .resolve(target, None, None, false)
+        .resolve(target)
         .unwrap()
         .unwrap();
     Client::new(

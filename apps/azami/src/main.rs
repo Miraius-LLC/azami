@@ -48,8 +48,8 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer,
-    Invocation, Origin, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
+    CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer, Invocation, Origin,
+    Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
     load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
 };
 #[cfg(any(unix, test))]
@@ -1448,7 +1448,7 @@ async fn run_command(
         }
         Command::Config {
             action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        } => explain_config(json, language_option, &mut *output),
         Command::Config {
             action: ConfigCommand::Plugin { action },
         } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
@@ -2500,22 +2500,12 @@ fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
     })
 }
 
-fn stdin_is_terminal() -> bool {
-    use std::io::IsTerminal as _;
-    io::stdin().is_terminal()
-}
-
 fn configured_operator_client() -> Result<Client, Failure> {
+    Failure::reject_legacy_operator_token()?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
-    operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        std::env::var_os(CLIENT_TOKEN_ENV),
-        true,
-    )
+    operator_client(&settings, &CredentialStore::from_environment())
 }
 
 async fn revoke_own_client(
@@ -2625,7 +2615,7 @@ fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> 
         return error;
     };
     if !matches!(
-        CredentialStore::from_environment().resolve(&target, None, None, false),
+        CredentialStore::from_environment().resolve(&target),
         Ok(Some(_))
     ) {
         return error;
@@ -4073,7 +4063,7 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     let target =
         CredentialTarget::new(origin, CredentialScope::Worker).map_err(worker_config_failure)?;
     let credential = CredentialStore::from_environment()
-        .resolve(&target, None, None, true)
+        .resolve(&target)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
     worker_trust::client(

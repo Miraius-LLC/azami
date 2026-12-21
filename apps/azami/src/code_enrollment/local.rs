@@ -70,15 +70,10 @@ impl Paths {
         self.check_scope_origin(origin, scopes)
     }
 
-    pub(super) fn check_operator_override(&self, scopes: Scopes) -> Result<()> {
+    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
         if scopes.operator() && self.token.is_some() {
             return Err(LocalError::Override.into());
         }
-        Ok(())
-    }
-
-    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
-        self.check_operator_override(scopes)?;
         let configured = self.configured()?;
         let saved = self.resolve_origin(&Environment::default())?;
         if let Some(origin) = origin
@@ -138,9 +133,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         scope: CredentialScope,
     ) -> Result<Option<azami_config::ResolvedCredential>> {
         let target = CredentialTarget::new(self.origin, scope)?;
-        Ok(self
-            .store
-            .resolve(&target, None, self.paths.token.clone(), true)?)
+        Ok(self.store.resolve(&target)?)
     }
 
     fn check_worker_origin(&self) -> Result<()> {

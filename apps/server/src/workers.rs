@@ -340,13 +340,7 @@ impl WorkerTransport {
     }
 
     fn enrolled_client_bearer(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
-        use subtle::ConstantTimeEq as _;
-        let credential = digest(crate::bearer_token(headers)?);
-        (!self
-            .hashes
-            .client
-            .is_some_and(|legacy| bool::from(legacy.ct_eq(&credential))))
-        .then_some(credential)
+        crate::bearer_token(headers).map(digest)
     }
 
     pub(crate) async fn enrolled_operator(

@@ -60,7 +60,7 @@ impl FixtureOperator {
     }
 
     #[allow(dead_code)] // Some fixture binaries only register an Operator through Storage.
-    pub fn save(root: &Path, origin: &str, bearer: &str) -> Self {
+    fn new(root: &Path, origin: &str) -> Self {
         #[cfg(not(windows))]
         let keyring = FixtureKeyring;
         #[cfg(windows)]
@@ -70,10 +70,23 @@ impl FixtureOperator {
         let target =
             azami_config::CredentialTarget::new(origin, azami_config::CredentialScope::Client)
                 .unwrap();
-        assert!(store.resolve(&target, None, None, false).unwrap().is_none());
-        let fixture = Self { store, target };
+        Self { store, target }
+    }
+
+    #[allow(dead_code)] // Some binaries only register through Storage.
+    pub fn save(root: &Path, origin: &str, bearer: &str) -> Self {
+        let fixture = Self::new(root, origin);
+        assert!(fixture.store.resolve(&fixture.target).unwrap().is_none());
         fixture.replace(bearer);
         fixture
+    }
+
+    #[allow(dead_code)] // Only the CLI Server fixture starts repeatedly.
+    pub fn ensure_saved(root: &Path, origin: &str, bearer: &str) {
+        let fixture = Self::new(root, origin);
+        if fixture.store.resolve(&fixture.target).unwrap().is_none() {
+            fixture.replace(bearer);
+        }
     }
 
     #[allow(dead_code)] // Some fixture binaries only register an Operator through Storage.
@@ -91,12 +104,7 @@ impl FixtureOperator {
         self.store
             .forget_client(self.target.origin().as_str())
             .unwrap();
-        assert!(
-            self.store
-                .resolve(&self.target, None, None, false)
-                .unwrap()
-                .is_none()
-        );
+        assert!(self.store.resolve(&self.target).unwrap().is_none());
     }
 }
 

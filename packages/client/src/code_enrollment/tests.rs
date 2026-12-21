@@ -2,9 +2,8 @@ use axum::{Router, body::Bytes, routing::post};
 use azami_protocol::azami::v1::{
     CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC, CODE_ENROLLMENT_SERVICE_DECIDE_SPEC,
     CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
-    ENROLLMENT_SERVICE_ENROLL_SPEC, HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse,
-    PreviewCodeEnrollmentResponse, StartCodeEnrollmentResponse, StartedCodeEnrollment,
-    handshake_response,
+    HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse, PreviewCodeEnrollmentResponse,
+    StartCodeEnrollmentResponse, StartedCodeEnrollment, handshake_response,
 };
 use buffa::Message;
 use http::HeaderMap;
@@ -32,10 +31,7 @@ fn handshake(advertised: &'static str) -> Router {
         post(move |headers: HeaderMap, body: Bytes| async move {
             assert!(!headers.contains_key(AUTHORIZATION));
             let req = HandshakeRequest::decode_from_slice(&body).unwrap();
-            assert_eq!(
-                req.peer.capabilities,
-                [ENROLLMENT_CAPABILITY, CODE_ENROLLMENT_CAPABILITY],
-            );
+            assert_eq!(req.peer.capabilities, [CODE_ENROLLMENT_CAPABILITY],);
             assert!(req.worker.as_option().is_none());
             protobuf(&HandshakeResponse {
                 peer: PeerCompatibility {
@@ -75,12 +71,12 @@ async fn legacy_capability_does_not_authorize_short_code_or_legacy_redemption() 
     async fn unexpected() -> &'static str {
         panic!("capability refusal must stop before any enrollment RPC")
     }
-    let router = handshake(ENROLLMENT_CAPABILITY)
+    let router = handshake("auth.enrollment")
         .route(
             CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
             post(unexpected),
         )
-        .route(ENROLLMENT_SERVICE_ENROLL_SPEC.procedure, post(unexpected));
+        .route("/azami.v1.EnrollmentService/Enroll", post(unexpected));
     let server = TestServer::start(router).await;
     let failure = client(&server)
         .start(StartCodeEnrollmentRequest::default(), None)

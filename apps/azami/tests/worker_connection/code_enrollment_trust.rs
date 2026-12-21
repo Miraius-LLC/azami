@@ -299,11 +299,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     store.save_client(origin, candidate.into()).unwrap();
     let target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
     assert_eq!(
-        store
-            .resolve(&target, None, None, true)
-            .unwrap()
-            .unwrap()
-            .source,
+        store.resolve(&target).unwrap().unwrap().source,
         azami_config::CredentialSource::ProtectedFile
     );
     let member = cli().args(["team", "list"]).output().await.unwrap();
@@ -552,7 +548,7 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
         .save(&pending.to_string().into())
         .unwrap();
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
-    assert!(store.resolve(&worker, None, None, false).unwrap().is_none());
+    assert!(store.resolve(&worker).unwrap().is_none());
 
     let plan = success(
         azami(&home)
@@ -589,13 +585,13 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     })
     .await
     .unwrap();
-    assert_eq!(output.0.code(), Some(2), "{}", output.1);
+    assert_eq!(output.0.code(), Some(78), "{}", output.1);
     assert!(
-        output.1.contains("enrollment_credential_override"),
+        output.1.contains("legacy_operator_token_configured"),
         "{}",
         output.1
     );
-    assert!(store.resolve(&worker, None, None, false).unwrap().is_none());
+    assert!(store.resolve(&worker).unwrap().is_none());
     assert!(store.pending_enrollment(origin).unwrap().is_some());
     let requester_home = home.clone();
     let origin_arg = origin.clone();
@@ -614,14 +610,14 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     .await
     .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let worker_value = store.resolve(&worker, None, None, false).unwrap().unwrap();
+    let worker_value = store.resolve(&worker).unwrap().unwrap();
     assert!(worker_value.secret.expose_secret() == worker_bearer);
     assert_eq!(
         azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
         *origin
     );
     let operator = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
-    let operator_value = store.resolve(&operator, None, None, true).unwrap().unwrap();
+    let operator_value = store.resolve(&operator).unwrap().unwrap();
     assert!(operator_value.secret.expose_secret() == operator_bearer);
     assert!(store.pending_enrollment(origin).unwrap().is_none());
 }

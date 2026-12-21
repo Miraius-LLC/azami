@@ -241,6 +241,7 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
+    LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
     OperatorCredentialSave {
         #[source]
@@ -601,6 +602,16 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    ///
+    /// # Errors
+    /// Returns a CLI failure if the variable exists, even when empty.
+    pub fn reject_legacy_operator_token() -> Result<(), Self> {
+        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
+            return Err(Self::LegacyOperatorTokenConfigured);
+        }
+        Ok(())
+    }
+
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -1021,6 +1032,9 @@ impl Failure {
                 error: EnrollmentFailure::WorkerOrigin,
                 ..
             } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
+            Self::LegacyOperatorTokenConfigured => {
+                "cli-legacy-operator-token-configured".to_owned()
+            }
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),

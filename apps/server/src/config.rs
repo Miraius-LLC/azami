@@ -17,14 +17,10 @@ pub(crate) type TokenHash = [u8; 32];
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TokenHashes {
+    #[cfg(test)]
     pub(crate) client: Option<TokenHash>,
+    #[cfg(test)]
     pub(crate) worker: Option<TokenHash>,
-}
-
-impl TokenHashes {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.client.is_none() && self.worker.is_none()
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -205,10 +201,7 @@ impl Config {
     }
 
     pub(crate) fn enrollment_authority(&self) -> Option<TokenHash> {
-        match &self.enrollment_admin {
-            Some(admin) => Some(admin.bootstrap),
-            None => self.token_hashes.client,
-        }
+        self.enrollment_admin.as_ref().map(|admin| admin.bootstrap)
     }
 
     /// Whether the original server environment supplied the Ledger URL.
