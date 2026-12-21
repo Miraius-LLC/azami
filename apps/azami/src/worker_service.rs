@@ -1103,13 +1103,13 @@ fn configured_endpoint(
 }
 
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
-    let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
-    let local = service_config(paths, xdg)?;
     let Some(adapter) = crate::worker_service_adapter() else {
         let mut plan = saved.clone();
         set_adapter(&mut plan, None, "default")?;
         return Ok(plan);
     };
+    let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
+    let local = service_config(paths, xdg)?;
     let Some(approval) = local.worker_adapter(adapter.id()) else {
         return Ok(saved.clone());
     };
@@ -2261,8 +2261,10 @@ async fn apply_action_with_adapter(
             if path.is_empty() {
                 return Err(Failure::Service(Error::WorkerPathEmpty));
             }
+            let has_definition = paths.plist.exists();
             let mut path_update = None;
-            let mut plan = if let Some(saved) = &saved {
+            let mut recovered_adapter = false;
+            let mut plan = if let Some(saved) = &mut saved {
                 check_install_overrides(
                     &saved.plan,
                     config,
@@ -2274,6 +2276,16 @@ async fn apply_action_with_adapter(
                     return Err(Failure::Service(Error::ExecutableUnavailable {
                         path: format!("{:?}", saved.plan.executable),
                     }));
+                }
+                if !has_definition
+                    && job.is_none()
+                    && saved.plan.provider_socket.is_some()
+                    && crate::worker_service_adapter().is_none()
+                {
+                    saved.plan = desired_plan(paths, &saved.plan).map_err(Failure::Service)?;
+                    saved.plist_sha256 =
+                        digest(&plist(paths, &saved.plan).map_err(Failure::Service)?);
+                    recovered_adapter = true;
                 }
                 let mut plan = saved.worker_plan();
                 if plan.environment.get("PATH") != Some(&path) {
@@ -2294,7 +2306,6 @@ async fn apply_action_with_adapter(
                 .await?
             };
 
-            let has_definition = paths.plist.exists();
             let needs_registration = saved.is_none() || !has_definition;
             // A complete owned registration can be intentionally stopped or unloaded.
             // Start only for initial or incomplete registration, never for convergence.
@@ -2363,14 +2374,19 @@ async fn apply_action_with_adapter(
                     );
                 }
             }
-            if let Some((manifest, path)) = saved.as_mut().zip(path_update) {
-                save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
-                if has_definition {
-                    let mut result = describe_registration(paths, manager, false)
-                        .await
-                        .map_err(Failure::Service)?;
-                    result.path_updated = true;
-                    return Ok(result);
+            if let Some(manifest) = saved.as_mut() {
+                if let Some(path) = path_update {
+                    save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
+                    if has_definition {
+                        let mut result = describe_registration(paths, manager, false)
+                            .await
+                            .map_err(Failure::Service)?;
+                        result.path_updated = true;
+                        return Ok(result);
+                    }
+                } else if recovered_adapter {
+                    // Record the recovered plan first so a failed definition write can be retried.
+                    write_record(&paths.manifest(), manifest).map_err(Failure::Service)?;
                 }
             }
             if needs_registration {
