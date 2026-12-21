@@ -56,9 +56,15 @@ async fn postgres_verified_window_rebinds_its_member_and_open_task() {
 
 async fn exercise_observed_rebind(url: &str) {
     use azami_formation::{RunEvent, Task, TaskId};
-    use azami_protocol::azami::v1::{
-        ReadInboxRequest, ReadInboxResponse, ReportKind, SubmitReportRequest,
+    use azami_protocol::{
+        WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+        WORKER_DELIVERY_RECOVERY_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+        azami::v1::{
+            DeliveryRecoveryOutcome, ReadInboxRequest, ReadInboxResponse,
+            ReportDeliveryRecoveryRequest, ReportKind, SubmitReportRequest,
+        },
     };
+    use futures_util::StreamExt as _;
 
     let fixture = Fixture::with_database(url).await;
     let transport = &fixture.transport;
@@ -69,6 +75,10 @@ async fn exercise_observed_rebind(url: &str) {
         vec![
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DELIVERY_RECOVERY_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
         ],
     );
     let session = |id: &str| serde_json::json!(["herdr:codex", "codex", id]).to_string();
@@ -260,7 +270,7 @@ async fn exercise_observed_rebind(url: &str) {
             ),
         ),
     ] {
-        let (recorded, _) = store
+        let (recorded, _, _) = store
             .record_direct_message_outcome(
                 &messages[index],
                 "node",
@@ -488,6 +498,59 @@ async fn exercise_observed_rebind(url: &str) {
             .iter()
             .any(|entry| entry.assignment_id == task.0)
     );
+    // A Worker can check the new conversation, then receive exactly one
+    // input offer. A different window never becomes the destination.
+    let mut offers = transport.connections.recover_deliveries(
+        Arc::clone(store),
+        Arc::clone(&transport.lifecycle),
+        "node".into(),
+        "generation".into(),
+        (fixture.origin.clone(), digest("directory-worker")),
+        Duration::from_secs(2),
+    );
+    let check = tokio::time::timeout(Duration::from_secs(5), offers.next())
+        .await
+        .expect("the new conversation can be checked without a human rebind")
+        .unwrap()
+        .unwrap();
+    assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(check.assignment_id, task.0);
+    assert_eq!(check.pane_id, "kept-window");
+    assert_eq!(check.expected_session_id, next);
+    let ready = || {
+        fixture
+            .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
+            .body(
+                encode_proto(&ReportDeliveryRecoveryRequest {
+                    delivery_id: check.delivery_id.clone(),
+                    connection_generation: "generation".into(),
+                    check_id: check.recovery_check_id.clone(),
+                    outcome: DeliveryRecoveryOutcome::Ready.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+    };
+    for _ in 0..2 {
+        ready().send().await.unwrap().error_for_status().unwrap();
+    }
+    let offer = tokio::time::timeout(Duration::from_secs(5), offers.next())
+        .await
+        .expect("the new conversation receives the Task")
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.action.as_known(), Some(DeliveryAction::HandOff));
+    assert_eq!(offer.assignment_id, task.0);
+    assert_eq!(offer.pane_id, "kept-window");
+    assert_eq!(offer.expected_session_id, next);
+    assert_eq!(offer.delivery_id, check.delivery_id);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), offers.next())
+            .await
+            .is_err(),
+        "neither a repeated readiness result nor a different window gets a second offer"
+    );
+    drop(offers);
     snapshot(4, old_panes).await;
     assert!(inbox(&old).await.status().is_client_error());
     let history = store

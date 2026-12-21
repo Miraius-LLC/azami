@@ -288,12 +288,32 @@ async fn verify_window_rebinds(
 ) {
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
-        if let Some(owner) = prove_window_session(socket, pane, claude.get(id), limit).await
-            && let Some(session) = &mut pane.session
-        {
-            session.window_rebind_verified = owner == session.id;
-            session.id = owner;
-        }
+        reconcile_window_session(socket, pane, claude.get(id), limit).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn reconcile_window_session(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    claude: Option<&ClaudeEvidence>,
+    deadline: Instant,
+) {
+    let Some(owner) = prove_window_session(socket, pane, claude, deadline).await else {
+        return;
+    };
+    if let Some(session) = &mut pane.session {
+        session.window_rebind_verified = owner == session.id;
+        session.id = owner;
+    } else {
+        // With no Herdr report, the verified foreground Codex process is
+        // the source of the conversation identity.
+        pane.session = Some(SessionObservation {
+            id: owner,
+            agent_label: Some("codex".into()),
+            activity: None,
+            window_rebind_verified: true,
+        });
     }
 }
 
@@ -304,10 +324,14 @@ async fn prove_window_session(
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
 ) -> Option<SessionId> {
-    let session = pane.session.as_ref()?;
-    let agent @ ("codex" | "claude") = session.agent_label.as_deref()? else {
-        return None;
+    let missing = pane.session.is_none();
+    let agent = match &pane.session {
+        Some(session) => session.agent_label.as_deref()?,
+        None => "codex",
     };
+    if !matches!(agent, "codex" | "claude") {
+        return None;
+    }
     if agent == "claude" && claude.is_none() {
         return None;
     }
@@ -320,9 +344,14 @@ async fn prove_window_session(
             return None;
         }
         let (pid, claude) = (process.pid, claude.cloned());
-        tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref()))
-            .await
-            .ok()?
+        let owner =
+            tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref()))
+                .await
+                .ok()??;
+        if missing && foreground_processes(socket, &pane.target).await.ok()? != processes {
+            return None;
+        }
+        Some(owner)
     })
     .await
 }
@@ -922,6 +951,15 @@ pub(crate) async fn session_at(
         .remove(&target.0);
     if let Some(pane) = &mut pane {
         resolve_claude_pane(socket, pane, expected).await;
+        if pane.session.is_none() {
+            reconcile_window_session(
+                socket,
+                pane,
+                None,
+                Instant::now() + Duration::from_millis(150),
+            )
+            .await;
+        }
     }
     Ok(pane)
 }
@@ -1178,32 +1216,31 @@ pub(crate) async fn native_sessions_at(
     target: &TargetId,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
     let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
-    if let Some(pane) = panes.remove(&target.0)
-        && let Some(session) = &pane.session
-        && let Some(agent) = session.agent_label.as_deref()
-        && agent != "claude"
-    {
-        let binding = if agent == "codex" {
-            // A process-bound observation takes precedence over a hook report.
-            prove_window_session(
-                socket,
-                &pane,
-                None,
-                Instant::now() + Duration::from_millis(150),
-            )
-            .await
-            .unwrap_or_else(|| session.id.clone())
-        } else {
-            session.id.clone()
-        };
-        let [_, agent_label, id] =
-            serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
-        return Ok(vec![NativeSessionIdentity {
-            target: pane.target,
-            binding,
-            agent_label,
-            id,
-        }]);
+    if let Some(mut pane) = panes.remove(&target.0) {
+        // Use the same process-bound conversation for observations and input.
+        reconcile_window_session(
+            socket,
+            &mut pane,
+            None,
+            Instant::now() + Duration::from_millis(150),
+        )
+        .await;
+        if let Some(session) = pane.session
+            && session
+                .agent_label
+                .as_deref()
+                .is_some_and(|agent| agent != "claude")
+        {
+            let binding = session.id;
+            let [_, agent_label, id] =
+                serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
+            return Ok(vec![NativeSessionIdentity {
+                target: pane.target,
+                binding,
+                agent_label,
+                id,
+            }]);
+        }
     }
     Ok(crate::worker::resolve_claude(socket, target)
         .await
@@ -2256,6 +2293,8 @@ mod tests {
         let socket = directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let target = TargetId("pane".into());
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let reported = AtomicBool::new(true);
         let serve = async {
             loop {
                 let mut wire = accept(&listener).await;
@@ -2266,7 +2305,7 @@ mod tests {
                         &request,
                         vec![json!({
                             "pane_id":"pane", "terminal_id":"terminal",
-                            "agent_session":{"agent":"codex", "source":"herdr:codex", "kind":"id", "value":child}
+                            "agent_session": reported.load(Ordering::Relaxed).then(|| json!({"agent":"codex", "source":"herdr:codex", "kind":"id", "value":child}))
                         })],
                     ).await,
                     Some("pane.process_info") => send(&mut wire, json!({
@@ -2280,24 +2319,27 @@ mod tests {
             }
         };
         let check = async {
-            let mut panes = snapshot(&socket).await.unwrap();
-            verify_window_rebinds(
-                &socket,
-                &mut panes,
-                &BTreeMap::new(),
-                Instant::now() + Duration::from_secs(2),
-            )
-            .await;
-            let observed = panes.remove(&target.0).unwrap().session.unwrap();
-            assert_eq!(
-                observed.id,
-                session_binding("herdr:codex", "codex", foreground)
-            );
-            assert!(!observed.window_rebind_verified);
-            let native = native_sessions_at(&socket, &target).await.unwrap();
-            assert_eq!(native.len(), 1);
-            assert_eq!(native[0].id, foreground);
-            assert_eq!(native[0].binding, observed.id);
+            for has_report in [true, false] {
+                reported.store(has_report, Ordering::Relaxed);
+                let mut panes = snapshot(&socket).await.unwrap();
+                verify_window_rebinds(
+                    &socket,
+                    &mut panes,
+                    &BTreeMap::new(),
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .await;
+                let observed = panes.remove(&target.0).unwrap().session.unwrap();
+                assert_eq!(
+                    observed.id,
+                    session_binding("herdr:codex", "codex", foreground)
+                );
+                assert_eq!(observed.window_rebind_verified, !has_report);
+                let native = native_sessions_at(&socket, &target).await.unwrap();
+                assert_eq!(native.len(), 1);
+                assert_eq!(native[0].id, foreground);
+                assert_eq!(native[0].binding, observed.id);
+            }
         };
         tokio::select! {
             check = timeout(Duration::from_secs(3), check) => check.unwrap(),

@@ -1662,7 +1662,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 "node",
                 "sender-window",
                 "a",
-                &MemberId("leader".into()),
+                (&MemberId("leader".into()), "a"),
                 &notice.short_reference,
             )
             .await
