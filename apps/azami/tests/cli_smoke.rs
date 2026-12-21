@@ -6285,7 +6285,7 @@ mod worker_connection {
                 // Prepare resolves the named Team's visible sequence before reading its suffix.
                 ("task create", 19, 2),
                 // Recording the Report also inserts its direct delivery in the same transaction.
-                ("task write", 14, 2),
+                ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
                 ("task list", 7, 2),
