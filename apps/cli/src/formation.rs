@@ -4456,7 +4456,7 @@ mod tests {
                 "順番待ちです。元の配送を自動で再確認します",
             ),
         ] {
-            let render = |summary| {
+            let render = |summary: &azami_client::DeliveryRecoverySummary| {
                 let mut text = Vec::new();
                 RecoveryOutput::from(summary)
                     .write(&mut text, language)
