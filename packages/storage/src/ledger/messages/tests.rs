@@ -4410,6 +4410,7 @@ fn sqlite_prepared_write_replay_trial() {
         let url = std::env::var("AZAMI_REPLAY_TRIAL_SQLITE_URL").unwrap();
         Box::pin(prepared_write_replay_trial(
             Storage::connect(&url).await.unwrap(),
+            std::env::var_os("AZAMI_REPLAY_TRIAL_SEED").is_some(),
         ))
         .await;
     });
@@ -4419,16 +4420,26 @@ fn sqlite_prepared_write_replay_trial() {
 #[ignore = "performance trial requires a dedicated disposable database"]
 fn postgres_prepared_write_replay_trial() {
     run_message_contract(|| async {
-        let database = crate::PostgresDatabase::create().await.unwrap();
-        let url = database.url().to_owned();
-        Box::pin(prepared_write_replay_trial(
-            Storage::connect(&url).await.unwrap(),
-        ))
-        .await;
+        if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_none() {
+            // The paired performance experiment can reuse a pre-seeded database.
+            let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+            Box::pin(prepared_write_replay_trial(
+                Storage::connect(&url).await.unwrap(),
+                std::env::var_os("AZAMI_REPLAY_TRIAL_SEED").is_some(),
+            ))
+            .await;
+        } else {
+            let database = crate::PostgresDatabase::create().await.unwrap();
+            Box::pin(prepared_write_replay_trial(
+                Storage::connect(database.url()).await.unwrap(),
+                true,
+            ))
+            .await;
+        }
     });
 }
 
-async fn prepared_write_replay_trial(storage: Storage) {
+async fn prepared_write_replay_trial(storage: Storage, seed: bool) {
     use crate::{MemberEntryQuery, MemberWriteAdmission, MemberWriteOutcome};
     use azami_formation::{Report, ReportId, ReportKind, Task, TaskId};
     use std::sync::Mutex;
@@ -4474,7 +4485,7 @@ async fn prepared_write_replay_trial(storage: Storage) {
         },
     };
 
-    if std::env::var_os("AZAMI_REPLAY_TRIAL_SEED").is_some() {
+    if seed {
         worker(&storage, "replay-node", 1).await;
         let [lead, member] = seed_team_with_name(
             &storage,
