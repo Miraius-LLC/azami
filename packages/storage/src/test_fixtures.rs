@@ -70,6 +70,7 @@ pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Resul
 use crate::{
     LedgerActor, LedgerError, NewLedgerEvent, Storage,
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
+    postgres::direct_delivery_fixture_url,
 };
 
 /// Create the direct-delivery fault fixture in its own PostgreSQL schema.
@@ -115,24 +116,6 @@ pub async fn task_offer_fixture_url() -> String {
         "CREATE SCHEMA azami_task_offer_fixture",
     )
     .await
-}
-
-pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
-    use sqlx::Connection as _;
-
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("a disposable PostgreSQL test database");
-    let mut connection = sqlx::PgConnection::connect(&url)
-        .await
-        .expect("connect to the fixture database");
-    sqlx::query(create)
-        .execute(&mut connection)
-        .await
-        .expect("create the fixture schema");
-    let mut url = url::Url::parse(&url).expect("validated fixture URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-csearch_path={schema}"));
-    url.into()
 }
 
 /// Expire a fixture Message and return its previous deadline.

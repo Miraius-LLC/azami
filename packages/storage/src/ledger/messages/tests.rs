@@ -1013,7 +1013,7 @@ async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_expired_legacy_fallback_queues_one_sender_notice() {
-    let url = crate::test_fixtures::direct_delivery_fixture_url(
+    let url = crate::postgres::direct_delivery_fixture_url(
         "azami_expired_legacy_fallback",
         "CREATE SCHEMA azami_expired_legacy_fallback",
     )

@@ -42,6 +42,23 @@ pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestT
     Ok(url)
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
+    let url = test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("a disposable PostgreSQL test database");
+    let mut connection = PgConnection::connect(&url)
+        .await
+        .expect("connect to the fixture database");
+    sqlx::query(create)
+        .execute(&mut connection)
+        .await
+        .expect("create the fixture schema");
+    let mut url = url::Url::parse(&url).expect("validated fixture URL");
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    url.into()
+}
+
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
     if marker == Some("1") {
         Ok(())
