@@ -1324,6 +1324,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     let destination_session = socket.with_file_name("fixture-review-session");
     let leader_session = socket.with_file_name("fixture-leader-session");
     let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
+    let codex_process = socket.with_file_name("fixture-review-codex-pid");
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -1331,6 +1332,7 @@ fn start_fake_herdr_with_reviewer_and_process(
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
             let leader_session = leader_session.clone();
+            let codex_process = codex_process.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -1387,10 +1389,16 @@ fn start_fake_herdr_with_reviewer_and_process(
                             "foreground_processes": [{"pid":process.pid,"name":process.name}]}})
                     }
                     Some("pane.process_info") if session_source != "herdr:claude" => {
-                        // This fixture has an ordinary Codex in the foreground.
+                        let pid = if request["params"]["pane_id"] == REVIEW_PANE {
+                            std::fs::read_to_string(&codex_process)
+                                .ok()
+                                .and_then(|pid| pid.parse().ok())
+                        } else {
+                            None
+                        };
                         serde_json::json!({"type":"pane_process_info","process_info":{
                             "pane_id": request["params"]["pane_id"],
-                            "foreground_processes": [{"pid":std::process::id(),"name":"codex"}]
+                            "foreground_processes": [{"pid":pid.unwrap_or_else(std::process::id),"name":"codex"}]
                         }})
                     }
                     _ => return, // No native session is attached to the fake panes.
@@ -9042,7 +9050,8 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
             .collect::<Vec<_>>()
     };
     let prior_events = delivery_events().len();
-    let (_daemon_socket, daemon) = fixture_codex_history_socket(&root, delivery.clone()).await;
+    let (_daemon_socket, daemon) =
+        fixture_codex_history_socket(&root, delivery.clone(), None).await;
     std::fs::write(&outcome_marker, &delivery).unwrap();
     let counts = azami_storage::test_fixtures::direct_delivery_row_counts(&storage)
         .await
@@ -9085,6 +9094,78 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     herdr.abort();
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn explicit_remote_codex_does_not_send_to_the_shared_app_server() {
+    use azami_formation::{DeliveryDeferralReason, RunTransition};
+
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let root = fixture.directory.path();
+    std::fs::write(root.join("native-delivery-windows"), "").unwrap();
+    let pid_file = root.join("fixture-review-codex-pid");
+    let external = root.join("remote.sock");
+    let _external_listener = UnixListener::bind(&external).unwrap();
+    let mut remote = Command::new("/bin/sh")
+        .args(["-c", "read -r unused", "codex", "--remote"])
+        .arg(format!("unix://{}", external.display()))
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    std::fs::write(&pid_file, remote.id().unwrap().to_string()).unwrap();
+
+    install_fixture_codex(root);
+    let input = root.join("shared-codex-input");
+    let (_socket, shared) =
+        fixture_codex_history_socket(root, String::new(), Some(input.clone())).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if history(&storage).await.iter().any(|row| {
+                matches!(&row.entry.event.transition,
+                    RunTransition::DeferDelivery {
+                        delivery, reason: DeliveryDeferralReason::NoEligibleNativeRoute, ..
+                    } if delivery.0 == "delivery:matrix-task"
+                )
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the explicit remote leaves the Task pending");
+    assert!(
+        !input.exists(),
+        "the same thread on the shared daemon received input"
+    );
+
+    assert!(!fixture.directory.path().join("home/native-input").exists());
+
+    // Herdr now observes an ordinary Codex. The same pending Task can recover.
+    std::fs::remove_file(pid_file).unwrap();
+    remote.kill().await.unwrap();
+    await_fixture_native_input(&input, "Read the fixture").await;
+    let shared_input = std::fs::read_to_string(input).unwrap();
+    assert_eq!(shared_input.lines().count(), 1, "{shared_input}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(shared_input.trim()).unwrap()["params"]["threadId"],
+        REVIEW_SESSION
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    shared.abort();
+    herdr.abort();
+}
+
 struct FixtureSocketPath(PathBuf);
 
 impl Drop for FixtureSocketPath {
@@ -9096,6 +9177,7 @@ impl Drop for FixtureSocketPath {
 async fn fixture_codex_history_socket(
     root: &Path,
     delivery: String,
+    capture: Option<PathBuf>,
 ) -> (FixtureSocketPath, tokio::task::JoinHandle<()>) {
     use futures_util::{SinkExt as _, StreamExt as _};
     use serde_json::{Value, json};
@@ -9119,6 +9201,7 @@ async fn fixture_codex_history_socket(
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let delivery = delivery.clone();
+            let capture = capture.clone();
             tokio::spawn(async move {
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(text))) = socket.next().await {
@@ -9129,6 +9212,16 @@ async fn fixture_codex_history_socket(
                         "thread/read" => json!({"thread": {
                             "id": request["params"]["threadId"], "status": {"type": "idle"}
                         }}),
+                        "thread/queue/add" if capture.is_some() => {
+                            use std::io::Write as _;
+                            let mut input = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(capture.as_ref().unwrap())
+                                .unwrap();
+                            writeln!(input, "{text}").unwrap();
+                            json!({})
+                        }
                         "thread/queue/list" => json!({"data": []}),
                         "thread/turns/list" => {
                             assert_eq!(request["params"]["threadId"], REVIEW_SESSION);

@@ -29,6 +29,8 @@ revalidation fails, defer the attempt without sending input to the shared
 App Server. Herdr distinguishes ordinary and dedicated Codex launches
 from foreground process arguments before checking the dedicated socket.
 A missing path cannot turn a dedicated launch into an ordinary one.
+An explicit remote endpoint outside the verified listener for that
+window also leaves input deferred.
 Record pickup from a verified hook for the original thread. Never
 replay queued bodies to a different listener. No wire or Ledger changes
 are needed.

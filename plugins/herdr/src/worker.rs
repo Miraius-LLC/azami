@@ -374,7 +374,7 @@ impl WorkerHost for HerdrWorkerHost {
                         .and_then(dedicated_codex_address);
                     (path, &mut listener)
                 } else {
-                    let path = dedicated_codex_socket(&args);
+                    let path = codex_remote_socket(&args)?;
                     ordinary |= path.is_none();
                     (path, &mut client)
                 };
@@ -604,17 +604,27 @@ pub async fn codex_launch_directory_at(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<&Path> {
-    let args = arguments.get(1..)?;
-    let args = args.split(|arg| arg == "--").next()?;
-    let path = args
-        .windows(2)
-        .find_map(|pair| (pair[0] == "--remote").then(|| pair[1].to_str()).flatten())
-        .or_else(|| {
-            args.iter()
-                .find_map(|arg| arg.to_str()?.strip_prefix("--remote="))
-        })?;
-    dedicated_codex_address(path)
+fn codex_remote_socket(
+    arguments: &[std::ffi::OsString],
+) -> Result<Option<&Path>, NativeRouteRejection> {
+    let mut args = arguments.iter().skip(1).take_while(|arg| *arg != "--");
+    let mut socket = None;
+    while let Some(arg) = args.next() {
+        let endpoint = if arg == "--remote" {
+            args.next().and_then(|value| value.to_str())
+        } else if let Some(value) = arg.as_encoded_bytes().strip_prefix(b"--remote=") {
+            std::str::from_utf8(value).ok()
+        } else {
+            continue;
+        };
+        let path = endpoint
+            .and_then(dedicated_codex_address)
+            .ok_or(NativeRouteRejection::ForegroundMismatch)?;
+        if socket.replace(path).is_some() {
+            return Err(NativeRouteRejection::ForegroundMismatch);
+        }
+    }
+    Ok(socket)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -663,6 +673,17 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     std::fs::write(fixture.path().join("app-server"), "read -r unused\n").unwrap();
     let client = tokio::process::Command::new("/bin/sh")
         .args(["-c", "read -r unused", "codex", "--remote", &address])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let foreign_client = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r unused",
+            "codex",
+            "--remote=unix:///tmp/external-codex.sock",
+        ])
         .stdin(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -720,6 +741,10 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
         inspect(dedicated.to_vec()).await,
         Err(Rejection::SocketMissing)
     );
+    assert_eq!(
+        inspect(vec![foreign_client.id().unwrap()]).await,
+        Err(Rejection::ForegroundMismatch)
+    );
     assert_eq!(inspect(vec![std::process::id()]).await, Ok(None));
 
     struct RemoveDirectory(PathBuf);
@@ -750,15 +775,15 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
-fn codex_dedicated_socket_requires_the_launcher_path() {
+fn codex_distinguishes_an_explicit_remote_from_an_ordinary_launch() {
     let parse = |args: &[&str]| {
-        dedicated_codex_socket(
+        codex_remote_socket(
             &args
                 .iter()
                 .map(std::ffi::OsString::from)
                 .collect::<Vec<_>>(),
         )
-        .map(Path::to_owned)
+        .map(|socket| socket.map(Path::to_owned))
     };
     assert_eq!(
         parse(&[
@@ -768,22 +793,34 @@ fn codex_dedicated_socket_requires_the_launcher_path() {
             "resume",
             "thread"
         ]),
-        Some(PathBuf::from("/tmp/azami-codex-one/app.sock"))
+        Ok(Some(PathBuf::from("/tmp/azami-codex-one/app.sock")))
     );
     assert_eq!(
         parse(&["codex", "--remote=unix:///tmp/azami-codex-two/app.sock"]),
-        Some(PathBuf::from("/tmp/azami-codex-two/app.sock"))
+        Ok(Some(PathBuf::from("/tmp/azami-codex-two/app.sock")))
     );
     for args in [
         vec!["codex", "--no-daemon"],
-        vec!["codex", "--remote", "unix:///tmp/shared.sock"],
         vec![
             "codex",
             "--",
             "--remote=unix:///tmp/azami-codex-one/app.sock",
         ],
     ] {
-        assert!(parse(&args).is_none());
+        assert_eq!(parse(&args), Ok(None));
+    }
+    for args in [
+        vec!["codex", "--remote", "unix:///tmp/shared.sock"],
+        vec!["codex", "--remote=ws://127.0.0.1:9090"],
+        vec!["codex", "--remote"],
+        vec!["codex", "--remote="],
+        vec![
+            "codex",
+            "--remote=unix:///tmp/azami-codex-one/app.sock",
+            "--remote=unix:///tmp/azami-codex-two/app.sock",
+        ],
+    ] {
+        assert_eq!(parse(&args), Err(NativeRouteRejection::ForegroundMismatch));
     }
 }
 
