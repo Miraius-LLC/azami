@@ -552,9 +552,12 @@ async fn run_connections(
             () = &mut shutdown => return Ok(()),
             result = async {
                 if let Some((started, wait)) = regular_retry {
-                    tokio::time::timeout(wait.saturating_sub(started.elapsed()), attempt)
-                        .await
-                        .unwrap_or(Err(ClientError::Unavailable))
+                    // The endpoint may still be switching. Let the regular
+                    // attempt determine whether a refusal is terminal.
+                    match tokio::time::timeout(wait.saturating_sub(started.elapsed()), attempt).await {
+                        Ok(Ok(connected)) => Ok(connected),
+                        Ok(Err(_)) | Err(_) => Err(ClientError::Unavailable),
+                    }
                 } else {
                     attempt.await
                 }

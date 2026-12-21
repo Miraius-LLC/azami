@@ -6,7 +6,9 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 #[derive(Clone)]
 enum Reply {
     Reject,
-    Renewed,
+    Renewed {
+        deliver: bool,
+    },
     Stall,
     Session(&'static str),
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
@@ -34,7 +36,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
             let mut subscription = None;
             let hold = matches!(
                 reply,
-                Reply::Delivery | Reply::Receipt { .. } | Reply::Renewed
+                Reply::Delivery | Reply::Receipt { .. } | Reply::Renewed { .. }
             );
             let mut replies = Vec::new();
             match reply {
@@ -64,7 +66,10 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                     "application/json",
                     br#"{"code":"unauthenticated"}"#.to_vec(),
                 )),
-                Reply::Session(_) | Reply::Delivery | Reply::Receipt { .. } | Reply::Renewed => {
+                Reply::Session(_)
+                | Reply::Delivery
+                | Reply::Receipt { .. }
+                | Reply::Renewed { .. } => {
                     let node = match reply {
                         Reply::Session(node) => node,
                         _ => "node",
@@ -91,7 +96,9 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "application/proto",
                         handshake,
                     ));
-                    let body = if matches!(reply, Reply::Delivery) {
+                    let deliver =
+                        matches!(reply, Reply::Delivery | Reply::Renewed { deliver: true });
+                    let body = if deliver {
                         let mut malformed = vec![56, 4];
                         field(&mut malformed, 10, b"malformed-delivery");
                         let offer = |action: u8, id: &[u8]| {
@@ -128,7 +135,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "application/connect+proto",
                         body,
                     ));
-                    if matches!(reply, Reply::Renewed) {
+                    if matches!(reply, Reply::Renewed { .. }) {
                         replies.push((
                             "WorkerService/WorkerHeartbeat",
                             "200 OK",
@@ -200,7 +207,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                 }
             }
             if let Some(mut stream) = subscription {
-                if matches!(reply, Reply::Renewed) {
+                if matches!(reply, Reply::Renewed { .. }) {
                     // Let the Worker consume the successful heartbeat before EOF.
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 } else {
@@ -509,7 +516,7 @@ async fn shutdown_during_outage_backoff_prevents_a_replacement_notice() {
 #[tokio::test]
 async fn a_stalled_early_probe_yields_to_the_regular_retry() {
     let (client, server) = fixture(vec![
-        Reply::Renewed,
+        Reply::Renewed { deliver: false },
         Reply::Stall,
         Reply::Session("restored"),
         Reply::Deny,
@@ -536,4 +543,74 @@ async fn a_stalled_early_probe_yields_to_the_regular_retry() {
     assert_eq!(nodes.into_inner().unwrap(), ["node", "restored"]);
     assert!(result.is_err());
     server.await.unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_denied_early_probe_recovers_the_same_task_on_the_regular_retry() {
+    let (client, server) = fixture(vec![
+        Reply::Renewed { deliver: true },
+        Reply::Deny,
+        Reply::Delivery,
+    ])
+    .await;
+    let mut timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    timing.heartbeat_interval_ms = std::num::NonZeroU64::new(200).unwrap();
+    timing.reconnect_initial_delay = Duration::from_millis(100);
+    timing.reconnect_max_delay = timing.reconnect_initial_delay;
+    let stop = Notify::new();
+    let mut deliveries = Vec::new();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::run_connection_with_input_gate(
+            &client,
+            timing,
+            None,
+            stop.notified(),
+            |_| {},
+            async |_, offer| {
+                deliveries.push((offer.delivery_id, offer.assignment_id));
+                if deliveries.len() == 2 {
+                    stop.notify_one();
+                }
+                Ok(())
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        deliveries,
+        vec![("fixture-delivery".to_owned(), "task:fixture".to_owned()); 2]
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_regular_retry_still_reports_authentication_rejected() {
+    let (client, server) = fixture(vec![
+        Reply::Renewed { deliver: false },
+        Reply::Deny,
+        Reply::Deny,
+    ])
+    .await;
+    let mut timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    timing.heartbeat_interval_ms = std::num::NonZeroU64::new(200).unwrap();
+    timing.reconnect_initial_delay = Duration::from_millis(100);
+    timing.reconnect_max_delay = timing.reconnect_initial_delay;
+    let run = crate::run_connection_with_input_gate(
+        &client,
+        timing,
+        None,
+        pending(),
+        |_| {},
+        async |_, _| panic!("the reconnect fixture has no work"),
+    );
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(run, async { server.await.unwrap() })
+    })
+    .await
+    .expect("the Worker must make the regular attempt after the early rejection");
+    assert_eq!(result, Err(ClientError::RemoteAuthenticationRejected));
 }

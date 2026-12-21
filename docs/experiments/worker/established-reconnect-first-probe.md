@@ -236,6 +236,8 @@ a representative remote TLS deployment. Track time to the first fenced
 reoffer, retry count and receipt recovery. Revisit the policy if the
 median benefit falls below 40 ms or comparable A/A variation, or if
 the additional probe affects regular retry deadlines or delivery evidence.
+As the Worker fleet grows, measure admission wait and the total reconnect
+attempts before diagnostic sampling during simultaneous disconnects.
 
 The final `mise exec -- cargo xtask check` completed successfully.
 OpenSpec validated 102 items and nextest passed 1,670 tests with 131
