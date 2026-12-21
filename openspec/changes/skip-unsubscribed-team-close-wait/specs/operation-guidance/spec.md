@@ -12,7 +12,8 @@ unconfirmed outcome without creating a close or requiring Operator authority.
 - **WHEN** a Team close from the Coordinator's seat commits but its response is lost
 - **THEN** the suggested command confirms the recorded close using the original Command ID from the same seat
 
-#### Scenario: The original Close has not committed
+#### Scenario: No Close can be confirmed for the specified Command ID
 
-- **WHEN** the Coordinator runs the reconciliation command for an unrecorded Command ID
-- **THEN** the Team stays open and the CLI does not report a confirmed close
+- **WHEN** the Coordinator runs the reconciliation command and the CLI cannot confirm a recorded Close for the specified Command ID
+- **THEN** the CLI returns an unconfirmed outcome
+- **AND** reconciliation leaves the Team's state unchanged
