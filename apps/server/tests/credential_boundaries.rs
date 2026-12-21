@@ -42,7 +42,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
     );
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let mut credentials = MemberCredentials::default();
     let mut issue = |seat: &MemberBinding| {
         let authorization = PendingMemberCredential::prepare("node", seat, &projection)
@@ -109,7 +109,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
         ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
     );
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let mut credentials = MemberCredentials::default();
     let mut issue = |seat: &MemberBinding| {
         let authorization = PendingMemberCredential::prepare("node", seat, &projection)
@@ -199,7 +199,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(PendingMemberCredential::prepare("node-2", &binding, &projection).is_none());
 
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let issue = |projection: &ObservationProjection, now: Instant| {
         PendingMemberCredential::prepare("node-1", &binding, projection)
             .unwrap()
@@ -411,7 +411,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     ).await.unwrap();
     let binding = MemberBinding::from_run(&initial.projection, &lead, "placement").unwrap();
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let authorization = PendingMemberCredential::prepare(node, &binding, &observations)
         .unwrap()
         .confirm(node, &binding, &binding, &observations, now, lifetimes)

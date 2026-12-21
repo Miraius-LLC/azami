@@ -145,7 +145,7 @@ async fn cancellation_notice_replay(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes {
             client: None,
             worker: None,

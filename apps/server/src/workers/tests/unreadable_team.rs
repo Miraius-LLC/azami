@@ -138,7 +138,7 @@ async fn isolate_unreadable_team(database_url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         serving_storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         hashes,
     ));
     let generation = "current";

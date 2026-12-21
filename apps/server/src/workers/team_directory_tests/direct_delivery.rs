@@ -3858,7 +3858,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     let replacement = Arc::new(WorkerTransport::new(
         Arc::clone(&transport.storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     replacement.connections.connect(

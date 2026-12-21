@@ -2220,7 +2220,7 @@ pub(crate) fn with_request_origin(router: Router, tls: bool) -> Router {
 }
 
 pub(crate) fn request_credential(ctx: &RequestContext) -> Result<(&str, [u8; 32]), ConnectError> {
-    let rejected = || ConnectError::unauthenticated("Worker or pairing credential required");
+    let rejected = || ConnectError::unauthenticated("Worker credential required");
     let origin = ctx
         .extensions()
         .get::<RequestOrigin>()

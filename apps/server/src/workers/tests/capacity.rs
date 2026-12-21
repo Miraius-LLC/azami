@@ -46,7 +46,7 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
     let transport = WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     let run = RunId("run:burst".into());

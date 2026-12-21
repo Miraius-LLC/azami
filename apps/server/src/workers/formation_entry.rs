@@ -1560,7 +1560,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         );
         let connect = |generation| {
@@ -2329,7 +2329,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -2448,7 +2448,7 @@ mod tests {
         let transport = Arc::new(WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -2814,7 +2814,7 @@ mod tests {
         let other = WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -2892,7 +2892,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,

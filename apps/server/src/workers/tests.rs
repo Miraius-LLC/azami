@@ -1241,7 +1241,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let run = RunId("run:member-fixture".into());
@@ -2811,7 +2811,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
@@ -3359,7 +3359,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let run = RunId("run".into());
@@ -4110,7 +4110,7 @@ async fn legacy_pairing_routes_are_unavailable() {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(10),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let server = tokio::spawn(async move {
@@ -4182,7 +4182,7 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
         WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -4364,7 +4364,7 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes {
             client: None,
             worker: None,
@@ -4685,7 +4685,7 @@ async fn deferred_capacity_burst(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
@@ -5422,7 +5422,7 @@ async fn cancellation_notice_worker(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
@@ -5747,7 +5747,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::new(storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let binding = SeatBinding {
@@ -6272,7 +6272,7 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     transport.connections.connect_generation(
@@ -6526,7 +6526,7 @@ async fn native_router_capability_contract(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
@@ -7014,7 +7014,7 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);

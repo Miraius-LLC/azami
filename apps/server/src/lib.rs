@@ -1488,7 +1488,7 @@ mod tests {
             workers::WorkerTransport::new(
                 storage,
                 Duration::from_secs(30),
-                azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
                 hashes,
             )
             .with_server_phase(view.clone()),
@@ -1606,7 +1606,7 @@ mod tests {
         Arc::new(workers::WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         ))
     }

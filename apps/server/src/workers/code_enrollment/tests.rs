@@ -52,7 +52,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
         .with_code_enrollment(Some(key), false),
@@ -296,7 +296,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         ..WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     });
@@ -420,7 +420,7 @@ async fn check_replacement(lose_commit_ack: bool) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
         .with_code_enrollment(Some(key), false),

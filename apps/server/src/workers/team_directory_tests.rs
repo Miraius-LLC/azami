@@ -66,7 +66,7 @@ impl Fixture {
             WorkerTransport::new(
                 storage,
                 Duration::from_secs(30),
-                ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                ServerCredentialLifetimes::resolve(None).unwrap(),
                 hashes,
             )
             .with_window_task_notice_renderer(renderer),

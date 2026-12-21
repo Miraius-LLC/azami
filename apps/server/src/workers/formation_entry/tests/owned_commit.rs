@@ -81,7 +81,7 @@ async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     transport.connections.test_stock_cutover(true);
@@ -207,7 +207,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
@@ -932,7 +932,7 @@ async fn verify_owned_delivery_receipt(
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     )
     .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
@@ -1442,7 +1442,7 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(&token);

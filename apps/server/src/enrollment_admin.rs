@@ -662,7 +662,7 @@ mod tests {
         let workers = crate::workers::WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,

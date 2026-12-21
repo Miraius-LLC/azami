@@ -302,11 +302,10 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(invalid("AZAMI_REQUIRE_POSTGRES must be 0 or 1")),
         };
-        let credential_lifetimes = ServerCredentialLifetimes::resolve(
-            file.member_credential_ttl_ms,
-            file.worker_pairing_link_ttl_ms,
-        )
-        .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
+        let credential_lifetimes =
+            ServerCredentialLifetimes::resolve(file.member_credential_ttl_ms).ok_or_else(|| {
+                invalid("A server credential lifetime is outside its supported range")
+            })?;
         Ok(Self {
             deployment_file: None,
             formation_notice_renderer: None,
@@ -396,16 +395,11 @@ mod tests {
             1000
         );
 
-        for file in [
-            ServerFileConfig {
-                member_credential_ttl_ms: Some(0),
+        for ttl in [0, 7_200_001] {
+            let file = ServerFileConfig {
+                member_credential_ttl_ms: Some(ttl),
                 ..ServerFileConfig::default()
-            },
-            ServerFileConfig {
-                worker_pairing_link_ttl_ms: Some(7_200_001),
-                ..ServerFileConfig::default()
-            },
-        ] {
+            };
             assert!(Config::resolve(file, None, None, |_| Ok(None)).is_err());
         }
     }
@@ -445,6 +439,10 @@ mod tests {
             }
         }
         for file in [
+            ServerFileConfig {
+                worker_pairing_link_ttl_ms: Some(2_000),
+                ..ServerFileConfig::default()
+            },
             ServerFileConfig {
                 client_token_sha256: Some("fixture-private-value".into()),
                 ..ServerFileConfig::default()
