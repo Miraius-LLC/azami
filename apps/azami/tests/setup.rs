@@ -769,8 +769,8 @@ esac
     )
     .unwrap();
     fs::remove_file(root.path().join("home/source")).unwrap();
-    let (mut terminal, mut child) =
-        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    let mut command = setup_env(Command::new(&executable), root.path(), &[]);
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
