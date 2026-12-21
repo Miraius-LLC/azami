@@ -187,7 +187,7 @@ pub(super) async fn close_from_picker(
     language: Language,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
-    let deadline = deadline()? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
+    let deadline = deadline().await? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
     let proof = prepare_entry(
         selector,
         Intent::TeamClose,
@@ -374,7 +374,7 @@ pub(super) async fn send_message(
         .map_err(|_| Failure::InvalidArguments)?;
     let intent = Intent::MessageWrite(digest);
     let mut binding = None;
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let mut accepted = None;
     let proof = prepare_entry(
         &selector,
@@ -619,12 +619,18 @@ pub(super) fn incompatible() -> Failure {
     Failure::MemberConnection(ClientError::ProtocolIncompatible)
 }
 
-fn deadline() -> Result<Instant, Failure> {
-    let configuration = LocalWorkerConfiguration::load()?;
-    let budget_ms = configuration
-        .resolve()?
-        .non_replayable_unary_deadline_ms()
-        .get();
+async fn deadline() -> Result<Instant, Failure> {
+    let budget_ms = LocalWorkerConfiguration::load().and_then(|configuration| {
+        Ok(configuration
+            .resolve()?
+            .non_replayable_unary_deadline_ms()
+            .get())
+    });
+    if budget_ms.is_err() {
+        // Keep the unseated diagnostic ahead of configuration errors.
+        MemberConfiguration::capture().await?;
+    }
+    let budget_ms = budget_ms?;
     azami_client::formation_entry::deadline_within_invocation(std::time::Duration::from_millis(
         budget_ms,
     ))
@@ -892,7 +898,7 @@ async fn complete_task(
     request: impl FnOnce(&MemberArgs) -> WireCommand,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let prepared = prepare(selector, intent, Some(id), false, binding, deadline)
         .await
         .map_err(|error| Failure::SelectedActor {
@@ -992,7 +998,7 @@ pub(super) async fn dispatch_team_mutation(
     };
     let rename = matches!(intent, Intent::TeamRename { .. });
     let preparation_deadline = if rename {
-        deadline()?
+        deadline().await?
     } else {
         azami_client::formation_entry::invocation_deadline().ok_or_else(incompatible)?
     };
@@ -1142,7 +1148,7 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Create(args)) => {
-            let deadline = deadline()?;
+            let deadline = deadline().await?;
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
             let mut request = args.prepare_request();
             let Some(prepared) = prepare(
@@ -1408,7 +1414,7 @@ pub(super) async fn dispatch_single_task(
         Command::Task(TaskCommand::Reports(args)) => {
             let mut request = args.prepare_request();
             let after = azami_cli::TaskReportsArgs::page_position(&request)?;
-            let deadline = deadline()?;
+            let deadline = deadline().await?;
             let Some(prepared) = prepare(
                 &args.actor,
                 Intent::TaskRead {
@@ -1642,7 +1648,7 @@ pub(super) async fn read_message(
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     read_message_from(&selector, request, &mut None, deadline).await
 }
 
@@ -1684,7 +1690,7 @@ pub(super) async fn contexts(
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
         return Ok(None);
     };
@@ -2186,7 +2192,7 @@ pub(super) async fn rebind_member(
             command_id.as_deref(),
             args.reconcile,
             binding,
-            deadline()?,
+            deadline().await?,
         )
         .await
         .map_err(rebind_coordinator_failure)?
@@ -2443,7 +2449,7 @@ pub(super) async fn prepare_managed_restart(
         Some(command),
         false,
         binding,
-        deadline()?,
+        deadline().await?,
     )
     .await
     .and_then(|proof| proof.ok_or_else(incompatible))
