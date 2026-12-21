@@ -278,17 +278,19 @@ pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, Ledg
     transaction_time_ms(&mut tx.0).await
 }
 
+const SQLITE_DATABASE_TIME: &str = "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const POSTGRES_DATABASE_TIME: &str =
+    "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
+
 async fn transaction_time_ms(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
     match &mut tx.database {
         DatabaseTransaction::Sqlite(transaction) => {
             event_registry::database_time(transaction).await
         }
-        DatabaseTransaction::Postgres(transaction) => {
-            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-                .fetch_one(&mut **transaction)
-                .await
-                .map_err(|_| LedgerError::Read)
-        }
+        DatabaseTransaction::Postgres(transaction) => sqlx::query_scalar(POSTGRES_DATABASE_TIME)
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(|_| LedgerError::Read),
     }
 }
 

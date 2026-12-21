@@ -811,7 +811,7 @@ pub(super) async fn require_active(
 pub(super) async fn database_time(
     transaction: &mut Transaction<'_, Sqlite>,
 ) -> Result<i64, LedgerError> {
-    sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
+    sqlx::query_scalar(super::SQLITE_DATABASE_TIME)
         .fetch_one(&mut **transaction)
         .await
         .map_err(|_| LedgerError::Read)

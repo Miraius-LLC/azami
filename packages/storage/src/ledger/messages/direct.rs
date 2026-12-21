@@ -1,5 +1,6 @@
 //! Waiting deliveries joined to their recipient's current pane.
 use super::*;
+use crate::ledger::{POSTGRES_DATABASE_TIME, SQLITE_DATABASE_TIME};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
 use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
 use std::collections::{HashMap, HashSet};
@@ -536,11 +537,13 @@ pub(in crate::ledger) async fn state(
     command: &str,
 ) -> Result<Option<MessageNotice>, MessageError> {
     let delivery = format!("delivery:{}", message_id(command));
-    let now = transaction_time_ms(tx).await?;
-    let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
-            "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
-                    (m.body_swept = 1 OR m.expires_ms <= $2), d.started_ms IS NOT NULL,
+    let clock = match tx.connection() {
+        LedgerConnection::Sqlite(_) => SQLITE_DATABASE_TIME,
+        LedgerConnection::Postgres(_) => POSTGRES_DATABASE_TIME,
+    };
+    let sql = format!(
+        "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
+                    (m.body_swept = 1 OR m.expires_ms <= ({clock})), d.started_ms IS NOT NULL,
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
                     COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
@@ -550,10 +553,13 @@ pub(in crate::ledger) async fn state(
              WHERE d.delivery_id = $1
                AND (d.state = 'handed_off' OR d.offer_route = 'direct' OR NOT EXISTS (
                    SELECT 1 FROM azami_message_notices n WHERE n.delivery_id = d.delivery_id
-               ))",
+               ))"
+    );
+    let state = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
+            sqlx::AssertSqlSafe(sql.as_str()),
         )
         .bind(&delivery)
-        .bind(now)
         .fetch_optional(conn)
     })?;
     Ok(state.map(
