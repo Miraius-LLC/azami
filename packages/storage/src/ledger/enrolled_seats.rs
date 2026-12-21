@@ -502,13 +502,11 @@ pub(super) async fn reconnect_source_seats(
     node: &str,
     session: &str,
     team: Option<&RunId>,
-    same_pane: Option<&SeatBinding>,
     uuid: Option<&str>,
 ) -> Result<Vec<CurrentSeat>, LedgerError> {
     const SQL: &str = current_seats!(
         "seat.node_id = $1
-        AND ((CAST($4 AS TEXT) IS NULL AND (seat.session_id = $2 OR seat.session_id = $6 OR seat.session_id LIKE $7))
-            OR (CAST($4 AS TEXT) IS NOT NULL AND seat.pane_id = $4 AND seat.session_id <> $5))
+        AND (seat.session_id = $2 OR seat.session_id = $4 OR seat.session_id LIKE $5)
         AND seat.window_id IS NOT NULL AND seat.session_id <> ''
         AND (CAST($3 AS TEXT) IS NULL OR seat.team_id = $3)
         ORDER BY seat.team_id, seat.member_id"
@@ -522,8 +520,6 @@ pub(super) async fn reconnect_source_seats(
                 .bind(node)
                 .bind(session)
                 .bind(team.map(|team| team.0.as_str()))
-                .bind(same_pane.map(|binding| binding.pane_id.as_str()))
-                .bind(same_pane.map(|binding| binding.session_id.as_str()))
                 .bind(provider_binding.as_deref())
                 .bind(native_pattern.as_deref())
                 .fetch_all($conn)

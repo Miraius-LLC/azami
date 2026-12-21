@@ -97,7 +97,6 @@ pub struct ReconnectWrite<'a> {
     pub destination: &'a SeatBinding,
     pub revision: &'a str,
     pub sources: &'a BTreeMap<String, SourceState>,
-    pub allow_replaced_window: bool,
     pub occurred_at: i64,
 }
 
@@ -115,19 +114,14 @@ async fn reconnect_candidates(
     node: &str,
     source: &str,
     team: Option<&RunId>,
-    same_pane: Option<&SeatBinding>,
     team_name: Option<&TeamName>,
 ) -> Result<Vec<enrolled_seats::CurrentSeat>, LedgerError> {
     let uuid = source_uuid(source);
     let mut seats =
-        enrolled_seats::reconnect_source_seats(tx, node, source, team, same_pane, uuid.as_deref())
-            .await?;
+        enrolled_seats::reconnect_source_seats(tx, node, source, team, uuid.as_deref()).await?;
     seats.retain(|seat| {
-        (if same_pane.is_some() {
-            claude_binding_uuid(&seat.session_id).is_some()
-        } else {
-            matches_source(source, &seat.session_id)
-        }) && team_name.is_none_or(|name| seat.team_name.as_deref() == Some(name.as_str()))
+        matches_source(source, &seat.session_id)
+            && team_name.is_none_or(|name| seat.team_name.as_deref() == Some(name.as_str()))
     });
     Ok(seats)
 }
@@ -170,7 +164,6 @@ impl Storage {
         node: &str,
         session: &str,
         team: Option<&RunId>,
-        same_pane: Option<&SeatBinding>,
         team_name: Option<&TeamName>,
     ) -> Result<Vec<(RunId, MemberId, String)>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
@@ -182,7 +175,7 @@ impl Storage {
                 credential.1,
             )
             .await?;
-            reconnect_candidates(&mut tx.0, node, session, team, same_pane, team_name).await
+            reconnect_candidates(&mut tx.0, node, session, team, team_name).await
         }
         .await;
         tx.finish(found).await.map(|seats| {
@@ -229,7 +222,6 @@ impl Storage {
                     &request.destination.node_id,
                     session,
                     request.team,
-                    request.allow_replaced_window.then_some(request.destination),
                     None,
                 )
                 .await?
@@ -321,15 +313,11 @@ impl Storage {
                 || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
                 || if let Some(session) = continuity {
-                    (if request.allow_replaced_window {
-                        old.pane_id != request.destination.pane_id
-                            || old.session_id == request.destination.session_id
-                    } else {
-                        !matches_source(session, &old.session_id)
-                    }) || old
-                        .window_id
-                        .as_ref()
-                        .is_some_and(|window| Some(window) != old_window.as_ref())
+                    !matches_source(session, &old.session_id)
+                        || old
+                            .window_id
+                            .as_ref()
+                            .is_some_and(|window| Some(window) != old_window.as_ref())
                 } else {
                     old.pane_id != request.destination.pane_id
                         || request.sources.get(&old.session_id) != Some(&SourceState::Ended)

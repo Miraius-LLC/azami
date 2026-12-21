@@ -39,8 +39,6 @@ fallback when the eligible observation transition did not complete a
 move. The earlier same-pane fresh-launch case keeps its prior proof
 requirements. Automatic recovery covers the same provider conversation
 UUID, including reopening it under that identity when an alias is absent.
-Explicit reconnect also covers a distinct UUID in the same pane after a
-provider restart, under the conditions below.
 
 Protect the old Member's authority over Task reads and writes,
 coordinator operations, private Messages and automatic input. Under
@@ -151,16 +149,11 @@ different Member of the Team cannot take the seat. A replay of the same
 Command ID resolves the original outcome. A different command based
 on the retired placement cannot advance it again.
 
-### Recover after the pane starts a new conversation
+### Start a separate Team after a provider restart
 
-Only the explicit local reconnect may recover a different UUID. Select
-old seats by the authenticated Node and matching pane ID. The local peer
-check establishes that the caller belongs to the current foreground under
-the enrolled OS account. Across a provider restart, that account is the
-trust boundary for reusing the same pane ID. In
-the writer, check that the recorded old window is absent, the new window
-and foreground revision are still current, and the destination is
-eligible. Reuse the same placement and delivery commit.
+A new UUID and a reused pane ID after a provider restart establish only
+the current caller's foreground. When the original conversation cannot
+be verified, restoring the previous seat requires an authorized rebind.
 
 An enrolled Team creation may use its own verified pane when all prior
 placements there refer to a different conversation in a known missing

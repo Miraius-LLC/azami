@@ -10767,7 +10767,7 @@ pub struct ReconnectMemberSeatRequest {
     pub destination_window_id: ::core::option::Option<::buffa::alloc::string::String>,
     /// Field 9: `preview`
     pub preview: bool,
-    /// The local caller explicitly requested recovery after its pane changed conversation.
+    /// Retained to refuse requests from candidates that used a reusable pane ID.
     ///
     /// Field 10: `allow_replaced_window`
     pub allow_replaced_window: bool,
@@ -53386,7 +53386,7 @@ pub mod __buffa {
             pub destination_window_id: ::core::option::Option<&'a str>,
             /// Field 9: `preview`
             pub preview: bool,
-            /// The local caller explicitly requested recovery after its pane changed conversation.
+            /// Retained to refuse requests from candidates that used a reusable pane ID.
             ///
             /// Field 10: `allow_replaced_window`
             pub allow_replaced_window: bool,
@@ -53886,7 +53886,7 @@ pub mod __buffa {
             pub fn preview(&self) -> bool {
                 self.0.reborrow().preview
             }
-            /// The local caller explicitly requested recovery after its pane changed conversation.
+            /// Retained to refuse requests from candidates that used a reusable pane ID.
             ///
             /// Field 10: `allow_replaced_window`
             #[must_use]

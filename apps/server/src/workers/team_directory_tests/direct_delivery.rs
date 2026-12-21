@@ -3511,7 +3511,7 @@ async fn verified_reconnect_preview_leaves_the_message_waiting_until_explicit_re
 }
 
 #[tokio::test]
-async fn reconnect_moves_a_replaced_conversation_only_from_the_same_pane() {
+async fn reconnect_rejects_a_reused_pane_number_with_a_different_conversation() {
     waiting_message_after_window_return(ReturningWindow::ReconnectReplacedConversation).await;
 }
 
@@ -3538,7 +3538,7 @@ async fn postgres_native_claude_reconnect_finds_the_old_foreground_by_exact_uuid
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_reconnect_moves_a_replaced_conversation_only_from_the_same_pane() {
+async fn postgres_reconnect_rejects_a_reused_pane_number_with_a_different_conversation() {
     let url = azami_storage::test_fixtures::replaced_reconnect_fixture_url().await;
     exercise_waiting_message_after_window_return(
         Fixture::with_database(&url).await,
@@ -3864,10 +3864,18 @@ async fn exercise_waiting_message_after_window_return(
                 if returning == ReturningWindow::ReconnectReplacedConversation {
                     // Another window claims this live UUID. Neither a preview
                     // nor a move may use that ambiguous observation.
-                    let denied = reconnect(named_preview(named_team)).await;
+                    let ordinary = ReconnectMemberSeatRequest {
+                        allow_replaced_window: false,
+                        ..request.clone()
+                    };
+                    let denied = reconnect(ReconnectMemberSeatRequest {
+                        allow_replaced_window: false,
+                        ..named_preview(named_team)
+                    })
+                    .await;
                     assert_eq!(denied.outcome.as_known(), Some(Outcome::DestinationPending));
                     assert!(denied.team_id.is_empty());
-                    let denied = reconnect(request.clone()).await;
+                    let denied = reconnect(ordinary).await;
                     assert_eq!(denied.outcome.as_known(), Some(Outcome::DestinationPending));
                     assert!(deliveries.next().now_or_never().is_none());
 
@@ -3899,6 +3907,29 @@ async fn exercise_waiting_message_after_window_return(
                     assert_eq!(denied.outcome.as_known(), Some(Outcome::NoPlacement));
                     assert!(deliveries.next().now_or_never().is_none());
                     report(generation, 5, snapshot(vec![replacement])).await;
+                    let team = RunId(target.into());
+                    let before = storage.read_run_events(&team).await.unwrap().len();
+                    let named = reconnect(named_preview(named_team)).await;
+                    assert_eq!(named.outcome.as_known(), Some(Outcome::NoPlacement));
+                    assert!(named.team_id.is_empty());
+                    let denied = reconnect(request.clone()).await;
+                    assert_eq!(denied.outcome.as_known(), Some(Outcome::NoPlacement));
+                    let ordinary = reconnect(ReconnectMemberSeatRequest {
+                        allow_replaced_window: false,
+                        ..request
+                    })
+                    .await;
+                    assert_eq!(ordinary.outcome.as_known(), Some(Outcome::NoPlacement));
+                    assert_eq!(storage.read_run_events(&team).await.unwrap().len(), before);
+                    assert!(deliveries.next().now_or_never().is_none());
+                    assert!(matches!(
+                        lookup().await,
+                        MessageNotice::Direct {
+                            stage: "waiting",
+                            ..
+                        }
+                    ));
+                    return;
                 }
                 let named = reconnect(named_preview(named_team)).await;
                 assert_eq!(named.outcome.as_known(), Some(Outcome::Eligible));
@@ -3996,12 +4027,7 @@ async fn exercise_waiting_message_after_window_return(
         }
     ));
     if manually_reconnect {
-        let sequence = if returning == ReturningWindow::ReconnectReplacedConversation {
-            6
-        } else {
-            3
-        };
-        report(generation, sequence, snapshot(vec![original()])).await;
+        report(generation, 3, snapshot(vec![original()])).await;
         assert!(!prepare_tasks(None).await.is_success());
     }
 }

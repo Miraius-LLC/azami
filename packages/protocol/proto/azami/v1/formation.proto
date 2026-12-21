@@ -606,7 +606,7 @@ message ReconnectMemberSeatRequest {
   bool lookup = 7;
   optional string destination_window_id = 8;
   bool preview = 9;
-  // The local caller explicitly requested recovery after its pane changed conversation.
+  // Retained to refuse requests from candidates that used a reusable pane ID.
   bool allow_replaced_window = 10;
   // An active Team name may narrow read-only preview.
   optional string team_name = 11;

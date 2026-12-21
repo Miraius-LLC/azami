@@ -112,8 +112,8 @@ azami member reconnect
 
 This can restore a coordinator or Member whose old window is gone. The
 Worker verifies that you are calling from the current foreground Claude on
-the same enrolled Node. After a Herdr restart, run it from the same pane
-even if Claude opened a new conversation. If multiple Teams qualify, select
+the same enrolled Node. After a Herdr restart, reconnect can recover a
+verified resume of the original conversation. If multiple Teams qualify, select
 one with `--team TEAM-ID`. Use a different pane for unrelated work. A
 reconnected seat retains its existing authority, Tasks, and eligible
 waiting Messages.
@@ -127,8 +127,8 @@ If the command gives an uncertain result, use
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
-read the Team's open Tasks. If the Worker cannot verify the current pane or the old window still exists,
-follow the authorized recovery steps below.
+read the Team's open Tasks. After a restart that opens a new conversation without verified continuity,
+use the authorized recovery steps below.
 
 ## Restore a Member's seat
 

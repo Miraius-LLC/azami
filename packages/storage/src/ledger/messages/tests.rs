@@ -5611,7 +5611,6 @@ async fn exact_conversation_reconnect_contract(storage: &Storage) {
             destination: &destination,
             revision: "current-window-revision",
             sources: &sources,
-            allow_replaced_window: false,
             occurred_at: 7,
         };
         assert_eq!(
@@ -5714,7 +5713,6 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             destination,
             revision: "observation",
             sources,
-            allow_replaced_window: false,
             occurred_at: 7,
         }
     }

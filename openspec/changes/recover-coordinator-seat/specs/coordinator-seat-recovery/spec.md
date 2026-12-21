@@ -47,12 +47,11 @@ without an Operator credential.
 - **THEN** the Worker verifies the local peer's kernel identity and confirms that the verified foreground process and start identity appear in the caller's ancestry before it may submit the claim
 - **AND** an unverified caller cannot transfer the seat
 
-#### Scenario: A provider restart opens a new conversation in the same pane
+#### Scenario: A different window reuses the old pane ID after a restart
 
-- **WHEN** a verified local caller requests reconnect from the current Claude foreground in the same pane on the same enrolled Node and OS account, and complete observations show that the old window is absent
-- **THEN** the existing writer may move its seat to the new conversation even if its UUID differs
-- **AND** a caller from a different pane cannot use this recovery path
-- **AND** a new Team requested through the registered Node can use the verified source pane without moving the old seat
+- **WHEN** the old window disappears and a distinct conversation in a different provider instance reuses the same pane ID on the enrolled Node
+- **THEN** reconnect preview finds no recoverable placement and an explicit reconnect leaves the old seat and waiting deliveries intact
+- **AND** a registered Node can create a separate Team from its verified source pane without transferring the old seat or its Messages
 
 #### Scenario: The claimed placement changes before commit
 

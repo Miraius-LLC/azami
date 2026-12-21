@@ -270,6 +270,12 @@ impl VerifiedReconnect {
             ..Default::default()
         };
         let request_preview = request.preview;
+        let account_store = !self.lookup
+            && worker.supports_window_reconnect()
+            && crate::claude::uses_account_claude_store(destination.claude);
+        if request_preview && !account_store {
+            return Reply::Unsupported;
+        }
         let legacy = || ReconnectMemberSeatRequest {
             sources: self
                 .sources
@@ -289,7 +295,7 @@ impl VerifiedReconnect {
             if !worker.supports_window_reconnect() {
                 return worker.reconnect_member_seat(legacy()).await;
             }
-            let mut request = ReconnectMemberSeatRequest {
+            let request = ReconnectMemberSeatRequest {
                 sources: vec![Source {
                     session_id: destination.identity.id.clone(),
                     evidence: ExitEvidence::SameConversation.into(),
@@ -297,12 +303,12 @@ impl VerifiedReconnect {
                 }],
                 ..request.clone()
             };
-            if crate::claude::uses_account_claude_store(destination.claude) {
-                let exact = worker.reconnect_member_seat(request.clone()).await;
+            if account_store {
+                let exact = worker.reconnect_member_seat(request).await;
                 let Ok(mut response) = exact else {
                     return exact;
                 };
-                if response.outcome.as_known() != Some(Outcome::NoPlacement) {
+                if request_preview || response.outcome.as_known() != Some(Outcome::NoPlacement) {
                     return Ok(response);
                 }
                 if !provider.confirm_claude_reconnect(&destination).await {
@@ -310,14 +316,7 @@ impl VerifiedReconnect {
                     return Ok(response);
                 }
             }
-            request.allow_replaced_window = true;
-            let same_pane = worker.reconnect_member_seat(request).await;
-            if !request_preview
-                && matches!(&same_pane, Ok(reply) if reply.outcome.as_known() == Some(Outcome::NoPlacement))
-            {
-                return worker.reconnect_member_seat(legacy()).await;
-            }
-            same_pane
+            worker.reconnect_member_seat(legacy()).await
         };
         let Ok(result) = timeout(REQUEST_BUDGET, submit).await else {
             return Reply::CannotConfirm;

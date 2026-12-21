@@ -36,14 +36,7 @@ impl WorkerTransport {
         use sha2::{Digest as _, Sha256};
         let candidates = self
             .storage
-            .preview_reconnect_window(
-                (origin, &digest),
-                &node,
-                &source.session_id,
-                None,
-                None,
-                None,
-            )
+            .preview_reconnect_window((origin, &digest), &node, &source.session_id, None, None)
             .await
             .map_err(rebind_error)?;
         for (team, _, old_window) in candidates {
@@ -252,6 +245,11 @@ impl WorkerTransport {
         let Some(revision) = current_revision() else {
             return Ok(response(Outcome::DestinationPending));
         };
+        // Older candidates sent this flag to associate windows by a reusable
+        // pane ID. That ID cannot authorize recovery of a different conversation.
+        if request.allow_replaced_window {
+            return Ok(response(Outcome::NoPlacement));
+        }
         let team = (!request.team_id.is_empty()).then_some(RunId(request.team_id));
         let source_absent = |old_window: &str| {
             self.connections
@@ -280,7 +278,6 @@ impl WorkerTransport {
                     &destination.node_id,
                     source,
                     team.as_ref(),
-                    request.allow_replaced_window.then_some(&destination),
                     team_name.as_ref(),
                 )
                 .await
@@ -309,7 +306,6 @@ impl WorkerTransport {
                     destination: &destination,
                     revision: &revision,
                     sources: &sources,
-                    allow_replaced_window: request.allow_replaced_window,
                     occurred_at: now_ms()?,
                 },
                 async |old_window: Option<String>| {
