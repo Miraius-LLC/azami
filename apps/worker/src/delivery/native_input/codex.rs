@@ -641,7 +641,7 @@ async fn a_dedicated_alias_does_not_redirect_to_another_owned_socket() {
     symlink(other, &path).unwrap();
     let hint = NativeSocket {
         path,
-        process_id: 1,
+        process_id: crate::SYNTHETIC_PID,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         process_generation: NonZeroU64::MIN,
         #[cfg(target_os = "macos")]

@@ -3790,7 +3790,7 @@ pub mod native_input {
             let mut cases = vec![("matched", uid, expected.clone(), Some(expected.clone()))];
             cases.push(("uid", uid ^ 1, expected.clone(), Some(expected.clone())));
             let mut wrong_pid = expected.clone();
-            wrong_pid.process_id ^= 1;
+            wrong_pid.process_id = crate::SYNTHETIC_PID;
             cases.push(("pid", uid, wrong_pid.clone(), Some(wrong_pid)));
             cases.push(("missing", uid, expected.clone(), None));
             for (name, change) in [
@@ -7702,7 +7702,7 @@ azami message write member --member-id='{sender}' --team='{team}'
                         Some(&host),
                         observed_receipt(),
                         Duration::from_millis(500),
-                        Some(1),
+                        Some(crate::SYNTHETIC_PID),
                     );
                     tokio::pin!(receipt);
                     assert!(futures_util::poll!(&mut receipt).is_pending());

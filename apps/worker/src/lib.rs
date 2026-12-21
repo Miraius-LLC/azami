@@ -70,6 +70,10 @@ pub fn activate_provider(
 #[cfg(unix)]
 pub use claude_binding::matches_claude_session;
 
+// Synthetic Unix PIDs must not resolve to real processes in parallel tests.
+#[cfg(all(test, unix))]
+const SYNTHETIC_PID: u32 = i32::MAX as u32 + 1;
+
 #[cfg(test)]
 mod tests {
     use super::*;

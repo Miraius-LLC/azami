@@ -549,6 +549,9 @@ mod tests {
     use azami_plugin::{SessionId, SessionObservation};
 
     use super::*;
+    use crate::SYNTHETIC_PID;
+
+    const OTHER_SYNTHETIC_PID: u32 = SYNTHETIC_PID + 1;
 
     fn pane(target: &str, window_id: &str, pid: u32) -> (TargetId, Pane) {
         let target = TargetId(target.into());
@@ -580,8 +583,8 @@ mod tests {
     fn keeps_the_published_window_after_replacing_the_worker() {
         use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
 
-        let native = Panes::from([pane("tty:plain", "tty:plain", 1)]);
-        let plugin = Panes::from([pane("pane", "plugin-id", 1)]);
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
         let pid = std::process::id();
         let uid = worker_effective_uid().unwrap();
         let leader = Leader(pid, process_stamp(pid, uid).unwrap().0);
@@ -589,7 +592,7 @@ mod tests {
             Some((
                 leader,
                 ProcessConversation {
-                    pid: 1,
+                    pid: SYNTHETIC_PID,
                     generation: NonZeroU64::MIN,
                     session_id: "conversation".into(),
                 },
@@ -658,15 +661,15 @@ mod tests {
                 .unwrap()
                 .0,
         );
-        let native = Panes::from([pane("tty:plain", "tty:plain", 1)]);
-        let mut plugin = Panes::from([pane("pane", "plugin-id", 1)]);
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let mut plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
         let target = TargetId("pane".into());
         plugin.get_mut(&target).unwrap().conversation = Some("old".into());
         let observed = |session: &str| {
             Some((
                 leader,
                 ProcessConversation {
-                    pid: 1,
+                    pid: SYNTHETIC_PID,
                     generation: NonZeroU64::MIN,
                     session_id: session.into(),
                 },
@@ -715,9 +718,9 @@ mod tests {
 
     fn observed_terminal(_: &TargetId) -> Option<(Leader, ProcessConversation)> {
         Some((
-            Leader(2, NonZeroU64::MIN),
+            Leader(OTHER_SYNTHETIC_PID, NonZeroU64::MIN),
             ProcessConversation {
-                pid: 1,
+                pid: SYNTHETIC_PID,
                 generation: NonZeroU64::MIN,
                 session_id: "conversation".into(),
             },
@@ -728,8 +731,11 @@ mod tests {
     fn preserves_native_window_across_plugin_start_and_stop() {
         let windows = Windows::default();
         let plain = TargetId("tty:plain".into());
-        let native = Panes::from([pane("tty:plain", "tty:plain", 1)]);
-        let plugin = Panes::from([pane("pane", "plugin-id", 1), pane("other", "other-id", 2)]);
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let plugin = Panes::from([
+            pane("pane", "plugin-id", SYNTHETIC_PID),
+            pane("other", "other-id", OTHER_SYNTHETIC_PID),
+        ]);
         let initial = windows
             .merge(&native, &Panes::new(), observed_terminal)
             .unwrap();
@@ -748,9 +754,9 @@ mod tests {
     #[test]
     fn preserves_plugin_window_while_its_native_terminal_remains_live() {
         let windows = Windows::default();
-        let native = Panes::from([pane("tty:plain", "tty:plain", 1)]);
-        let first = Panes::from([pane("pane", "plugin-id", 1)]);
-        let replacement = Panes::from([pane("pane", "restarted-plugin-id", 1)]);
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let first = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let replacement = Panes::from([pane("pane", "restarted-plugin-id", SYNTHETIC_PID)]);
         let initial = windows.merge(&native, &first, observed_terminal).unwrap();
         assert_eq!(
             windows
