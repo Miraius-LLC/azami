@@ -351,6 +351,82 @@ fn running_identity_uses_current_process_start_and_never_selected_binary() {
     assert_eq!(startup_build(text, 43, 2).unwrap().version, "0.0.3-dev");
 }
 
+async fn wait_for_running_fixture(
+    deadline: tokio::time::Instant,
+    mut probe: impl AsyncFnMut() -> Result<Option<u32>, Error>,
+) -> Result<Option<u32>, Error> {
+    use tokio::time::{Instant, sleep_until, timeout_at};
+
+    loop {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        let result = timeout_at(deadline, probe()).await;
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        match result {
+            Ok(Ok(None)) => {
+                sleep_until(deadline.min(Instant::now() + Duration::from_millis(20))).await
+            }
+            Ok(result) => return result,
+            Err(_) => return Ok(None),
+        }
+    }
+}
+
+async fn running_fixture_pid(paths: &Paths, version: &str) -> Result<Option<u32>, Error> {
+    // Only the live PID and its startup record are needed here. Use a
+    // cancellable launchctl query so the wait can also bound this subprocess.
+    let output = tokio::process::Command::new("/bin/launchctl")
+        .args(["print", &paths.target()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|_| Error::ManagerUnavailable)?;
+    if !output.status.success() {
+        return Err(Error::ManagerUnavailable);
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| Error::OperationFailed)?;
+    let Some(pid) = parse_job(text)?.pid else {
+        return Ok(None);
+    };
+    let paths = paths.clone();
+    let version = version.to_owned();
+    tokio::task::spawn_blocking(move || {
+        running_build(&paths, pid)
+            .filter(|build| build.version == version)
+            .map(|_| pid)
+    })
+    .await
+    .map_err(|_| Error::OperationFailed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn launchd_fixture_rejects_missing_and_late_startup_evidence() {
+    use tokio::time::{Instant, advance};
+
+    let wait = Duration::from_secs(5);
+    let missing =
+        wait_for_running_fixture(Instant::now() + wait, async || std::future::pending().await)
+            .await;
+    assert_eq!(missing.unwrap(), None);
+    let no_log = wait_for_running_fixture(Instant::now() + wait, async || Ok(None)).await;
+    assert_eq!(no_log.unwrap(), None);
+
+    let observed = Cell::new(false);
+    let late = wait_for_running_fixture(Instant::now() + wait, async || {
+        advance(wait + Duration::from_millis(1)).await;
+        observed.set(true);
+        Ok(Some(42))
+    })
+    .await;
+    assert!(observed.get(), "the matching PID was returned by the probe");
+    assert_eq!(late.unwrap(), None);
+}
+
 /// This test only registers a disposable fixture process under a test label.
 /// It never enrolls or starts a real Worker and never uses the real HOME.
 #[tokio::test]
@@ -406,30 +482,25 @@ while :; do /bin/sleep 1; done
     plan.executable = executable.clone();
     prepare_files(&paths, &plan).unwrap();
     start(&paths, &manager).await.unwrap();
-    let first = status(&paths, &manager).await.unwrap();
-    assert!(first.loaded && first.pid.is_some());
-    assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
     let running = async |version: &str| {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        tokio::time::timeout_at(deadline, async {
-            loop {
-                let current = status(&paths, &manager).await.unwrap();
-                if current
-                    .running_build
-                    .as_ref()
-                    .is_some_and(|build| build.version == version)
-                {
-                    return current;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+        wait_for_running_fixture(deadline, async || {
+            running_fixture_pid(&paths, version).await
         })
         .await
-        .unwrap_or_else(|_| panic!("LaunchAgent did not log startup as {version}"))
+        .unwrap()
+        .unwrap_or_else(|| panic!("LaunchAgent did not log startup as {version}"))
     };
-    let first = running("0.0.3-dev").await;
+    let first_pid = running("0.0.3-dev").await;
+    let first = status(&paths, &manager).await.unwrap();
+    assert!(first.loaded);
+    assert_eq!(first.pid, Some(first_pid));
+    assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
     start(&paths, &manager).await.unwrap();
-    assert_eq!(manager.inspect(&paths).unwrap().unwrap().pid, first.pid);
+    assert_eq!(
+        manager.inspect(&paths).unwrap().unwrap().pid,
+        Some(first_pid)
+    );
     write_fixture("0.0.3-dev-new");
     let replaced = status(&paths, &manager).await.unwrap();
     assert_eq!(
@@ -438,8 +509,8 @@ while :; do /bin/sleep 1; done
     );
     assert_eq!(replaced.running_build.unwrap().version, "0.0.3-dev");
     restart(&paths, &manager).await.unwrap();
-    let restarted = running("0.0.3-dev-new").await;
-    assert_ne!(restarted.pid, first.pid);
+    let restarted_pid = running("0.0.3-dev-new").await;
+    assert_ne!(restarted_pid, first_pid);
     uninstall(&paths, &manager).await.unwrap();
     assert!(manager.inspect(&paths).unwrap().is_none());
     assert!(paths.log("stderr").exists());

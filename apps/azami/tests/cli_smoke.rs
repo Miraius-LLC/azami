@@ -1584,6 +1584,42 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
     }
 }
 
+async fn expect_starting_readiness(
+    deadline: tokio::time::Instant,
+    probe: impl std::future::Future<Output = std::io::Result<String>>,
+) -> Result<(), String> {
+    let response = tokio::time::timeout_at(deadline, probe)
+        .await
+        .map_err(|_| "readiness did not respond while the writer was held".to_owned())?
+        .map_err(|error| format!("readiness probe failed: {error}"))?;
+    if response.starts_with("HTTP/1.1 503") && response.contains("azami-readiness: starting") {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected 503 starting with the writer held: {response}"
+        ))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sqlite_startup_rejects_missing_and_premature_readiness() {
+    use tokio::time::{Duration, Instant};
+
+    let deadline = || Instant::now() + Duration::from_secs(1);
+    assert_eq!(
+        expect_starting_readiness(deadline(), std::future::pending()).await,
+        Err("readiness did not respond while the writer was held".into())
+    );
+    for response in ["HTTP/1.1 200 OK", "HTTP/1.1 503 Service Unavailable"] {
+        assert_eq!(
+            expect_starting_readiness(deadline(), async { Ok(response.into()) }).await,
+            Err(format!(
+                "expected 503 starting with the writer held: {response}"
+            ))
+        );
+    }
+}
+
 #[tokio::test]
 async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer() {
     use azami_storage::{Storage, test_fixtures};
@@ -1647,20 +1683,14 @@ async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer
         })
         .await
         .expect("Server did not report startup with the writer lock held");
-        // Exercise contention past the old plan's 100 ms margin. Probe the
-        // Server throughout that interval while the writer is still held.
+        // Hold past the old plan's 100 ms margin, then require a fresh
+        // response before releasing the writer. A stalled probe is a failure.
         let held_until = tokio::time::Instant::now() + Duration::from_millis(500);
-        let mut probes = tokio::time::interval(Duration::from_millis(10));
-        tokio::time::timeout_at(held_until, async {
-            loop {
-                probes.tick().await;
-                let response = probe().await.expect("read readiness with the writer held");
-                assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-                assert!(response.contains("azami-readiness: starting"), "{response}");
-            }
-        })
-        .await
-        .expect_err("the Server must stay in startup while the writer is held");
+        tokio::time::sleep_until(held_until).await;
+        let probe_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        expect_starting_readiness(probe_deadline, probe())
+            .await
+            .unwrap();
         child
     })
     .await
