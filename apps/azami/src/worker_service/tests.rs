@@ -89,7 +89,7 @@ fn register(paths: &Paths, plan: &Plan, manager: &FakeManager) {
 fn operation_lock_releases_while_a_duplicate_descriptor_is_open() {
     let (_temp, paths, _) = fixture();
     let lock_guard = lock(&paths).unwrap();
-    let duplicate = lock_guard.0.try_clone().unwrap();
+    let duplicate = lock_guard.duplicate_descriptor().unwrap();
     assert!(matches!(lock(&paths), Err(Error::OperationFailed)));
 
     drop(lock_guard);
@@ -318,7 +318,8 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
         .mode(0o600)
         .open(runtime.join("receipt.lock"))
         .unwrap();
-    receipt.lock().unwrap();
+    let receipt = ExclusiveFileLock::try_acquire(receipt).unwrap();
+    let _inherited_descriptor = receipt.duplicate_descriptor().unwrap();
     let manager = FakeManager::default();
     let socket = saved_receipt_socket(&plan).unwrap();
     assert!(receipt_running(&socket).unwrap());

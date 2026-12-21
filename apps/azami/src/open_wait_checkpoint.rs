@@ -6,8 +6,8 @@ use std::{fs::File, io::Read as _, os::fd::OwnedFd, path::Path};
 
 #[cfg(unix)]
 use crate::private_state::{
-    FILE_FLAGS, check_directory, check_file, check_private_file, open_wait_directory,
-    writable_stdout,
+    ExclusiveFileLock, FILE_FLAGS, check_directory, check_file, check_private_file,
+    open_wait_directory, writable_stdout,
 };
 #[cfg(unix)]
 use azami_cli::MemberArgs;
@@ -146,7 +146,7 @@ impl PendingCheckpoint {
             Mode::RUSR | Mode::WUSR,
         )?);
         check_private_file(&fs::fstat(&lock)?)?;
-        lock.try_lock()?;
+        let _lock = ExclusiveFileLock::try_acquire(lock)?;
         if read_position(directory, &name)? != self.checkpoint.previous {
             return Ok(());
         }

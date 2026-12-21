@@ -59,7 +59,18 @@ fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserve
     assert_eq!(saved_sequence(&state_home), Some(1));
 
     let concurrent = pending(&state_home, 2);
+    // A child between fork and exec may still hold the previous writer's lock FD.
+    let previous_lock = std_fs::OpenOptions::new()
+        .write(true)
+        .open(state_home.join("azami/open-task-wait/wait.lock"))
+        .unwrap();
+    let previous_writer = ExclusiveFileLock::try_acquire(previous_lock).unwrap();
+    let inherited_descriptor = previous_writer.duplicate_descriptor().unwrap();
+    drop(previous_writer);
+
     finish(Vec::new(), Some(Ok(pending(&state_home, 3))), English).unwrap();
+    assert_eq!(saved_sequence(&state_home), Some(3));
+    drop(inherited_descriptor);
     finish(Vec::new(), Some(Ok(concurrent)), English).unwrap();
     assert_eq!(saved_sequence(&state_home), Some(3));
 }

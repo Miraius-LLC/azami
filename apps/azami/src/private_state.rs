@@ -1,7 +1,9 @@
 //! Verified local CLI state directories and private files.
 
 use std::{
-    env, io,
+    env,
+    fs::File,
+    io,
     os::fd::OwnedFd,
     path::{Component, Path, PathBuf},
 };
@@ -11,6 +13,27 @@ use rustix::{
     io::Errno,
     process::geteuid,
 };
+
+pub(super) struct ExclusiveFileLock(File);
+
+impl ExclusiveFileLock {
+    pub(super) fn try_acquire(file: File) -> io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    #[cfg(test)]
+    pub(super) fn duplicate_descriptor(&self) -> io::Result<File> {
+        self.0.try_clone()
+    }
+}
+
+impl Drop for ExclusiveFileLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can retain the open file description.
+        let _ = self.0.unlock();
+    }
+}
 
 pub(super) fn state_home() -> Option<PathBuf> {
     env::var_os("XDG_STATE_HOME")

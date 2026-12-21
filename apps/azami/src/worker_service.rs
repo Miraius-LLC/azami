@@ -23,7 +23,7 @@ use azami_plugin::worker::WorkerEndpoint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::managed_worker::InstallOutcome;
+use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
@@ -395,16 +395,7 @@ fn retain_file(paths: &Paths, original: &Path) -> Result<Option<PathBuf>, Error>
     }
 }
 
-struct OperationLock(File);
-
-impl Drop for OperationLock {
-    fn drop(&mut self) {
-        // A child can briefly retain a duplicate descriptor before exec.
-        let _ = self.0.unlock();
-    }
-}
-
-fn lock(paths: &Paths) -> Result<OperationLock, Error> {
+fn lock(paths: &Paths) -> Result<ExclusiveFileLock, Error> {
     validate_paths(paths)?;
     directory(&paths.state, paths.uid, true)?;
     let path = paths.state.join("operation.lock");
@@ -418,8 +409,7 @@ fn lock(paths: &Paths) -> Result<OperationLock, Error> {
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)
         .map_err(|_| Error::OperationFailed)?;
-    file.try_lock().map_err(|_| Error::OperationFailed)?;
-    Ok(OperationLock(file))
+    ExclusiveFileLock::try_acquire(file).map_err(|_| Error::OperationFailed)
 }
 
 fn arguments(_paths: &Paths, plan: &Plan) -> Result<Vec<String>, Error> {
@@ -1747,7 +1737,7 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
 async fn status_locked(
     paths: &Paths,
     manager: &impl Manager,
-    _operation: &OperationLock,
+    _operation: &ExclusiveFileLock,
 ) -> Result<Status, Error> {
     let status = describe_registration(paths, manager, true).await?;
     if status.adapter_settings == Some(AdapterSettings::Applied) && read_update(paths)?.is_some() {
