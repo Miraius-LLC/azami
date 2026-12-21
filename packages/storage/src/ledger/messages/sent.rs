@@ -339,12 +339,16 @@ mod tests {
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
             (53, 'delivery-command:hook-turn-started:delivery:message:only-admitted',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
-            (54, 'delivery-command:hook-turn-started:ab12cd34',
+            (1050, 'delivery-command:hook-turn-started:ab12cd34',
               'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54),
             (56, 'delivery-command:hook-turn-started:ab12cd35',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_after_end', 56),
             (57, 'delivery-command:hook-turn-started:ab12cd36',
               'delivery:message:only-admitted', 'destination', 'delivery_input_admitted', 57),
+            (1053, 'delivery-command:hook-turn-started:ab12cd37',
+              'delivery:message:only-admitted', 'destination', 'delivery_receipt_recorded', 58),
+            (59, 'delivery-command:hook-turn-started:ab12cd38',
+              'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 51),
             (55, 'message-notice-offer:delivery:message:expired-reserved:old:1',
                 'delivery:message:expired-reserved', 'destination', 'delivery_fenced_offer_reserved', 55);
         INSERT INTO azami_direct_deliveries VALUES
@@ -428,6 +432,7 @@ mod tests {
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
                 assert_eq!(delivered.stage, "handed_off");
+                // The exact ID wins over the compact Receipt at time 51.
                 assert_eq!(delivered.delivery_ms, 52);
                 assert_eq!(delivered.reason, None);
                 assert_eq!(delivered.total, 0);
@@ -440,6 +445,7 @@ mod tests {
             assert_eq!(direct.command_id, "direct-pending");
             assert_eq!(direct.stage, "unknown");
             assert_eq!(direct.reason.as_deref(), Some("Window busy"));
+            // The otherwise valid compact Receipt is one sequence beyond the window.
             let admitted = visible.next().unwrap();
             assert_eq!(admitted.command_id, "only-admitted");
             assert_eq!(admitted.stage, "unknown");
@@ -449,6 +455,7 @@ mod tests {
                 assert_eq!(untracked.command_id, "no-delivery");
                 assert_eq!(untracked.stage, "unknown");
                 assert_eq!(untracked.reason.as_deref(), Some("unconfirmed"));
+                // A Receipt exactly 1,024 sequences after the Message still counts.
                 let compact = visible.next().unwrap();
                 assert_eq!(compact.command_id, "compact-receipt");
                 assert_eq!(compact.stage, "handed_off");
