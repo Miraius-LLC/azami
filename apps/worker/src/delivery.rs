@@ -4900,10 +4900,58 @@ done
             );
         }
 
+        async fn run_codex_initialization_fixture(
+            deadline: tokio::time::Instant,
+            listener: tokio::net::UnixListener,
+            replied: &std::cell::Cell<bool>,
+            client: impl Future<Output = ()>,
+        ) -> Result<(), tokio::time::error::Elapsed> {
+            tokio::time::timeout_at(deadline, async {
+                tokio::join!(client, serve_codex_without_input(listener, replied));
+            })
+            .await
+        }
+
+        async fn assert_codex_initialization_fixture_times_out(listener: tokio::net::UnixListener) {
+            use tokio::time::{Instant, timeout_at};
+
+            let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let result = timeout_at(
+                deadline + Duration::from_secs(1),
+                run_codex_initialization_fixture(
+                    deadline,
+                    listener,
+                    &replied,
+                    std::future::ready(()),
+                ),
+            )
+            .await
+            .expect("the fixture must stop at its own deadline");
+            assert!(result.is_err(), "a silent fixture must time out");
+            assert!(!replied.get());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_connection() {
+            let (_directory, _endpoint, listener) = codex_initialization_fixture();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_initialization_fixture_times_out_without_a_handshake() {
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let _silent_peer = tokio::net::UnixStream::connect(endpoint.socket.unwrap())
+                .await
+                .unwrap();
+            assert_codex_initialization_fixture_times_out(listener).await;
+        }
+
         #[tokio::test]
         async fn direct_codex_checks_window_after_initialization_before_sending() {
             let (_directory, endpoint, listener) = codex_initialization_fixture();
             let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
             let client = async {
                 let result = submit_codex(
                     &endpoint,
@@ -4914,7 +4962,7 @@ done
                         target: &TargetId("pane".into()),
                         expected_session: &SessionId(SESSION.into()),
                         text: "Do not send to the replacement.",
-                        deadline: Instant::now() + Duration::from_secs(5),
+                        deadline,
                     },
                     (
                         || false,
@@ -4933,7 +4981,9 @@ done
                     Err(DirectQueueError::Window(DirectWindowError::Changed))
                 ));
             };
-            tokio::join!(client, serve_codex_without_input(listener, &replied));
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
         }
 
         #[tokio::test]
@@ -6983,6 +7033,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         async fn codex_rechecks_private_input_expiry_after_initialization() {
             let (_directory, endpoint, listener) = codex_initialization_fixture();
             let replied = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(3);
             let client = async {
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
@@ -6990,7 +7041,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     target: &target,
                     expected_session: &session,
                     text: "private fixture body",
-                    deadline: Instant::now() + Duration::from_secs(3),
+                    deadline,
                 };
                 let mut stage = DeadlineStage::Connect;
                 assert_eq!(
@@ -7011,7 +7062,9 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert!(replied.get());
                 assert!(matches!(stage, DeadlineStage::BeforeWrite));
             };
-            tokio::join!(client, serve_codex_without_input(listener, &replied));
+            run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
+                .await
+                .expect("the client and fake Codex must finish by the submission deadline");
         }
 
         #[tokio::test]
