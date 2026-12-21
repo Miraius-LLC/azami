@@ -53,9 +53,10 @@ creation. The reviewer can stay at its first prompt.
 
 From the unseated `lead` pane, open the
 [Herdr picker](../../docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
-Use the `formation.toml` in that pane's working directory, name the Team
-`first-review`, assign `lead` and `reviewer` to their matching Roles, and
-review and confirm.
+Use the `formation.toml` in that pane's working directory and name the Team
+`first-review`. Press `l` to switch to **Other locations on this machine**
+and show the reviewer in the other workspace. Assign `lead` and `reviewer`
+to their matching Roles, then review and confirm.
 
 Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
 with its empty-input placeholder. If the notice is skipped, send your first
