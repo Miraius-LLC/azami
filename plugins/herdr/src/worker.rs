@@ -1124,11 +1124,17 @@ mod tests {
         let herdr = UnixListener::bind(&herdr_path).unwrap();
         let pid = std::process::id();
         let path = root.join(format!("{pid}.sock"));
+        let offline_path = root.join("offline.sock");
+        let _offline = close_socket.then(|| {
+            let offline = bind_without_listening(&offline_path);
+            fs::set_permissions(&offline_path, fs::Permissions::from_mode(0o600)).unwrap();
+            offline
+        });
         let registry = directory.path().join("sessions");
         fs::create_dir(&registry).unwrap();
         fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
         let extra_pid = pid + 1;
-        let mut sockets = [pid, extra_pid]
+        let sockets = [pid, extra_pid]
             .into_iter()
             .zip(socket_modes.iter().copied())
             .map(|(id, mode)| {
@@ -1240,7 +1246,8 @@ mod tests {
                         assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
                     }
                     if close_socket {
-                        sockets.clear();
+                        // Prebind before registration so its socket timestamp remains valid.
+                        fs::rename(&offline_path, &path).unwrap();
                         let config = directory.path().to_path_buf();
                         let observed = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?;
                         assert_eq!(observed.identity, selected.identity);
@@ -1296,7 +1303,7 @@ mod tests {
         std::fs::write(&main, "").unwrap();
         assert_eq!(resolve(None), Ok(default.clone()));
         std::fs::remove_file(&main).unwrap();
-        let main_listener = UnixListener::bind(&main).unwrap();
+        let _main_listener = UnixListener::bind(&main).unwrap();
         assert_eq!(resolve(None), Ok(main.clone()));
         std::fs::write(&default, "").unwrap();
         assert_eq!(resolve(None), Ok(main.clone()));
@@ -1304,12 +1311,25 @@ mod tests {
         let explicit = directory.join("custom.sock");
         assert_eq!(resolve(Some(&explicit)), Ok(explicit.clone()));
 
-        let default_listener = UnixListener::bind(&default).unwrap();
+        let _default_listener = UnixListener::bind(&default).unwrap();
         assert_eq!(resolve(None), Ok(default.clone()));
-        drop(default_listener);
-        assert_eq!(resolve(None), Ok(main));
-        drop(main_listener);
+
+        std::fs::remove_file(&default).unwrap();
+        let _refused_default = bind_without_listening(&default);
+        assert_eq!(resolve(None), Ok(main.clone()));
+        std::fs::remove_file(&main).unwrap();
+        let _refused_main = bind_without_listening(&main);
         assert_eq!(resolve(None), Ok(default));
+    }
+
+    // A parallel process spawn can retain a listener until exec. Bind without
+    // listening so connection refusal does not depend on descriptor cleanup.
+    fn bind_without_listening(path: &Path) -> std::os::fd::OwnedFd {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
+
+        let endpoint = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        bind(&endpoint, &SocketAddrUnix::new(path).unwrap()).unwrap();
+        endpoint
     }
 
     #[test]
