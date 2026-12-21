@@ -1220,8 +1220,7 @@ impl DirectDeliveryService for WorkerTransport {
             Ok(Some(placement)) => placement,
             Ok(None) => return Response::ok(ReportDirectDeliveryOutcomeResponse::default()),
             Err(error)
-                if codex_unknown
-                    && request.reconciliation_pending == Some(false)
+                if request.reconciliation_pending == Some(false)
                     && error.message.as_deref() == Some("direct_delivery_offer_unavailable") =>
             {
                 // A concurrent withdrawal or cleanup may already have ended

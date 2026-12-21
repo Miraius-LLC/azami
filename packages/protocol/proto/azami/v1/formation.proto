@@ -116,8 +116,8 @@ message ReportDirectDeliveryOutcomeRequest {
   CodexDeliveryCheck codex_check = 7;
   // Echo the reference of the direct offer being acknowledged.
   optional string direct_offer_reference = 8;
-  // For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
-  // original offer. Older Workers omit the field.
+  // False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+  // available for history checks on this subscription. Older Workers omit it.
   optional bool reconciliation_pending = 9;
 }
 

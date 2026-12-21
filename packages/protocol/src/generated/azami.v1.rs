@@ -2724,8 +2724,8 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     ///
     /// Field 8: `direct_offer_reference`
     pub direct_offer_reference: ::core::option::Option<::buffa::alloc::string::String>,
-    /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
-    /// original offer. Older Workers omit the field.
+    /// False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+    /// available for history checks on this subscription. Older Workers omit it.
     ///
     /// Field 9: `reconciliation_pending`
     pub reconciliation_pending: ::core::option::Option<bool>,
@@ -36924,8 +36924,8 @@ pub mod __buffa {
             ///
             /// Field 8: `direct_offer_reference`
             pub direct_offer_reference: ::core::option::Option<&'a str>,
-            /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
-            /// original offer. Older Workers omit the field.
+            /// False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+            /// available for history checks on this subscription. Older Workers omit it.
             ///
             /// Field 9: `reconciliation_pending`
             pub reconciliation_pending: ::core::option::Option<bool>,
@@ -37378,8 +37378,8 @@ pub mod __buffa {
             pub fn direct_offer_reference(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().direct_offer_reference
             }
-            /// For Codex INPUT_UNKNOWN, whether this subscription will keep checking the
-            /// original offer. Older Workers omit the field.
+            /// False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+            /// available for history checks on this subscription. Older Workers omit it.
             ///
             /// Field 9: `reconciliation_pending`
             #[must_use]

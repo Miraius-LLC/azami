@@ -160,6 +160,7 @@ told once with the reason.
 - **AND** expiry stops new body offers and permits the existing read-only check to report its result
 - **AND** once the Worker reports that this check has ended, the Server can discard the expired offer while retaining the unknown outcome
 - **AND** if the Worker stops a continuing check because the window closed, it reports the end using the original offer reference
+- **AND** removing a direct offer from a live subscription reports its end even if no earlier outcome was sent, preserving definite non-submission evidence when available
 - **AND** if an older Worker omits the indication, the Server preserves the existing behavior for an unknown Codex outcome
 
 #### Scenario: A local retry follows a definitive pre-input refusal

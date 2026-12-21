@@ -832,103 +832,129 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             Some("handed_off")
         );
 
-        let id = send("run:b", "Close the window during an active history check").await;
-        let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
-        let report_check = async |pending: bool| {
-            fixture
-                .rpc(
-                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                    "directory-worker",
+        for (sequence, queued, label) in [
+            (2, false, "Lose the initial Codex reply"),
+            (4, true, "Close after Codex acknowledged the queue"),
+        ] {
+            observe(
+                "codex-after-input",
+                sequence,
+                "run:b",
+                "run:b",
+                "recipient-window",
+            )
+            .await;
+            let id = send("run:b", label).await;
+            let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+            let end_report = async || {
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: offer.delivery_id.clone(),
+                            connection_generation: "codex-after-input".into(),
+                            window_id: offer.window_id.clone(),
+                            direct_offer_reference: offer.direct_offer_reference.clone(),
+                            outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                            route: DirectDeliveryRoute::Unspecified.into(),
+                            reason:
+                                "The recipient's window closed before input could be confirmed."
+                                    .into(),
+                            reconciliation_pending: Some(false),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            if queued {
+                report_with_reference(
+                    "codex-after-input",
+                    &offer.delivery_id,
+                    "recipient-window",
+                    DirectDeliveryOutcome::CodexAwaitingPickup,
+                    "",
+                    offer.direct_offer_reference.as_deref(),
                 )
-                .body(
-                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                        delivery_id: offer.delivery_id.clone(),
-                        connection_generation: "codex-after-input".into(),
-                        window_id: offer.window_id.clone(),
-                        direct_offer_reference: offer.direct_offer_reference.clone(),
-                        outcome: DirectDeliveryOutcome::InputUnknown.into(),
-                        route: DirectDeliveryRoute::SessionQueue.into(),
-                        reason: "The recipient's window closed before input could be confirmed."
-                            .into(),
-                        reconciliation_pending: Some(pending),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
                 .await
-                .unwrap()
                 .error_for_status()
                 .unwrap();
-        };
-        report_check(true).await;
-        observe(
-            "codex-after-input",
-            2,
-            "unseated-pane",
-            "unrelated-session",
-            "unrelated-window",
-        )
-        .await;
-        let deadline =
-            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
-                .await
-                .unwrap();
-        let collect_expired = || {
-            fixture.transport.connections.forget_completed_direct(
-                "node",
-                "codex-after-input",
-                Some("run:b"),
-                &Default::default(),
-                deadline,
-            )
-        };
-        collect_expired();
-        assert!(
-            fixture
-                .transport
-                .connections
-                .direct_offer_placement(
-                    "node",
-                    "codex-after-input",
-                    &offer.delivery_id,
-                    "recipient-window",
-                    offer.direct_offer_reference.as_deref(),
-                )
-                .unwrap()
-                .is_some()
-        );
-        report_check(false).await;
-        collect_expired();
-        assert!(
-            fixture
-                .transport
-                .connections
-                .direct_offer_placement(
-                    "node",
-                    "codex-after-input",
-                    &offer.delivery_id,
-                    "recipient-window",
-                    offer.direct_offer_reference.as_deref(),
-                )
-                .is_err(),
-            "a finished history check must be collected after expiry"
-        );
-        report_check(false).await;
-        fixture.transport.push_direct_node("node", None).await;
-        while let Some(frame) = replacement.next().now_or_never() {
-            let frame = frame
-                .expect("the original subscription remains open")
-                .unwrap();
-            if frame.delivery_id == offer.delivery_id {
-                assert_eq!(
-                    frame.action.as_known(),
-                    Some(DeliveryAction::WithdrawDirect)
-                );
-                assert!(frame.message.as_option().is_none());
             }
+            observe(
+                "codex-after-input",
+                sequence + 1,
+                "unseated-pane",
+                "unrelated-session",
+                "unrelated-window",
+            )
+            .await;
+            let deadline =
+                azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                    .await
+                    .unwrap();
+            let collect_expired = || {
+                fixture.transport.connections.forget_completed_direct(
+                    "node",
+                    "codex-after-input",
+                    Some("run:b"),
+                    &Default::default(),
+                    deadline,
+                )
+            };
+            collect_expired();
+            assert!(
+                fixture
+                    .transport
+                    .connections
+                    .direct_offer_placement(
+                        "node",
+                        "codex-after-input",
+                        &offer.delivery_id,
+                        "recipient-window",
+                        offer.direct_offer_reference.as_deref(),
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            end_report().await;
+            collect_expired();
+            assert!(
+                fixture
+                    .transport
+                    .connections
+                    .direct_offer_placement(
+                        "node",
+                        "codex-after-input",
+                        &offer.delivery_id,
+                        "recipient-window",
+                        offer.direct_offer_reference.as_deref(),
+                    )
+                    .is_err(),
+                "a finished history check must be collected after expiry"
+            );
+            end_report().await;
+            fixture.transport.push_direct_node("node", None).await;
+            while let Some(frame) = replacement.next().now_or_never() {
+                let frame = frame
+                    .expect("the original subscription remains open")
+                    .unwrap();
+                if frame.delivery_id == offer.delivery_id {
+                    assert_eq!(
+                        frame.action.as_known(),
+                        Some(DeliveryAction::WithdrawDirect)
+                    );
+                    assert!(frame.message.as_option().is_none());
+                }
+            }
+            assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         }
-        assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         return;
     }
 
