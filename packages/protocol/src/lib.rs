@@ -63,6 +63,9 @@ pub const CODE_ENROLLMENT_CAPABILITY: &str = "auth.code-enrollment";
 /// Capability for generation-aware Worker handshakes, subscriptions and receipts.
 pub const WORKER_CONNECTION_CAPABILITY: &str = "worker.connection-generation";
 
+/// Capability for reconnecting a seat when its recorded window has disappeared.
+pub const WORKER_WINDOW_RECONNECT_CAPABILITY: &str = "worker.window-reconnect";
+
 /// Capability for exchanging a locally verified binding for a Member credential.
 pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
 

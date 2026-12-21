@@ -702,6 +702,7 @@ fn worker_peer(
         azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
+        capabilities.push(azami_protocol::WORKER_WINDOW_RECONNECT_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY.to_owned());
@@ -1295,6 +1296,17 @@ impl WorkerService for WorkerTransport {
         let generation = request.connection_generation.clone();
         let sequence = request.sequence;
         use azami_protocol::azami::v1::report_observations_request::Report;
+        let reconnects = match &request.report {
+            Some(Report::Snapshot(snapshot)) => snapshot
+                .panes
+                .iter()
+                .filter_map(reconnect::observed_reconnect)
+                .collect(),
+            Some(Report::PaneUpdated(pane)) => reconnect::observed_reconnect(pane)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         let snapshot = match &request.report {
             Some(Report::Snapshot(snapshot)) => Some(snapshot),
             _ => None,
@@ -1354,6 +1366,15 @@ impl WorkerService for WorkerTransport {
         drop(authorization);
         drop(_observations);
         drop(_admission);
+        if matches!(response.outcome, Some(azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(accepted)) if accepted == sequence)
+        {
+            for mut request in reconnects {
+                request.connection_generation.clone_from(&generation);
+                if let Err(error) = self.reconnect_observed_seat(&ctx, request).await {
+                    tracing::warn!(%error, "Could not recover a seat from the current observation");
+                }
+            }
+        }
         let _observation_response = notice_transport
             .zip(lost_windows.filter(|windows| !windows.is_empty()))
             .map(|(transport, windows)| {

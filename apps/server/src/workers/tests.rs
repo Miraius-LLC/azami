@@ -630,6 +630,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                         "source",
                         (origin, &source_digest),
                         &[("remote".into(), "pane".into())],
+                        None,
                     )
                     .await
                     .unwrap()
@@ -698,7 +699,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                    Ok((guard, false))
+                    Ok((guard, false, None))
                 },
                 None,
             )
@@ -2135,6 +2136,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         member_id: member.0.clone(),
         pane_id: caller_binding.pane_id,
         session_id: caller_binding.session_id,
+        window_id: caller_binding.window_id,
         placement_event: placement_event.unwrap(),
     };
     assert!(transport.recheck_member_credential(&caller_headers, &caller_seat));

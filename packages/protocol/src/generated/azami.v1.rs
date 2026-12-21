@@ -10763,6 +10763,18 @@ pub struct ReconnectMemberSeatRequest {
     pub sources: ::buffa::alloc::vec::Vec<reconnect_member_seat_request::Source>,
     /// Field 7: `lookup`
     pub lookup: bool,
+    /// Field 8: `destination_window_id`
+    pub destination_window_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 9: `preview`
+    pub preview: bool,
+    /// Retained to refuse requests from candidates that used a reusable pane ID.
+    ///
+    /// Field 10: `allow_replaced_window`
+    pub allow_replaced_window: bool,
+    /// An active Team name may narrow read-only preview.
+    ///
+    /// Field 11: `team_name`
+    pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10776,6 +10788,10 @@ impl ::core::fmt::Debug for ReconnectMemberSeatRequest {
             .field("foreground_launch", &self.foreground_launch)
             .field("sources", &self.sources)
             .field("lookup", &self.lookup)
+            .field("destination_window_id", &self.destination_window_id)
+            .field("preview", &self.preview)
+            .field("allow_replaced_window", &self.allow_replaced_window)
+            .field("team_name", &self.team_name)
             .finish()
     }
 }
@@ -10785,6 +10801,28 @@ impl ReconnectMemberSeatRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReconnectMemberSeatRequest";
+}
+impl ReconnectMemberSeatRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::destination_window_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_destination_window_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.destination_window_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::team_name`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_team_name(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.team_name = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReconnectMemberSeatRequest);
 impl ::buffa::MessageName for ReconnectMemberSeatRequest {
@@ -10842,6 +10880,18 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         if self.lookup {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.destination_window_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.preview {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if self.allow_replaced_window {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if let Some(ref v) = self.team_name {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10882,6 +10932,18 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         }
         if self.lookup {
             ::buffa::types::put_bool_field(7u32, self.lookup, buf);
+        }
+        if let Some(ref v) = self.destination_window_id {
+            ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        if self.preview {
+            ::buffa::types::put_bool_field(9u32, self.preview, buf);
+        }
+        if self.allow_replaced_window {
+            ::buffa::types::put_bool_field(10u32, self.allow_replaced_window, buf);
+        }
+        if let Some(ref v) = self.team_name {
+            ::buffa::types::put_string_field(11u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10954,6 +11016,44 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
                 )?;
                 self.lookup = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .destination_window_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.preview = ::buffa::types::decode_bool(buf)?;
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.allow_replaced_window = ::buffa::types::decode_bool(buf)?;
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .team_name
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10969,6 +11069,10 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         self.foreground_launch.clear();
         self.sources.clear();
         self.lookup = false;
+        self.destination_window_id = ::core::option::Option::None;
+        self.preview = false;
+        self.allow_replaced_window = false;
+        self.team_name = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10993,6 +11097,7 @@ pub mod reconnect_member_seat_request {
         EXIT_EVIDENCE_ALIVE = 2i32,
         EXIT_EVIDENCE_UNKNOWN = 3i32,
         EXIT_EVIDENCE_DIFFERENT_HERDR = 4i32,
+        EXIT_EVIDENCE_SAME_CONVERSATION = 5i32,
     }
     impl ExitEvidence {
         ///Idiomatic alias for [`Self::EXIT_EVIDENCE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -11010,6 +11115,9 @@ pub mod reconnect_member_seat_request {
         ///Idiomatic alias for [`Self::EXIT_EVIDENCE_DIFFERENT_HERDR`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const DifferentHerdr: Self = Self::EXIT_EVIDENCE_DIFFERENT_HERDR;
+        ///Idiomatic alias for [`Self::EXIT_EVIDENCE_SAME_CONVERSATION`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const SameConversation: Self = Self::EXIT_EVIDENCE_SAME_CONVERSATION;
     }
     impl ::core::default::Default for ExitEvidence {
         fn default() -> Self {
@@ -11024,6 +11132,9 @@ pub mod reconnect_member_seat_request {
                 2i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_ALIVE),
                 3i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_UNKNOWN),
                 4i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_HERDR),
+                5i32 => {
+                    ::core::option::Option::Some(Self::EXIT_EVIDENCE_SAME_CONVERSATION)
+                }
                 _ => ::core::option::Option::None,
             }
         }
@@ -11037,6 +11148,9 @@ pub mod reconnect_member_seat_request {
                 Self::EXIT_EVIDENCE_ALIVE => "EXIT_EVIDENCE_ALIVE",
                 Self::EXIT_EVIDENCE_UNKNOWN => "EXIT_EVIDENCE_UNKNOWN",
                 Self::EXIT_EVIDENCE_DIFFERENT_HERDR => "EXIT_EVIDENCE_DIFFERENT_HERDR",
+                Self::EXIT_EVIDENCE_SAME_CONVERSATION => {
+                    "EXIT_EVIDENCE_SAME_CONVERSATION"
+                }
             }
         }
         fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -11056,6 +11170,9 @@ pub mod reconnect_member_seat_request {
                 "EXIT_EVIDENCE_DIFFERENT_HERDR" => {
                     ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_HERDR)
                 }
+                "EXIT_EVIDENCE_SAME_CONVERSATION" => {
+                    ::core::option::Option::Some(Self::EXIT_EVIDENCE_SAME_CONVERSATION)
+                }
                 _ => ::core::option::Option::None,
             }
         }
@@ -11066,11 +11183,15 @@ pub mod reconnect_member_seat_request {
                 Self::EXIT_EVIDENCE_ALIVE,
                 Self::EXIT_EVIDENCE_UNKNOWN,
                 Self::EXIT_EVIDENCE_DIFFERENT_HERDR,
+                Self::EXIT_EVIDENCE_SAME_CONVERSATION,
             ]
         }
     }
     #[derive(Clone, PartialEq, Default)]
     pub struct Source {
+        /// A verified conversation UUID for SAME_CONVERSATION. Older peers may
+        /// provide the provider's recorded session binding instead.
+        ///
         /// Field 1: `session_id`
         pub session_id: ::buffa::alloc::string::String,
         /// Field 2: `evidence`
@@ -11379,6 +11500,7 @@ pub mod reconnect_member_seat_response {
         OUTCOME_DIFFERENT_HERDR = 7i32,
         OUTCOME_DESTINATION_PENDING = 8i32,
         OUTCOME_CANNOT_CONFIRM = 9i32,
+        OUTCOME_ELIGIBLE = 10i32,
     }
     impl Outcome {
         ///Idiomatic alias for [`Self::OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -11411,6 +11533,9 @@ pub mod reconnect_member_seat_response {
         ///Idiomatic alias for [`Self::OUTCOME_CANNOT_CONFIRM`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const CannotConfirm: Self = Self::OUTCOME_CANNOT_CONFIRM;
+        ///Idiomatic alias for [`Self::OUTCOME_ELIGIBLE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Eligible: Self = Self::OUTCOME_ELIGIBLE;
     }
     impl ::core::default::Default for Outcome {
         fn default() -> Self {
@@ -11430,6 +11555,7 @@ pub mod reconnect_member_seat_response {
                 7i32 => ::core::option::Option::Some(Self::OUTCOME_DIFFERENT_HERDR),
                 8i32 => ::core::option::Option::Some(Self::OUTCOME_DESTINATION_PENDING),
                 9i32 => ::core::option::Option::Some(Self::OUTCOME_CANNOT_CONFIRM),
+                10i32 => ::core::option::Option::Some(Self::OUTCOME_ELIGIBLE),
                 _ => ::core::option::Option::None,
             }
         }
@@ -11448,6 +11574,7 @@ pub mod reconnect_member_seat_response {
                 Self::OUTCOME_DIFFERENT_HERDR => "OUTCOME_DIFFERENT_HERDR",
                 Self::OUTCOME_DESTINATION_PENDING => "OUTCOME_DESTINATION_PENDING",
                 Self::OUTCOME_CANNOT_CONFIRM => "OUTCOME_CANNOT_CONFIRM",
+                Self::OUTCOME_ELIGIBLE => "OUTCOME_ELIGIBLE",
             }
         }
         fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -11480,6 +11607,9 @@ pub mod reconnect_member_seat_response {
                 "OUTCOME_CANNOT_CONFIRM" => {
                     ::core::option::Option::Some(Self::OUTCOME_CANNOT_CONFIRM)
                 }
+                "OUTCOME_ELIGIBLE" => {
+                    ::core::option::Option::Some(Self::OUTCOME_ELIGIBLE)
+                }
                 _ => ::core::option::Option::None,
             }
         }
@@ -11495,6 +11625,7 @@ pub mod reconnect_member_seat_response {
                 Self::OUTCOME_DIFFERENT_HERDR,
                 Self::OUTCOME_DESTINATION_PENDING,
                 Self::OUTCOME_CANNOT_CONFIRM,
+                Self::OUTCOME_ELIGIBLE,
             ]
         }
     }
@@ -12823,6 +12954,10 @@ pub struct ObservedSession {
     ///
     /// Field 7: `window_rebind_verified`
     pub window_rebind_verified: bool,
+    /// A native conversation verified in the same foreground as this observation.
+    ///
+    /// Field 8: `reconnect_source`
+    pub reconnect_source: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12836,6 +12971,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("foreground_launch", &self.foreground_launch)
             .field("owned_launch", &self.owned_launch)
             .field("window_rebind_verified", &self.window_rebind_verified)
+            .field("reconnect_source", &self.reconnect_source)
             .finish()
     }
 }
@@ -12875,6 +13011,16 @@ impl ObservedSession {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.foreground_launch = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::reconnect_source`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_reconnect_source(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.reconnect_source = Some(value.into());
         self
     }
 }
@@ -12924,6 +13070,9 @@ impl ::buffa::Message for ObservedSession {
         if self.window_rebind_verified {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.reconnect_source {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12959,6 +13108,9 @@ impl ::buffa::Message for ObservedSession {
         }
         if self.window_rebind_verified {
             ::buffa::types::put_bool_field(7u32, self.window_rebind_verified, buf);
+        }
+        if let Some(ref v) = self.reconnect_source {
+            ::buffa::types::put_string_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -13041,6 +13193,18 @@ impl ::buffa::Message for ObservedSession {
                 )?;
                 self.window_rebind_verified = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .reconnect_source
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -13056,6 +13220,7 @@ impl ::buffa::Message for ObservedSession {
         self.foreground_launch = ::core::option::Option::None;
         self.owned_launch = ::buffa::MessageField::none();
         self.window_rebind_verified = false;
+        self.reconnect_source = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53217,6 +53382,18 @@ pub mod __buffa {
             >,
             /// Field 7: `lookup`
             pub lookup: bool,
+            /// Field 8: `destination_window_id`
+            pub destination_window_id: ::core::option::Option<&'a str>,
+            /// Field 9: `preview`
+            pub preview: bool,
+            /// Retained to refuse requests from candidates that used a reusable pane ID.
+            ///
+            /// Field 10: `allow_replaced_window`
+            pub allow_replaced_window: bool,
+            /// An active Team name may narrow read-only preview.
+            ///
+            /// Field 11: `team_name`
+            pub team_name: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReconnectMemberSeatRequestView<'a> {
@@ -53317,6 +53494,38 @@ pub mod __buffa {
                         )?;
                         view.lookup = ::buffa::types::decode_bool(&mut cur)?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.destination_window_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.preview = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.allow_replaced_window = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -53385,6 +53594,12 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     lookup: self.lookup,
+                    destination_window_id: self
+                        .destination_window_id
+                        .map(|s| s.to_string()),
+                    preview: self.preview,
+                    allow_replaced_window: self.allow_replaced_window,
+                    team_name: self.team_name.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53442,6 +53657,18 @@ pub mod __buffa {
                 if self.lookup {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if let Some(ref v) = self.destination_window_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if self.preview {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if self.allow_replaced_window {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if let Some(ref v) = self.team_name {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53487,6 +53714,22 @@ pub mod __buffa {
                 }
                 if self.lookup {
                     ::buffa::types::put_bool_field(7u32, self.lookup, buf);
+                }
+                if let Some(ref v) = self.destination_window_id {
+                    ::buffa::types::put_string_field(8u32, v, buf);
+                }
+                if self.preview {
+                    ::buffa::types::put_bool_field(9u32, self.preview, buf);
+                }
+                if self.allow_replaced_window {
+                    ::buffa::types::put_bool_field(
+                        10u32,
+                        self.allow_replaced_window,
+                        buf,
+                    );
+                }
+                if let Some(ref v) = self.team_name {
+                    ::buffa::types::put_string_field(11u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53633,6 +53876,30 @@ pub mod __buffa {
             pub fn lookup(&self) -> bool {
                 self.0.reborrow().lookup
             }
+            /// Field 8: `destination_window_id`
+            #[must_use]
+            pub fn destination_window_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().destination_window_id
+            }
+            /// Field 9: `preview`
+            #[must_use]
+            pub fn preview(&self) -> bool {
+                self.0.reborrow().preview
+            }
+            /// Retained to refuse requests from candidates that used a reusable pane ID.
+            ///
+            /// Field 10: `allow_replaced_window`
+            #[must_use]
+            pub fn allow_replaced_window(&self) -> bool {
+                self.0.reborrow().allow_replaced_window
+            }
+            /// An active Team name may narrow read-only preview.
+            ///
+            /// Field 11: `team_name`
+            #[must_use]
+            pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().team_name
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReconnectMemberSeatRequestView<'static>>,
@@ -53667,6 +53934,9 @@ pub mod __buffa {
             use super::*;
             #[derive(Clone, Debug, Default)]
             pub struct SourceView<'a> {
+                /// A verified conversation UUID for SAME_CONVERSATION. Older peers may
+                /// provide the provider's recorded session binding instead.
+                ///
                 /// Field 1: `session_id`
                 pub session_id: &'a str,
                 /// Field 2: `evidence`
@@ -53903,6 +54173,9 @@ pub mod __buffa {
                 pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
                     self.0.into_bytes()
                 }
+                /// A verified conversation UUID for SAME_CONVERSATION. Older peers may
+                /// provide the provider's recorded session binding instead.
+                ///
                 /// Field 1: `session_id`
                 #[must_use]
                 pub fn session_id(&self) -> &'_ str {
@@ -56854,6 +57127,10 @@ pub mod __buffa {
             ///
             /// Field 7: `window_rebind_verified`
             pub window_rebind_verified: bool,
+            /// A native conversation verified in the same foreground as this observation.
+            ///
+            /// Field 8: `reconnect_source`
+            pub reconnect_source: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedSessionView<'a> {
@@ -56965,6 +57242,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.reconnect_source = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -57009,6 +57295,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     window_rebind_verified: self.window_rebind_verified,
+                    reconnect_source: self.reconnect_source.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -57052,6 +57339,9 @@ pub mod __buffa {
                 if self.window_rebind_verified {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if let Some(ref v) = self.reconnect_source {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -57092,6 +57382,9 @@ pub mod __buffa {
                         self.window_rebind_verified,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.reconnect_source {
+                    ::buffa::types::put_string_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -57241,6 +57534,13 @@ pub mod __buffa {
             #[must_use]
             pub fn window_rebind_verified(&self) -> bool {
                 self.0.reborrow().window_rebind_verified
+            }
+            /// A native conversation verified in the same foreground as this observation.
+            ///
+            /// Field 8: `reconnect_source`
+            #[must_use]
+            pub fn reconnect_source(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().reconnect_source
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>

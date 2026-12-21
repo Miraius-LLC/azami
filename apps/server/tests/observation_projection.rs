@@ -17,6 +17,7 @@ fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
             agent_runtime_id: None,
             activity: None,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     }
 }
@@ -54,7 +55,7 @@ fn reconnect_fences_old_reports_and_requires_a_new_snapshot() {
             "node-a",
             "second",
             1,
-            ObservationReport::PaneUpdated(pane("pane-a", "session-b"))
+            ObservationReport::PaneUpdated(Box::new(pane("pane-a", "session-b")))
         ),
         ReportOutcome::SnapshotRequired
     );
@@ -101,7 +102,7 @@ fn a_gap_requires_a_newer_snapshot_and_expiry_fences_the_connection() {
         "node-a",
         "first",
         5,
-        ObservationReport::PaneUpdated(pane("pane-a", "session-a")),
+        ObservationReport::PaneUpdated(Box::new(pane("pane-a", "session-a"))),
     );
     view.expire("first");
     assert!(matches!(view.pane("pane-a"), PaneView::Stale(_)));
@@ -144,7 +145,7 @@ fn retries_and_activity_changes_preserve_an_unaffected_binding() {
             "node-a",
             "first",
             2,
-            ObservationReport::PaneUpdated(original)
+            ObservationReport::PaneUpdated(Box::new(original))
         ),
         ReportOutcome::Accepted
     );
@@ -153,7 +154,7 @@ fn retries_and_activity_changes_preserve_an_unaffected_binding() {
             "node-a",
             "first",
             3,
-            ObservationReport::PaneUpdated(pane("pane-b", "session-b"))
+            ObservationReport::PaneUpdated(Box::new(pane("pane-b", "session-b")))
         ),
         ReportOutcome::Accepted
     );
@@ -173,7 +174,7 @@ fn retries_and_activity_changes_preserve_an_unaffected_binding() {
         "node-a",
         "first",
         4,
-        ObservationReport::PaneUpdated(pane("pane-a", "replacement")),
+        ObservationReport::PaneUpdated(Box::new(pane("pane-a", "replacement"))),
     );
     let PaneView::Current(binding) = view.pane("pane-a") else {
         panic!("expected the replacement binding");
@@ -200,7 +201,7 @@ fn reported_continuity_loss_stays_stale_until_a_fresh_snapshot() {
             "node-a",
             "first",
             3,
-            ObservationReport::PaneUpdated(pane("pane-a", "session-b"))
+            ObservationReport::PaneUpdated(Box::new(pane("pane-a", "session-b")))
         ),
         ReportOutcome::SnapshotRequired
     );
@@ -259,7 +260,7 @@ fn replacing_a_foreground_launch_invalidates_its_binding_revision() {
             "node",
             "generation",
             2,
-            ObservationReport::PaneUpdated(observed('b'))
+            ObservationReport::PaneUpdated(Box::new(observed('b')))
         ),
         ReportOutcome::Accepted
     );

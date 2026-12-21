@@ -895,6 +895,8 @@ pub fn suspend_aware_now() -> Option<Duration> {
 /// The authenticated transport for one Worker connection generation.
 #[derive(Clone)]
 pub struct ConnectedWorker {
+    origin: Uri,
+    window_reconnect_supported: bool,
     node_id: String,
     generation: String,
     observations_supported: bool,
@@ -1255,6 +1257,16 @@ impl ConnectedWorker {
 
     pub fn supports_owned_task_delivery(&self) -> bool {
         self.owned_task_delivery_supported && self.delivery_input_supported
+    }
+
+    /// The deployment to which this Worker is connected.
+    pub fn origin(&self) -> &Uri {
+        &self.origin
+    }
+
+    /// Whether this Server can authorize a window-aware reconnect.
+    pub fn supports_window_reconnect(&self) -> bool {
+        self.window_reconnect_supported
     }
 
     pub fn node_id(&self) -> &str {
@@ -2437,6 +2449,12 @@ impl Client {
             .iter()
             .any(|capability| capability == azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
         Ok(ConnectedWorker {
+            origin: self.origin.clone(),
+            window_reconnect_supported: response
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == azami_protocol::WORKER_WINDOW_RECONNECT_CAPABILITY),
             node_id: worker.node_id,
             generation: worker.generation,
             owned_task_delivery_supported: owned_receipts_supported

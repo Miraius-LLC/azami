@@ -340,6 +340,14 @@ impl CurrentSeat {
     }
 
     pub(super) async fn role(&self, tx: &mut LedgerTransaction) -> Result<RoleId, LedgerError> {
+        self.role_with_window(tx).await.map(|(role, _)| role)
+    }
+
+    pub(super) async fn role_with_window(
+        &self,
+        tx: &mut LedgerTransaction,
+    ) -> Result<(RoleId, Option<String>), LedgerError> {
+        let mut window = None;
         let mut event_id = self.placement_event_id.clone();
         let mut before = None;
         let member = MemberId(self.member_id.clone());
@@ -374,23 +382,34 @@ impl CurrentSeat {
                 RunTransition::ChangeSeat(SeatingChange::Add {
                     role,
                     member: placed,
-                    ..
+                    binding,
                 })
                 | RunTransition::ChangeSeat(SeatingChange::Reseat {
                     destination: role,
                     member: placed,
+                    binding,
                     ..
                 })
                 | RunTransition::ChangeSeat(SeatingChange::Transfer {
                     role,
                     successor: placed,
+                    binding,
                     ..
-                }) if placed == member => return Ok(role),
+                }) if placed == member => {
+                    if before.is_none() && binding.session_id == self.session_id {
+                        window = binding.window_id;
+                    }
+                    return Ok((role, window));
+                }
                 RunTransition::MemberRebound {
                     member: placed,
                     previous_placement,
+                    destination,
                     ..
                 } if placed == member => {
+                    if before.is_none() {
+                        window = destination.window_id;
+                    }
                     before = Some(row.sequence);
                     event_id = previous_placement;
                 }
@@ -434,6 +453,82 @@ pub(super) async fn current_seats_at(
                 .fetch_all(conn)
                 .await
         }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+pub(super) async fn current_pane_seats(
+    tx: &mut LedgerTransaction,
+    node: &str,
+    pane: &str,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats!("seat.node_id = $1 AND seat.pane_id = $2");
+    macro_rules! read {
+        ($connection:expr) => {
+            sqlx::query_as(SQL)
+                .bind(node)
+                .bind(pane)
+                .fetch_all($connection)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+pub(super) fn only_replaced_source_seats(
+    seats: &[CurrentSeat],
+    observation: &super::ObservedCreateSource,
+) -> bool {
+    let destination = &observation.binding;
+    !seats.is_empty()
+        && seats.iter().all(|seat| {
+            seat.node_id == destination.node_id
+                && seat.pane_id == destination.pane_id
+                && !seat.session_id.is_empty()
+                && seat.session_id != destination.session_id
+                && seat
+                    .window_id
+                    .as_ref()
+                    .is_some_and(|window| !observation.current_windows.contains(window))
+        })
+}
+
+pub(super) async fn reconnect_source_seats(
+    tx: &mut LedgerTransaction,
+    node: &str,
+    session: &str,
+    team: Option<&RunId>,
+    uuid: Option<&str>,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats!(
+        "seat.node_id = $1
+        AND (seat.session_id = $2 OR seat.session_id = $4 OR seat.session_id LIKE $5)
+        AND seat.window_id IS NOT NULL AND seat.session_id <> ''
+        AND (CAST($3 AS TEXT) IS NULL OR seat.team_id = $3)
+        ORDER BY seat.team_id, seat.member_id"
+    );
+    let provider_binding =
+        uuid.map(|uuid| serde_json::json!(["herdr:claude", "claude", uuid]).to_string());
+    let native_pattern = uuid.map(|uuid| format!("claude:tty:%:{uuid}"));
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as(SQL)
+                .bind(node)
+                .bind(session)
+                .bind(team.map(|team| team.0.as_str()))
+                .bind(provider_binding.as_deref())
+                .bind(native_pattern.as_deref())
+                .fetch_all($conn)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
     }
     .map_err(|_| LedgerError::Read)
 }

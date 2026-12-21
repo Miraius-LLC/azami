@@ -17,6 +17,7 @@ pub struct SessionObservation {
     pub activity: Option<String>,
     pub continuity_only: bool,
     pub foreground_launch: Option<String>,
+    pub reconnect_source: Option<String>,
 }
 
 impl SessionObservation {
@@ -76,7 +77,7 @@ impl PaneObservation {
     }
 
     // An independent launch is not a pane where a terminal window can reappear.
-    fn may_hide_window(&self) -> bool {
+    pub(crate) fn may_hide_window(&self) -> bool {
         self.window_id.is_none() && !self.is_independent_launch()
     }
 
@@ -105,7 +106,7 @@ impl PaneObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationReport {
     Snapshot(Vec<PaneObservation>),
-    PaneUpdated(PaneObservation),
+    PaneUpdated(Box<PaneObservation>),
     PaneRemoved(String),
     NativeWindowClosed(String),
     ContinuityLost,
@@ -559,7 +560,7 @@ impl ObservationProjection {
         }
         let changed = match report {
             ObservationReport::Snapshot(panes) => panes.as_slice(),
-            ObservationReport::PaneUpdated(pane) => std::slice::from_ref(pane),
+            ObservationReport::PaneUpdated(pane) => std::slice::from_ref(pane.as_ref()),
             _ => &[],
         };
         for pane in changed {
@@ -670,6 +671,7 @@ mod tests {
                 window_rebind_verified: false,
                 continuity_only: false,
                 foreground_launch: None,
+                reconnect_source: None,
                 session_id: session_id.into(),
                 agent_runtime_id: None,
                 activity: None,
@@ -812,7 +814,7 @@ mod tests {
             (ReportOutcome::Accepted, vec![])
         );
         assert_eq!(
-            push(7, ObservationReport::PaneUpdated(pane)),
+            push(7, ObservationReport::PaneUpdated(Box::new(pane))),
             (ReportOutcome::Accepted, vec![])
         );
         assert_eq!(
@@ -884,7 +886,7 @@ mod tests {
         assert!(
             advance(
                 4,
-                ObservationReport::PaneUpdated(native(window)),
+                ObservationReport::PaneUpdated(Box::new(native(window))),
                 Some(&seated)
             )
             .is_empty()
@@ -943,7 +945,7 @@ mod tests {
         advance(
             &mut projection,
             3,
-            ObservationReport::PaneUpdated(unidentified),
+            ObservationReport::PaneUpdated(Box::new(unidentified)),
         );
         assert_eq!(projection.window_still_absent(2, "lost-window"), None);
         projection.finish_window_loss(2, "lost-window", true);
@@ -966,7 +968,7 @@ mod tests {
         advance(
             &mut projection,
             5,
-            ObservationReport::PaneUpdated(seen_again),
+            ObservationReport::PaneUpdated(Box::new(seen_again)),
         );
         advance(&mut projection, 6, ObservationReport::PaneRemoved(pane));
         assert_eq!(
@@ -1049,13 +1051,13 @@ mod tests {
             NODE,
             GENERATION,
             2,
-            ObservationReport::PaneUpdated(foreground),
+            ObservationReport::PaneUpdated(Box::new(foreground)),
         );
         projection.report(
             NODE,
             GENERATION,
             3,
-            ObservationReport::PaneUpdated(observed_pane("unrelated")),
+            ObservationReport::PaneUpdated(Box::new(observed_pane("unrelated"))),
         );
         assert_eq!(
             projection.observed_foreground(&anchor, &"a".repeat(64)),
@@ -1085,7 +1087,7 @@ mod tests {
             .current_binding_revision(NODE, PANE, SESSION)
             .unwrap()
             .clone();
-        let replacement = ObservationReport::PaneUpdated(observed_pane("session-b"));
+        let replacement = ObservationReport::PaneUpdated(Box::new(observed_pane("session-b")));
 
         assert_eq!(
             projection.report("node-b", GENERATION, 2, replacement),
@@ -1104,7 +1106,7 @@ mod tests {
                 NODE,
                 GENERATION,
                 2,
-                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+                ObservationReport::PaneUpdated(Box::new(observed_pane(SESSION))),
             ),
             ReportOutcome::Accepted
         );
@@ -1115,7 +1117,7 @@ mod tests {
         let mut projection = current_projection();
         let mut pane = observed_pane("session-b");
         pane.label = Some("Test pane".into());
-        let update = ObservationReport::PaneUpdated(pane.clone());
+        let update = ObservationReport::PaneUpdated(Box::new(pane.clone()));
 
         assert_eq!(
             projection.report(NODE, GENERATION, 2, update.clone()),
@@ -1134,7 +1136,7 @@ mod tests {
                 NODE,
                 GENERATION,
                 2,
-                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+                ObservationReport::PaneUpdated(Box::new(observed_pane(SESSION))),
             ),
             ReportOutcome::ConflictingSequence
         );
@@ -1210,7 +1212,7 @@ mod tests {
                 NODE,
                 GENERATION,
                 2,
-                ObservationReport::PaneUpdated(observed_pane("session-b")),
+                ObservationReport::PaneUpdated(Box::new(observed_pane("session-b"))),
             ),
             ReportOutcome::Accepted
         );
@@ -1229,7 +1231,7 @@ mod tests {
                 NODE,
                 GENERATION,
                 3,
-                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+                ObservationReport::PaneUpdated(Box::new(observed_pane(SESSION))),
             ),
             ReportOutcome::Accepted
         );
@@ -1280,7 +1282,7 @@ mod receipt_time_tests {
                 "node",
                 "generation",
                 2,
-                ObservationReport::PaneUpdated(pane("b")),
+                ObservationReport::PaneUpdated(Box::new(pane("b"))),
                 wall + Duration::from_secs(40),
                 tick + Duration::from_secs(40)
             ),
@@ -1296,7 +1298,7 @@ mod receipt_time_tests {
                 "node",
                 "generation",
                 4,
-                ObservationReport::PaneUpdated(pane("a")),
+                ObservationReport::PaneUpdated(Box::new(pane("a"))),
                 wall,
                 tick
             ),

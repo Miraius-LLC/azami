@@ -775,6 +775,8 @@ cli-agent-footer =
 
 cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、管理者に { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
 
+cli-error-member-reconnect-required = 席がまだ以前の窓を指しています。この会話で席をつなぎ直してから、元のコマンドを実行してください。
+
 cli-error-missing-target = { $flag } に空でない対象を指定してください。
 
 cli-error-conflicting-target = 位置引数と { $flag } の対象が一致していません。

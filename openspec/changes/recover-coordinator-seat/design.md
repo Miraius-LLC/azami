@@ -2,261 +2,249 @@
 
 ## Context
 
-The verified coordinator can [rebind another Member](../rebind-member-session/design.md).
-If the coordinator's own binding changes, that operation has no
-authorized Member caller. This can occur after a session change during
-Remote Control or after an agent restart. Preserve the logical
-coordinator identity and change just its verified placement.
+An enrolled Worker already mediates `azami member reconnect` from a
+verified local caller and uses the shared rebind write. Its original
+[same-pane workflow](../archive/2026-12-21-reconnect-member-seat/design.md)
+covers a fresh conversation after the old process ends, with retained
+launch history for the same live terminal instance. Its Server handler
+rejects a source binding equal to the destination, even when only the
+window address changed. See
+[local caller verification](../../../apps/worker/src/reconnect.rs#L142) and
+[Server reconnect](../../../apps/server/src/workers/reconnect.rs#L94).
 
-Enrolled create permits a narrow Worker action to create a new Team
-after verifying its enrollment and vacant initial targets. A Worker
-observation of a new process in an old target supplies location and
-session evidence. It does not prove that the new process inherits the
-old coordinator's authority over existing Tasks and private Messages.
-See `apps/server/src/run_commands.rs:301–329,370–398` and
-`packages/storage/src/ledger.rs:1015–1060`.
+A terminal host restart can recreate its socket and all of its window
+IDs. In Herdr the window ID includes a namespace derived from the
+socket's canonical path and filesystem identity. The same conversation
+then appears under a new window ID. In a mixed view, native and plugin
+evidence may describe that same foreground process. If a previously
+verified alias still preserves the old window ID, ordinary delivery can
+use it. An absent alias leaves a stale seat that needs reconnect.
 
-## Authority and workflow
+## Recover the verified foreground
 
-Use a separate change because this moves the Team's highest Member
-authority. Reuse the rebind writer, placement Event and target
-confirmation rather than adding a second write path. Enable a narrow
-owner recovery intent on the same CLI verb:
+Make recovery event-driven. Use an existing Worker observation update
+that establishes a current, unique foreground attachment at the
+replacement window. Run recovery once for the resulting proof after the
+Server accepts that observation. A complete Snapshot after reconnect
+can establish it. A later delta can also establish it, including when
+the last competing launch disappears. Unchanged heartbeats and repeated
+published facts do not trigger another attempt. Coalesce native and
+plugin reports of the same PID and process start identity, and require
+agreement on the UUID. Keep this within the existing observation and
+reconnect path without a periodic scan or persistent retry queue.
 
-```sh
-azami member rebind MEMBER TARGET --team TEAM-ID --operator
-```
+For a verified local caller, extend `azami member reconnect [--team
+TEAM-ID]` to use the same proof and the same writer. It remains the
+fallback when the eligible observation transition did not complete a
+move. The earlier same-pane fresh-launch case keeps its prior proof
+requirements. Automatic recovery covers the same provider conversation
+UUID, including reopening it under that identity when an alias is absent.
 
-The owning Operator first reads the existing authorized picker view and
-selects the coordinator's verified new session. If the Team ID is
-unknown, `azami team list --operator` supplies IDs for Teams the
-Operator owns. The picker shows the
-immutable Team ID, coordinator Member and Role, old placement and
-candidate's Node, TargetId, optional display label and short session
-identity. It discloses that the new session will receive management
-authority and access to the same Member's unexpired private Messages.
-It produces the exact confirmation reference required by the command.
-The explicit write is the confirmation, with no extra approval step.
-Use the existing Operator authentication flow and omit credentials from
-the command text and output.
+Protect the old Member's authority over Task reads and writes,
+coordinator operations, private Messages and automatic input. Under
+[ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md#rules),
+the provider supplies observations and the Worker verifies continuity.
+Enrollment is the authorization for that Worker to attest a seat move
+on its own Node. The Server can verify the enrollment, the source
+placement, and the current destination observation. It cannot
+independently establish that two local conversations share a lineage.
+The protected enrollment of the same OS account is the trust boundary
+for that statement, including for coordinator seats.
 
-Use the owner-only recovery intent for issuing the picker confirmation
-reference, executing recovery and reconciling the original Command ID.
-At each entry point verify that the authenticated Operator currently owns
-the Team. The general Seat authorization also grants access to a seated
-coordinator and therefore cannot authorize any of these three operations.
+For automatic recovery, verify the actual foreground process, its OS
+UID and start identity, and its runtime-owned registration and native
+route. A manual request also uses the same-user local Worker connection
+and verifies the kernel caller's ancestry against that foreground.
+Compare raw views by PID and start identity first, then by the verified
+UUID. Two live launches claiming a UUID are ambiguous even if they have
+the same pane label or transcript. A child agent, background attachment,
+or a stale or contradictory observation cannot supply proof. The
+current projection must establish that the previous placement's window
+is gone. A transient gap or an inaccessible runtime must not count as
+absence.
 
-The operator form targets the active Team's recorded coordinator only.
-It requires the same enrolled Node and opaque TargetId, a current
-complete observation of a verified different session, and evidence
-that the old binding is no longer current. Missing session evidence,
-an unavailable Worker or a Node enrolled under a new identity cannot
-establish continuity. If the owner needs to move to a different target,
-the existing seating flow can establish a new coordinator under its
-own rules. This recovery does not offer automatic discovery by label or
-a destructive fallback.
+### Join a legacy binding to the local conversation
 
-The existing seated Member form restores another Member. The explicit
-owner intent here requires the current owning Operator. An ordinary
-Member, another Operator and a Worker credential cannot request,
-preview or reconcile that intent. A CLI refusal does not switch
-credentials. The separate [same-pane reconnect design](../archive/2026-12-21-reconnect-member-seat/design.md)
-defines the narrow evidence under which a replacement conversation can
-recover itself. When that evidence is unavailable, the owning Operator
-uses the command described here.
+The old Ledger binding may have no UID, store path or launch history.
+Use the authenticated origin and enrolled Node as the scope of the
+source lookup. At the Worker, use that enrollment's OS-account-scoped
+credential and state, the OS-confirmed UID of the current foreground,
+and the canonical Claude store used by that process. Read the live
+per-PID Claude registration using the existing
+[registration reader](../../../apps/worker/src/claude/mod.rs#L983).
+Resolve the exact UUID in the process's effective store using the
+existing [store and transcript resolver](../../../apps/worker/src/claude/mod.rs#L854).
+Confirm that the registration and active native route identify that
+foreground launch, and that the unique transcript is owned by that UID
+in the resolved store. A matching environment marker, resume argument
+or transcript filename is insufficient on its own.
 
-## Commit and retire the correct placement
+For a legacy seat with no stored owner or store, qualify only the
+regular store of the same enrolled OS account, resolved from the
+Worker's account rather than a request-supplied path. Require the live
+process to use that store. A custom store qualifies only when existing
+local evidence of that source binding also establishes the same store.
+Generate the legacy provider binding for the verified UUID with the
+existing binding encoder and require an exact match with the old
+recorded binding on that Node. Keep provider spelling and local paths
+out of new Server policy and output. For a supported seat this works
+without a previous PID, provider socket path or saved alias. Different stores without evidence connecting the old seat, a known
+change of OS account, unsupported bindings and competing live launches
+fall back to the existing recovery behavior.
 
-Pin the same tuple as ordinary rebind. It contains the Team, Member,
-old placement Event, target, verified new binding and its revision.
-At the shared writer, recheck the owning Operator, active Team,
-recorded coordinator, Worker registration and the exact current
-observations. Keep the shared observation guard through COMMIT or
-rollback, including synchronous disconnect visibility. A subsequent
-read may not substitute a new tuple for what was confirmed.
+The Server cannot reconstruct the historical UID or store from such a
+legacy binding. This case relies on the approved delegation to the
+user-scoped Worker on the recorded Node and the continued use of that
+account's protected enrollment. The old binding cannot attest a
+credential moved between OS accounts. Qualify the ordinary case with a
+real resumed Claude conversation and a legacy binding without UID or
+store fields. Verify that a second live process or an alternate store
+using the same UUID does not recover the seat.
 
-Install one new placement for the same Member and Role. Keep Task
-IDs, Reports and private Message endpoints. Current Member command
-proofs check the new placement Event and binding. An old proof
-cannot read or write, and an old session that comes back cannot
-obtain a fresh Prepare for its retired placement. Keep old Delivery
-admissions and Receipts in their own histories. If the operator
-loses the response, use the original Command ID and the existing
-read-only outcome inspection, with current owner authorization.
-The confirmation never mints a Member credential.
+The Worker submits a claim for its verified caller and source binding.
+`--team` narrows selection to one eligible placement and does not supply
+a target or a Member. If the selection is ambiguous, return only eligible
+Team IDs through the existing reconnect diagnostics. No Operator token
+is given to or requested from the caller. If an older peer cannot
+express the lineage case, return the existing unsupported diagnostic.
 
-## Carry forward the current pending Message notice
+### Show the next action on the first ordinary command
 
-The seat change is authoritative even when no native route is
-ready. Preserve the original Message body, ID, Team and Member.
-The existing notice scan looks up a Delivery pinned to the earlier
-binding. It cannot deliver that ID to the new session simply because
-the logical recipient stays the same. See
-`packages/storage/src/ledger/message_notices.rs:304–328,411–506`
-and `domain/formation/src/run.rs:1547–1551`.
+Use the existing Member entry failure path for operations such as
+`azami task list` and `azami message read`. When a verified foreground
+caller has no current seat, reuse the reconnect candidate selection
+as a read-only check for the requested Team. Run it only on that
+failure path. When it confirms an eligible stale seat, the localized
+diagnostic explains that the caller's seat still refers to an old
+window and includes `azami member reconnect --team TEAM-ID` as a next
+command. With no Team selected and several eligible Teams, show only
+those verified for this caller. For unverified callers, unrelated
+Teams, unavailable evidence or an unsupported peer, keep the existing
+failure and reveal no recoverable seat. The ordinary command gets no
+seat authority from this advice.
 
-The notice projection has one row per Message write Command ID. Normal
-registration creates that row, and sweep can suppress it once its
-Delivery no longer matches the recorded placement. In the shared
-rebind writer, identify the eligible rows **before changing the
-placement**. For each row, resolve the Delivery ID it currently points
-to against the still-current old placement and the same logical
-recipient. Require a pending row, an unelapsed deadline by the database
-clock, a retained Message body and durable evidence that the current
-Delivery has no input admission. Each earlier handoff has already fenced
-its predecessor before admission. A reserved offer can be fenced if it
-has no admission.
+Return the same typed reason and `next_commands` in English, Japanese
+and JSON. Temporary loss of observation keeps the existing refresh
+guidance. The diagnostic commits no placement, reserves no Delivery
+and does not replay the failed command. The caller runs reconnect in
+the same foreground and can repeat the original command. An idle
+window can recover through the observation update, with the waiting
+Message delivered through the normal route.
 
-In that same transaction, fence the old Delivery against new offers and
-admission, append a fresh body-free Delivery for the verified new binding
-linked to its predecessor, and update just the Delivery reference on the
-existing notice row. The update must still match the Message Command ID,
-old Delivery ID and pending row. Commit this with the placement change.
-Preserve the row's original deadline and capacity slot, and carry the
-remaining attempt budget and retry schedule forward. Keep old Events
-and evidence. Ordinary notice registration is not used for a handoff.
-A scan that saw a prior pointer may still present an old offer.
-Reservation and admission must recheck the pointer and fence under
-the shared writer. If admission wins first, the notice stays with that
-Delivery. Sweep can only see the old placement with its old pointer or
-the new placement with the committed pointer for an eligible notice.
+## Commit one placement and wake existing delivery
 
-The existing scanner, binding check, input admission and native
-Receipt route send the replacement when ready. Preserve its old
-notice history and original five-minute deadline. In an A→B→C recovery,
-each write considers the current pointer. If B has no admission, delayed
-offers for A or B cannot gain admission and C can receive at most one
-input for that Message. If A or B has admission, no successor is issued.
-On a lost COMMIT reply, inspect the original rebind Command ID with
-current owner authority. Placement and notice handoffs share its
-durable outcome. Inspection does not repeat the write.
-An expired or capacity-skipped notice, a notice with accepted or uncertain input,
-or an ended Team supplies no replacement notice. A late Receipt stays
-on its original Delivery. No Task, cancellation notice or private body
-is copied or sent by this notice-specific rule. Existing Task
-recovery follows the common rebind rules. The result tells the
-coordinator to run `azami message read` from the restored Member seat
-for retained Messages even when there is no recoverable notice.
+Reuse the Worker reconnect intent and shared rebind writer. Select the
+source from the Ledger rather than from a client-supplied Member ID.
+Submit the automatic and manual cases to this one writer. The automatic
+case considers only old placements matching the verified source on
+that Node and can recover each independently. A Team with an occupied
+destination remains unchanged. Bind each write to the authenticated
+enrollment and deployment,
+current Worker generation, source placement Event and recorded binding,
+and destination target, window ID, binding, foreground proof and
+observation revision. Hold the existing observation guard through
+commit, and recheck the active Team, active enrollment, old placement
+and target occupancy under the writer. A target already occupied by a
+different Member of the Team cannot take the seat. A replay of the same
+Command ID resolves the original outcome. A different command based
+on the retired placement cannot advance it again.
 
-The companion held-notice work separates committed Message storage
-from current notice state in the sender's receipt and read-only
-Command ID lookup. Preserve the `notice_state` detail and
-`notice_status` summary. A binding mismatch, missing observation or
-retry can explain a hold. Those live reasons cannot prove that earlier
-input was never admitted. Terminal and uncertain outcomes retain
-precedence over live observations.
+### Start a separate Team after a provider restart
 
-While the original placement remains current in the Ledger, recovery
-of its original binding follows the ordinary retry rules with the
-original Delivery ID. Only the explicit owner recovery write can
-retire the original notice and schedule a replacement for the new
-binding. Once that write commits, seeing the retired binding again
-cannot reoffer its old notice. A read-only lookup reports the current notice without
-changing its destination or creating a retry. Keep raw recipient
-binding details out of the receipt. The companion held-notice probe
-(`7f79ee1e`) observed a recorded Message with a pending notice and no
-offer during a binding mismatch. On SQLite and PostgreSQL, restoring
-the original binding before expiry reoffered the same Delivery ID and
-reached a test socket. Without a Receipt its outcome stayed uncertain.
-With a different binding, the original offer stayed blocked. This
-evidence covers the ordinary path. The explicit handoff needs its own
-verification.
+A new UUID and a reused pane ID after a provider restart establish only
+the current caller's foreground. When the original conversation cannot
+be verified, restoring the previous seat requires an authorized rebind.
 
-## Terminal-independent contract
+An enrolled Team creation may use its own verified pane when all prior
+placements there refer to a different conversation in a known missing
+window. Apply that condition in both the picker and the writer. Creating
+the new Team leaves those old placements untouched.
 
-Use the existing WorkerHost target, session and observation contracts.
-The seat write does not examine a Herdr pane ID, name, or command.
-A provider must expose a stable target for that terminal instance and
-verify the current runtime binding. Binding verification ties CLI
-context and native routing to the enrolled local Worker and the live
-target. A process name, TTY path, PID, a UUID from the environment,
-or a startup hook alone is insufficient.
+### Implementation baseline
 
-An implementation for a host without Herdr must supply the existing
-Worker observation and local caller-resolution steps without Herdr
-configuration, socket or environment. The replacement then uses
-current session verification, Member entry and native Receipt
-handling as usual. Test both Claude Code and Codex with independent
-provider observations. The local context proof must identify the
-caller as part of the current observed target before Prepare. Reuse a
-verified runtime report or provider query rather than accepting a
-caller-supplied environment value. If Remote Control or a fresh Codex session
-cannot supply current proof through that provider, leave the seat
-unverified rather than assuming the visible conversation is current.
-This proposal does not assert that the shipped Herdr-dependent CLI
-can already seat from a plain terminal, or add a strict runtime lock
-around live clear and resume.
+Start from the integration line that has the window-bearing
+`SeatBinding` and `MemberRebound`, the durable `azami_delivery_seats`
+projection and the direct Delivery claim path. Its migration tail is
+SQLite 0024 and PostgreSQL 0020. A branch with the older three-field
+`SeatBinding` cannot implement an address-only move. On the integration
+line, reconnect still constructs a destination without a window and
+rejects a source with the same session. Extend that entry point,
+placement validation and same-Command-ID lookup to use the exact
+window and revision, then qualify the result on SQLite and PostgreSQL.
 
-### Remote Control acceptance
+A runtime branch without the existing reconnect RPC needs the prior
+reconnect implementation before it can take this extension. Keep that
+port separate from the new behavior and verify its existing same-pane
+recovery with the same schema history first. This change adds no
+separate migration or placement store.
 
-Before shipping, switch a real Claude Code session with
-`/remote-control` in an isolated, eligible environment. Capture the
-same enrolled Node, opaque target and foreground process (including
-its process generation) before and after, and distinguish the newly
-current local Claude session ID from a remote-control identifier.
-Verify that the Operator picker sees the fresh, routable observation
-and that the owner can rebind the same Member to it. Then Execute a
-normal Member command and get one matching native Receipt on that
-binding. A simulated session replacement or Codex fixture covers a
-separate test.
+Advance one placement Event even if only the window ID changes. Within
+the writer, compare the committed source placement Event and its
+recorded window, then record the destination window and the verified
+revision with the new Event. Update the delivery-seat projection in
+that transaction. Old Member Prepare, Execute and input admission must
+check the current placement and window. An old window that returns with
+the same Node, pane and session cannot acquire a fresh Prepare or
+input authority.
 
-[The native mismatch investigation](../../../docs/research/native-session-mismatch.md)
-found a Herdr observation that disagreed with the Claude registry
-record for the same foreground process. If the real switch leaves
-the observation stale, correct the source at the Worker/provider
-observation boundary and publish the ordinary revised binding.
-Check runtime-owned native session evidence against the live foreground
-process and native route. The picker, caller binding and native input
-must agree on that observation. If the provider cannot verify the new
-session, or current sources disagree, refuse the seat and native input.
-Tell the Operator to wait for the Worker to verify the current
-session, then refresh the picker. The contract stays provider-neutral
-and the first real Remote Control trial can use Herdr.
+Lookup by the original Command ID checks the recorded reconnect intent,
+its destination window and placement Event, and the current caller
+against that exact destination. Hold the caller's freshly verified
+revision stable over the lookup. The commit-time revision is evidence
+for the write; a restart can issue a new revision for the same recorded
+window and placement. A fresh revision for the retired window cannot
+reconcile the command.
 
-An isolated macOS probe with Claude Code 2.1.348 and an empty
-configuration exited with code 1 for `claude remote-control`, which
-required sign-in. In the real TUI on a disposable PTY, with a synthetic
-API key and a loopback API stub, `/remote-control` reported that it
-needed a Claude subscription. The probe saw one startup session, an
-unchanged native socket and zero requests to the model stub. Neither
-probe changed the session. Worker observation of the new ID and the
-subsequent Execute and Receipt remain unverified.
-[Claude Code Remote Control requirements](https://code.claude.com/docs/en/remote-control#requirements).
+### Order the old claim and seat move in the shared writer
 
-#### Manual release check
+Preserve the Team, Member, Role, Tasks, Reports and Message endpoints.
+For direct delivery, a committed old-placement claim makes input
+possible as soon as the offer can enter the subscription, even if the
+Worker has written no bytes or reported no outcome. If that claim
+commits first and the outcome remains unknown, recovery advances the
+seat but emits zero copies of the body to the new window. Any delayed
+Receipt stays with the original attempt.
 
-Use a disposable Team, Ledger and Worker with the candidate build and
-an eligible Claude Code account. Install its native Receipt hooks using the
-[Claude Code setup](../../../docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
-Give the coordinator one open test Task or retained Message. Record the
-Team ID, coordinator Member and Role, enrolled Node, opaque target,
-foreground process ID and start identity, and the verified local session.
-Keep the fixture transcript and Ledger available for read-only inspection.
+If the seat change commits first, a claim for the old placement must
+fail in the writer. The post-commit wake may offer the retained,
+unexpired Message to the new window once using the original Delivery
+ID and deadline. Readiness changes and reconnect use the existing
+dispatch wake if the destination was not ready at commit.
 
-1. In the coordinator's Claude Code terminal, use `/remote-control`.
-   Complete the account-side connection without restarting the terminal or
-   Worker. Confirm the foreground process and its start identity are
-   unchanged. Compare the current runtime-owned local session with the
-   Operator picker; the Remote Control connection identifier is separate.
-2. Run `azami member rebind MEMBER --team TEAM-ID --operator` from the
-   owner's terminal. Require the same Node and target and a verified,
-   different local session. If the picker lacks matching current evidence,
-   stop before submitting. Wait for verification and refresh the picker.
-   Record the provider discrepancy if it persists.
-3. Run the selected command with a recorded `--command-id`. The result
-   must keep the Team, coordinator Member and Role. If the reply is lost,
-   use the same command without TARGET to look up that Command ID.
-4. From the recovered coordinator's terminal, run
-   `azami task list --team TEAM-ID` and confirm a successful Member
-   Prepare and Execute on the restored placement. From another seated
-   Member, send one synthetic Message with
-   `azami message write coordinator --team TEAM-ID`. Capture the sender's
-   Message and Command IDs. Confirm one native turn and one matching
-   native turn-start Receipt for its Delivery in the fixture Ledger.
-   Match the Delivery's Node, target and session to the new binding.
-   Check the previous binding for zero copies of that input.
-5. Record the candidate version, both binding observations, the recovered
-   Member result, the correlated Delivery and Receipt IDs, and the input
-   counts. Keep credentials, account details and private content out of
-   release evidence. If the local session does not change, the check
-   does not exercise recovery and remains open.
+For a legacy notice, the old input admission is the corresponding
+decision point. A committed admission prevents handoff when input
+might have occurred. An eligible notice with durable evidence of no
+admission may advance the same queue row to a linked successor. The
+original deadline and capacity slot stay in force. Native delivery
+still verifies the destination immediately before input.
+
+Use the existing read-only Command ID lookup from the confirmed
+successor after a lost response. It advances neither placement nor
+delivery. Diagnostics identify missing or ambiguous evidence without
+exposing other Members' private placement details.
+
+## Acceptance
+
+Start both cases with an isolated Team and a retained, unattempted
+Message waiting for its coordinator. The seat uses the legacy binding
+without UID or store fields. Recreate the terminal host socket and its
+window IDs, then resume the same Claude conversation as the same
+enrolled OS user, without a saved alias.
+
+1. **Idle window.** Take no action in the resumed window. The accepted
+   observation restores the same Member and Role. The original Message
+   ID is accepted once, without a resend or old-window copy. Replay the
+   observation and verify no extra placement or input.
+2. **Guided recovery.** In a separate run, suppress only the automatic
+   reconnect invocation after accepting the verified observation. Start
+   with `azami task list`; it must explain the old window and show the
+   scoped reconnect command. Use that command once, repeat Task list and
+   verify the original waiting Message is accepted once. The advice by
+   itself must not change either placement or delivery.
+
+Exercise the decisive cases with real Claude Code in isolation. Cover
+ordinary Members as well as coordinators, and include a path-only
+relocation. Verify a second live launch
+and a different Claude store cannot recover the legacy seat. Run the
+writer and claim ordering cases for SQLite and PostgreSQL. Production
+seats are outside design verification.

@@ -258,6 +258,7 @@ async fn retired_stock_observation_invalidates_an_issued_member_credential() {
         member_id: "member".into(),
         pane_id: "pane".into(),
         session_id: "native-id".into(),
+        window_id: None,
         placement_event: "original-seat".into(),
     };
     worker.connections.connect(

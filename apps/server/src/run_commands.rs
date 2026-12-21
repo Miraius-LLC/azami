@@ -386,7 +386,12 @@ async fn start_run(
                     let guide = source.coordinator_guide
                         && azami_protocol::valid_coordinator_guide_team_id(&run.0)
                         && workers.supports_coordinator_guide(&identity.node_id);
-                    Ok((guard, guide))
+                    let observation = workers.observed_create_source(
+                        &identity.node_id,
+                        &identity.pane_id,
+                        &source.session_id,
+                    );
+                    Ok((guard, guide, observation))
                 },
                 workers.owned_seating_commit(&plan.targets),
             )
@@ -718,8 +723,18 @@ async fn read_picker_view(
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
             .collect();
+        let observation = workers.observed_create_source(
+            &identity.node_id,
+            &identity.pane_id,
+            &source.session_id,
+        );
         let vacant = lifecycle
-            .enrolled_vacancies(&identity.node_id, (origin, &digest), &candidates)
+            .enrolled_vacancies(
+                &identity.node_id,
+                (origin, &digest),
+                &candidates,
+                observation.as_ref(),
+            )
             .await
             .map_err(ledger_error)?;
         panes.retain(|pane| vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone())));
@@ -1645,6 +1660,7 @@ fn confirm_role_add_actor(
                 node_id: binding.node_id.clone(),
                 pane_id: binding.pane_id.clone(),
                 session_id: binding.session_id.clone(),
+                window_id: binding.window_id.clone(),
                 placement_event,
             };
             crate::workers_for_member(context.extensions())

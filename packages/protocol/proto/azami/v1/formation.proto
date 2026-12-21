@@ -587,9 +587,12 @@ message ReconnectMemberSeatRequest {
     EXIT_EVIDENCE_ALIVE = 2;
     EXIT_EVIDENCE_UNKNOWN = 3;
     EXIT_EVIDENCE_DIFFERENT_HERDR = 4;
+    EXIT_EVIDENCE_SAME_CONVERSATION = 5;
   }
 
   message Source {
+    // A verified conversation UUID for SAME_CONVERSATION. Older peers may
+    // provide the provider's recorded session binding instead.
     string session_id = 1;
     ExitEvidence evidence = 2;
   }
@@ -601,6 +604,12 @@ message ReconnectMemberSeatRequest {
   string foreground_launch = 5;
   repeated Source sources = 6;
   bool lookup = 7;
+  optional string destination_window_id = 8;
+  bool preview = 9;
+  // Retained to refuse requests from candidates that used a reusable pane ID.
+  bool allow_replaced_window = 10;
+  // An active Team name may narrow read-only preview.
+  optional string team_name = 11;
 }
 
 message ReconnectMemberSeatResponse {
@@ -615,6 +624,7 @@ message ReconnectMemberSeatResponse {
     OUTCOME_DIFFERENT_HERDR = 7;
     OUTCOME_DESTINATION_PENDING = 8;
     OUTCOME_CANNOT_CONFIRM = 9;
+    OUTCOME_ELIGIBLE = 10;
   }
 
   Outcome outcome = 1;
@@ -720,7 +730,8 @@ message ObservedSession {
   OwnedLaunchObservation owned_launch = 6;
   // The Worker tied this session to the foreground process on the terminal.
   bool window_rebind_verified = 7;
-
+  // A native conversation verified in the same foreground as this observation.
+  optional string reconnect_source = 8;
 }
 
 message OwnedLaunchObservation {

@@ -5564,6 +5564,133 @@ async fn continuation_contract(storage: Storage) {
     );
 }
 
+async fn exact_conversation_reconnect_contract(storage: &Storage) {
+    use std::collections::BTreeMap;
+
+    use crate::reconnect::{ReconnectOutcome, ReconnectWrite, SourceState};
+
+    let node = "exact-reconnect-node";
+    worker(storage, node, 54).await;
+    for (team_id, claim_first) in [
+        ("run:claim-before-reconnect", true),
+        ("run:reconnect-before-claim", false),
+    ] {
+        let [lead, sender] = seed_team(storage, team_id, "owner", node, 54).await;
+        let team = lead.team();
+        let member = &lead.placement.seat.member;
+        let session = &lead.binding.session_id;
+        let pane = &lead.binding.pane_id;
+        let old_window = format!("old-{team_id}");
+        storage
+            .remember_direct_window(node, pane, session, &old_window)
+            .await
+            .unwrap();
+        let destination = SeatBinding {
+            window_id: Some(format!("new-{team_id}")),
+            ..lead.binding.clone()
+        };
+        let body = "Retain this Message across recovery";
+        let pending = existing_prepare(storage, &sender, MessageRoute::OwnCoordinator, body).await;
+        let recorded = storage
+            .submit_direct_message(
+                sender.scope(),
+                &pending.command_id,
+                body.as_bytes(),
+                || Ok(()),
+                &|_| false,
+            )
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", recorded.receipt.id);
+        let claim = async |window: &str| {
+            storage
+                .claim_direct_offer(&delivery, node, window, session, (member, pane), "abcdef12")
+                .await
+                .unwrap()
+        };
+        if claim_first {
+            assert_eq!(claim(&old_window).await, Some(("abcdef12".into(), false)));
+        }
+        let credential = (ORIGIN, &lead.digest);
+        let command = format!("reconnect-{team_id}");
+        let sources = BTreeMap::from([(session.clone(), SourceState::SameConversation)]);
+        let request = || ReconnectWrite {
+            command: &command,
+            team: Some(&team),
+            destination: &destination,
+            revision: "current-window-revision",
+            sources: &sources,
+            occurred_at: 7,
+        };
+        assert_eq!(
+            storage
+                .reconnect_member(credential, request(), async |source| {
+                    assert_eq!(source.as_deref(), Some(old_window.as_str()));
+                    ((), Err(LedgerError::SeatBindingChanged))
+                })
+                .await,
+            Err(LedgerError::SeatBindingChanged),
+        );
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, &command, &destination)
+                .await
+                .unwrap(),
+            None
+        );
+        let moved = ReconnectOutcome::Moved {
+            team: team.clone(),
+            member: member.clone(),
+        };
+        assert_eq!(
+            storage
+                .reconnect_member(credential, request(), async |source| {
+                    assert_eq!(source.as_deref(), Some(old_window.as_str()));
+                    ((), Ok(()))
+                })
+                .await
+                .unwrap(),
+            moved,
+        );
+        let replay = Run::replay(
+            &storage
+                .read_run_events(&team)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(replay.seat_binding(member), Some(&destination));
+        assert_eq!(claim(&old_window).await, None);
+        let new_claim = claim(destination.window_id.as_deref().unwrap()).await;
+        if claim_first {
+            assert_eq!(new_claim, None);
+        } else {
+            assert!(matches!(new_claim, Some((_, false))));
+        }
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, &command, &destination)
+                .await
+                .unwrap(),
+            Some(moved),
+        );
+        let previous = SeatBinding {
+            window_id: Some(old_window),
+            ..destination
+        };
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, &command, &previous)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
 async fn same_pane_reconnect_contract(storage: Storage) {
     use std::collections::BTreeMap;
 
@@ -5579,6 +5706,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
         session_id: "current-claude".into(),
+        window_id: Some("current-window".into()),
         ..lead.binding.clone()
     };
     let credential = (ORIGIN, &lead.digest);
@@ -5597,7 +5725,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             occurred_at: 7,
         }
     }
-    let cannot_write = async || -> ((), Result<(), LedgerError>) {
+    let cannot_write = async |_| -> ((), Result<(), LedgerError>) {
         panic!("a rejected reconnect reached commitment")
     };
     let ended = BTreeMap::from([(source.clone(), SourceState::Ended)]);
@@ -5753,12 +5881,12 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         storage.reconnect_member(
             credential,
             request(&team, "reconnect-a", &destination, &both_ended),
-            async || ((), Ok(()))
+            async |_| ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
             request(&team, "reconnect-b", &destination, &both_ended),
-            async || ((), Ok(()))
+            async |_| ((), Ok(()))
         ),
     );
     let (first, second) = (first.unwrap(), second.unwrap());
@@ -5797,6 +5925,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             .unwrap(),
         None
     );
+    let retired_window = SeatBinding {
+        window_id: Some("retired-window".into()),
+        ..destination.clone()
+    };
+    assert_eq!(
+        storage
+            .recorded_reconnect(credential, command, &retired_window)
+            .await
+            .unwrap(),
+        None,
+    );
     let rows = storage.read_run_events(&team).await.unwrap();
     let successors: Vec<_> = rows
         .iter()
@@ -5815,6 +5954,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             .count(),
         1
     );
+    exact_conversation_reconnect_contract(&storage).await;
 }
 
 #[test]
@@ -7173,14 +7313,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         1
     );
     let author = MemberId("third-loss-worker".into());
-    let message_binding = SeatBinding {
-        window_id: None,
-        ..worker_binding.clone()
-    };
     let author_scope = || MessageScope {
         team: &run,
         member: &author,
-        binding: &message_binding,
+        binding: &worker_binding,
         credential: (ORIGIN, &assignee.digest),
         confirm_live: &|_| Ok(()),
     };

@@ -14,6 +14,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         member_id: "lead".into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),
+        window_id: None,
         placement_event: placement.into(),
     };
     let a = binding("a", "old-a");
@@ -32,6 +33,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
             activity: None,
             continuity_only: false,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node", "generation");
@@ -69,6 +71,68 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
 }
 
 #[test]
+fn a_returning_old_window_cannot_prepare_a_credential_for_the_new_seat() {
+    use azami_server::observations::{
+        ObservationProjection, ObservationReport, PaneObservation, SessionObservation,
+    };
+    use azami_server::worker_access::{MemberBinding, PendingMemberCredential};
+
+    let seat = MemberBinding {
+        node_id: "node".into(),
+        run_id: "run".into(),
+        member_id: "lead".into(),
+        pane_id: "same-pane".into(),
+        session_id: "same-conversation".into(),
+        window_id: Some("new-window".into()),
+        placement_event: "new-placement".into(),
+    };
+    let pane = |window: &str| PaneObservation {
+        window_id: Some(window.into()),
+        workspace_id: None,
+        pane_id: seat.pane_id.clone(),
+        label: None,
+        owned_launch: None,
+        session: Some(SessionObservation {
+            window_rebind_verified: false,
+            session_id: seat.session_id.clone(),
+            agent_runtime_id: None,
+            activity: None,
+            continuity_only: false,
+            foreground_launch: None,
+            reconnect_source: None,
+        }),
+    };
+    let mut observation = ObservationProjection::new("node", "generation");
+    observation.report(
+        "node",
+        "generation",
+        1,
+        ObservationReport::Snapshot(vec![pane("new-window")]),
+    );
+    let pending = PendingMemberCredential::prepare("node", &seat, &observation).unwrap();
+    observation.report(
+        "node",
+        "generation",
+        2,
+        ObservationReport::Snapshot(vec![pane("old-window")]),
+    );
+    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    assert!(
+        pending
+            .confirm(
+                "node",
+                &seat,
+                &seat,
+                &observation,
+                Instant::now(),
+                lifetimes
+            )
+            .is_none()
+    );
+    assert!(PendingMemberCredential::prepare("node", &seat, &observation).is_none());
+}
+
+#[test]
 fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refresh() {
     use azami_server::observations::{
         ObservationProjection, ObservationReport, PaneObservation, SessionObservation,
@@ -81,6 +145,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
         member_id: "lead".into(),
         pane_id: pane.into(),
         session_id: format!("session-{pane}"),
+        window_id: None,
         placement_event: placement.into(),
     };
     let a = binding("a", "old-a");
@@ -99,6 +164,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
             activity: None,
             continuity_only: false,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node", "generation");
@@ -187,6 +253,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
             agent_runtime_id: None,
             activity: None,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node-1", "generation");
@@ -242,7 +309,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         "node-1",
         "generation",
         2,
-        ObservationReport::PaneUpdated(pane("session-2")),
+        ObservationReport::PaneUpdated(Box::new(pane("session-2"))),
     );
     assert!(!credentials.authenticate(&new_token, &binding, &projection, expiry));
     assert!(
@@ -360,6 +427,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
             agent_runtime_id: None,
             activity: None,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut observations = ObservationProjection::new(node, generation);
@@ -541,7 +609,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
             node,
             generation,
             2,
-            ObservationReport::PaneUpdated(observed(&replaced))
+            ObservationReport::PaneUpdated(Box::new(observed(&replaced)))
         ),
         ReportOutcome::Accepted,
     );

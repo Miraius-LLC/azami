@@ -22,7 +22,6 @@ pub mod test_fixtures;
 mod workers;
 mod writer_diagnostics;
 
-pub use ledger::DeliveryRouteCheck;
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
@@ -43,6 +42,7 @@ pub use ledger::{
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
+pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
 pub use postgres::{

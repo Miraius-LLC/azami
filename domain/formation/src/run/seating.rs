@@ -48,6 +48,11 @@ impl SeatBinding {
                 .is_none_or(|window| self.window_id.as_ref() == Some(window))
     }
 
+    /// Check the recorded placement against the current authenticated observation.
+    pub fn matches_member_observation(&self, observed: &Self) -> bool {
+        observed.matches_notice_destination(self)
+    }
+
     fn session(&self) -> Option<(&str, &str)> {
         (!self.session_id.is_empty()).then_some((&self.node_id, &self.session_id))
     }

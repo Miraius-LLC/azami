@@ -170,6 +170,10 @@ pub enum Failure {
     ExplicitTeamSeatUnavailable {
         inspect: String,
     },
+    #[error("Your seat still refers to the old window.")]
+    MemberReconnectRequired {
+        next: Vec<String>,
+    },
     #[error("No seated Member matches that Member or Role ID in this Team.")]
     RebindMemberNotFound {
         inspect: String,
@@ -857,7 +861,9 @@ impl Failure {
             retry_safe,
             retry_same_command: None,
             next_commands: match self {
-                Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
+                Self::Reconnect { next, .. } | Self::MemberReconnectRequired { next } => {
+                    next.iter().map(String::as_str).collect()
+                }
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }

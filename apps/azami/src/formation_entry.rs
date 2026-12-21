@@ -237,6 +237,7 @@ async fn prepare_entry(
     use azami_client::formation_entry::Targets;
 
     let EntryPreparation { pane, message } = entry;
+    let ordinary_call = pane.is_none();
     let configuration = match pane {
         Some(pane) => MemberConfiguration::for_pane(pane)?,
         None => MemberConfiguration::capture().await?,
@@ -288,41 +289,79 @@ async fn prepare_entry(
             deadline,
             |ids| candidates = ids,
         )
-        .await
-        .map_err(|error| {
-            use azami_cli::{member_selection, task_selection};
-            match error.code() {
-                "message_audience_empty" => {
-                    super::team_messages::empty_announcement(candidates, false)
-                }
-                "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
-                "team_name_ambiguous" => ambiguous_team_ids(candidates),
-                "member_selection_no_match" => {
-                    Failure::MemberSelection(member_selection::SelectionError::NoMatch)
-                }
-                "member_selection_ambiguous" if !candidates.is_empty() => {
-                    Failure::ReadSeatAmbiguous {
-                        candidates: format_candidates(&candidates),
-                    }
-                }
-                "member_selection_ambiguous" => {
-                    Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
-                }
-                "task_full_id_required" => Failure::task_full_id_required(&actor.run),
-                "task_selection_no_match" => {
-                    Failure::TaskSelection(task_selection::SelectionError::NoMatch)
-                }
-                "task_selection_ambiguous" if !candidates.is_empty() => {
-                    Failure::ReadTaskAmbiguous {
-                        candidates: format_candidates(&candidates),
-                    }
-                }
-                "task_selection_ambiguous" => {
-                    Failure::TaskSelection(task_selection::SelectionError::Ambiguous)
-                }
-                _ => Failure::MemberConnection(error),
+        .await;
+    let missing_seat = match &prepared {
+        Ok(None) => true,
+        Err(error) => matches!(
+            error.code(),
+            "client_member_credential_rejected"
+                | "member_selection_no_match"
+                | "team_name_not_found"
+                | "member_binding_rejected"
+        ),
+        Ok(Some(prepared)) => prepared.scope.actors.is_empty(),
+    };
+    if matches!(intent, Intent::TaskList { .. })
+        && ordinary_call
+        && selected.owned_generation.is_empty()
+        && missing_seat
+    {
+        use azami_worker::reconnect::{self, Preview, Reply, Request};
+
+        let preview = Request {
+            command: azami_cli::member_current::ReconnectArgs {
+                team: None,
+                command_id: None,
             }
-        })?;
+            .request_id(),
+            team: (!use_name && !actor.run.is_empty()).then(|| actor.run.clone()),
+            lookup: false,
+            preview: Some(Preview {
+                origin: selected.origin.clone(),
+                team_name: use_name.then(|| actor.run.clone()),
+            }),
+        };
+        if preview.valid()
+            && let Ok(path) = azami_worker::hook_receipts::socket_path()
+            && let Ok(Ok(Reply::Eligible { team })) =
+                tokio::time::timeout_at(deadline, reconnect::call(&path, &preview)).await
+        {
+            return Err(Failure::MemberReconnectRequired {
+                next: vec![format!(
+                    "azami member reconnect --team {}",
+                    azami_cli::quote_shell_word(&team)
+                )],
+            });
+        }
+    }
+    let prepared = prepared.map_err(|error| {
+        use azami_cli::{member_selection, task_selection};
+        match error.code() {
+            "message_audience_empty" => super::team_messages::empty_announcement(candidates, false),
+            "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
+            "team_name_ambiguous" => ambiguous_team_ids(candidates),
+            "member_selection_no_match" => {
+                Failure::MemberSelection(member_selection::SelectionError::NoMatch)
+            }
+            "member_selection_ambiguous" if !candidates.is_empty() => Failure::ReadSeatAmbiguous {
+                candidates: format_candidates(&candidates),
+            },
+            "member_selection_ambiguous" => {
+                Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
+            }
+            "task_full_id_required" => Failure::task_full_id_required(&actor.run),
+            "task_selection_no_match" => {
+                Failure::TaskSelection(task_selection::SelectionError::NoMatch)
+            }
+            "task_selection_ambiguous" if !candidates.is_empty() => Failure::ReadTaskAmbiguous {
+                candidates: format_candidates(&candidates),
+            },
+            "task_selection_ambiguous" => {
+                Failure::TaskSelection(task_selection::SelectionError::Ambiguous)
+            }
+            _ => Failure::MemberConnection(error),
+        }
+    })?;
     if let Some(proof) = &prepared {
         if let Some(message) = message {
             let id = &proof.scope.message_command_id;
