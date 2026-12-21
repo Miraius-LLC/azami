@@ -3898,7 +3898,7 @@ pub mod native_input {
                 let catalog = crate::product_catalog(language).unwrap();
                 let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
                 let (header, body) = rendered.split_once("\n\n").unwrap();
-                assert_eq!(header.lines().count(), 4, "{header}");
+                assert_eq!(header.lines().count(), 6, "{header}");
                 for expected in [
                     "azami task list --team='run:reviewer'\\''s'",
                     &format!(
