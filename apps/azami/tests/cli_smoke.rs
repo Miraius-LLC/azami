@@ -13968,6 +13968,23 @@ async fn verify_installed_hook_receipt(compact: bool) {
     assert!(serve.await.unwrap_err().is_cancelled());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn managed_claude_rejects_json_before_accessing_the_terminal() {
+    use std::os::unix::process::CommandExt as _;
+
+    let output = ServerConfigFixture::new("managed-claude-json")
+        .azami()
+        .process_group(0)
+        .args(["--json", "agent", "run", "claude"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "invalid_arguments");
+}
+
 #[test]
 fn cli_mistakes_redact_input_and_explain_local_operator_credentials() {
     let fixture = ServerConfigFixture::new("safe-cli-repairs");

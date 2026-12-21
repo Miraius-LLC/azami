@@ -1617,7 +1617,7 @@ async fn run_command(
                     arguments,
                 },
         } => {
-            if team.is_some() || !arguments.is_empty() {
+            if json || team.is_some() || !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
             managed_claude::run()
