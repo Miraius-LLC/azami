@@ -37,6 +37,25 @@ title = "Wake eligible recovery and Message offers between scans"
 status = "Adopted"
 reason = "Matched SQLite medians fell from 2007.006 to 1004.283 ms for the first check, from 996.029 ms to an offer available by Ready response, and from 1002.438 to 1.816 ms for the second notice."
 anchor = "linux-wake-comparison"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Wake a committed first Message notice through the Worker"
+status = "Adopted"
+reason = "Median write to provider input fell from 929.5 to 51.5 ms. Registration to reservation fell from 887.5 to 4.5 ms."
+anchor = "first-message-through-the-worker"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Start the first Message fixture through the Bun shim"
+status = "Stopped"
+reason = "The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded."
+revisit_when = "Run both arms with the actual Bun executable, which succeeded in the subsequent matched comparison."
+anchor = "first-message-through-the-worker"
 +++
 
 ## Preregistration
@@ -332,3 +351,50 @@ pane-event and quiet cases. Compare the same arm boundaries and report
 the median and maximum. Keep the fixture's exact input assertions.
 Target a median below 100 ms between registration and reservation
 while preserving periodic recovery and the existing reservation checks.
+
+### First Message through the Worker
+
+Use the [Worker survey appendix](fixed-wait-survey/first-message-fixture.patch)
+from `6a711055`. Append its added test to the current end of
+`apps/azami/tests/shared_entry_compat.rs` in each disposable checkout.
+The original line offset predates the intervening tests. Use the actual
+Bun executable from `mise exec -- which bun` for `AZ_SURVEY_BUN`.
+Both arms reached `worker_wait_survey` with the same scripted provider
+and ten recorded fresh SQLite Ledgers after one warm-up. The first
+baseline attempt used the shell shim, and the provider did not accept
+the warm-up input before the fixture deadline. It recorded no interval.
+The successful retry used the actual Bun 1.5.0 executable in both arms.
+
+macOS arm64, 18 logical CPUs, Rust 1.100.1, test profile and the shared
+check slot. Co-located system load during the successful cohorts was not
+recorded. The baseline was `974eb2d21` and the candidate was `b12934a5b`.
+Executable hashes were
+`8efb8dbe44ab4840b77c9bd7a7eba19af7eb28125b5584ff59b01b9a9c53ab8e`
+and
+`4418481dab906e170dc59b913e5486bb510dc996b32423f306efbc2ae6508b75`.
+
+| Interval | Baseline p50 / max (ms) | Candidate p50 / max (ms) |
+| --- | ---: | ---: |
+| Message write to provider input | 929.5 / 946 | 51.5 / 94 |
+| Notice registration to reservation | 887.5 / 902 | 4.5 / 11 |
+
+The baseline ranges were 893–946 ms to input and 826–902 ms from
+registration to reservation. The measured gains exceed those ranges.
+At ten samples the descriptive nearest-rank p95 and p99 equal the
+maximum. The [baseline](fixed-wait-survey/first-message-before.jsonl)
+and [candidate](fixed-wait-survey/first-message-after.jsonl) journals
+include warm-up samples, excluded from the table. Reproduce with the
+same filter and fixture in both isolated worktrees:
+
+```sh
+AZ_SURVEY_BUN="$(mise exec -- which bun)" mise exec -- cargo test --locked -p azami \
+  --test shared_entry_compat worker_wait_survey -- --exact --nocapture
+```
+
+The successful submit signals the recipient's current connection after
+the Ledger write returns. Waking discovery neither reserves a notice nor
+authorizes input. The same reservation path checks the generation,
+binding, attempt and notice deadline. An absent subscription, lost wake
+or uncertain commit still has durable periodic discovery. On the retained
+Ledger branch the wake is attached to the legacy pending notice on the
+success path. The direct-delivery path already pushes after the write.
