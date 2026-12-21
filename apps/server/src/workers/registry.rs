@@ -1706,7 +1706,7 @@ impl DeliveryRecovery {
                 })
         };
         tokio::select! {
-            () = sleep_until(deadline) => true,
+            () = sleep_until(deadline.min(self.next_message_scan)) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
