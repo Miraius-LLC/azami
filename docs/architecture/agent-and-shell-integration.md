@@ -411,8 +411,8 @@ effective public configuration. The checkout manifest is under
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
-With the manifest linked in a development Herdr session, use
-`herdr plugin action invoke azami.open`. Use Tab, Shift+Tab, or the Left
+With the manifest linked, open a workspace and select the source pane.
+Run `herdr plugin action invoke azami.open` in that context. Use Tab, Shift+Tab, or the Left
 and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
