@@ -5487,9 +5487,10 @@ async fn check_wait_replacement(all_open: bool) {
         result = &mut wait => panic!("wait exited before the replacement: {:?}", result.unwrap()),
         () = trace.wait_for_calls_within(EXECUTE_ENTRY, 1, Duration::from_secs(10)) => {}
     }
-    fixture.restart(binary).await;
-    let trace = fixture.trace.as_ref().unwrap();
+    stop(&mut fixture.server).await;
+    // Clear the old Server requests before the replacement can see Prepare.
     trace.take();
+    fixture.server = Fixture::spawn(fixture.directory.path(), binary, false, fixture.health).await;
     trace.wait_for_calls(PREPARE_ENTRY, 1).await;
     let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
