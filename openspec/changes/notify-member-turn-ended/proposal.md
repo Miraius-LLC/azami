@@ -31,7 +31,8 @@ seat or route.
 ## Impact
 
 Reuse the existing Message, Command ID and direct delivery contracts.
-Stage 1 retains a compact Team notice record across missing recipients
-and Message expiry. Stage 2 uses the existing recovery check lifecycle.
+Stage 1 keeps supplemental evidence only across gaps in the existing
+notice records. Stage 2 uses one deadline claim in the existing recovery
+check lifecycle.
 Stage 3 uses verified provider events. Implementation proceeds in stage
 order after design review.

@@ -13,33 +13,38 @@
   native window closure and zero notices across observation disconnect,
   restoration, conversation exit and pane reuse. Leave unsupported
   observations disabled.
-- [ ] 1.4 Persist the compact Team incident and any initial addressed
-  Message in the existing writer on SQLite and PostgreSQL. Cover no
-  coordinator, missing placement, a temporary route wait, duplicate
-  observations, write failure, and COMMIT followed by restart before
-  wake. Verify one incident and the correct wake through ordinary
-  placement and connection recovery.
-- [ ] 1.5 Verify Team status for the current coordinator and Team
-  Operator through long vacancy, expiry and coordinator replacement
-  before input, after handoff and with an unresolved admission. Verify
-  another Member cannot read the incident, original authors retain
-  their own outcomes, and multiple blocked items can resume through the
-  existing queue. Verify expiry and notice failure create no recursive
-  notice.
+- [ ] 1.4 Reuse existing Message and Delivery persistence on SQLite and
+  PostgreSQL. Verify zero supplemental records when existing rows
+  can explain an addressed route, handoff, failure or expiry. Test
+  the minimal facts for no coordinator, missing placement and
+  otherwise lost evidence at body removal. Verify identity reuse on
+  duplicate observations and recovery after COMMIT before wake,
+  the send cutoff, Team-end behavior and retention with Team history.
+- [ ] 1.5 Drive the existing Role retarget operation under the input
+  fence with proven non-submission, waiting without proof, admitted
+  input and an unresolved attempt. Verify only proven non-submission
+  moves, with the old outcome and reference preserved for unresolved
+  input across rotation and restart. Verify authorized Team status,
+  original author access, and zero notices about notice expiry or
+  failure.
 
 ## 2. Unanswered published Task recovery check
 
-- [ ] 2.1 Arm the existing response deadline only upon publication on a
-  current Worker subscription. Show one notice when the matching
-  response never comes, including if polling stops after publication.
-  Verify a duplicate expiry, a lost notice acknowledgement, and no
-  extra input attempt.
-- [ ] 2.2 Verify no missed-check notice from an unpolled subscription,
-  an unarmed schedule after restart, a timely response including
-  capacity or placement waiting, a retired generation, or a replaced
-  head. Use a new published check after restart. Verify that a racing
-  matching response or handoff before the write supersedes the
-  candidate and that no full-queue scan is introduced.
+- [ ] 2.1 Arm the existing deadline at publication and make response,
+  subscription expiry and notification wake claim the same check under
+  `recovery_checks`. Fix all three race orders in tests: subscription
+  expires first, wake expires first, and response claims first then
+  blocks on storage beyond the deadline. For the expiry winners verify
+  one release and one notice while ordinary recovery proceeds. For
+  the response winner verify neither expiry path acts, including
+  when the response reports capacity or placement waiting.
+- [ ] 2.2 Verify no notice from an unpolled subscription, an unarmed
+  schedule after restart, a retired generation or a superseded head.
+  Use a new published check after restart. Verify that late response,
+  duplicate wake and a lost notice acknowledgement cannot duplicate
+  the notice or authorize more input. Preserve existing display for
+  overdue capacity waits without publication and unknown input outcome.
+  Verify no full-queue scan is introduced.
 
 ## 3. Verified turn completion
 
@@ -55,6 +60,7 @@
   Reports, ambiguous ordering or assignment, cancellation, reassignment,
   replacement, mismatched and overlapping turns.
 - [ ] 3.3 Verify end-to-end notice delivery once per Report boundary,
-  before the first Report and after a new Report. Cover ordinary reply
-  waits with factual wording, structured waits, duplicated events, a
+  before the first Report and after a new Report. Cover an ordinary
+  reply wait where intervention is unnecessary and the line stays
+  factual. Cover structured waits, duplicated events, a
   lost acknowledgement and a turn started by a notice.

@@ -45,43 +45,49 @@ observation.
 [Writer](../../../packages/storage/src/ledger/messages/direct.rs#L605-L686),
 [observation caller](../../../apps/server/src/workers/direct_delivery.rs#L74-L137).
 
-Use one durable, compact Team-scoped record per qualifying incident,
-keyed by its stable notice identity. Keep the incident kind, affected
-work references, observation time, routing outcome and any Message
-reference. This record bridges the cases where an addressed Message
-cannot yet exist or its body has expired. An addressed Message and its
-Delivery still use the existing storage, Command ID and dispatch.
-Write the incident and any immediately addressable Message together
-through the existing Ledger writer. Define and verify storage and
-migration for both backends in stage 1. Keep routing state with this
-record and reuse existing Delivery evidence for addressed outcomes.
+Use the existing Message, Command ID and Delivery for an addressed
+notice. While the existing records show its routing or input
+outcome, they are authoritative, including after body expiry. Reuse the existing Message transaction and
+dispatch. Store a supplemental fact only when a verified incident has
+no addressable coordinator or a required outcome would otherwise be
+lost when notice content is removed. Commit it under the existing
+writer before releasing a verified candidate or deleting the last
+copy of the evidence. [Message retention](../../../packages/storage/src/ledger/messages.rs#L23).
 
-| Coordinator state at the write or wake | Record and next step |
+| Supplemental fact | Fields and lifetime |
 | --- | --- |
-| No current authorized coordinator can be addressed | Record the Team incident as waiting for a coordinator. The Team Operator can inspect it without a coordinator seat. Recheck after a committed seating change. |
-| Coordinator identified, placement missing | Record waiting for placement, distinct from an unreachable placement. When the seat is committed, resolve the current coordinator and create an addressed Message if the incident is still within ordinary notice retention. |
-| Current placement exists, verified route temporarily unavailable | Commit the Message and original Delivery, and show the route wait. Wake the existing queue on verified placement or connection evidence. |
-| Coordinator changes before handoff | Recheck the role and placement before any further input. If existing Delivery evidence establishes no input was admitted, retire the stale route and allow one addressed rendering for the current coordinator from the same incident and a recipient-scoped Command ID. Preserve the old private Message and its recipient. With admitted or unresolved input, preserve the outcome and expose it to the successor through Team status. |
-| Notice body or pending rendering expires | Keep the routing outcome and minimal incident facts as long as the underlying Team record is retained. Show expiry before input if proven, and keep an unresolved outcome unresolved. The expiry cannot create another notice or recreate the expired body. |
+| Confirmed incident awaiting a recipient | Team and stable notice identity, incident type, observation time, affected Member, total Task count and at most the first five Task IDs, and a reason distinguishing no coordinator from missing placement. Apply the existing 30-day Message body retention from observation. When addressed, consume the pending fact and write the normal Message and Delivery in the same transaction, with expiry no later than that original cutoff. |
+| Outcome without surviving Delivery evidence | Keep the same identity and minimal references, a Message or Delivery ID if one existed, and the terminal reason or unresolved input classification from the last authoritative evidence. Do not copy the body, a live route, or the full Delivery state. |
+| No longer eligible to send | When the dispatch window expires or the Team ends, a pending fact becomes a read-only marker of expiry or Team end before addressing. Preserve existing evidence for any addressed attempt, including unresolved input. Retain exceptional facts only with the underlying Team history. |
 
-Use the authorized `azami team show --team <TEAM>` coordinator view and
-`azami team show --operator --team <TEAM>` Team Operator view for these
-facts, including absence of a seat, expiry, and unknown input. A later
-coordinator sees the minimal incident facts through current Team
-authorization, including after a long vacancy. Limit regular authors
-to their own committed Reports and Messages and existing result and
-history views. Keep their original Delivery and recipient while blocked
-and wake it on verified placement. An incident never transfers a
-private Report or Message to another recipient.
+An identified and seated coordinator whose route is temporarily
+unavailable already has an addressed notice. Leave its original
+Delivery waiting and wake the existing queue on verified placement
+or connection evidence. When the current coordinator changes, use
+the existing Role retarget operation under the seating writer and
+input fence. Retarget a notice only if existing evidence proves
+non-submission, which includes a reservation definitively withdrawn
+before admission. Check this predicate before either clearing its
+direct reference or changing its recipient. A `waiting` row alone
+does not prove non-submission. Preserve recipient, identity,
+`input_unknown` and the matching evidence for an admission without proof of non-submission or an
+unresolved attempt. Apply the same predicate on replay and after
+reconnect. A successor can see the existing outcome in Team status.
+[Role retargeting](../../../packages/storage/src/ledger/messages/direct.rs#L435-L480).
 
-After a Server restart, committed incident and Delivery outcomes are
-visible in the same authorized reads. Existing seating, reconnect and
-dispatch recovery entry points resume eligible work from the durable
-incident or its addressed Message. A lost wake after COMMIT cannot lose
-the incident. Apply existing handoff and unknown-input rules and use
-the original identities for lookup. Suppress delivery-failure notices
-about any automated notice. Keep the existing bounded dispatch and
-expiry paths without a periodic scan of Teams or windows.
+Read the authoritative Delivery or the supplemental fact through
+`azami team show --team <TEAM>` as the current coordinator and through
+`azami team show --operator --team <TEAM>` as the authorized Team
+Operator, including after Team end where applicable. Keep the views
+limited to notice facts. Authors still use the existing result and
+history views for their own Reports and Messages. Preserve that
+private content's existing recipient rules.
+
+On restart, use existing seating, reconnect and dispatch recovery
+entry points to wake eligible work. An ambiguous write or a lost wake
+after COMMIT is resolved through the original identity. Suppress
+delivery-failure notices about automated notices. The supplemental
+facts add neither a separate queue nor a scan of Teams or windows.
 
 ## Stage 2: An unanswered Task recovery check
 
@@ -95,24 +101,37 @@ establishes that the Server offered the check, even if the Worker never
 received it. An allocation, an in-memory schedule time or a waiting
 row alone establishes no check.
 
-At publication, arm the existing check-response budget on the current
-Node, generation, check ID and Delivery head. The wake can run even if
-the stream is no longer polled. Reuse the in-flight check slot and at
-the decision recheck that the deadline passed with no matching response
-and that the check, current Delivery head and Task still qualify. A
-matching response, including capacity or placement waiting, resolves
-this check. Remove a wake for a superseded head or retired generation.
-Recovery after restart can issue a fresh check. It cannot infer that a
-previous check was published from a scheduled time alone.
+At publication, arm the existing check-response deadline on the Node,
+generation, check ID and Delivery head in the current `recovery_checks`
+entry. Route both subscription expiry and the independent notification
+wake through the same expiry claim under the existing lock. The
+matching response claims the same entry under that lock before any
+database wait. Reuse the existing processing flag and slot ownership.
+Release the lock before any storage operation.
 
-Use stage 1's record and ordinary notice dispatch. Key by the original
-Delivery intent. Include the Task, assignee and missed response time.
-This notice describes a check and grants no further input. Capacity
-backoff, seat waits and uncertain input retain their established
-recovery. The variant of G9 in which recovery never publishes a check
-remains outside the initial notice predicate. Preserve or diagnose that
-wait in existing delivery state until there is evidence for a specific
-missed recovery action. No full-queue or per-window scan is needed.
+| First eligible claim | Result |
+| --- | --- |
+| Subscription reaches the deadline before the wake | The subscription consumes the expired entry and hands its identity to the existing notice writer. The later wake finds no matching entry to claim. Ordinary check recovery proceeds. |
+| Notification wake reaches the deadline first | The wake consumes the same expired entry and makes the same recovery release and notice candidate. The subscription cannot expire it again and can continue recovery. |
+| Matching response claims before the deadline and waits on storage | The entry stays processing across both expiry attempts. Let the existing response path finish or retire the generation on ambiguous cancellation. A response such as capacity or placement waiting counts as a response. Neither expiry path records a missed check. |
+
+Expiry requires a published, current, still-unclaimed check. A response
+that has not claimed it by the deadline cannot resolve that expired
+check. A stale wake must not remove a replacement check. Before writing
+a notice, recheck the active generation, same Delivery head and open
+Task through the existing write path. Discard the candidate if the
+head, handoff or eligibility supersedes it before the write. Key the
+notice by the original Delivery intent so repeated expiry or a lost
+acknowledgement keeps one Message. Release the existing recovery slot
+and let normal read-only retries proceed regardless of notice delivery.
+
+A restart may issue a fresh check through ordinary recovery. A forecast
+alone cannot establish a prior publication. The known cases of a
+capacity retry that never publishes a check and input whose outcome
+is unknown are outside this notice. Keep their existing reason and
+next-check or input-outcome display and their established recovery
+paths. No full-queue or per-window scan is needed.
+[Response claim and subscription expiry](../../../apps/server/src/workers/registry/recovery.rs#L88-L255).
 
 ## Stage 3: A verified turn completes without a Report
 
@@ -148,6 +167,9 @@ background work, scheduled continuation, or a turn started by a notice.
 Plain chat questions and detached work can be indistinguishable from
 ordinary completion. For an otherwise qualifying turn, send one line
 with the Member, Task, observed completion time and absence of a new
-Report. Use the stage 1 notice record and key by Team, Task and latest
-committed Report, or its absence. Example: “Azami · member-6 ·
+Report. The coordinator may receive this notice even when no
+intervention is needed. Accept that case because a final turn and
+missing Report are useful facts and ordinary reply waits have no
+reliable structured signal. Use the stage 1 Message and Delivery rules
+and key by Team, Task and latest committed Report, or its absence. Example: “Azami · member-6 ·
 task:build · 14:03 UTC — turn ended with no new Report.”
