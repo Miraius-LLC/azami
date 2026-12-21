@@ -23,6 +23,7 @@ Experiments for the host provider in `plugins/herdr`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
+| 2026-12-21 | Latency | Time a real Claude launch through Message delivery | On hold | One end-to-end sample delivered in 727.109 ms. A matched control is needed to attribute latency to the startup hint. | [Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery) |
 | 2026-12-16 | Latency | Measure the Codex clear-to-Herdr session observation window | On hold | The stock hook waited for a turn. A verified explicit report updated Herdr before a turn and exercised the Worker fence. A pre-turn producer is pending. | [Record](../herdr/codex-clear-observation-window.md) |
 | 2026-12-12 | Wall | Measure the macOS plugin build cost of sysinfo | On hold | The API was selected for correctness. A single build per variant gives no estimate of timing variation. | [Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost) |
 | 2026-12-11 | Latency | Check the macOS code-signature verification budget | On hold | A single successful 12.603 ms check establishes a local reference against the one-second timeout. | [Record](../decisions/macos-claude-process-identity.md#signature-verification-timing) |
@@ -32,6 +33,7 @@ Experiments for the host provider in `plugins/herdr`.
 ## Revisit conditions
 
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))
+- **Time a real Claude launch through Message delivery** — Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls. ([Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery))
 - **Measure the Codex clear-to-Herdr session observation window** — Repeat the paired fixture after an upstream pre-turn identity event is available and test an enqueue after a concurrent switch. ([Record](../herdr/codex-clear-observation-window.md))
 - **Measure the macOS plugin build cost of sysinfo** — Repeat the two locked archive variants with matching target and registry state and measure wall time against a preregistered threshold. ([Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost))
 - **Check the macOS code-signature verification budget** — Repeat the same codesign command and child fixture before comparing elapsed times or attributing any effect on Delivery. ([Record](../decisions/macos-claude-process-identity.md#signature-verification-timing))

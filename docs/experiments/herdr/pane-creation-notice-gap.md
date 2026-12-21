@@ -17,6 +17,16 @@ title = "Wake Herdr observation after a Claude session start"
 status = "Adopted"
 reason = "Bounded single-pane reads reduced median publication latency from 4,937.405 ms to 73.454 ms in the matched real-Herdr probe."
 anchor = "claude-session-start-signals"
+
+[[trials]]
+date = "2026-12-21"
+topic = "herdr"
+trial_kind = "latency"
+title = "Time a real Claude launch through Message delivery"
+status = "On hold"
+reason = "One end-to-end sample delivered in 727.109 ms. A matched control is needed to attribute latency to the startup hint."
+revisit_when = "Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls."
+anchor = "real-claude-launch-through-message-delivery"
 +++
 
 # Herdr pane creation and observation signals
@@ -259,6 +269,54 @@ The managed host uses its existing child control link and negotiates
 support before forwarding the hint. Old children continue to reconcile
 quietly. Stock Codex keeps the five-second quiet route until the upstream
 signal is available.
+
+### Real Claude launch through Message delivery
+
+On 2026-12-21, the everyday debug build
+`af69cd93e8b83db15865cf1d910f13763b2e6a5a` ran with Claude Code
+2.1.353, Herdr 0.9.5, Bun 1.5.0, and Rust 1.100.1. The Azami executable
+SHA-256 was `0e94032943313f537b7805ecae90493149dc6696774ddad546d82c721837de8a`.
+The physical Apple M5 Pro ran macOS 27.3 (26C62). Load averages were
+17.13, 17.98 and 18.21. Other work could be running. The earlier
+everyday revision `2d0b643733303a611e37a191f26acb2d28755861` served
+as the review baseline and was not timed end to end.
+
+In the isolated pane, start `exec claude` using Herdr's Enter key API.
+Time from sending Enter. A current entry from
+`azami --json pane list --operator` and a matching Claude session in
+`herdr pane get` mark observation. Seat that pane as the only
+coordinator, then use `azami message write --all --operator` on the
+isolated Server. A unique marker in the loopback Claude request marks
+the start of the turn containing the Message. The fixture allows only
+loopback access and uses one fixed response. The entry points are
+`apps/azami/src/main.rs:138` (`run_hook_receipt`) and
+`plugins/herdr/src/observation.rs:324` (`wait_for_session`).
+
+| Milestone | ms from launch |
+| --- | ---: |
+| Worker exposed the Claude target | 397.115 |
+| Team creation and seating completed | 427.815 |
+| The Server recorded the Message | 444.304 |
+| Claude began the turn containing that Message | 727.109 |
+
+One loopback request contained the marker. There were zero external
+inference calls. The earlier attempts stopped at the pairing
+terminal, first-run consent, a Message argument error, and the Herdr
+launcher readiness timeout. Those attempts contributed no timing
+sample. The final run used the private project's canonical path,
+approved only the synthetic key, and observed the pane directly.
+The isolated pane, Herdr instance, Worker, database and credentials
+were removed.
+
+The raw [delivery sample](fixtures/notice-gap/session-start-delivery.jsonl)
+has SHA-256
+`2d348f6f162348101d20c340f2c009f987b65bb5102230ccb4ef2801ca463abd`.
+A/A and A/B spreads are not measured for this end-to-end path. The
+sample establishes reachability on this machine. The earlier paired
+Herdr probe remains the evidence for the startup hint's speedup.
+In a paired repeat, require each arm to deliver every Message and a
+median improvement greater than the observed A/A spread before
+attributing an end-to-end improvement to the hint.
 
 ## Revisit conditions
 

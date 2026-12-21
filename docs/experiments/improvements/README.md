@@ -91,6 +91,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | herdr | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
+| 2026-12-21 | herdr | Time a real Claude launch through Message delivery | On hold | One end-to-end sample delivered in 727.109 ms. A matched control is needed to attribute latency to the startup hint. | [Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery) |
 | 2026-12-21 | server | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-21 | worker | Measure Worker delivery, seating, and return paths | On hold | Quiet Herdr reconciliation and the Message notice scan account for the longest observed waits. | [Record](../worker/end-to-end-wait-survey.md) |
 | 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
@@ -236,6 +237,7 @@ No recorded trials.
 ## Revisit conditions
 
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))
+- **Time a real Claude launch through Message delivery** — Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls. ([Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
