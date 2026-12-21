@@ -1401,6 +1401,7 @@ fn start_fake_herdr_with_reviewer_and_process(
 ) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
+    let reviewer_hidden = socket.with_file_name("fixture-review-hidden");
     let leader_session = socket.with_file_name("fixture-leader-session");
     let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
     let codex_process = socket.with_file_name("fixture-review-codex-pid");
@@ -1410,6 +1411,7 @@ fn start_fake_herdr_with_reviewer_and_process(
             let gate = Arc::clone(&gate);
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
+            let reviewer_hidden = reviewer_hidden.clone();
             let leader_session = leader_session.clone();
             let codex_process = codex_process.clone();
             tokio::spawn(async move {
@@ -1483,6 +1485,9 @@ fn start_fake_herdr_with_reviewer_and_process(
                                 "workspace_id":"reused-workspace",
                                 "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"reused-workspace-session"}
                             }));
+                        }
+                        if reviewer_hidden.exists() {
+                            panes.retain(|pane| pane["pane_id"] != REVIEW_PANE);
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":panes}})
                     }
@@ -4248,6 +4253,10 @@ async fn check_announcement_entry(database: Option<&str>) {
 
 #[path = "shared_entry_compat/announcement_budget.rs"]
 mod announcement_budget;
+
+#[cfg(target_os = "macos")]
+#[path = "shared_entry_compat/native_seat_acceptance.rs"]
+mod native_seat_acceptance;
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]

@@ -350,7 +350,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
                 node,
                 window,
                 &f.lead_binding.session_id,
-                (&f.lead, &f.lead_binding.pane_id),
+                (&f.lead, &f.lead_binding.pane_id, false),
                 "3a303120",
             )
             .await
@@ -661,7 +661,7 @@ async fn task_deferral_notice(fixture: Fixture) {
                 &binding.node_id,
                 window,
                 &binding.session_id,
-                (&fixture.lead, &binding.pane_id),
+                (&fixture.lead, &binding.pane_id, false),
                 "3a303120",
             )
             .await

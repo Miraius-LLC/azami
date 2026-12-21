@@ -299,14 +299,11 @@ impl Windows {
                 continue;
             };
             if !native.contains_key(terminal) {
-                let target = &pane.observation.target;
-                current.remove(target);
                 let mut pending = (*pane).clone();
                 pending.observation.target = terminal.clone();
                 pending.observation.window_id = Some(terminal.0.clone());
                 pending.observation.session = None;
                 current.insert(terminal.clone(), pending);
-                choices.hidden.insert(target.clone());
             }
         }
         for (target, local) in native {
@@ -342,10 +339,20 @@ impl Windows {
                         verified_conversation: Some(owner.session_id.clone()),
                     })
                 });
+            let counterpart_verified = fresh_alias.is_some();
 
             let choice = match choices.canonical.entry(target.clone()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
+                    let persistent = pins.zip(evidence.as_ref());
+                    let saved = persistent.map(|(pins, (leader, _))| pins.load(&target.0, *leader));
+                    if matches!(saved, None | Some(Ok(None)))
+                        && fresh_alias.is_none()
+                        && counterpart.is_some_and(|other| other.observation.window_id.is_some())
+                        && !ambiguous(local.process)
+                    {
+                        continue;
+                    }
                     let first = if self.pins.is_some()
                         && self.publishes_observations
                         && fresh_alias.is_none()
@@ -359,8 +366,8 @@ impl Windows {
                         alias: fresh_alias.clone(),
                         process: local.process,
                     };
-                    if let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref()) {
-                        match pins.load(&target.0, *leader) {
+                    if let Some(((pins, (leader, owner)), saved)) = persistent.zip(saved) {
+                        match saved {
                             Ok(Some((process, None))) => {
                                 chosen.process = Some(process);
                                 chosen.observation = local.observation.clone();
@@ -489,7 +496,7 @@ impl Windows {
                         .retain(|known, terminal| terminal != target || *known == process);
                     choices.native_pins.insert(process, target.clone());
                 }
-                if let Some(other) = counterpart {
+                if !counterpart_verified && let Some(other) = counterpart {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
                 }
@@ -782,20 +789,27 @@ mod tests {
                     replacement.pins.as_deref(),
                     evidence,
                 );
-                assert_eq!(partial.len(), 1);
+                assert_eq!(partial.len(), 2);
+                assert!(
+                    partial[&TargetId("pane".into())]
+                        .observation
+                        .session
+                        .is_some()
+                );
                 assert_eq!(
                     partial[&target].observation.window_id,
                     before[&target].observation.window_id
                 );
                 assert!(partial[&target].observation.session.is_none());
             }
+            let route_count = if expected == "tty:plain" { 2 } else { 1 };
             let first =
                 replacement.merge(&native, first_plugin, replacement.pins.as_deref(), evidence);
-            assert_eq!(first.len(), 1);
+            assert_eq!(first.len(), route_count);
             assert_eq!(first[&target].observation, before[&target].observation);
             let current =
                 replacement.merge(&native, &plugin, replacement.pins.as_deref(), evidence);
-            assert_eq!(current.len(), 1);
+            assert_eq!(current.len(), route_count);
             assert_eq!(current[&target].observation, before[&target].observation);
             if expected == "pane" {
                 let mut ambiguous = plugin.clone();
@@ -991,6 +1005,25 @@ mod tests {
     }
 
     #[test]
+    fn waits_to_publish_a_native_address_until_the_known_adapter_conversation_is_verified() {
+        let windows = Windows::default();
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let mut plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let target = TargetId("pane".into());
+        plugin.get_mut(&target).unwrap().conversation = None;
+        plugin.get_mut(&target).unwrap().observation.session = None;
+
+        let waiting = windows.merge(&native, &plugin, None, observed_terminal);
+        assert_eq!(waiting.len(), 1);
+        assert!(waiting[&target].observation.session.is_none());
+        assert!(windows.choices.lock().unwrap().canonical.is_empty());
+
+        plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
+        let verified = windows.merge(&native, &plugin, None, observed_terminal);
+        assert_eq!(verified, plugin);
+    }
+
+    #[test]
     fn preserves_native_window_across_plugin_start_and_stop() {
         let windows = Windows::default();
         let plain = TargetId("tty:plain".into());
@@ -1006,9 +1039,11 @@ mod tests {
             observed_terminal,
         );
         let running = windows.merge(&native, &plugin, windows.pins.as_deref(), observed_terminal);
-        assert_eq!(running.len(), 2);
+        assert_eq!(running.len(), 3);
         assert_eq!(running[&plain], initial[&plain]);
-        assert!(windows.hidden(&TargetId("pane".into())));
+        let adapter = TargetId("pane".into());
+        assert_eq!(running[&adapter], plugin[&adapter]);
+        assert!(!windows.hidden(&adapter));
         assert_eq!(
             windows.merge(
                 &native,

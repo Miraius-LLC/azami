@@ -64,6 +64,8 @@ pub(super) enum DirectFailure {
     NativeDeadline,
     #[error("The agent refused input on its native route.")]
     NativeRefused,
+    #[error("The recipient's conversation changed before input.")]
+    NativeSessionChanged,
     #[error("The agent's native route did not confirm input.")]
     NativeUnconfirmed,
     #[cfg(unix)]
@@ -216,6 +218,13 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
+    let outcome = if matches!(outcome, Err(DirectFailure::NativeSessionChanged))
+        && (offer.retransmission || tracking.retransmission)
+    {
+        Err(DirectFailure::NativeUnconfirmed)
+    } else {
+        outcome
+    };
     let disposition = disposition(&outcome);
     let message = offer
         .message
@@ -701,6 +710,9 @@ async fn submit_current(
                 SubmissionOutcome::DefinitiveNonSubmission(
                     azami_plugin::NonSubmissionReason::DeadlineExpired,
                 ) => Err(DirectFailure::NativeDeadline),
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    azami_plugin::NonSubmissionReason::SessionMismatch,
+                ) => Err(DirectFailure::NativeSessionChanged),
                 SubmissionOutcome::DefinitiveNonSubmission(
                     azami_plugin::NonSubmissionReason::RejectedBeforeInput,
                 ) => Err(DirectFailure::NativeRefused),

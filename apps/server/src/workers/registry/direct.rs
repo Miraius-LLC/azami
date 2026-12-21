@@ -76,6 +76,7 @@ impl DirectOffer {
 pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
+    pub(in crate::workers) native_claude: bool,
     foreground_launch: Option<String>,
 }
 
@@ -222,6 +223,9 @@ impl WorkerConnections {
                         DirectWindow {
                             window_id: observation.window_id.clone(),
                             session: session.map(|session| session.session_id.clone()),
+                            native_claude: session.is_some_and(|session| {
+                                session.agent_runtime_id.as_deref() == Some("claude-code")
+                            }),
                             foreground_launch: session
                                 .and_then(|session| session.foreground_launch.clone()),
                         },

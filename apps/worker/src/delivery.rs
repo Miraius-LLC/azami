@@ -1473,6 +1473,7 @@ pub mod native_input {
                 let outcome = submit_direct_claude(
                     host,
                     target,
+                    &offer.expected_session_id,
                     text,
                     deadline,
                     watch,
@@ -1530,6 +1531,7 @@ pub mod native_input {
     async fn submit_direct_claude(
         host: &dyn WorkerHost,
         target: &TargetId,
+        expected_session: &str,
         text: &str,
         deadline: Instant,
         watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1545,6 +1547,11 @@ pub mod native_input {
         else {
             return Ok(SubmissionOutcome::Unavailable);
         };
+        if identity.binding.0 != expected_session {
+            return Ok(SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::SessionMismatch,
+            ));
+        }
         let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
             return Ok(SubmissionOutcome::Unavailable);
         };
@@ -1553,6 +1560,7 @@ pub mod native_input {
         }
         let payload = claude_payload(&identity.id, text);
         verify_window.await?;
+        check_receipt.await?;
         let Some(Ok((current, observed))) =
             until(deadline, host.native_socket_with_identity(target)).await
         else {
@@ -1563,7 +1571,6 @@ pub mod native_input {
                 NonSubmissionReason::SessionMismatch,
             ));
         }
-        check_receipt.await?;
         if !watch(
             &identity.id,
             azami_client::DirectDeliveryRoute::SessionSocket,
@@ -5463,6 +5470,125 @@ done
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
+        async fn direct_claude_refuses_stale_tty_and_herdr_offers_before_opening_the_socket() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            struct ClaudeSocket(NativeSocket, NativeSessionIdentity);
+
+            impl WorkerHost for ClaudeSocket {
+                fn observe(
+                    &self,
+                ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>
+                {
+                    panic!("the direct route must use the exact native binding")
+                }
+
+                fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                    panic!("a stale Claude offer must not fall back to terminal input")
+                }
+
+                fn native_socket_with_identity<'a>(
+                    &'a self,
+                    _: &'a TargetId,
+                ) -> HostFuture<
+                    'a,
+                    Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>,
+                > {
+                    Box::pin(std::future::ready(Ok((self.0.clone(), self.1.clone()))))
+                }
+            }
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            for (pane, current, stale) in [
+                (
+                    "tty:terminal",
+                    "claude:tty:42:1:current",
+                    "claude:tty:42:1:prior",
+                ),
+                ("herdr-pane", "herdr:claude:current", "herdr:claude:prior"),
+            ] {
+                let target = TargetId(pane.into());
+                let live = NativeSessionIdentity {
+                    target: target.clone(),
+                    agent_label: "claude".into(),
+                    binding: SessionId(current.into()),
+                    id: "current".into(),
+                };
+                let host = ClaudeSocket(
+                    NativeSocket {
+                        path: path.clone(),
+                        process_id: std::process::id(),
+                        process_generation: std::num::NonZeroU64::MIN,
+                        #[cfg(target_os = "macos")]
+                        identity: live.clone(),
+                    },
+                    live,
+                );
+                for expected in [pane, stale] {
+                    let outcome = submit_direct_claude(
+                        &host,
+                        &target,
+                        expected,
+                        "fixture body",
+                        Instant::now() + Duration::from_secs(1),
+                        |_, _| true,
+                        (std::future::ready(Ok(())), std::future::ready(Ok(()))),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        outcome,
+                        SubmissionOutcome::DefinitiveNonSubmission(
+                            NonSubmissionReason::SessionMismatch
+                        )
+                    );
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                        .await
+                        .is_err()
+                );
+
+                let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(2), async {
+                    tokio::join!(
+                        submit_direct_claude(
+                            &host,
+                            &target,
+                            current,
+                            "body for the verified replacement",
+                            Instant::now() + Duration::from_secs(1),
+                            |_, _| true,
+                            (std::future::ready(Ok(())), std::future::ready(Ok(()))),
+                        ),
+                        async {
+                            let (mut stream, _) = listener.accept().await.unwrap();
+                            let mut bytes = Vec::new();
+                            stream.read_to_end(&mut bytes).await.unwrap();
+                            bytes
+                        },
+                    )
+                })
+                .await
+                .unwrap();
+                assert!(matches!(
+                    outcome.unwrap(),
+                    SubmissionOutcome::ConfirmedHandoff(_)
+                ));
+                let input: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(input["session_id"], "current");
+                assert!(
+                    input["message"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("body for the verified replacement")
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
         async fn direct_claude_checks_the_session_after_connecting_before_writing() {
             use tokio::net::UnixListener;
 
@@ -5495,6 +5621,7 @@ done
                     submit_direct_claude(
                         &host,
                         &target,
+                        BINDING,
                         "body",
                         Instant::now() + Duration::from_secs(5),
                         |_, _| panic!("the changed session must be refused before marking input"),
@@ -5555,6 +5682,7 @@ done
             let mut offer = Delivery {
                 delivery_id: "direct-claude".into(),
                 window_id: Some(WINDOW.into()),
+                expected_session_id: BINDING.into(),
                 ..Default::default()
             };
             let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
