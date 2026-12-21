@@ -33,7 +33,7 @@ const PLUGINS: &[&dyn azami_plugin::Plugin] = &[];
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead as _, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -58,7 +58,6 @@ use azami_server::{
     LedgerReaderRegistrationTimeout, ListenerConfigError, MigrationRemediation, ReadinessError,
     ReadinessStatus, StorageError,
 };
-use secrecy::SecretString;
 
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]

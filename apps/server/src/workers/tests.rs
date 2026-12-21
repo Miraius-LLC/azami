@@ -5910,7 +5910,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     azami_storage::test_fixtures::seed_enrolled_client(
         &transport.storage,
         "revoking-client",
-        &origin,
+        origin,
         &operator,
     )
     .await

@@ -59,6 +59,7 @@ impl FixtureOperator {
         }
     }
 
+    #[allow(dead_code)] // Some fixture binaries only register an Operator through Storage.
     pub fn save(root: &Path, origin: &str, bearer: &str) -> Self {
         #[cfg(not(windows))]
         let keyring = FixtureKeyring;
@@ -75,6 +76,7 @@ impl FixtureOperator {
         fixture
     }
 
+    #[allow(dead_code)] // Some fixture binaries only register an Operator through Storage.
     pub fn replace(&self, bearer: &str) {
         self.store
             .save_enrollment(&self.target, Ok(bearer.to_owned().into()))
