@@ -6401,8 +6401,8 @@ mod worker_connection {
                 ("task wait", 12, 5),
             ];
             if keep_active {
-                // This is the budget when delivery recovery has warmed the history suffix.
-                budgets[4] = ("member show", 12, 5);
+                // Name lookup and any indexed history ranges are checked separately.
+                budgets[4] = ("member show", 11, 5);
                 budgets.push(("task wait with continuation", 14, 6));
                 budgets.extend([
                     ("wait one empty", 7, 3),
@@ -6457,21 +6457,29 @@ mod worker_connection {
                     assert_eq!(body, 12, "{command}");
                     count.entry.history_ranges
                 } else if keep_active && command == "member show" {
-                    // The required range can itself contain one Event. A second
-                    // range reads the one-Event suffix if recovery has not warmed it.
-                    let prepare_refresh = count
-                        .entry
-                        .nonempty_history_ranges
-                        .checked_sub(1)
-                        .expect("Member show reads one required history range");
-                    assert!(prepare_refresh <= 1, "{command}");
-                    assert!(
-                        prepare_refresh <= count.entry.single_event_history_ranges,
-                        "{command}"
+                    // An exact cached snapshot skips its range entirely. A cold
+                    // Prepare can load one required range and one one-Event suffix.
+                    let prepare = count.entry.history_ranges;
+                    let execute = count.body.history_ranges;
+                    assert_eq!(
+                        prepare, count.entry.nonempty_history_ranges,
+                        "{command}: Prepare"
                     );
-                    // Execute can also see an Event committed after Prepare.
-                    assert!(count.body.nonempty_history_ranges <= 1, "{command}");
-                    prepare_refresh + count.body.nonempty_history_ranges
+                    assert!(prepare <= 2, "{command}: Prepare ranges");
+                    if prepare == 2 {
+                        assert!(
+                            count.entry.single_event_history_ranges >= 1,
+                            "{command}: Prepare suffix"
+                        );
+                    }
+                    // Execute can see an Event committed after Prepare's snapshot.
+                    assert_eq!(
+                        execute, count.body.nonempty_history_ranges,
+                        "{command}: Execute"
+                    );
+                    assert!(execute <= 1, "{command}: Execute ranges");
+                    eprintln!("{command}: {prepare} Prepare and {execute} Execute history ranges");
+                    prepare + execute
                 } else {
                     0
                 };
