@@ -340,9 +340,11 @@ moves it again, the new placement can receive Deliveries and exercise
 the Member's authority. Moving the seat again leaves those Deliveries
 and operations in place.
 
-Run `azami hooks install` to add the Claude session hooks used to
-verify `/clear`. The seat moves on a subsequent qualifying prompt in
-that session.
+Run `azami hooks install` to add the Claude session hooks. With Herdr,
+a startup, resume, or fork hook lets the Worker check that pane for the
+new conversation immediately. The usual periodic observation still
+covers a missing or delayed report. The `/clear` hook verifies the
+transition for a subsequent qualifying prompt in that session.
 
 A move keeps each Member and Role. If a different Member already
 occupies the destination in a Team, Azami leaves that Team's seat in

@@ -46,6 +46,17 @@ impl QualifiedHost {
             launches: Arc::default(),
         }
     }
+
+    pub(super) async fn refresh_session_start(&self, target: &TargetId, session: &str) {
+        if !self.launches.observes(target, session)
+            && self
+                .terminal
+                .wait_for_session(target, "claude", session)
+                .await
+        {
+            self.launches.refresh();
+        }
+    }
 }
 
 impl WorkerHost for QualifiedHost {

@@ -249,6 +249,14 @@ impl ClaudeHost {
 }
 
 impl ContinuationHost for ClaudeHost {
+    fn observe_session_start<'a>(
+        &'a self,
+        target: &'a str,
+        session: &'a str,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(self.refresh_session_start(target, session))
+    }
+
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
@@ -316,6 +324,14 @@ impl ClaudeHost {
                 _ => Ok(false),
             }
         })
+    }
+
+    /// Ask the observer to refresh after the pane provider sees the reported session.
+    pub async fn refresh_session_start(&self, target: &str, session: &str) {
+        let target = TargetId(target.to_owned());
+        if let Some(qualified) = &self.qualified {
+            qualified.refresh_session_start(&target, session).await;
+        }
     }
 }
 

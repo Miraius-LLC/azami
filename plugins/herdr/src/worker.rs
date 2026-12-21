@@ -1006,6 +1006,20 @@ async fn resolve_claude_at(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl TerminalHost for HerdrWorkerHost {
+    fn wait_for_session<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        agent: &'a str,
+        session: &'a str,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(crate::observation::wait_for_session(
+            &self.socket,
+            target,
+            agent,
+            session,
+        ))
+    }
+
     fn supports_owned_observations(&self) -> bool {
         WorkerHost::supports_owned_observations(self)
     }

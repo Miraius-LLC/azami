@@ -108,6 +108,16 @@ pub trait TerminalHost: Send + Sync {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>>;
 
+    /// Wait briefly for a session reported to one target. The result is an observation hint.
+    fn wait_for_session<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _agent: &'a str,
+        _session: &'a str,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
+
     /// Read raw pane and session facts without native qualification.
     fn inventory<'a>(
         &'a self,

@@ -30,6 +30,54 @@ use crate::{
     hook_receipts::{HookClear, HookUseReport, acknowledge_use},
 };
 
+type HintKey = (String, String, String);
+
+/// Independent best-effort work for session observation hints.
+#[derive(Default)]
+pub struct SessionStartHints(Arc<std::sync::Mutex<std::collections::BTreeSet<HintKey>>>);
+
+impl SessionStartHints {
+    /// Run at most one observation for a generation, target and session at a time.
+    pub fn schedule<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        generation: String,
+        target: String,
+        session: String,
+        refresh: impl FnOnce(String, String) -> F + Send + 'static,
+    ) -> bool {
+        let key = (generation, target.clone(), session.clone());
+        {
+            let mut active = self.0.lock().expect("session start hints");
+            if active.len() >= 8 || !active.insert(key.clone()) {
+                return false;
+            }
+        }
+        let pending = PendingHint {
+            active: Arc::clone(&self.0),
+            key,
+        };
+        tokio::spawn(async move {
+            let _pending = pending;
+            refresh(target, session).await;
+        });
+        true
+    }
+}
+
+struct PendingHint {
+    active: Arc<std::sync::Mutex<std::collections::BTreeSet<HintKey>>>,
+    key: HintKey,
+}
+
+impl Drop for PendingHint {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .expect("session start hints")
+            .remove(&self.key);
+    }
+}
+
 const MAX_PENDING: usize = 8;
 const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
 const REVISION_POLL: Duration = Duration::from_millis(50);
@@ -68,6 +116,14 @@ pub(crate) trait ContinuationHost: Send + Sync {
     /// Record which observed session the caller is leaving through Claude's clear hook.
     fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
 
+    fn observe_session_start<'a>(
+        &'a self,
+        _target: &'a str,
+        _session: &'a str,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Record a positive SessionStart transition without treating it as prompt use.
     fn record_claude_clear<'a>(
         &'a self,
@@ -91,6 +147,7 @@ pub(crate) trait ContinuationHost: Send + Sync {
 pub struct ContinuationIngress {
     order: AtomicI64,
     pending: Arc<Semaphore>,
+    hints: SessionStartHints,
 }
 
 impl Default for ContinuationIngress {
@@ -98,6 +155,7 @@ impl Default for ContinuationIngress {
         Self {
             order: AtomicI64::new(0),
             pending: Arc::new(Semaphore::new(MAX_PENDING)),
+            hints: SessionStartHints::default(),
         }
     }
 }
@@ -126,6 +184,18 @@ impl ContinuationIngress {
         generation: String,
         submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
+        if let Some((target, session)) = report.session_start_hint(&peer) {
+            self.hints.schedule(
+                generation,
+                target.to_owned(),
+                session.to_owned(),
+                move |target, session| async move {
+                    provider.observe_session_start(&target, &session).await;
+                },
+            );
+            tokio::spawn(async move { acknowledge_use(&mut peer).await });
+            return;
+        }
         let Some(pid) = report.peer_pid(&peer) else {
             return;
         };
@@ -390,6 +460,40 @@ fn transcript_token(identity: ClaudeTranscriptId) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn session_start_hints_coalesce_only_the_same_generation_target_and_session() {
+        let hints = SessionStartHints::default();
+        let (started, mut calls) = tokio::sync::mpsc::channel(8);
+        let (release, hold) = tokio::sync::watch::channel(false);
+        let schedule = |generation: &str, target: &str, session: &str| {
+            let started = started.clone();
+            let mut hold = hold.clone();
+            hints.schedule(
+                generation.into(),
+                target.into(),
+                session.into(),
+                |target, session| async move {
+                    started.send((target, session)).await.unwrap();
+                    hold.wait_for(|released| *released).await.unwrap();
+                },
+            )
+        };
+        assert!(schedule("g1", "A", "current"));
+        assert!(!schedule("g1", "A", "current"));
+        assert!(schedule("g2", "A", "current"));
+        assert!(schedule("g1", "B", "current"));
+        assert!(schedule("g1", "A", "other"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for _ in 0..4 {
+                calls.recv().await.unwrap();
+            }
+            assert!(calls.try_recv().is_err());
+        })
+        .await
+        .unwrap();
+        release.send_replace(true);
+    }
+
     use super::*;
     use tokio::{
         io::AsyncReadExt as _,
@@ -398,9 +502,26 @@ mod tests {
 
     struct Host {
         delayed: Notify,
+        observed: Option<mpsc::Sender<(String, String)>>,
     }
 
     impl ContinuationHost for Host {
+        fn observe_session_start<'a>(
+            &'a self,
+            target: &'a str,
+            session: &'a str,
+        ) -> HostFuture<'a, ()> {
+            Box::pin(async move {
+                self.observed
+                    .as_ref()
+                    .unwrap()
+                    .send((target.into(), session.into()))
+                    .await
+                    .unwrap();
+                self.delayed.notified().await;
+            })
+        }
+
         fn capture_claude_hook_caller<'a>(
             &'a self,
             _: &'a str,
@@ -442,10 +563,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pending_session_start_does_not_hold_a_continuation_slot() {
+        let (observed, mut observations) = mpsc::channel(1);
+        let host = Arc::new(Host {
+            delayed: Notify::new(),
+            observed: Some(observed),
+        });
+        let (peer, mut hook) = UnixStream::pair().unwrap();
+        let session = "10000000-0000-4000-8000-000000000000";
+        let ingress = ContinuationIngress::default();
+        ingress.receive_with_evidence(
+            HookUseReport::from_session_start_hint(session.into(), "target".into()).unwrap(),
+            peer,
+            host.clone(),
+            "generation".into(),
+            |_| async { panic!("a session start cannot submit continuation use") },
+        );
+        timeout_at(Instant::now() + Duration::from_secs(3), async {
+            let mut ack = [0; 6];
+            hook.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, b"heard\n");
+            assert_eq!(
+                observations.recv().await,
+                Some(("target".into(), session.into()))
+            );
+            assert_eq!(ingress.pending.available_permits(), MAX_PENDING);
+            let (peer, mut prompt) = UnixStream::pair().unwrap();
+            let (submit, submitted) = tokio::sync::oneshot::channel();
+            ingress.receive_with_evidence(
+                HookUseReport::from_prompt(
+                    "20000000-0000-4000-8000-000000000000",
+                    "20000000-0000-4000-8000-000000000001".into(),
+                    "fixture prompt",
+                )
+                .unwrap(),
+                peer,
+                host.clone(),
+                "generation".into(),
+                move |use_event| async move {
+                    submit.send(use_event).unwrap();
+                },
+            );
+            prompt.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, b"heard\n");
+            assert_eq!(submitted.await.unwrap().order, 1);
+            host.delayed.notify_one();
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn delayed_verification_retains_ingress_order_and_expires() {
         let host = Arc::new(Host {
             delayed: Notify::new(),
+            observed: None,
         });
         let queue = ContinuationIngress::default();
         let (sender, mut verified) = mpsc::channel(3);

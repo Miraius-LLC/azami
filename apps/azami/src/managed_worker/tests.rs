@@ -63,6 +63,272 @@ async fn send_fixture_receipt() {
 }
 
 #[tokio::test]
+async fn session_start_hint_goes_to_the_current_delivery_child() {
+    let fixture = Fixture::new();
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    timeout(
+        Duration::from_secs(2),
+        initial.link.writer.as_ref().unwrap().writable(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut child = Some(initial);
+    let (sender, mut hints) = mpsc::channel(2);
+    let (_seat, mut seat) = mpsc::channel(1);
+    for (generation, target) in [("stale-generation", "stale"), ("old-generation", "pane")] {
+        sender
+            .try_send(SessionStartHint {
+                generation: generation.into(),
+                target: target.into(),
+                session: "session".into(),
+            })
+            .unwrap();
+    }
+    let activation = fixture.activation();
+    tokio::select! {
+        result = serve_host(&mut requests, &mut seat, &mut hints, &mut child, &activation) => {
+            panic!("host exited before forwarding its observation hint: {result:?}");
+        }
+        message = timeout(Duration::from_secs(2), recv::<ToChild>(&mut peer)) => {
+            assert!(matches!(message.unwrap().unwrap(), ToChild::SessionStart { target, session }
+                if target == "pane" && session == "session"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
+    let fixture = Fixture::new();
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (send_hint, mut hints) = mpsc::channel(1);
+    let (send_seat, mut seat) = mpsc::channel(1);
+    let activation = fixture.activation();
+
+    timeout(Duration::from_secs(3), async {
+        let writer = initial.link.writer.as_ref().unwrap();
+        writer.writable().await.unwrap();
+        let mut filled = 0;
+        loop {
+            match writer.try_write(&[0; 4096]) {
+                Ok(size) if size > 0 => filled += size,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                other => panic!("could not fill the control link: {other:?}"),
+            }
+        }
+        assert!(filled > 0);
+        let mut child = Some(initial);
+        send_hint
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target: "busy-pane".into(),
+                session: "session".into(),
+            })
+            .ok()
+            .unwrap();
+
+        let caller = async {
+            // Keep the child from reading until the host has picked up the hint.
+            drop(send_hint.reserve().await.unwrap());
+            let evidence = serde_json::from_value(serde_json::json!({
+                "generation": "old-generation", "order": 1, "prompt": "test-prompt",
+                "expires": {"secs": 1, "nanos": 0}, "prompt_expires_at_ms": 1000,
+                "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
+                "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
+                "source_binding": "source-binding", "target_pane": "target-pane",
+                "target_binding": "target-binding", "target_session": "test-session",
+                "target_pid": 1, "target_process": 1,
+            }))
+            .unwrap();
+            send_seat
+                .send(LocalSeatRequest::Continuation(evidence))
+                .await
+                .ok()
+                .unwrap();
+            let mut padding = vec![1; filled];
+            peer.read_exact(&mut padding).await.unwrap();
+            assert!(padding.iter().all(|byte| *byte == 0));
+            assert!(matches!(
+                recv::<ToChild>(&mut peer).await.unwrap(),
+                ToChild::Continuation(evidence) if evidence.generation == "old-generation"
+            ));
+
+            let proof = serde_json::from_value(serde_json::json!({
+                "command": "test-reconnect", "generation": "old-generation",
+                "team": null, "lookup": true, "pane": "target-pane",
+                "binding": "target-binding", "native_session": "test-session",
+                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+            }))
+            .unwrap();
+            let (reply, result) = oneshot::channel();
+            send_seat
+                .send(LocalSeatRequest::Reconnect(proof, reply))
+                .await
+                .ok()
+                .unwrap();
+            let ToChild::Reconnect { attempt, .. } = recv(&mut peer).await.unwrap() else {
+                panic!("expected reconnect after continuation");
+            };
+            send(
+                &mut peer,
+                &FromChild::Reconnected {
+                    generation: "old-generation".into(),
+                    attempt,
+                    reply: ReconnectReply::NoPlacement,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result.await.unwrap(), ReconnectReply::NoPlacement));
+
+            fixture.stop.send_replace(true);
+        };
+        let (host, ()) = tokio::join!(
+            serve_host(
+                &mut requests,
+                &mut seat,
+                &mut hints,
+                &mut child,
+                &activation
+            ),
+            caller
+        );
+        host.unwrap();
+    })
+    .await
+    .expect("seat operations must survive a full hint write buffer");
+}
+
+#[tokio::test]
+async fn an_incomplete_hint_closes_only_the_child_link() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let (installs, mut requests) = mpsc::channel(1);
+    let (_seat, mut seat) = mpsc::channel(1);
+    let (send_hint, mut hints) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let fingerprint = initial.fingerprint.clone();
+
+    timeout(Duration::from_secs(3), async {
+        let writer = initial.link.writer.as_ref().unwrap();
+        rustix::net::sockopt::set_socket_send_buffer_size(writer.as_ref(), 4096).unwrap();
+        writer.writable().await.unwrap();
+        let target = "x".repeat(FRAME_LIMIT / 2);
+        let session = "test-session".to_owned();
+        let (header, body) = encode_frame(&ToChild::SessionStart {
+            target: target.clone(),
+            session: session.clone(),
+        })
+        .unwrap();
+        send_hint
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target,
+                session,
+            })
+            .ok()
+            .unwrap();
+
+        let mut child = Some(initial);
+        let activation = fixture.activation();
+        let caller = async {
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).await.unwrap();
+            assert!(received.len() > header.len());
+            assert!(received.len() < header.len() + body.len());
+            assert_eq!(&received[..header.len()], &header);
+            assert_eq!(
+                &received[header.len()..],
+                &body[..received.len() - header.len()]
+            );
+
+            let report = status(&receipt, std::process::id())
+                .await
+                .expect("the installer must still answer after the child link closes");
+            assert_eq!(
+                report.admission.unwrap().state,
+                AdmissionState::ChildDisconnected
+            );
+            assert!(!report.delivery_ready);
+            assert!(!report.recovery_pending);
+
+            let mut connection = UnixStream::connect(installer_socket(&receipt))
+                .await
+                .unwrap();
+            send(
+                &mut connection,
+                &Install {
+                    version: HOST_VERSION,
+                    host_pid: std::process::id(),
+                    target: fingerprint,
+                    inspect: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                recv::<InstallResult>(&mut connection).await.unwrap(),
+                InstallResult::ChildUnavailable
+            ));
+            fixture.stop.send_replace(true);
+        };
+
+        let control = serve_control(
+            &installer,
+            &installs,
+            &fixture.status,
+            &fixture.intake_fault,
+        );
+        let host = serve_host(
+            &mut requests,
+            &mut seat,
+            &mut hints,
+            &mut child,
+            &activation,
+        );
+        let outcome = tokio::select! {
+            (outcome, ()) = async { tokio::join!(host, caller) } => outcome,
+            () = control => panic!("installer listener stopped"),
+        };
+        outcome.unwrap();
+        assert!(
+            *fixture.stop.borrow(),
+            "the host exited before the installer reply"
+        );
+        let mut child = child.unwrap();
+        assert!(child.identity.is_none());
+        assert!(child.link.send(&ToChild::Stop).await.is_err());
+    })
+    .await
+    .expect("a torn hint must leave the parent available");
+}
+
+#[tokio::test]
+async fn an_invalid_frame_leaves_the_link_available() {
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    let mut link = Link::<FromChild>::new(local);
+    timeout(Duration::from_secs(3), async {
+        assert!(matches!(
+            link.send(&"x".repeat(FRAME_LIMIT)).await,
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        link.send(&ToChild::Stop).await.unwrap();
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Stop
+        ));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged() {
     let fixture = Fixture::new();
     let receipt = fixture.plan.state.join("receipt.sock");
@@ -79,7 +345,15 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         &fixture.intake_fault,
     );
     let (_use_sender, mut uses) = mpsc::channel(1);
-    let supervise = serve_host(&mut requests, &mut uses, &mut child, &activation);
+    let (_hints, mut hints) = mpsc::channel(1);
+    let supervise = serve_host(
+        &mut requests,
+        &mut uses,
+        &mut hints,
+        &mut child,
+        &activation,
+    );
+    let stage = std::cell::Cell::new("starting inspection");
     let inspect = async {
         send(
             &mut peer,
@@ -509,6 +783,37 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         child_version(Some("4".as_ref())),
         Err(Error::ChildProtocolMismatch)
     ));
+}
+
+#[tokio::test]
+async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let candidate = &fixture.plan.executable;
+    std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (accepts, expected) in [
+        ("3", 3),
+        ("4|3", 3),
+        ("5|3", 5),
+        ("6|5|3", 6),
+        ("7|6|5|3", 7),
+        ("8|7|6|5|3", 8),
+    ] {
+        std::fs::write(
+            candidate,
+            format!(
+                "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  {accepts}) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        let target = fingerprint(candidate).unwrap();
+        let image = pin_image(&fixture.plan, &target).await.unwrap();
+        assert_eq!(image.protocol_version, expected);
+    }
 }
 
 #[tokio::test]
@@ -992,14 +1297,36 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
 #[tokio::test]
 async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     let fixture = Fixture::new();
-    let (initial, mut peer) = fixture.child();
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
     let mut child = Some(initial);
     let (keep_installs_open, mut installs) = mpsc::channel(1);
     let (calls, mut incoming) = mpsc::channel(1);
     let activation = fixture.activation();
-    let supervise = serve_host(&mut installs, &mut incoming, &mut child, &activation);
+    let (hints_tx, mut hints) = mpsc::channel(1);
+    let supervise = serve_host(
+        &mut installs,
+        &mut incoming,
+        &mut hints,
+        &mut child,
+        &activation,
+    );
     let caller = async {
         let _keep_installs_open = keep_installs_open;
+        hints_tx
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target: "test-pane".into(),
+                session: "test-session".into(),
+            })
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::SessionStart { .. }
+        ));
+        // Leave the observation without a reply while the child handles reconnect.
+
         let proof = |lookup| {
             serde_json::from_value(serde_json::json!({
                 "command": "same-command", "generation": "old-generation",

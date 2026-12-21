@@ -8930,6 +8930,8 @@ pub mod hook_receipts {
         prompt_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear: Option<HookClear>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
     }
 
     #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -8949,6 +8951,7 @@ pub mod hook_receipts {
                 session_id: session_id.to_owned(),
                 prompt_id,
                 clear: None,
+                target: None,
             };
             report.valid().then_some(report)
         }
@@ -8979,11 +8982,31 @@ pub mod hook_receipts {
             Self::from_clear(session_id, HookClear::End)
         }
 
+        pub fn from_session_start_hint(session_id: String, target: String) -> Option<Self> {
+            let mut report = Self::from_clear(session_id, HookClear::Observed)?;
+            report.target = Some(target);
+            Some(report)
+        }
+
+        pub(crate) fn target(&self) -> Option<&str> {
+            self.target.as_deref().filter(|target| !target.is_empty())
+        }
+
+        /// Return an observation hint from a same-user local startup hook.
+        pub fn session_start_hint(&self, peer: &UnixStream) -> Option<(&str, &str)> {
+            if matches!(self.clear, Some(HookClear::Observed)) && self.peer_pid(peer).is_some() {
+                self.target().map(|target| (target, self.session_id()))
+            } else {
+                None
+            }
+        }
+
         fn from_clear(session_id: String, phase: HookClear) -> Option<Self> {
             let report = Self {
                 prompt_id: session_id.clone(),
                 session_id,
                 clear: Some(phase),
+                target: None,
             };
             report.valid().then_some(report)
         }

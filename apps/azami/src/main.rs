@@ -117,7 +117,7 @@ fn main() -> ExitCode {
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
-        run_hook_receipt(_hook);
+        run_hook_receipt(_hook, azami_plugin_herdr::hook_target);
         return ExitCode::SUCCESS;
     }
     ExitCode::from(run_parsed(azami_cli::parse()))
@@ -190,7 +190,7 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
 }
 
 #[cfg(unix)]
-fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
+fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation, hook_target: fn() -> Option<String>) {
     use azami_cli::HookReceiptInvocation;
     use azami_worker::hook_receipts::{
         HOOK_RECEIPT_BUDGET, HookUseReport, forward_use_until, socket_path, try_forward_until,
@@ -230,7 +230,11 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         let submission = match submission {
             azami_cli::ClaudeHook::Prompt(submission) => submission,
             azami_cli::ClaudeHook::Observed(session) => {
-                if let Some(report) = HookUseReport::from_session_start(session) {
+                let report = match hook_target() {
+                    Some(target) => HookUseReport::from_session_start_hint(session, target),
+                    None => HookUseReport::from_session_start(session),
+                };
+                if let Some(report) = report {
                     let _ = forward_use_until(&socket, &report, deadline).await;
                 }
                 return;
