@@ -218,6 +218,28 @@ fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
     SubmissionOutcome::DefinitiveNonSubmission(reason)
 }
 
+/// Resolve the inherited Herdr hint only when the plugin can verify the caller's pane.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn current_unix_pane() -> Option<(std::path::PathBuf, TargetId)> {
+    let socket = std::path::PathBuf::from(std::env::var_os("HERDR_SOCKET_PATH")?);
+    let pane = TargetId(
+        std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|id| !id.is_empty())?,
+    );
+    let foreground = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::observation::terminal_foreground(&socket, &pane),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    foreground
+        .pids
+        .contains(&std::process::id())
+        .then_some((socket, pane))
+}
+
 fn handed_off() -> SubmissionOutcome {
     SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
         receipt_id: None,

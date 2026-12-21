@@ -28,13 +28,13 @@ use crate::managed_claude::{LaunchError, Terminal};
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 
-pub(crate) fn in_herdr() -> bool {
-    cfg!(feature = "bundled-herdr")
-        && std::env::var_os("HERDR_SOCKET_PATH").is_some()
-        && std::env::var_os("HERDR_PANE_ID").is_some()
-}
-
-pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
+pub(crate) async fn run(
+    arguments: Vec<OsString>,
+    #[cfg_attr(not(feature = "bundled-herdr"), allow(unused_variables))] pane: Option<(
+        PathBuf,
+        azami_plugin::TargetId,
+    )>,
+) -> Result<(), LaunchError> {
     if arguments.iter().any(|argument| {
         let argument = argument.to_string_lossy();
         argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
@@ -46,18 +46,15 @@ pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
         .into());
     }
     #[cfg(feature = "bundled-herdr")]
-    let directory = match (
-        std::env::var_os("HERDR_SOCKET_PATH"),
-        std::env::var("HERDR_PANE_ID").ok(),
-    ) {
-        (Some(socket), Some(pane)) => tokio::time::timeout(
+    let directory = match pane {
+        Some((socket, pane)) => tokio::time::timeout(
             Duration::from_secs(1),
-            azami_plugin_herdr::codex_launch_directory_at(Path::new(&socket), &pane),
+            azami_plugin_herdr::codex_launch_directory_at(&socket, &pane.0),
         )
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?,
-        _ => local_directory(&arguments)?,
+        None => local_directory(&arguments)?,
     };
     #[cfg(not(feature = "bundled-herdr"))]
     let directory = local_directory(&arguments)?;

@@ -723,13 +723,24 @@ impl Launch {
 
     async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
         use std::io;
-        let pane = std::env::var("HERDR_PANE_ID")
-            .ok()
+        #[cfg(windows)]
+        let pane = cfg!(feature = "bundled-herdr")
+            .then(|| std::env::var("HERDR_PANE_ID").ok())
+            .flatten()
             .filter(|pane| !pane.is_empty());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let pane = pane.or_else(|| {
-            azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target.0)
-        });
+        let pane = {
+            #[cfg(feature = "bundled-herdr")]
+            let pane = azami_plugin_herdr::current_unix_pane()
+                .await
+                .map(|(_, target)| target.0);
+            #[cfg(not(feature = "bundled-herdr"))]
+            let pane: Option<String> = None;
+            pane.or_else(|| {
+                azami_worker::claude::native_foreground(std::process::id())
+                    .map(|(target, _)| target.0)
+            })
+        };
         let Some(pane) = pane else { return Ok(None) };
         #[cfg(unix)]
         let (endpoint, program) = {

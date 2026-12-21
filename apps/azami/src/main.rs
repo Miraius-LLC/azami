@@ -1665,12 +1665,18 @@ async fn run_command(
                 },
         } => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !json && team.is_none() && (!arguments.is_empty() || managed_codex::in_herdr()) {
-                return managed_codex::run(arguments)
-                    .await
-                    .map_err(|error| Failure::AgentLaunch {
-                        diagnostic: error.to_string(),
+            if !json && team.is_none() {
+                #[cfg(feature = "bundled-herdr")]
+                let pane = azami_plugin_herdr::current_unix_pane().await;
+                #[cfg(not(feature = "bundled-herdr"))]
+                let pane = None;
+                if !arguments.is_empty() || pane.is_some() {
+                    return managed_codex::run(arguments, pane).await.map_err(|error| {
+                        Failure::AgentLaunch {
+                            diagnostic: error.to_string(),
+                        }
                     });
+                }
             }
             if !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
