@@ -1162,7 +1162,8 @@ fn inbox_receipts<'a>(
             | RunTransition::SeatingHandover { task, .. } => {
                 notices.insert(task, event.sequence);
             }
-            RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
+            RunTransition::RegisterDeliverySuccessor { delivery, .. }
+            | RunTransition::RegisterReboundDelivery { delivery, .. } => {
                 if let Some((task, _)) = run.delivery_binding(delivery)
                     && !run.delivery_receipts(delivery).is_empty()
                     && let Some(sequence) = notices.get(task)
