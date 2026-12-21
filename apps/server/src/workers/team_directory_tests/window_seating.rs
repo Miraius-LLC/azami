@@ -1196,7 +1196,7 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
                 |_| true,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(|error| panic!("could not apply {command}: {error:?}"));
     };
     change_seat(
         "move-coordinator",
@@ -1266,8 +1266,6 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
             .window_notices,
         pending
     );
-    release.send(()).unwrap();
-
     let (_, _, binding) = lead_seat.placement().unwrap();
     change_seat(
         "return-coordinator",
@@ -1292,6 +1290,7 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
     );
     assert_eq!(notice.member_id, "returned-lead");
     assert_eq!(notice.message.body, "Window closed during task:work");
+    release.send(()).unwrap();
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
         .read_status(&operator, &run)
