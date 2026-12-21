@@ -88,8 +88,7 @@ impl PostgresDatabase {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut admin = PgConnection::connect(&admin_url).await?;
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "CREATE DATABASE {} TEMPLATE template0",
-                name
+                "CREATE DATABASE {name} TEMPLATE template0"
             )))
             .execute(&mut admin)
             .await?;

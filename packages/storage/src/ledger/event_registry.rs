@@ -1064,7 +1064,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
-        with_postgres_database(|storage, _| async move {
+        with_postgres_database(async |storage, _| {
             postgres_reader_waits_for_writer_and_expires(&storage).await;
         })
         .await;
@@ -1073,7 +1073,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_retries_writer_contention_within_its_lease() {
-        with_postgres_database(|storage, options| async move {
+        with_postgres_database(async |storage, options| {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "The reader retry test sets a short lock timeout in its disposable database."
