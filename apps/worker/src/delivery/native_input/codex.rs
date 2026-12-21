@@ -670,6 +670,7 @@ mod tests {
     const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
     const BINDING: &str = "opaque-binding";
     const WINDOW: &str = "window";
+    const LISTENER_READY: &str = "Codex fixture listening";
 
     #[cfg(target_os = "macos")]
     pub(super) fn identity() -> NativeSessionIdentity {
@@ -736,7 +737,8 @@ mod tests {
     async fn dedicated_codex_checks_the_peer_and_loaded_thread_before_input() {
         use azami_plugin::claude_process::process_stamp;
         use serde_json::Value;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::{os::unix::fs::PermissionsExt as _, process::Stdio};
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
 
         let uid = nix::unistd::geteuid().as_raw();
 
@@ -794,7 +796,9 @@ mod tests {
                     .args([
                         "--exact",
                         "delivery::native_input::codex::tests::dedicated_codex_listener_fixture",
+                        "--nocapture",
                     ])
+                    .stdout(Stdio::piped())
                     .env("AZAMI_CODEX_FIXTURE_DIRECTORY", directory.path())
                     .env("AZAMI_CODEX_FIXTURE_CASE", case)
                     .kill_on_drop(true)
@@ -802,11 +806,24 @@ mod tests {
                     .unwrap()
             });
             let budget = Instant::now() + Duration::from_secs(5);
-            if listener.is_some() {
-                while !path.exists() && Instant::now() < budget {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                assert!(path.exists(), "listener did not start for {case}");
+            let mut listener_output = listener
+                .as_mut()
+                .map(|child| BufReader::new(child.stdout.take().unwrap()).lines());
+            if let Some(output) = &mut listener_output {
+                // The socket path can exist before listen(2) has completed.
+                let ready = until(budget, async {
+                    while let Some(line) = output.next_line().await? {
+                        if line == LISTENER_READY {
+                            return Ok::<_, std::io::Error>(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await;
+                assert!(
+                    matches!(ready, Some(Ok(true))),
+                    "listener did not start for {case}: {ready:?}"
+                );
             }
             let process_id = if case == "other-launcher" {
                 std::process::id()
@@ -980,6 +997,13 @@ mod tests {
         };
         let case = std::env::var("AZAMI_CODEX_FIXTURE_CASE").unwrap();
         let listener = tokio::net::UnixListener::bind(directory.join("app.sock")).unwrap();
+        {
+            use std::io::Write as _;
+
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "\n{LISTENER_READY}").unwrap();
+            output.flush().unwrap();
+        }
         serve_codex_fixture(listener, directory.join("socket-requests"), case).await;
     }
 
