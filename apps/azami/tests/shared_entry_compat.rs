@@ -760,6 +760,7 @@ const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const BASELINE_TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
 const APPLY_SEATING_PLAN: &str = "FormationService/ApplySeatingPlan";
+#[cfg(feature = "bundled-herdr")]
 const DISCOVER_SEATS: &str = "WorkerService/DiscoverMemberSeats";
 
 #[derive(Clone, Copy)]
@@ -776,6 +777,7 @@ const OBSERVATION_UNAVAILABLE: Refusal = Refusal {
     status: 503,
     message: "member_observation_unavailable",
 };
+#[cfg(feature = "bundled-herdr")]
 const PERMISSION_DENIED: Refusal = Refusal {
     status: 403,
     message: "permission denied",
@@ -801,6 +803,7 @@ struct RpcTrace {
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
+    #[cfg(feature = "bundled-herdr")]
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     response_sizes: Arc<Mutex<Vec<usize>>>,
@@ -1049,6 +1052,7 @@ impl RpcTrace {
             paths,
             requests,
             request_pause,
+            #[cfg(feature = "bundled-herdr")]
             deferral_pause,
             refused_command,
             response_sizes,
@@ -1058,6 +1062,7 @@ impl RpcTrace {
         }
     }
 
+    #[cfg(feature = "bundled-herdr")]
     fn pause_deferral(
         &self,
     ) -> (
@@ -1127,11 +1132,13 @@ impl RpcTrace {
         (wait, resume)
     }
 
+    #[cfg(feature = "bundled-herdr")]
     async fn wait_for_calls(&self, route: &str, count: usize) {
         self.wait_for_calls_within(route, count, Duration::from_secs(5))
             .await;
     }
 
+    #[cfg(feature = "bundled-herdr")]
     async fn wait_for_calls_within(&self, route: &str, count: usize, budget: Duration) {
         timeout(budget, async {
             while self
@@ -1507,10 +1514,11 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
         let error: serde_json::Value = serde_json::from_str(stderr).unwrap();
-        assert_eq!(
-            error["diagnostic"]["reason"],
-            "member_observation_unavailable"
-        );
+        #[cfg(feature = "bundled-herdr")]
+        let reason = "member_observation_unavailable";
+        #[cfg(not(feature = "bundled-herdr"))]
+        let reason = "member_pane_context_missing";
+        assert_eq!(error["diagnostic"]["reason"], reason, "{args:?}");
         assert!(!stderr.contains("other-session"), "{stderr}");
         assert!(!stderr.contains("fixture-session"), "{stderr}");
         assert_eq!(trace.take_requests(), (0, 0), "{args:?}");
@@ -1613,6 +1621,7 @@ async fn start_worker_after(
     (worker, seats)
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn transfer_fixture_coordinator(fixture: &Fixture) {
     use azami_application::{RunLifecycle, SeatingCommand};
     use azami_formation::{MemberId, RoleId, RunId, SeatBinding, SeatingActor, SeatingChange};
@@ -1656,9 +1665,11 @@ async fn transfer_fixture_coordinator(fixture: &Fixture) {
         .unwrap();
 }
 
+#[cfg(feature = "bundled-herdr")]
 const LEGACY_MEMBER_DELETE: &[&str] = &["member", "delete", "reviewer", "--team", TEAM];
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn rejected_member_exchange_reprepares_only_the_original_seat() {
     #[derive(Debug, Clone, Copy)]
     enum Change {
@@ -1801,6 +1812,7 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team() {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
@@ -1890,6 +1902,7 @@ fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: 
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn seated_list_parity_and_authority() {
     check_seated_lists(None).await;
 }
@@ -2235,6 +2248,7 @@ async fn check_seated_lists(database: Option<&str>) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn message_recipient_roles_stay_within_the_acting_team() {
     if let Some(baseline) = std::env::var_os("AZAMI_TEST_ROLE_BASELINE") {
         inspect_message_recipient_baseline(Path::new(&baseline)).await;
@@ -2450,6 +2464,7 @@ async fn check_recipient_roles(database: Option<&str>) {
     herdr.abort();
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn inspect_message_recipient_baseline(binary: &Path) {
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
     for (pane, role, member) in [
@@ -2618,6 +2633,7 @@ async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_delete_restarts_credential_preparation_on_unavailable() {
     check_legacy_credential_refusal(
         PREPARE_CREDENTIAL,
@@ -2634,6 +2650,7 @@ async fn member_delete_restarts_credential_preparation_on_unavailable() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_delete_prepares_a_new_proof_after_an_unavailable_exchange() {
     check_legacy_credential_refusal(
         EXCHANGE_CREDENTIAL,
@@ -2651,6 +2668,7 @@ async fn member_delete_prepares_a_new_proof_after_an_unavailable_exchange() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_delete_does_not_retry_a_definitive_credential_refusal() {
     for (message, reason) in [
         ("member_observation_changed", "member_binding_changed"),
@@ -2670,6 +2688,7 @@ async fn member_delete_does_not_retry_a_definitive_credential_refusal() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn message_write_recovers_pre_dispatch_gate_and_uncertain_submit() {
     check_message_send(None).await;
 }
@@ -2981,6 +3000,7 @@ async fn check_message_send(database: Option<&str>) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_add_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3036,6 +3056,7 @@ async fn member_add_settles_a_lost_response_and_records_once() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3222,6 +3243,7 @@ async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn unknown_report_keeps_the_task_history_command() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3249,6 +3271,7 @@ async fn unknown_report_keeps_the_task_history_command() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_close_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3301,6 +3324,7 @@ async fn task_close_settles_a_lost_response_and_records_once() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3384,6 +3408,7 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
     use azami_formation::{DeliveryDeferralReason, RunTransition};
 
@@ -3487,6 +3512,7 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn message_notice_session_change_is_visible_to_the_sender() {
     use azami_application::{RunLifecycle, SeatingCommand};
     use azami_formation::{
@@ -3642,11 +3668,13 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn message_reads_and_lookup_use_shared_entry() {
     check_message_reads(None).await;
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_completion_uses_shared_entry() {
     check_task_completion(None).await;
 }
@@ -3813,6 +3841,7 @@ async fn task_completion_samples(
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn coordinator_announcements_use_shared_entry() {
     check_announcement_entry(None).await;
 }
@@ -4176,6 +4205,7 @@ async fn postgres_message_reads_and_lookup_use_shared_entry() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn team_mutations_use_shared_entry() {
     check_team_mutations(None).await;
 }
@@ -4188,6 +4218,7 @@ async fn postgres_team_mutations_use_shared_entry() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn team_mutations_render_member_context_on_the_terminal() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let expected = format!("Member: leader | Team: {TEAM}\n");
@@ -4216,6 +4247,7 @@ async fn team_mutations_render_member_context_on_the_terminal() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn team_mutations_reject_a_transferred_coordinator_before_and_after_prepare() {
     let binary = Path::new(CURRENT);
     for (operation, no_seat) in [
@@ -4767,6 +4799,7 @@ async fn wait_for_paused_seated_command(
     output
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -4786,6 +4819,7 @@ async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepared_message_reads_and_lookup_finish_while_the_worker_is_disconnected() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -4827,6 +4861,7 @@ async fn prepared_message_reads_and_lookup_finish_while_the_worker_is_disconnect
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -4875,6 +4910,7 @@ async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn a_known_session_change_refuses_message_reads_and_lookups_before_searching() {
     use azami_client::formation_entry::execute_formation_entry_request::Command as WireCommand;
     use azami_client::team_messages::{
@@ -5013,6 +5049,7 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -5077,6 +5114,7 @@ fn assert_message_read(result: &serde_json::Value, pane: &str, message: &str, co
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
     let binary = Path::new(CURRENT);
     for (refusal, code, reason) in [
@@ -5123,6 +5161,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn check_legacy_credential_refusal(
     route: &'static str,
     refusal: Refusal,
@@ -5208,6 +5247,7 @@ async fn seat_fixture(
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn worker_display_name_follows_an_existing_seat() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
@@ -5358,15 +5398,18 @@ async fn worker_display_name_follows_an_existing_seat() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn pending_wait_renews_reader_twice_and_prints_one_result() {
     check_wait_reader_renewal(false).await;
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn pending_wait_refuses_a_seat_changed_after_renewal() {
     check_wait_reader_renewal(true).await;
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn check_wait_reader_renewal(change_seat: bool) {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture_with_lifetime(Some(700)).await;
@@ -5539,6 +5582,7 @@ async fn check_wait_reader_renewal(change_seat: bool) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepared_wait_reader_denies_body_after_team_ends() {
     use azami_client::formation_entry::{
         ReadWaitReportBatch, WaitReportVisit, wait_report_visit_result::Outcome,
@@ -5652,15 +5696,18 @@ async fn prepared_wait_reader_denies_body_after_team_ends() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn pending_result_wait_survives_worker_observation_gap_and_server_replacement() {
     check_wait_replacement(false).await;
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn pending_open_wait_survives_worker_observation_gap_and_server_replacement() {
     check_wait_replacement(true).await;
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn check_wait_replacement(all_open: bool) {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -5810,6 +5857,7 @@ async fn check_wait_replacement(all_open: bool) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn pending_open_wait_refuses_a_closed_team_without_repreparing() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -5856,11 +5904,13 @@ async fn pending_open_wait_refuses_a_closed_team_without_repreparing() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_follows_reports_and_preserves_continuation() {
     check_open_task_wait(None).await;
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_explains_when_home_prevents_saving() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
@@ -6443,6 +6493,7 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_wait_preserves_deadline_exceeded_returned_by_a_preparation_rpc() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6492,6 +6543,7 @@ async fn task_wait_preserves_deadline_exceeded_returned_by_a_preparation_rpc() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_timeout_before_first_snapshot_keeps_scope_unknown() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6528,12 +6580,14 @@ async fn open_task_wait_timeout_before_first_snapshot_keeps_scope_unknown() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_rechecks_scope_after_candidate_selection() {
     for change in ["close", "cancel", "transfer", "assignee"] {
         check_open_wait_body_race(change).await;
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn check_open_wait_body_race(change: &'static str) {
     use azami_application::{RunLifecycle, RunPrincipal, SeatingCommand};
     use azami_formation::{MemberId, RoleId, Run, RunId, SeatingActor, SeatingChange};
@@ -6744,6 +6798,7 @@ async fn check_open_wait_body_race(change: &'static str) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
     use azami_formation::{MemberId, ReportId, ReportKind, RoleId, Run, RunId, TaskId};
@@ -6820,6 +6875,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_matches_with_the_reader_registry_full() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6911,6 +6967,7 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_reprepares_after_its_initial_unary_budget() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6956,6 +7013,7 @@ async fn open_task_wait_reprepares_after_its_initial_unary_budget() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_interrupts_a_hold() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6996,6 +7054,7 @@ async fn open_task_wait_interrupts_a_hold() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_keeps_large_and_expired_report_matches() {
     use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
     use azami_formation::{MemberId, ReportId, ReportKind, RoleId, Run, RunId, TaskId};
@@ -7071,6 +7130,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn sqlite_owner_recovers_coordinator_and_pending_notice() {
     check_coordinator_recovery(None).await;
 }
@@ -7525,6 +7585,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn sqlite_member_rebind_retains_tasks_and_private_messages() {
     check_member_rebind(None).await;
 }
@@ -8375,6 +8436,7 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
 const MANAGED_REVIEW_SESSION: &str = "20000000-0000-4000-8000-000000000001";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_fixture(
     binary: &Path,
 ) -> (
@@ -8484,6 +8546,7 @@ fn managed_fixture_socket_name(_config: &Path, pid: u32) -> PathBuf {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtureChild {
     managed_fixture_peer(fixture, session, None).await
 }
@@ -8778,6 +8841,7 @@ async fn current_worker_delivers_on_the_previous_server() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     let current = Path::new(CURRENT);
     let body = "The joined Worker sent the whole body on the native route.";
@@ -9116,6 +9180,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notice() {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
@@ -9297,6 +9362,7 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     herdr.abort();
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn explicit_remote_codex_does_not_send_to_the_shared_app_server() {
@@ -9369,14 +9435,17 @@ async fn explicit_remote_codex_does_not_send_to_the_shared_app_server() {
     herdr.abort();
 }
 
+#[cfg(feature = "bundled-herdr")]
 struct FixtureSocketPath(PathBuf);
 
+#[cfg(feature = "bundled-herdr")]
 impl Drop for FixtureSocketPath {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn fixture_codex_history_socket(
     root: &Path,
     delivery: String,
@@ -9450,6 +9519,7 @@ async fn fixture_codex_history_socket(
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
@@ -9738,6 +9808,7 @@ esac
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(feature = "bundled-herdr")]
 async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
     let socket = fixture
         .directory
@@ -9757,6 +9828,7 @@ async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
@@ -9814,6 +9886,7 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
@@ -9897,6 +9970,7 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() {
     use azami_client::{ManagedClaudePhase, ReadRunStatusRequest, ReportManagedClaudeRequest};
 
@@ -10026,6 +10100,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_rejects_an_unrelated_same_uid_peer() {
     let binary = Path::new(CURRENT);
     let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
@@ -10080,6 +10155,7 @@ async fn managed_claude_unrelated_peer_entry() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
@@ -10157,6 +10233,7 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepare_short_task_hides_another_assignees_full_id() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10247,6 +10324,7 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_read_denial_gives_an_authorized_seat_the_first_page_command() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10319,6 +10397,7 @@ async fn task_read_denial_gives_an_authorized_seat_the_first_page_command() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10355,6 +10434,7 @@ async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10516,6 +10596,7 @@ async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10574,6 +10655,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepared_result_finishes_after_the_same_session_returns_in_a_new_worker_generation() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10619,6 +10701,7 @@ async fn prepared_result_finishes_after_the_same_session_returns_in_a_new_worker
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn verified_members_can_correspond_after_server_restart_without_worker_observations() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10677,6 +10760,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn message_prepare_keeps_observation_unavailability_at_the_invocation_deadline() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10724,6 +10808,7 @@ async fn message_prepare_keeps_observation_unavailability_at_the_invocation_dead
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn report_read_keeps_observation_unavailability_at_the_invocation_deadline() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10765,6 +10850,7 @@ async fn report_read_keeps_observation_unavailability_at_the_invocation_deadline
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn report_read_tolerates_a_missing_session_but_refuses_a_different_session() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10838,6 +10924,7 @@ async fn report_read_tolerates_a_missing_session_but_refuses_a_different_session
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn prepared_close_and_cancel_refused_during_worker_disconnect_are_safe_to_retry() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -10930,6 +11017,7 @@ async fn prepared_close_and_cancel_refused_during_worker_disconnect_are_safe_to_
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -11052,6 +11140,7 @@ async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
 }
 
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn same_session_revision_change_keeps_report_proof_and_directory_requires_a_coordinator() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;

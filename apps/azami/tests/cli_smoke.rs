@@ -2414,17 +2414,25 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             "member_pane_context_missing"
         );
         assert_eq!(diagnostic["next_commands"][0], "azami help team");
-        let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
-        assert_eq!(status, Some(78), "{configured_pane}");
-        let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
-        assert!(
-            member.get("actor").is_none(),
-            "no seat has been selected yet"
-        );
-        member.as_object_mut().unwrap().remove("actor");
+        #[cfg(feature = "bundled-herdr")]
+        {
+            let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
+            assert_eq!(status, Some(78), "{configured_pane}");
+            let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
+            assert!(
+                member.get("actor").is_none(),
+                "no seat has been selected yet"
+            );
+            member.as_object_mut().unwrap().remove("actor");
+            assert_eq!(
+                member,
+                serde_json::from_str::<serde_json::Value>(&worker).unwrap()
+            );
+        }
+        #[cfg(not(feature = "bundled-herdr"))]
         assert_eq!(
-            member,
-            serde_json::from_str::<serde_json::Value>(&worker).unwrap()
+            run(&member, &[("HERDR_PANE_ID", "fixture-pane")]),
+            (Some(15), missing_pane)
         );
     }
 }
@@ -3062,6 +3070,7 @@ async fn operator_status_obeys_its_unary_deadline() {
 
 #[cfg(unix)]
 #[test]
+#[cfg(feature = "bundled-herdr")]
 fn member_status_explains_how_to_correct_an_invalid_herdr_session() {
     let fixture = ServerConfigFixture::new("member-status-invalid-herdr-session");
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
@@ -3097,6 +3106,7 @@ fn member_status_explains_how_to_correct_an_invalid_herdr_session() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_status_bounds_a_stalled_herdr_observation() {
     use std::time::Duration;
 
@@ -3141,6 +3151,7 @@ async fn member_status_bounds_a_stalled_herdr_observation() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
     use std::time::Duration;
 
@@ -3194,6 +3205,7 @@ async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn report_retry_diagnostic_requires_the_original_stdin() {
     use std::{io::Write as _, process::Stdio, time::Duration};
 
@@ -6061,6 +6073,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[test]
+    #[cfg(feature = "bundled-herdr")]
     fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         run_member_report_fixture(async || {
             member_report_contract(
@@ -6074,6 +6087,7 @@ mod worker_connection {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    #[cfg(feature = "bundled-herdr")]
     fn coordinators_discover_send_and_read_a_private_team_message() {
         run_team_message_fixture(None);
     }
@@ -6130,6 +6144,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[cfg(feature = "bundled-herdr")]
     async fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
         member_report_contract(
             ServerFixture::new("reoffer"),
@@ -6141,6 +6156,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[cfg(feature = "bundled-herdr")]
     async fn unscoped_create_reconciliation_requires_the_original_delivery() {
         member_report_contract(
             ServerFixture::new("create-reconciliation"),
@@ -6471,6 +6487,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[cfg(feature = "bundled-herdr")]
     async fn member_add_rejects_legacy_intent_without_duplicate_members() {
         member_report_contract(
             ServerFixture::new("legacy-member-add"),
@@ -6482,6 +6499,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[test]
+    #[cfg(feature = "bundled-herdr")]
     fn coordinator_creates_four_roles_while_work_is_active() {
         run_member_report_fixture(async || {
             member_report_contract(
@@ -12245,6 +12263,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[cfg(feature = "bundled-herdr")]
     async fn observing_worker_recovers_when_herdr_starts_late() {
         use tokio::{
             io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},

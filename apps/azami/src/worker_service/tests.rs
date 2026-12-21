@@ -478,6 +478,7 @@ async fn serve_provider_snapshot(
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn implicit_install_verifies_current_pane_before_registration() {
     use serde_json::json;
     use tokio::net::UnixListener;
@@ -539,6 +540,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     use tokio::net::UnixListener;
@@ -567,6 +569,7 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;
@@ -846,6 +849,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn file_created_while_waiting_for_herdr_is_not_replaced() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_temp, paths, plan) = fixture();

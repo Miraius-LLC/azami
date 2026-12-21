@@ -2619,8 +2619,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     };
     use tokio::{
-        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-        net::{UnixListener, UnixStream},
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::UnixStream,
     };
 
     let started = Instant::now();
@@ -2637,10 +2637,21 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    #[cfg(feature = "bundled-herdr")]
+    use tokio::{
+        io::{AsyncBufReadExt as _, BufReader},
+        net::UnixListener,
+    };
+
+    #[cfg(feature = "bundled-herdr")]
     let release_replacement = Arc::new(tokio::sync::Notify::new());
+    #[cfg(feature = "bundled-herdr")]
     let reached_replacement = Arc::new(tokio::sync::Notify::new());
+    #[cfg(feature = "bundled-herdr")]
     let provider = runtime.join("herdr.sock");
+    #[cfg(feature = "bundled-herdr")]
     let provider_socket = UnixListener::bind(&provider).unwrap();
+    #[cfg(feature = "bundled-herdr")]
     let provider_task = {
         let release = Arc::clone(&release_replacement);
         let reached = Arc::clone(&reached_replacement);
@@ -2756,6 +2767,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("images fingerprinted");
 
     let environment = BTreeMap::from([
+        #[cfg(feature = "bundled-herdr")]
         (
             "AZAMI_WORKER_PROVIDER_SOCKET".into(),
             provider.display().to_string(),
@@ -2837,39 +2849,50 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("original child ready");
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
-    let mut installer = send_install(&install, &request(&selected)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(45), async {
-        tokio::select! {
-            () = reached_replacement.notified() => {},
-            result = installer.read_u32() => {
-                let mut body = vec![0; result.unwrap() as usize];
-                installer.read_exact(&mut body).await.unwrap();
-                panic!("activation ended before replacement startup: {}", String::from_utf8_lossy(&body));
+    #[cfg(feature = "bundled-herdr")]
+    {
+        let mut installer = send_install(&install, &request(&selected)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(45), async {
+            tokio::select! {
+                () = reached_replacement.notified() => {},
+                result = installer.read_u32() => {
+                    let mut body = vec![0; result.unwrap() as usize];
+                    installer.read_exact(&mut body).await.unwrap();
+                    panic!("activation ended before replacement startup: {}", String::from_utf8_lossy(&body));
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    stage("replacement paused");
-    let waiting = managed_worker::status(&receipt, pid)
+        })
         .await
-        .expect("managed status must answer during a committed activation");
-    assert!(waiting.recovery_pending);
-    assert!(!waiting.delivery_ready);
-    assert!(waiting.running_fingerprint.is_none());
-    // Lose the installer after the host commits, while the new child is
-    // waiting on its first snapshot and cannot yet open admission.
-    drop(installer);
-    assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
-    assert_eq!(
-        fs::read_dir(&state)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .count(),
-        1
-    );
-    release_replacement.notify_one();
+        .unwrap();
+        stage("replacement paused");
+        let waiting = managed_worker::status(&receipt, pid)
+            .await
+            .expect("managed status must answer during a committed activation");
+        assert!(waiting.recovery_pending);
+        assert!(!waiting.delivery_ready);
+        assert!(waiting.running_fingerprint.is_none());
+        // Lose the installer after the host commits, while the new child is
+        // waiting on its first snapshot and cannot yet open admission.
+        drop(installer);
+        assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
+        assert_eq!(
+            fs::read_dir(&state)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_dir())
+                .count(),
+            1
+        );
+        release_replacement.notify_one();
+    }
+    #[cfg(not(feature = "bundled-herdr"))]
+    {
+        let installer = send_install(&install, &request(&selected)).await.unwrap();
+        let activated = tokio::time::timeout(Duration::from_secs(15), response(installer))
+            .await
+            .unwrap();
+        assert_eq!(activated, "activated");
+    }
 
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -2929,6 +2952,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         .unwrap()
         .unwrap();
     assert!(!receipt.exists());
+    #[cfg(feature = "bundled-herdr")]
     provider_task.abort();
     stop_server(server).await;
 }
