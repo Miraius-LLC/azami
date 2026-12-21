@@ -929,7 +929,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         })),
     )
     .await;
-    observe("replacement", 420, snapshot(panes)).await;
+    observe("replacement", 420, snapshot(panes.clone())).await;
     let messages = pending().await;
     assert_eq!(messages.len(), 1);
     assert!(messages[0].body.contains("work-0"));
@@ -942,7 +942,13 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         1,
         "route loss does not confirm a terminal close"
     );
+    let storage = &fixture.transport.storage;
+    azami_storage::test_fixtures::hide_fixture_seated_windows(storage, true).await;
     report_observation("replacement", 422, removed(), true).await;
+    azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
+    assert_eq!(pending().await.len(), 1, "only the Herdr notice exists");
+    panes.retain(|pane| pane.pane_id != native);
+    observe("replacement", 423, snapshot(panes.clone())).await;
     let native_offer = tokio::time::timeout(
         Duration::from_secs(5),
         futures_util::StreamExt::next(&mut replacement),
@@ -983,7 +989,8 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         )
         .await
         .unwrap();
-    report_observation("replacement", 422, removed(), true).await;
+    observe("replacement", 423, snapshot(panes.clone())).await;
+    observe("replacement", 424, snapshot(panes)).await;
     let history = lifecycle
         .read_task_reports(&author, &run, &task, 0)
         .await

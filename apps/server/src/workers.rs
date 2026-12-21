@@ -1402,14 +1402,17 @@ impl WorkerService for WorkerTransport {
         let before = self.connections.direct_windows(&node);
         let response = self.connections.report_observations(&node, request)?;
         let after = self.connections.direct_windows(&node);
-        let lost_windows = seated.and_then(|seated| match response.outcome {
+        let lost_windows = notice_transport.and_then(|_| match response.outcome {
             Some(
                 azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(
                     _,
                 ),
-            ) => self
-                .connections
-                .reconcile_window_snapshot(&node, &generation, sequence, &seated),
+            ) => self.connections.reconcile_window_report(
+                &node,
+                &generation,
+                sequence,
+                seated.as_ref(),
+            ),
             _ => None,
         });
         drop(authorization);

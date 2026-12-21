@@ -565,6 +565,27 @@ pub async fn reject_window_session_attachment(
     tx.finish(result).await
 }
 
+/// Temporarily hide the seating projection in a disposable SQLite fixture.
+///
+/// # Panics
+/// Panics if the fixture is not SQLite or the projection cannot be renamed.
+pub async fn hide_fixture_seated_windows(storage: &Storage, hide: bool) {
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let LedgerConnection::Sqlite(connection) = tx.connection() else {
+        panic!("expected SQLite seating fixture");
+    };
+    let statement = if hide {
+        "ALTER TABLE azami_delivery_seats RENAME TO fixture_hidden_seats"
+    } else {
+        "ALTER TABLE fixture_hidden_seats RENAME TO azami_delivery_seats"
+    };
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(connection)
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+}
+
 /// Inject a failure after insertion of an automatic rebind in the SQLite fixture.
 pub async fn reject_fixture_observed_rebind(
     storage: &Storage,

@@ -1890,19 +1890,19 @@ impl WorkerConnections {
         })
     }
 
-    pub(super) fn reconcile_window_snapshot(
+    pub(super) fn reconcile_window_report(
         &self,
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: &std::collections::HashSet<String>,
+        seated: Option<&std::collections::HashSet<String>>,
     ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
         let projection = &mut nodes.get_mut(node)?.projection;
         projection
             .is_current()
-            .then(|| projection.reconcile_window_snapshot(sequence, seated))
+            .then(|| projection.reconcile_window_report(sequence, seated))
     }
 
     pub(super) fn finish_window_loss(
