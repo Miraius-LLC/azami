@@ -815,7 +815,7 @@ impl Storage {
             node,
             window,
             session,
-            recipient,
+            (recipient.0, recipient.1, false),
             preferred_reference,
         )
         .await
@@ -824,6 +824,8 @@ impl Storage {
 
     /// Pin a waiting row to direct delivery and register its hook reference
     /// before sending the offer. An already reserved legacy offer keeps its route.
+    /// Reports and notices match the placement session before offering a body.
+    /// Callers also require that match for a native Claude Message.
     ///
     /// # Errors
     /// Returns a storage error if the choice or the hook reference cannot commit.
@@ -833,7 +835,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        (member, pane): (&MemberId, &str),
+        (member, pane, require_seated_session): (&MemberId, &str, bool),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         // Replay against one committed reader snapshot before taking the writer.
@@ -964,9 +966,12 @@ impl Storage {
                              WHERE n.delivery_id = azami_direct_deliveries.delivery_id AND n.state = 'admitted')))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = azami_direct_deliveries.team_id AND s.member_id = azami_direct_deliveries.member_id
-                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> ''
-                             AND (NOT $10 OR s.session_id = $9)
-                             AND (azami_direct_deliveries.kind <> 'message' OR s.pane_id <> $13 OR s.session_id = $9))
+                             AND s.node_id = $2 AND s.window_id = $3
+                             AND s.session_id <> ''
+                             AND (s.window_id NOT LIKE 'tty:%' OR s.session_id <> s.window_id)
+                             AND (s.session_id = $9 OR (
+                                 azami_direct_deliveries.kind = 'message' AND NOT $14
+                                 AND s.window_id NOT LIKE 'tty:%' AND s.pane_id <> $13)))
                        AND ((kind <> 'message' AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
                          OR input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
@@ -995,7 +1000,7 @@ impl Storage {
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
                 .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
-                .bind(pane)
+                .bind(pane).bind(require_seated_session)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1345,6 +1350,8 @@ impl Storage {
     }
 
     /// Record unavailable delivery while leaving the Message waiting.
+    /// If an observed session is supplied, record the outcome only while the
+    /// current placement still lacks that conversation.
     ///
     /// # Errors
     /// Returns a Storage error if the outcome or sender notice cannot be recorded.
@@ -1354,7 +1361,7 @@ impl Storage {
         node: &str,
         pane: &str,
         window: &str,
-        unknown_only: bool,
+        (unknown_only, observed_session): (bool, Option<&str>),
         reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -1375,10 +1382,13 @@ impl Storage {
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                             AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4)",
+                             AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4
+                             AND (CAST($9 AS TEXT) IS NULL OR s.session_id <> $9
+                                 OR (s.window_id LIKE 'tty:%' AND s.session_id = s.window_id)))",
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).bind(CODEX_THREAD_MISSING).execute(conn)
+                .bind(unknown_only).bind(CODEX_THREAD_MISSING).bind(observed_session)
+                .execute(conn)
             })?;
             if changed == 0 {
                 return Ok(None);

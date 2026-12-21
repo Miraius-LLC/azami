@@ -68,10 +68,18 @@ recovery rules.
 - **WHEN** the agent in the window has no native route and a terminal plugin is available
 - **THEN** the plugin writes and submits the body in that window
 
-#### Scenario: Deliver after the conversation changed
+#### Scenario: A Claude window now runs a different conversation
 
-- **WHEN** the recipient's window now runs another conversation
-- **THEN** that conversation receives the item
+- **GIVEN** a Member has a Claude placement in Herdr or an ordinary terminal
+- **WHEN** the observed conversation differs from the placement or the placement identifies only the TTY
+- **THEN** the Server SHALL NOT publish a body-bearing direct offer to that conversation
+- **AND** a stale offer SHALL leave the selected socket untouched
+- **AND** a verified new placement can authorize a later offer
+
+#### Scenario: A Report or notice waits for the recipient's placement
+
+- **WHEN** the current observation reports a different conversation from the recipient's placement
+- **THEN** the Server SHALL withhold the body of the Report or delivery notice until the conversation is verified by the placement
 
 #### Scenario: The pane number was reused by another window
 

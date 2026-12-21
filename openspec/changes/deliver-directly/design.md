@@ -342,3 +342,16 @@ The Worker leaves thread resumption to the recipient's Codex client. The
 loaded-socket requirement survives reoffers and definitive pre-input failures.
 The existing Message sweep registers any missing sender notice when a held
 Message expires.
+
+## Placement checks before input
+
+Offer the body of a Report or a delivery notice only when the observed
+conversation matches the current placement in the writer transaction. Apply
+the same check to all native Claude offers. Use the matched session in the
+offer. The Worker compares it with the selected socket's session binding on
+both the ordinary terminal and Herdr routes, and rechecks the socket and
+identity before writing. Explicit reseating can authorize a new conversation.
+
+Keep ordinary Claude's TTY pane and window address stable. Its session field
+identifies the registered conversation and the foreground process launch.
+An older placement that identifies only the TTY cannot authorize input.

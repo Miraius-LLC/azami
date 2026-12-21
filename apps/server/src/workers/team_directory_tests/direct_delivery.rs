@@ -3055,7 +3055,33 @@ async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
 
 #[tokio::test]
 async fn report_responds_while_the_direct_dispatch_gate_is_held() {
-    report_handover_with_locked_dispatch("sqlite://:memory:").await;
+    report_handover_with_locked_dispatch("sqlite://:memory:", None).await;
+}
+
+#[tokio::test]
+async fn direct_report_does_not_follow_a_different_native_conversation() {
+    report_handover_with_locked_dispatch("sqlite://:memory:", Some("tty:report-fixture")).await;
+}
+
+#[tokio::test]
+async fn direct_report_does_not_follow_a_different_herdr_conversation() {
+    report_handover_with_locked_dispatch("sqlite://:memory:", Some("herdr:report-fixture")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_report_does_not_follow_a_different_native_conversation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url, Some("tty:report-fixture")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_report_does_not_follow_a_different_herdr_conversation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url, Some("herdr:report-fixture")).await;
 }
 
 #[tokio::test]
@@ -3063,10 +3089,10 @@ async fn report_responds_while_the_direct_dispatch_gate_is_held() {
 async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    report_handover_with_locked_dispatch(url).await;
+    report_handover_with_locked_dispatch(url, None).await;
 }
 
-async fn report_handover_with_locked_dispatch(url: &str) {
+async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<&str>) {
     use azami_application::{RunCommand, RunPrincipal};
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::{
@@ -3085,7 +3111,8 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         session_id: pane.into(),
         window_id: None,
     };
-    let lead = make_seat("lead");
+    let mut lead = make_seat("lead");
+    lead.window_id = changed_window.map(str::to_owned);
     let author = make_seat("author");
     let successor = make_seat("successor");
     transport.lifecycle.start_with_seating(
@@ -3111,6 +3138,25 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         },
         |_| true,
     ).await.unwrap();
+    if let Some(window) = &lead.window_id {
+        let seats = transport
+            .storage
+            .direct_seats_for_team(&team)
+            .await
+            .unwrap();
+        transport
+            .storage
+            .remember_seating_windows(
+                &team,
+                &[(
+                    MemberId("lead".into()),
+                    seats["lead"].3.clone(),
+                    window.clone(),
+                )],
+            )
+            .await
+            .unwrap();
+    }
     let task = TaskId("task:report-task".into());
     transport
         .lifecycle
@@ -3155,9 +3201,18 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .into_iter()
             .map(|seat| ObservedPane {
                 pane_id: seat.pane_id.clone(),
-                window_id: Some(format!("window-{}", seat.pane_id)),
+                window_id: seat
+                    .window_id
+                    .clone()
+                    .or_else(|| Some(format!("window-{}", seat.pane_id))),
                 session: ObservedSession {
-                    session_id: seat.session_id.clone(),
+                    agent_runtime_id: (changed_window.is_some() && seat.pane_id == "lead")
+                        .then(|| "claude".into()),
+                    session_id: if changed_window.is_some() && seat.pane_id == "lead" {
+                        "new-conversation".into()
+                    } else {
+                        seat.session_id.clone()
+                    },
                     ..Default::default()
                 }
                 .into(),
@@ -3234,6 +3289,148 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .send()
             .await
     };
+    if let Some(window) = changed_window {
+        let (_, gate) = transport.connections.direct_gate("node").unwrap();
+        let dispatch = gate.lock().await;
+        submit(command, body)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let waiting = transport
+            .storage
+            .waiting_direct_messages("node", Some("lead"))
+            .await
+            .unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].window_id.as_deref(), Some(window));
+        let seat = transport
+            .storage
+            .direct_seats_for_team(&team)
+            .await
+            .unwrap();
+        assert_eq!(seat["lead"].2.as_deref(), Some(window));
+        drop(dispatch);
+        transport.push_direct_node("node", Some("lead")).await;
+        let notice = next(&mut subscription).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:delivery:report:{command}")
+        );
+        assert_eq!(notice.pane_id, "author");
+        assert!(notice.message.body.contains("rebind"));
+
+        let message = b"Ordinary Message for the seated Claude conversation";
+        let digest: [u8; 32] = Sha256::digest(message).into();
+        let intent = Intent::MessageWrite(digest);
+        let prepared = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: author.pane_id.clone(),
+                    session_id: author.session_id.clone(),
+                    message_write: PrepareTeamMessage {
+                        destination: Some(Destination::OwnCoordinator(true)),
+                        body_sha256: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let preparation: PrepareFormationEntryResponse =
+            decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                        command_id: preparation.message_command_id,
+                        body: message.to_vec(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        transport.push_direct_node("node", Some("lead")).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), async {
+                while let Some(offer) = subscription.next().await {
+                    let offer = offer.unwrap();
+                    assert_ne!(
+                        offer.pane_id, "lead",
+                        "body offered for the unseated Claude conversation"
+                    );
+                }
+            })
+            .await
+            .is_err(),
+            "the subscription must remain open"
+        );
+        let authority = azami_storage::RebindAuthority::Owner("owner");
+        let member = MemberId("lead".into());
+        let (_, placement) = transport
+            .storage
+            .read_rebind_placement(&team, &authority, &member)
+            .await
+            .unwrap();
+        transport
+            .storage
+            .rebind_member_with_reference(
+                azami_storage::MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &placement,
+                    destination: &SeatBinding {
+                        session_id: "new-conversation".into(),
+                        ..lead
+                    },
+                    binding_revision: "new-conversation",
+                    command_id: "rebind-native-report-recipient",
+                    occurred_at: 4,
+                },
+                authority,
+                None,
+                azami_storage::RebindDelivery::Native,
+                async |_| Ok(((), Ok(Some(window.into())))),
+            )
+            .await
+            .unwrap();
+        transport.push_direct_node("node", Some("lead")).await;
+        let mut delivered = Vec::new();
+        for _ in 0..2 {
+            let offer = next(&mut subscription).await;
+            assert_eq!(offer.pane_id, "lead");
+            assert_eq!(offer.expected_session_id, "new-conversation");
+            delivered.push(offer.message.body.clone());
+        }
+        assert!(delivered.iter().any(|text| text.contains(body)));
+        assert!(
+            delivered
+                .iter()
+                .any(|text| text.contains(std::str::from_utf8(message).unwrap()))
+        );
+        return;
+    }
     let (_, gate) = transport.connections.direct_gate("node").unwrap();
     let dispatch = gate.lock().await;
 

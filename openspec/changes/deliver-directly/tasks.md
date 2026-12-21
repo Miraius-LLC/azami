@@ -19,6 +19,10 @@
 - [x] 2.2 Deliver Reports to the coordinator's conversation
 - [x] 2.3 Guide coordinators to end their turn when Reports arrive directly
 
+- [x] 2.4 Keep native Claude offers, Reports, and delivery notices on the
+  conversation recorded by the placement. Verify that stale TTY and Herdr
+  offers cannot write input and that explicit reseating restores delivery.
+
 ## 3. Removal
 
 - [ ] 3.1 Remove the rate limit, notice caps, notice expiry, and Delivery scans

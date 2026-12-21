@@ -122,7 +122,10 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     Some(Route {
         claude: Some((window, registered.conversation.clone())),
         identity: NativeSessionIdentity {
-            binding: SessionId(target.0.clone()),
+            binding: SessionId(format!(
+                "claude:tty:{pid}:{start}:{}",
+                registered.conversation.session_id
+            )),
             agent_label: "claude".into(),
             id: registered.conversation.session_id.clone(),
             target,

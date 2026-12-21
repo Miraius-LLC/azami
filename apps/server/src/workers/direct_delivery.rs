@@ -873,7 +873,7 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            (&message.recipient.member, pane),
+                            (&message.recipient.member, pane, observation.native_claude),
                             &reference,
                         )
                         .await
@@ -886,10 +886,24 @@ impl DirectDispatcher {
                 let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
-                        let reason = if held {
-                            "Delivery cannot be checked until the recipient's Worker is updated."
+                        let (condition, reason) = if held {
+                            (
+                                (true, None),
+                                "Delivery cannot be checked until the recipient's Worker is updated.",
+                            )
+                        } else if observation.native_claude
+                            || window.starts_with("tty:")
+                            || message.report.is_some()
+                        {
+                            (
+                                (false, Some(session)),
+                                "The seated conversation could not be verified. Check the seat and rebind it to the intended target if needed.",
+                            )
                         } else {
-                            "The previous delivery route could not verify the recipient's conversation."
+                            (
+                                (true, None),
+                                "The previous delivery route could not verify the recipient's conversation.",
+                            )
                         };
                         match self
                             .storage
@@ -898,7 +912,7 @@ impl DirectDispatcher {
                                 node,
                                 &message.pane_id,
                                 window,
-                                true,
+                                condition,
                                 reason,
                             )
                             .await
@@ -946,6 +960,8 @@ impl DirectDispatcher {
                 {
                     message.body = body;
                 }
+                // For a Claude offer, Report, or notice, the claim matched
+                // this session against the committed placement.
                 self.connections.send_direct(
                     node,
                     generation,
@@ -969,7 +985,7 @@ impl DirectDispatcher {
                             node,
                             &message.pane_id,
                             window,
-                            false,
+                            (false, None),
                             "The recipient's seated window is no longer available.",
                         )
                         .await

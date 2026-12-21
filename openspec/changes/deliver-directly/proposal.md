@@ -17,7 +17,8 @@ each other more reliably without Azami.
   input, let the terminal plugin write into the window.
 - Keep an undelivered item waiting without an expiry of its own, and tell the
   sender once.
-- Deliver to the Member's current window even if its conversation changed.
+- Match the recorded placement before sending Reports, notices, or native
+  Claude input. A verified new placement can authorize the new conversation.
 - Deliver Reports to the coordinator's conversation the same way.
 - Remove the send-rate limit, pending-notice caps, notice expiry, Delivery
   scans, and the separate bind and input-admission writes.
