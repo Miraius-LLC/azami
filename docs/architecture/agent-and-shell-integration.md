@@ -417,7 +417,8 @@ Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
 With the manifest linked in a development Herdr session, use
-`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
+`herdr plugin action invoke azami.open`. Use Tab, Shift+Tab, or the Left
+and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
@@ -442,8 +443,8 @@ to refresh activity and available seats. Opening from a seated window
 shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name
-the Team. Use Up and Down to select windows and Left and Right to assign
-Roles. Press Enter to review the seating and C to create. The result shows
+the Team. Use Up and Down to select a window and `e` to cycle through Roles
+(`E` cycles backward). Press Enter to review the seating and C to create. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
