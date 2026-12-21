@@ -12,7 +12,8 @@ use thiserror::Error;
 
 use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
 
-const INBOX_PAGE_SIZE: usize = 50;
+const TASK_LIST_PAGE_SIZE: usize = 50;
+const REPORT_PAGE_SIZE: usize = 50;
 
 enum TaskReportSelection {
     History { after: i64, page_size: usize },
@@ -589,7 +590,7 @@ impl RunLifecycle {
                     inbox_entry(run, event, recipient)
                 }
             });
-        let mut page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
+        let mut page: Vec<_> = entries.by_ref().take(TASK_LIST_PAGE_SIZE).collect();
         let next_after = entries
             .next()
             .and_then(|_| page.last().map(|entry| entry.sequence));
@@ -756,9 +757,9 @@ impl RunLifecycle {
             .filter_map(report_entry)
             .filter_map(|(id, entry)| (id == task).then_some(entry));
         let limit = if page_size == 0 {
-            INBOX_PAGE_SIZE
+            REPORT_PAGE_SIZE
         } else {
-            page_size.min(INBOX_PAGE_SIZE)
+            page_size.min(REPORT_PAGE_SIZE)
         };
         let entries: Vec<_> = reports.by_ref().take(limit).collect();
         let next_after = reports
@@ -854,7 +855,7 @@ impl RunLifecycle {
                 && row.sequence > after
                 && let Ok(page) = &mut pages[index]
             {
-                if page.entries.len() < INBOX_PAGE_SIZE {
+                if page.entries.len() < REPORT_PAGE_SIZE {
                     page.entries.push(TaskReportEntry {
                         sequence: row.sequence,
                         occurred_at: row.entry.occurred_at,
