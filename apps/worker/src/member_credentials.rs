@@ -40,7 +40,11 @@ pub async fn exchange_member_credential(
     loop {
         let revision = prepare_verified_revision(
             exchange.prepare_member_credential(binding.clone()),
-            check_local_member_binding(host, pane, session),
+            async {
+                check_local_member_binding(host, pane, session)
+                    .await
+                    .map_err(ClientError::MemberBinding)
+            },
             observation_deadline,
         )
         .await?;
@@ -84,9 +88,13 @@ async fn verified_discovery(
     read: impl Future<Output = Result<azami_client::DiscoverMemberSeatsResponse, ClientError>>,
 ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, MemberCredentialExchangeError> {
     tokio::time::timeout(budget, async {
-        check_local_member_binding(host, pane, session).await?;
+        check_local_member_binding(host, pane, session)
+            .await
+            .map_err(ClientError::MemberBinding)?;
         let response = read.await?;
-        check_local_member_binding(host, pane, session).await?;
+        check_local_member_binding(host, pane, session)
+            .await
+            .map_err(ClientError::MemberBinding)?;
         Ok(response.seats)
     })
     .await

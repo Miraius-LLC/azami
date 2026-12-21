@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use azami_client::{ClientError, MemberBindingFailure};
+use azami_client::MemberBindingFailure;
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
@@ -147,14 +147,11 @@ pub async fn verify_local_binding(
     target: &TargetId,
     expected_session: &SessionId,
 ) -> Result<bool, HostUnavailable> {
-    if target.0.is_empty() || expected_session.0.is_empty() {
-        return Ok(false);
+    match check_local_member_binding(host, target, expected_session).await {
+        Ok(()) => Ok(true),
+        Err(MemberBindingFailure::ObservationUnavailable(_)) => Err(HostUnavailable),
+        Err(_) => Ok(false),
     }
-    Ok(host
-        .member_binding_at(target, Some(expected_session))
-        .await?
-        .as_ref()
-        == Some(expected_session))
 }
 
 /// Select a unique usable session from the local provider snapshot.
@@ -167,24 +164,22 @@ pub fn observed_member_session<'a>(
     (!session.0.is_empty() && matches.next().is_none()).then_some(session)
 }
 
-pub(crate) async fn check_local_member_binding(
+/// Verify a fresh local binding and distinguish an absent observation from a replaced session.
+pub async fn check_local_member_binding(
     host: &dyn WorkerHost,
     target: &TargetId,
     expected: &SessionId,
-) -> Result<(), ClientError> {
+) -> Result<(), MemberBindingFailure> {
+    if target.0.is_empty() || expected.0.is_empty() {
+        return Err(MemberBindingFailure::ObservationMissing);
+    }
     let session = host
         .member_binding_at(target, Some(expected))
         .await
-        .map_err(|_| {
-            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None))
-        })?;
+        .map_err(|_| MemberBindingFailure::ObservationUnavailable(None))?;
     match session.as_ref() {
         Some(session) if session == expected => Ok(()),
-        Some(_) => Err(ClientError::MemberBinding(
-            MemberBindingFailure::BindingChanged,
-        )),
-        None => Err(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationMissing,
-        )),
+        Some(_) => Err(MemberBindingFailure::BindingChanged),
+        None => Err(MemberBindingFailure::ObservationMissing),
     }
 }

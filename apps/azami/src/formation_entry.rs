@@ -34,6 +34,72 @@ async fn prepare(
     .await
 }
 
+async fn verify_picker_binding(
+    host: &dyn azami_plugin::WorkerHost,
+    origin: &MemberConnectionBinding,
+    deadline: Instant,
+) -> Result<(), Failure> {
+    tokio::time::timeout_at(
+        deadline,
+        azami_worker::check_local_member_binding(host, &origin.pane, &origin.session),
+    )
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
+    .map_err(|reason| Failure::MemberConnection(ClientError::MemberBinding(reason)))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn picker_distinguishes_missing_from_changed_member_observations() {
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
+    };
+
+    struct Host(Option<&'static str>);
+
+    impl azami_plugin::WorkerHost for Host {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            unreachable!("only the point-in-time binding is checked")
+        }
+
+        fn member_binding_at<'a>(
+            &'a self,
+            _: &'a TargetId,
+            _: Option<&'a SessionId>,
+        ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(self
+                .0
+                .map(|id| SessionId(id.into())))))
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            unreachable!("verification never delivers input")
+        }
+    }
+
+    let binding = MemberConnectionBinding {
+        origin: "http://127.0.0.1:7420".into(),
+        pane: TargetId("pane".into()),
+        session: SessionId("original".into()),
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    for (observed, expected) in [
+        (None, MemberBindingFailure::ObservationMissing),
+        (Some("replacement"), MemberBindingFailure::BindingChanged),
+    ] {
+        let failure = verify_picker_binding(&Host(observed), &binding, deadline).await;
+        assert!(
+            matches!(
+                failure,
+                Err(Failure::MemberConnection(ClientError::MemberBinding(reason))) if reason == expected
+            ),
+            "{failure:?}"
+        );
+    }
+}
+
 pub(super) async fn picker_statuses(
     client: Client,
     host: &dyn azami_plugin::WorkerHost,
@@ -60,24 +126,7 @@ pub(super) async fn picker_statuses(
     else {
         return Ok(None);
     };
-    let unchanged = tokio::time::timeout_at(
-        deadline,
-        azami_worker::verify_local_binding(host, &origin.pane, &origin.session),
-    )
-    .await
-    .map_err(|_| Failure::MemberPreparationTimedOut {
-        deadline: deadline.into_std(),
-    })?
-    .map_err(|_| {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable(None),
-        ))
-    })?;
-    if !unchanged {
-        return Err(Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::BindingChanged,
-        )));
-    }
+    verify_picker_binding(host, origin, deadline).await?;
 
     let actors = prepared.scope.actors.clone();
     let result = prepared
