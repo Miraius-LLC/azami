@@ -275,10 +275,9 @@ read on that deployment to verify the CLI before resuming agent commands.
 ## Replace a development build
 
 Verify that the new build is approved to reuse the Ledger before switching.
-The mainline build uses the v0.0.3 baseline. Reuse requires a Ledger with a
-matching prefix of that migration history, including checksums. Keep a
-deployment using the earlier chain on its matching build until an approved
-fresh cutover. See
+The mainline build accepts only a Ledger with the matching v0.0.3 baseline
+version and checksum. Keep a deployment using the earlier chain on its
+matching build until an approved fresh cutover. See
 [ADR 0013](../adr/0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover).
 
 If no decision exists or the Ledger is incompatible, follow the

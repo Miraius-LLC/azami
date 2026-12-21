@@ -32,29 +32,17 @@ part of the historical record.
 
 ### Baselines at the cutover
 
-Mainline integration and daily deployment are separate decisions. Mainline
-uses the frozen PostgreSQL `0016_v003_baseline` and SQLite
-`0020_v003_baseline`, followed by the frozen legacy authentication retirement.
-The Server continues to require a matching SQLx history. A deployment with
-the earlier retained migration chain stays on its matching build until a
-separate cutover to a new Ledger is approved.
+Mainline integration and daily deployment are separate decisions. Each backend
+ships one v0.0.3 baseline, PostgreSQL `0023_v003_baseline` and SQLite
+`0027_v003_baseline`. It includes the current delivery projections and
+indexes and creates the code enrollment schema directly.
 
-| Schema change | PostgreSQL | SQLite |
-| --- | --- | --- |
-| v0.0.3 baseline | 0016 | 0020 |
-| Retire legacy authentication | 0017 | 0021 |
-| Direct delivery and current seat projection | 0018 | 0022 |
-| Window identity | 0019 | 0023 |
-| Direct delivery evidence | 0020 | 0024 |
-| Direct Report delivery | 0021 | 0025 |
-| Pending window loss notices | 0022 | 0026 |
-
-The baseline, authentication retirement, and new projections initialize
-together in an empty database. An existing matching prefix requires
-explicit migration before retiring authentication, reconstructing current
-seats, or changing the direct delivery table for Reports. The reader and
-writer agreement for Event versions applies independently of those schema
-steps.
+The Server creates the schema in an empty database in one transaction. To
+reopen a Ledger, it requires exactly one successful SQLx history record with
+the matching version and checksum. It rejects a different history before
+changing schema or data. A deployment using an earlier Ledger stays on its
+matching build until a separate cutover to an empty database is approved.
+Event-reader agreement applies independently of database initialization.
 
 Obtain maintainer approval before replacing the development Ledger and
 keep the original build, effective configuration, and verified backup

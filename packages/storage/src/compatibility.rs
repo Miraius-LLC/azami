@@ -2,7 +2,7 @@ use sqlx::migrate::{MigrateError, Migration, Migrator};
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-use crate::{Backend, MigrationFailure};
+use crate::MigrationFailure;
 
 // Stage B adds run_roles_added v1 without a database migration. Reader
 // registration may activate it before the first Role write. After activation
@@ -26,107 +26,41 @@ use crate::{Backend, MigrationFailure};
 // Keep PostgreSQL's pre-cutover fresh-plan bound for admission of the baseline.
 pub(super) const POSTGRES_BASELINE_BOUND: Duration = Duration::from_millis(7_675);
 
-/// Validate the frozen baseline and its ordered, transactional successors.
-pub(super) fn release_plan(
-    migrator: &Migrator,
-    backend: Backend,
-) -> Result<Vec<&Migration>, MigrationFailure> {
-    let baseline = release_baseline(backend);
-    let plan: Vec<_> = migrator.iter().collect();
-    if plan.len() != 7
-        || plan.iter().enumerate().any(|(offset, entry)| {
-            entry.version != baseline + offset as i64
-                || entry.migration_type.is_down_migration()
-                || entry.no_tx
-        })
+pub(super) fn release_baseline(migrator: &Migrator) -> Result<&Migration, MigrationFailure> {
+    let mut migrations = migrator.iter();
+    let baseline = migrations
+        .next()
+        .ok_or(MigrationFailure::MissingMigrationPolicy)?;
+    if migrations.next().is_some() || baseline.migration_type.is_down_migration() || baseline.no_tx
     {
         return Err(MigrationFailure::MissingMigrationPolicy);
     }
-    Ok(plan)
+    Ok(baseline)
 }
 
-pub(super) fn release_baseline(backend: Backend) -> i64 {
-    match backend {
-        Backend::Sqlite => 20,
-        Backend::Postgres => 16,
-    }
-}
-
-pub(super) fn release_history(
+pub(super) fn validate_release_history(
     records: &[(i64, Vec<u8>, bool)],
-    plan: &[&Migration],
-) -> Result<usize, MigrationFailure> {
-    if records
-        .first()
-        .is_some_and(|(version, _, _)| *version != plan[0].version)
-    {
+    baseline: &Migration,
+) -> Result<(), MigrationFailure> {
+    let [(version, checksum, successful)] = records else {
+        return Err(
+            if records
+                .first()
+                .is_some_and(|(version, _, _)| *version != baseline.version)
+            {
+                MigrationFailure::IncompatibleGeneration
+            } else {
+                MigrationFailure::InvalidHistory
+            },
+        );
+    };
+    if *version != baseline.version {
         return Err(MigrationFailure::IncompatibleGeneration);
     }
-    if records.is_empty()
-        || records.len() > plan.len()
-        || records
-            .iter()
-            .zip(plan)
-            .any(|((version, checksum, successful), migration)| {
-                !successful
-                    || *version != migration.version
-                    || checksum != migration.checksum.as_ref()
-            })
-    {
+    if !successful || checksum != baseline.checksum.as_ref() {
         return Err(MigrationFailure::InvalidHistory);
     }
-    Ok(records.len())
-}
-
-pub(super) fn admit_release_suffix(
-    applied: usize,
-    pending: &[&Migration],
-    deadline: Option<Instant>,
-) -> Result<(), MigrationFailure> {
-    if let Some(deadline) = deadline {
-        // Authentication retirement, the seating backfill, and the Report
-        // delivery rewrite require explicit migration on an existing Ledger.
-        if (applied..applied + pending.len()).any(|step| matches!(step, 1 | 2 | 5)) {
-            return Err(MigrationFailure::RequiresMigration);
-        }
-        if Duration::from_millis(500) * pending.len() as u32
-            > deadline.saturating_duration_since(Instant::now())
-        {
-            return Err(MigrationFailure::StartupBudgetInsufficient);
-        }
-    }
     Ok(())
-}
-
-/// Projected objects promised by each committed release migration.
-pub(super) fn release_objects_present<'a>(
-    applied: usize,
-    actual: impl Iterator<Item = (&'a str, &'a str)>,
-) -> bool {
-    let objects: std::collections::HashSet<_> = actual.collect();
-    let after_seats = [
-        ("table", "azami_delivery_seats"),
-        ("table", "azami_direct_deliveries"),
-        ("index", "azami_delivery_seats_by_node"),
-        ("index", "azami_direct_deliveries_waiting"),
-        ("trigger", "azami_project_delivery_seat"),
-    ];
-    let after_window = [("trigger", "azami_clear_delivery_window")];
-    let after_evidence = [("index", "azami_direct_references_by_session")];
-    let after_notices = [
-        ("table", "azami_pending_window_notices"),
-        ("index", "azami_pending_window_notices_team"),
-    ];
-    [
-        (3, after_seats.as_slice()),
-        (4, after_window.as_slice()),
-        (5, after_evidence.as_slice()),
-        (7, after_notices.as_slice()),
-    ]
-    .into_iter()
-    .filter(|(version_count, _)| applied >= *version_count)
-    .flat_map(|(_, required)| required)
-    .all(|object| objects.contains(object))
 }
 
 pub(super) async fn within_startup<T>(

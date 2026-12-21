@@ -47,6 +47,10 @@ async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
         .await
         .unwrap();
     MIGRATIONS.run(&pool).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET version = 16")
+        .execute(&pool)
+        .await
+        .unwrap();
     let body = "The previous Ledger retained this Result.";
     let payload = serde_json::json!({
         "facts": {
@@ -165,7 +169,7 @@ async fn postgres_guard_initializes_current_schema_once_without_touching_later_s
         .fetch_one(&control)
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     let retained: Vec<(i64, Vec<u8>, String)> = sqlx::query_as(history_query)
         .fetch_all(&later)
         .await
@@ -182,91 +186,6 @@ async fn catalog(pool: &PgPool) -> Vec<String> {
         .fetch_all(pool)
         .await
         .unwrap()
-}
-
-#[tokio::test]
-#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
-    let database = crate::PostgresDatabase::create().await.unwrap();
-    let base = database.url();
-    let control = connect(base).await.unwrap();
-    sqlx::raw_sql("CREATE SCHEMA baseline_compare_old; CREATE SCHEMA baseline_compare_new")
-        .execute(&control)
-        .await
-        .unwrap();
-    let old = connect(&schema_url(base, "baseline_compare_old"))
-        .await
-        .unwrap();
-    let new_url = schema_url(base, "baseline_compare_new");
-    let new = connect(&new_url).await.unwrap();
-    MIGRATIONS.run(&old).await.unwrap();
-    // Remove only the approved authentication differences from the comparison.
-    // The separate admission test still checks the unmodified historical Ledger.
-    sqlx::raw_sql(
-        "ALTER TABLE azami_worker_registrations DROP COLUMN pairing_digest,
-             DROP COLUMN pairing_expires_at_ms;
-         ALTER TABLE azami_enrollment_control DROP COLUMN static_worker;",
-    )
-    .execute(&old)
-    .await
-    .unwrap();
-    // Model an unconfirmed outcome where the first attempt left an empty destination.
-    compatibility::reconcile_commit(
-        Err(MigrationFailure::CommitUnconfirmed),
-        migrate_with(&new, &MIGRATIONS, None),
-    )
-    .await
-    .unwrap();
-
-    fn normalized(entries: Vec<String>) -> Vec<serde_json::Value> {
-        entries
-            .iter()
-            .map(|entry| {
-                let mut entry: serde_json::Value = serde_json::from_str(entry).unwrap();
-                if entry[0] == "trigger" {
-                    // The new trigger body qualifies its relation through the
-                    // trigger's schema. Compare its binding and test projection
-                    // behavior separately rather than preserving old SQL text.
-                    entry[8] = serde_json::Value::Null;
-                    // Only the baseline pins the trigger function's search path.
-                    entry[10] = serde_json::Value::Null;
-                }
-                entry
-            })
-            .collect()
-    }
-    assert_eq!(
-        normalized(catalog(&old).await),
-        normalized(catalog(&new).await)
-    );
-    for seed in [
-        "SELECT singleton::bigint FROM azami_enrollment_control",
-        "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''",
-    ] {
-        let before: i64 = sqlx::query_scalar(seed).fetch_one(&old).await.unwrap();
-        let after: i64 = sqlx::query_scalar(seed).fetch_one(&new).await.unwrap();
-        assert_eq!(before, after);
-    }
-    let committed = history(&new).await;
-    // Reclassify an already committed destination without simulating a transport failure.
-    compatibility::reconcile_commit(
-        Err(MigrationFailure::CommitUnconfirmed),
-        migrate_with(
-            &new,
-            &MIGRATIONS,
-            Some(Instant::now() + Duration::from_secs(10)),
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(history(&new).await, committed);
-    Storage::open_ledger(&new_url, STARTUP).await.unwrap();
-    sqlx::raw_sql(
-        "DROP SCHEMA baseline_compare_old CASCADE; DROP SCHEMA baseline_compare_new CASCADE",
-    )
-    .execute(&control)
-    .await
-    .unwrap();
 }
 
 #[tokio::test]
@@ -407,7 +326,7 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
             .fetch_all(&mut *independent)
             .await
             .unwrap();
-    assert_eq!(versions, [16, 17, 18, 19, 20, 21, 22]);
+    assert_eq!(versions, [23]);
     drop(independent);
     let mut checked = held.begin().await.unwrap();
     validate_and_apply(&mut checked, &MIGRATIONS, None)
@@ -471,6 +390,10 @@ async fn postgres_baseline_default_path_refuses_old_role_schema_without_touching
 
     let old = connect(url).await.unwrap();
     MIGRATIONS.run(&old).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET version = 16")
+        .execute(&old)
+        .await
+        .unwrap();
     let old_before = (catalog(&old).await, history(&old).await);
     assert!(catalog(&public).await.is_empty());
     for mode in [STARTUP, MigrationMode::Explicit] {
@@ -577,12 +500,4 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
     drop(blocker);
     candidate.close().await;
     pool.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_release_suffix_rolls_back_and_retries() {
-    let database = crate::PostgresDatabase::create().await.unwrap();
-    let pool = connect(database.url()).await.unwrap();
-    crate::migration_tests::release_suffix_rollback_cases!(&pool, &MIGRATIONS, migrate_with);
 }

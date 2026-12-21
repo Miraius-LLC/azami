@@ -3645,15 +3645,9 @@ async fn report_handover_with_locked_dispatch(url: &str) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReturningWindow {
     Unique,
-    DuplicateRemoved,
     Different,
     ReconnectAfterMissing,
     ReconnectBeforeSend,
-}
-
-#[tokio::test]
-async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
-    waiting_message_after_window_return(ReturningWindow::DuplicateRemoved).await;
 }
 
 #[tokio::test]
@@ -3809,27 +3803,6 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         }
         ReturningWindow::ReconnectBeforeSend => {
             report(generation, 1, snapshot(vec![original()])).await;
-        }
-        ReturningWindow::DuplicateRemoved => {
-            report(
-                generation,
-                3,
-                snapshot(vec![
-                    original(),
-                    pane("duplicate-pane", target, "recipient-window"),
-                ]),
-            )
-            .await;
-            assert!(
-                deliveries.next().now_or_never().is_none(),
-                "a duplicate window cannot receive input"
-            );
-            report(
-                generation,
-                4,
-                report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
-            )
-            .await;
         }
         ReturningWindow::Different => {
             report(

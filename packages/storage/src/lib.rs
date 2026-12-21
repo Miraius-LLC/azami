@@ -11,8 +11,6 @@ mod ledger;
 
 pub use ledger::is_stock_codex_session;
 #[cfg(test)]
-mod legacy_migration_fixture;
-#[cfg(test)]
 mod migration_tests;
 mod postgres;
 mod sqlite;

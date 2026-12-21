@@ -1,8 +1,6 @@
 CREATE TABLE azami_worker_registrations (
     node_id TEXT PRIMARY KEY NOT NULL,
     origin TEXT NOT NULL,
-    pairing_digest BYTEA UNIQUE,
-    pairing_expires_at_ms BIGINT NOT NULL,
     worker_digest BYTEA UNIQUE,
     revoked BOOLEAN NOT NULL DEFAULT FALSE,
     display_name TEXT
@@ -188,7 +186,11 @@ CREATE INDEX azami_ledger_events_task_reference
 CREATE TABLE azami_delivery_references (
     digest BYTEA PRIMARY KEY NOT NULL,
     delivery_id TEXT NOT NULL,
-    bind_command_id TEXT NOT NULL
+    bind_command_id TEXT NOT NULL,
+    direct_node TEXT,
+    direct_window TEXT,
+    direct_session TEXT,
+    direct_reference TEXT
 );
 
 CREATE TABLE azami_rebind_references (
@@ -248,7 +250,6 @@ CREATE INDEX azami_continuation_notices_pending
 CREATE TABLE azami_enrollment_control (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     authority BYTEA,
-    static_worker BYTEA,
     code_key BYTEA,
     recovery INTEGER NOT NULL DEFAULT 0 CHECK (recovery BETWEEN 0 AND 2)
 );
@@ -294,3 +295,100 @@ CREATE TABLE azami_enrollment_budget (
 );
 CREATE INDEX azami_enrollment_budget_by_kind ON azami_enrollment_budget (kind, occurred_at_ms);
 CREATE INDEX azami_enrollment_budget_by_time ON azami_enrollment_budget (occurred_at_ms);
+
+CREATE TABLE azami_delivery_seats (
+    team_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    pane_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    placement_event_id TEXT NOT NULL,
+    window_id TEXT,
+    PRIMARY KEY (team_id, member_id)
+);
+CREATE INDEX azami_delivery_seats_by_node ON azami_delivery_seats (node_id, pane_id);
+
+CREATE FUNCTION azami_project_delivery_seat() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    facts jsonb := NEW.transition::jsonb -> NEW.event_type;
+BEGIN
+    DELETE FROM azami_delivery_seats
+    WHERE team_id = NEW.run_id
+      AND (NEW.event_type = 'run_ended'
+           OR (NEW.event_type = 'member_unseated' AND member_id = facts ->> 'member')
+           OR (NEW.event_type = 'member_transferred' AND member_id = facts ->> 'outgoing'));
+
+    IF NEW.event_type IN ('member_seated_with_actor', 'member_reseated', 'member_transferred', 'member_rebound') THEN
+        INSERT INTO azami_delivery_seats (team_id, member_id, node_id, pane_id, session_id, placement_event_id)
+        VALUES (NEW.run_id, COALESCE(facts ->> 'successor', facts ->> 'member'),
+                facts -> 'binding' ->> 'node_id', facts -> 'binding' ->> 'pane_id',
+                facts -> 'binding' ->> 'session_id', NEW.event_id)
+        ON CONFLICT (team_id, member_id) DO UPDATE
+        SET node_id = excluded.node_id, pane_id = excluded.pane_id,
+        session_id = excluded.session_id, placement_event_id = excluded.placement_event_id;
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER azami_project_delivery_seat
+AFTER INSERT ON azami_ledger_events
+FOR EACH ROW
+WHEN (NEW.event_type IN ('member_seated_with_actor', 'member_unseated', 'member_reseated',
+                         'member_transferred', 'member_rebound', 'run_ended'))
+EXECUTE FUNCTION azami_project_delivery_seat();
+
+-- A new placement must establish its own window identity.
+CREATE FUNCTION azami_clear_delivery_window() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.window_id := NULL;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER azami_clear_delivery_window
+BEFORE UPDATE OF placement_event_id ON azami_delivery_seats
+FOR EACH ROW WHEN (OLD.placement_event_id IS DISTINCT FROM NEW.placement_event_id)
+EXECUTE FUNCTION azami_clear_delivery_window();
+
+CREATE UNIQUE INDEX azami_direct_references_by_session
+    ON azami_delivery_references (delivery_id, direct_node, direct_window, direct_session)
+    WHERE direct_reference IS NOT NULL;
+
+CREATE TABLE azami_direct_deliveries (
+    delivery_id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    message_sequence BIGINT REFERENCES azami_messages (sequence),
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'handed_off')),
+    reason TEXT,
+    outcome_ms BIGINT,
+    notice_body TEXT,
+    offer_route TEXT,
+    started_ms BIGINT,
+    input_unknown INTEGER NOT NULL DEFAULT 0,
+    event_sequence BIGINT
+);
+CREATE INDEX azami_direct_deliveries_waiting ON azami_direct_deliveries (team_id, member_id, message_sequence)
+    WHERE state = 'waiting';
+
+ALTER TABLE azami_direct_deliveries
+    ADD CONSTRAINT azami_direct_deliveries_body_check CHECK (
+        (kind IN ('message', 'non_delivery') AND message_sequence IS NOT NULL AND event_sequence IS NULL)
+        OR (kind IN ('report', 'task', 'cancellation', 'non_delivery') AND event_sequence IS NOT NULL AND message_sequence IS NULL)
+    ) NOT VALID,
+    ADD CONSTRAINT azami_direct_deliveries_event_fk
+        FOREIGN KEY (event_sequence) REFERENCES azami_ledger_events (sequence) NOT VALID;
+
+CREATE TABLE azami_pending_window_notices (
+    command_id TEXT PRIMARY KEY NOT NULL,
+    team_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    observed_ms BIGINT NOT NULL,
+    task_count BIGINT NOT NULL CHECK (task_count > 0),
+    task_ids TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('waiting_for_coordinator', 'waiting_for_placement'))
+);
+CREATE INDEX azami_pending_window_notices_team
+    ON azami_pending_window_notices (team_id, observed_ms, command_id);
