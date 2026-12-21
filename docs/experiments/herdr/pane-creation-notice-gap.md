@@ -120,6 +120,37 @@ The plugin already treats that event as an invalidation and reads a
 stable snapshot. Keep the provider-specific interpretation in the Herdr
 plugin. No production delta was tested.
 
+### Existing local signals
+
+Herdr's stock [Codex hook](https://github.com/herdrdev/herdr/blob/v0.9.5/src/integration/assets/codex/herdr-agent-state.sh#L51-L95)
+and [Claude hook](https://github.com/herdrdev/herdr/blob/v0.9.5/src/integration/assets/claude/herdr-agent-state.sh#L53-L97)
+each send the session update to Herdr from their own `SessionStart`
+handler. A separate startup hook does not observe completion of that
+request. A reread on the separate hook alone can therefore run before
+the update. Prompt submission and Receipt arrive after input and cannot
+wake observation for the first input. In a separate
+[stock Codex clear trial](codex-clear-observation-window.md#results), the
+new thread's startup hook arrived after the next prompt on all four
+scored idle-then-prompt runs. That result covers clear, not initial launch.
+
+The develop build can already wake the Herdr subscription from native
+Claude qualification, via `apps/worker/src/claude/observation.rs:478`
+and `plugins/herdr/src/observation.rs:272`. Its installed lifecycle hook
+currently covers clear (`apps/cli/src/hook_settings.rs:355`). The
+comparison deployment revision `8b8732fd` also installs
+`SessionStart(startup|resume|fork)`, but its ingress only acknowledges
+this observation (`apps/worker/src/continuation.rs:106` at that revision).
+An integration can use this as a hint once a provider independently
+verifies the current foreground ID and its pane. The stock Codex path
+does not expose that evidence to Azami through the same hook. The
+owned-launch subscription represents Azami-managed launches.
+
+Herdr's [`pane.get` response](https://github.com/herdrdev/herdr/blob/v0.9.5/src/api/schema/panes.rs#L449-L486)
+does include the current session and can read a single known pane.
+The missing part for the measured stock Codex case is a signal tied to
+the correct pane that reaches Azami after the new ID is independently
+visible. No local latency improvement is claimed from the source audit.
+
 ## Revisit conditions
 
 On a Herdr build that emits this signal, repeat the same ten creations,
