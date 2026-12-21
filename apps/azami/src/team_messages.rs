@@ -326,6 +326,7 @@ async fn send(
                 if let (Some(team), Some(target)) = (team, args.destination.as_deref())
                     && let Some(next) = same_team_recipient_hint(team, target).await
                 {
+                    failure.error = MessageCallError::DestinationUnavailable;
                     failure.next = next;
                     failure.team_address = false;
                 }
