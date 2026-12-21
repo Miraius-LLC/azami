@@ -68,7 +68,9 @@ fn placement<'a>(
 ) -> Result<&'a str, LedgerError> {
     if let SeatingActor::Member { member, .. } = actor
         && current.can_manage_seating(actor)
-        && current.seat_binding(member) == Some(binding)
+        && current
+            .seat_binding(member)
+            .is_some_and(|saved| saved.matches_member_observation(binding))
     {
         return member_entry::placement_event_id_in(rows, member)
             .ok_or(LedgerError::SeatBindingChanged);

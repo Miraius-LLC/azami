@@ -628,6 +628,10 @@ impl ObservationUpdates for Updates {
         self.current.get(target)?.process
     }
 
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        self.current.get(target)?.conversation.as_deref()
+    }
+
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
         self.current.get(target)?.owned.clone()
     }

@@ -5611,6 +5611,7 @@ async fn exact_conversation_reconnect_contract(storage: &Storage) {
             destination: &destination,
             revision: "current-window-revision",
             sources: &sources,
+            allow_replaced_window: false,
             occurred_at: 7,
         };
         assert_eq!(
@@ -5713,6 +5714,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             destination,
             revision: "observation",
             sources,
+            allow_replaced_window: false,
             occurred_at: 7,
         }
     }
@@ -7303,14 +7305,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         1
     );
     let author = MemberId("third-loss-worker".into());
-    let message_binding = SeatBinding {
-        window_id: None,
-        ..worker_binding.clone()
-    };
     let author_scope = || MessageScope {
         team: &run,
         member: &author,
-        binding: &message_binding,
+        binding: &worker_binding,
         credential: (ORIGIN, &assignee.digest),
         confirm_live: &|_| Ok(()),
     };

@@ -946,3 +946,33 @@ pub async fn observed_window_rebind_fixture_url() -> String {
     )
     .await
 }
+
+/// Create the replaced Team creation fixture in an isolated PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn replaced_create_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_replaced_create_fixture",
+        "CREATE SCHEMA azami_replaced_create_fixture",
+    )
+    .await
+}
+
+/// Creates the native reconnect fixture in a separate PostgreSQL schema.
+pub async fn native_reconnect_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_native_reconnect_fixture",
+        "CREATE SCHEMA azami_native_reconnect_fixture",
+    )
+    .await
+}
+
+/// Creates the changed conversation fixture in a separate PostgreSQL schema.
+pub async fn replaced_reconnect_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_replaced_reconnect_fixture",
+        "CREATE SCHEMA azami_replaced_reconnect_fixture",
+    )
+    .await
+}

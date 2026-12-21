@@ -489,6 +489,14 @@ impl ObservationUpdates for Updates {
         route.claude.as_ref().map(|_| (route.pid, route.start))
     }
 
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        self.routes
+            .get(target)?
+            .claude
+            .as_ref()
+            .map(|(_, conversation)| conversation.session_id.as_str())
+    }
+
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
         Box::pin(async move {
             loop {

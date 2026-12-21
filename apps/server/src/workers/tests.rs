@@ -638,6 +638,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                         "source",
                         (origin, &source_digest),
                         &[("remote".into(), "pane".into())],
+                        None,
                     )
                     .await
                     .unwrap()
@@ -706,7 +707,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                    Ok((guard, false))
+                    Ok((guard, false, None))
                 },
                 None,
             )

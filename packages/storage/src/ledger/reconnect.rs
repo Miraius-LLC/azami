@@ -4,6 +4,83 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{rebind::append_rebind, *};
 use crate::MemberRebind;
+use azami_formation::TeamName;
+
+/// The UUID recorded in a native Claude binding or a legacy provider binding.
+pub fn claude_binding_uuid(binding: &str) -> Option<String> {
+    let uuid = if let Some(native) = binding.strip_prefix("claude:tty:") {
+        let mut fields = native.split(':');
+        fields.next()?.parse::<std::num::NonZeroU32>().ok()?;
+        fields.next()?.parse::<std::num::NonZeroU64>().ok()?;
+        let uuid = fields.next()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        uuid.to_owned()
+    } else {
+        let [provider, agent, uuid] = serde_json::from_str::<[String; 3]>(binding).ok()?;
+        if provider != "herdr:claude" || agent != "claude" {
+            return None;
+        }
+        uuid
+    };
+    is_claude_uuid(&uuid).then_some(uuid)
+}
+
+pub(super) fn is_claude_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, value)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                value == b'-'
+            } else {
+                value.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub fn source_uuid(source: &str) -> Option<String> {
+    if is_claude_uuid(source) {
+        Some(source.to_owned())
+    } else {
+        claude_binding_uuid(source)
+    }
+}
+
+fn matches_source(source: &str, binding: &str) -> bool {
+    match source_uuid(source) {
+        Some(uuid) => claude_binding_uuid(binding).as_ref() == Some(&uuid),
+        None => source == binding,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_uuid_matches_both_recorded_forms_and_only_the_exact_conversation() {
+        let uuid = "c7a08a8d-7489-4367-b615-57380a386f5a";
+        assert!(matches_source(uuid, &format!("claude:tty:42:1000:{uuid}")));
+        assert!(matches_source(
+            uuid,
+            &serde_json::json!(["herdr:claude", "claude", uuid]).to_string()
+        ));
+        assert!(!matches_source(uuid, uuid));
+        assert!(!matches_source(uuid, &format!("claude:tty:0:1000:{uuid}")));
+        assert!(!matches_source(
+            uuid,
+            &format!("claude:tty:42:1000:{uuid}:extra")
+        ));
+        assert!(!matches_source(
+            uuid,
+            &serde_json::json!(["herdr:codex", "codex", uuid]).to_string()
+        ));
+        assert!(!matches_source(
+            uuid,
+            "claude:tty:42:1000:e167dc6e-e24b-4eef-ada8-b2d26d78e56e"
+        ));
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SourceState {
@@ -20,6 +97,7 @@ pub struct ReconnectWrite<'a> {
     pub destination: &'a SeatBinding,
     pub revision: &'a str,
     pub sources: &'a BTreeMap<String, SourceState>,
+    pub allow_replaced_window: bool,
     pub occurred_at: i64,
 }
 
@@ -32,7 +110,95 @@ pub enum ReconnectOutcome {
     Source(SourceState),
 }
 
+async fn reconnect_candidates(
+    tx: &mut LedgerTransaction,
+    node: &str,
+    source: &str,
+    team: Option<&RunId>,
+    same_pane: Option<&SeatBinding>,
+    team_name: Option<&TeamName>,
+) -> Result<Vec<enrolled_seats::CurrentSeat>, LedgerError> {
+    let uuid = source_uuid(source);
+    let mut seats =
+        enrolled_seats::reconnect_source_seats(tx, node, source, team, same_pane, uuid.as_deref())
+            .await?;
+    seats.retain(|seat| {
+        (if same_pane.is_some() {
+            claude_binding_uuid(&seat.session_id).is_some()
+        } else {
+            matches_source(source, &seat.session_id)
+        }) && team_name.is_none_or(|name| seat.team_name.as_deref() == Some(name.as_str()))
+    });
+    Ok(seats)
+}
+
 impl Storage {
+    /// Check whether a Task list has matching seats only at a different known window.
+    pub async fn task_list_has_only_old_windows(
+        &self,
+        credential: (&str, &[u8; 32]),
+        binding: &SeatBinding,
+        team: Option<&RunId>,
+        team_name: Option<&TeamName>,
+    ) -> Result<bool, LedgerError> {
+        let Some(window) = &binding.window_id else {
+            return Ok(false);
+        };
+        let mut tx = self.begin_ledger_read().await?;
+        let found = async {
+            authenticate(&mut tx.0, credential, binding).await?;
+            let seats = enrolled_seats::current_seats_at(&mut tx.0, binding).await?;
+            let mut eligible = seats
+                .iter()
+                .filter(|seat| {
+                    team.is_none_or(|team| team.0 == seat.team_id)
+                        && team_name
+                            .is_none_or(|name| seat.team_name.as_deref() == Some(name.as_str()))
+                })
+                .peekable();
+            Ok(eligible.peek().is_some()
+                && eligible.all(|seat| seat.window_id.as_ref().is_some_and(|old| old != window)))
+        }
+        .await;
+        tx.finish(found).await
+    }
+
+    /// Read candidate seats without creating a placement or a command.
+    pub async fn preview_reconnect_window(
+        &self,
+        credential: (&str, &[u8; 32]),
+        node: &str,
+        session: &str,
+        team: Option<&RunId>,
+        same_pane: Option<&SeatBinding>,
+        team_name: Option<&TeamName>,
+    ) -> Result<Vec<(RunId, MemberId, String)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let found = async {
+            crate::workers::require_worker_on_connection(
+                tx.0.connection(),
+                node,
+                credential.0,
+                credential.1,
+            )
+            .await?;
+            reconnect_candidates(&mut tx.0, node, session, team, same_pane, team_name).await
+        }
+        .await;
+        tx.finish(found).await.map(|seats| {
+            seats
+                .into_iter()
+                .filter_map(|seat| {
+                    Some((
+                        RunId(seat.team_id),
+                        MemberId(seat.member_id),
+                        seat.window_id?,
+                    ))
+                })
+                .collect()
+        })
+    }
+
     /// Restore one stale placement after the Worker proves same-pane recovery.
     pub async fn reconnect_member<G: Send + 'static>(
         &self,
@@ -58,11 +224,13 @@ impl Storage {
                 if request.sources.len() != 1 || window.is_none() {
                     return Err(LedgerError::TargetSessionIneligible);
                 }
-                for seat in enrolled_seats::reconnect_source_seats(
+                for seat in reconnect_candidates(
                     &mut tx.0,
                     &request.destination.node_id,
                     session,
                     request.team,
+                    request.allow_replaced_window.then_some(request.destination),
+                    None,
                 )
                 .await?
                 {
@@ -153,11 +321,15 @@ impl Storage {
                 || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
                 || if let Some(session) = continuity {
-                    &old.session_id != session
-                        || old
-                            .window_id
-                            .as_ref()
-                            .is_some_and(|window| Some(window) != old_window.as_ref())
+                    (if request.allow_replaced_window {
+                        old.pane_id != request.destination.pane_id
+                            || old.session_id == request.destination.session_id
+                    } else {
+                        !matches_source(session, &old.session_id)
+                    }) || old
+                        .window_id
+                        .as_ref()
+                        .is_some_and(|window| Some(window) != old_window.as_ref())
                 } else {
                     old.pane_id != request.destination.pane_id
                         || request.sources.get(&old.session_id) != Some(&SourceState::Ended)

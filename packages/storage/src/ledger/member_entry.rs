@@ -359,7 +359,9 @@ async fn read_placements(
                 continue;
             }
             if let Some(member) = run.occupant(&role.id)
-                && run.seat_binding(member) == Some(query.binding)
+                && run
+                    .seat_binding(member)
+                    .is_some_and(|saved| saved.matches_member_observation(query.binding))
             {
                 let event_id = history
                     .placement_event_id(member)
@@ -782,7 +784,9 @@ fn check_member_read_placement(
     let seat = &scope.placement.seat;
     if projection.is_ended() != scope.placement.ended
         || projection.occupant(&seat.role) != Some(&seat.member)
-        || projection.seat_binding(&seat.member) != Some(scope.binding)
+        || !projection
+            .seat_binding(&seat.member)
+            .is_some_and(|saved| saved.matches_member_observation(scope.binding))
         || placement_event_id_in(rows, &seat.member) != Some(scope.placement.event_id.as_str())
     {
         return Err(LedgerError::SeatBindingChanged);
@@ -797,7 +801,7 @@ fn check_member_read_placement(
                     && projection
                         .occupant(&role.id)
                         .and_then(|member| projection.seat_binding(member))
-                        == Some(scope.binding)
+                        .is_some_and(|saved| saved.matches_member_observation(scope.binding))
             })
         }
     {
@@ -1169,7 +1173,9 @@ async fn committed_member_command(
         && role == &projection.start_facts().definition.coordinator;
     if (projection.is_ended() && !closed_here)
         || projection.occupant(role) != Some(member)
-        || projection.seat_binding(member) != Some(query.binding)
+        || !projection
+            .seat_binding(member)
+            .is_some_and(|saved| saved.matches_member_observation(query.binding))
         || row.entry.command_id.as_deref() != Some(command)
     {
         return Ok(None);

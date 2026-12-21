@@ -90,6 +90,25 @@ pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::Te
     ))
 }
 
+/// A legacy binding has no stored configuration root. Match it only in the
+/// regular store of the enrolled account, verified against the live process.
+pub(crate) fn uses_account_claude_store((pid, generation): (u32, std::num::NonZeroU64)) -> bool {
+    use azami_plugin::claude_process::{
+        claude_process_config, process_stamp, worker_effective_uid,
+    };
+
+    let Some(uid) = worker_effective_uid() else {
+        return false;
+    };
+    let same_process = || process_stamp(pid, uid).is_some_and(|(start, _)| start == generation);
+    if !same_process() {
+        return false;
+    }
+    let regular = std::env::home_dir().and_then(|home| home.join(".claude").canonicalize().ok());
+    let actual = claude_process_config(pid).and_then(|config| config.canonicalize().ok());
+    regular.is_some() && actual == regular && same_process()
+}
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,

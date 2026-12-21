@@ -79,6 +79,13 @@ impl WorkerObservations {
         updates.qualified_foreground_process(target)
     }
 
+    pub(crate) fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        self.updates
+            .as_ref()
+            .ok()?
+            .foreground_claude_conversation(target)
+    }
+
     pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
         self.updates.as_ref().ok()?.owned_launch(target)
     }

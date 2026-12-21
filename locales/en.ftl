@@ -773,6 +773,8 @@ cli-agent-footer =
 
 cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with { $command }. Keep the original Team on retry.
 
+cli-error-member-reconnect-required = Your seat still refers to the old window. Reconnect from this conversation, then repeat the original command.
+
 cli-error-missing-target = Provide a nonempty target using { $flag }.
 
 cli-error-conflicting-target = The targets specified by position and { $flag } disagree.

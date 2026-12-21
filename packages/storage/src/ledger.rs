@@ -639,6 +639,12 @@ impl std::fmt::Display for LedgerError {
 
 impl std::error::Error for LedgerError {}
 
+/// The verified creating window, with the complete current set of windows on its Node.
+pub struct ObservedCreateSource {
+    pub binding: SeatBinding,
+    pub current_windows: std::collections::HashSet<String>,
+}
+
 impl Storage {
     /// Appends a lifecycle event and returns its global sequence.
     ///
@@ -1404,7 +1410,9 @@ impl Storage {
         actor: &SeatingActor,
         origin: &str,
         digest: &[u8; 32],
-        confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
+        confirm_observations: impl Future<
+            Output = Result<(G, bool, Option<ObservedCreateSource>), LedgerError>,
+        > + Send,
         (notice, confirm_commit): (Option<&FormationNotice>, Option<SeatingCommitCheck<'_>>),
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
@@ -1418,15 +1426,27 @@ impl Storage {
             .as_deref()
             .filter(|id| !id.trim().is_empty())
             .ok_or(LedgerError::InvalidCommand)?;
-        if !matches!(&first.event.transition, RunTransition::StartWithSeating {
-            name: Some(_), start, source_run: None, ..
-        } if start.enrolled_create.as_ref().is_some_and(|source| &source.node_id == node_id))
-            || entries.iter().any(|entry| {
-                entry.event.run != first.event.run
-                    || entry.command_id.as_deref() != Some(command)
-                    || entry.node_id.as_ref() != Some(node_id)
-            })
-        {
+        let RunTransition::StartWithSeating {
+            name: Some(_),
+            start,
+            source_run: None,
+            ..
+        } = &first.event.transition
+        else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let Some(source) = start
+            .enrolled_create
+            .as_ref()
+            .filter(|source| &source.node_id == node_id)
+        else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        if entries.iter().any(|entry| {
+            entry.event.run != first.event.run
+                || entry.command_id.as_deref() != Some(command)
+                || entry.node_id.as_ref() != Some(node_id)
+        }) {
             return Err(LedgerError::InvalidCommand);
         }
         let mut transaction = crate::ledger::ledger_write!(self).await?;
@@ -1436,6 +1456,7 @@ impl Storage {
                 .await?
                 .is_some();
             let mut targets = std::collections::HashSet::new();
+            let mut prior_source_seats = Vec::new();
             if !replay {
                 for entry in seats {
                     let RunTransition::ChangeSeat(SeatingChange::Add { binding, .. }) =
@@ -1455,8 +1476,16 @@ impl Storage {
                     }
                 }
                 let occupied = occupied_panes(transaction.connection(), &targets).await?;
-                if !targets.is_disjoint(&occupied) {
-                    return Err(LedgerError::TargetSessionIneligible);
+                for (node, pane) in occupied {
+                    if node != source.node_id || pane != source.pane_id {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
+                    prior_source_seats =
+                        enrolled_seats::current_pane_seats(&mut transaction.0, &node, &pane)
+                            .await?;
+                    if prior_source_seats.is_empty() {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
                 }
             }
             let appended = append_in_transaction(
@@ -1477,7 +1506,14 @@ impl Storage {
             let (guard, coordinator_guide) = if replay {
                 (None, false)
             } else {
-                let (guard, coordinator_guide) = confirm_observations.await?;
+                let (guard, coordinator_guide, observation) = confirm_observations.await?;
+                if !prior_source_seats.is_empty()
+                    && !observation.as_ref().is_some_and(|observed| {
+                        enrolled_seats::only_replaced_source_seats(&prior_source_seats, observed)
+                    })
+                {
+                    return Err(LedgerError::TargetSessionIneligible);
+                }
                 (Some(guard), coordinator_guide)
             };
             match appended {
@@ -1532,6 +1568,7 @@ impl Storage {
         origin: &str,
         digest: &[u8; 32],
         candidates: &[(String, String)],
+        observation: Option<&ObservedCreateSource>,
     ) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
@@ -1563,6 +1600,24 @@ impl Storage {
             }
             let occupied = occupied_panes(transaction.connection(), &eligible).await?;
             eligible.retain(|target| !occupied.contains(target));
+            if let Some(observed) =
+                observation.filter(|observed| observed.binding.node_id == source_node)
+            {
+                let target = (source_node.to_owned(), observed.binding.pane_id.clone());
+                if occupied.contains(&target)
+                    && enrolled_seats::only_replaced_source_seats(
+                        &enrolled_seats::current_pane_seats(
+                            &mut transaction.0,
+                            &target.0,
+                            &target.1,
+                        )
+                        .await?,
+                        observed,
+                    )
+                {
+                    eligible.insert(target);
+                }
+            }
             Ok(eligible)
         }
         .await;
@@ -3451,7 +3506,9 @@ fn require_member_binding(
     };
     if expected.session_id.is_empty()
         || run.occupant(role) != Some(member)
-        || run.seat_binding(member) != Some(expected)
+        || !run
+            .seat_binding(member)
+            .is_some_and(|saved| saved.matches_member_observation(expected))
         || session != Some(expected.session_id.as_str())
     {
         return Err(LedgerError::SeatBindingChanged);
@@ -4803,7 +4860,10 @@ fn check_current_role_actor(
         return Err(LedgerError::RunActorRequired);
     }
     if let SeatingActor::Member { member, .. } = actor
-        && (binding.is_none() || current.seat_binding(member) != binding)
+        && !current
+            .seat_binding(member)
+            .zip(binding)
+            .is_some_and(|(saved, observed)| saved.matches_member_observation(observed))
     {
         return Err(LedgerError::RunActorRequired);
     }

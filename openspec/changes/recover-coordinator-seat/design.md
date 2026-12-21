@@ -37,10 +37,10 @@ For a verified local caller, extend `azami member reconnect [--team
 TEAM-ID]` to use the same proof and the same writer. It remains the
 fallback when the eligible observation transition did not complete a
 move. The earlier same-pane fresh-launch case keeps its prior proof
-requirements. The first release covers only the same provider
-conversation UUID, including reopening it under that identity when an
-alias is absent. A resume that creates a distinct UUID is a follow-up
-for the existing lineage verifier.
+requirements. Automatic recovery covers the same provider conversation
+UUID, including reopening it under that identity when an alias is absent.
+Explicit reconnect also covers a distinct UUID in the same pane after a
+provider restart, under the conditions below.
 
 Protect the old Member's authority over Task reads and writes,
 coordinator operations, private Messages and automatic input. Under
@@ -151,12 +151,28 @@ different Member of the Team cannot take the seat. A replay of the same
 Command ID resolves the original outcome. A different command based
 on the retired placement cannot advance it again.
 
+### Recover after the pane starts a new conversation
+
+Only the explicit local reconnect may recover a different UUID. Select
+old seats by the authenticated Node and matching pane ID. The local peer
+check establishes that the caller belongs to the current foreground under
+the enrolled OS account. Across a provider restart, that account is the
+trust boundary for reusing the same pane ID. In
+the writer, check that the recorded old window is absent, the new window
+and foreground revision are still current, and the destination is
+eligible. Reuse the same placement and delivery commit.
+
+An enrolled Team creation may use its own verified pane when all prior
+placements there refer to a different conversation in a known missing
+window. Apply that condition in both the picker and the writer. Creating
+the new Team leaves those old placements untouched.
+
 ### Implementation baseline
 
 Start from the integration line that has the window-bearing
 `SeatBinding` and `MemberRebound`, the durable `azami_delivery_seats`
 projection and the direct Delivery claim path. Its migration tail is
-SQLite 0023 and PostgreSQL 0019. A branch with the older three-field
+SQLite 0024 and PostgreSQL 0020. A branch with the older three-field
 `SeatBinding` cannot implement an address-only move. On the integration
 line, reconnect still constructs a destination without a window and
 rejects a source with the same session. Extend that entry point,

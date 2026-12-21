@@ -2013,3 +2013,246 @@ async fn write_window_message(
     };
     *receipt
 }
+
+#[tokio::test]
+async fn enrolled_create_accepts_a_replaced_source_window_without_moving_its_old_seat() {
+    exercise_replaced_source_create(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_enrolled_create_accepts_a_replaced_source_window() {
+    let url = azami_storage::test_fixtures::replaced_create_fixture_url().await;
+    exercise_replaced_source_create(Fixture::with_database(&url).await).await;
+}
+
+async fn exercise_replaced_source_create(fixture: Fixture) {
+    use azami_protocol::azami::v1::{
+        ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget, StartRunRequest,
+        StartRunResponse, WorkerCreateSource,
+    };
+
+    let transport = &fixture.transport;
+    let old_team = RunId("run:old-claude-team".into());
+    let old_session = r#"["herdr:claude","claude","c7a08a8d-7489-4367-b615-57380a386f5a"]"#;
+    let new_session = r#"["herdr:claude","claude","e167dc6e-e24b-4eef-ada8-b2d26d78e56e"]"#;
+    fixture
+        .seed_at_session(&old_team.0, "owner", old_session)
+        .await;
+    let old_events = transport
+        .storage
+        .read_run_events(&old_team)
+        .await
+        .unwrap()
+        .len();
+    transport
+        .storage
+        .remember_direct_window("node", &old_team.0, old_session, "old-window")
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+        ],
+    );
+    let pane = |pane_id: &str, window: &str, session: &str| ObservedPane {
+        pane_id: pane_id.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: session.into(),
+            foreground_launch: Some("a".repeat(64)),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let report = async |sequence, old_present| {
+        let mut panes = vec![pane(&old_team.0, "new-window", new_session)];
+        use azami_protocol::azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider};
+        use azami_protocol::owned_session::{NATIVE_LAUNCH_TARGET_PREFIX, OwnedSessionProvider};
+
+        let launch = "a".repeat(32);
+        panes.push(ObservedPane {
+            pane_id: format!("{NATIVE_LAUNCH_TARGET_PREFIX}{launch}"),
+            session: ObservedSession {
+                agent_runtime_id: Some("codex".into()),
+                session_id: OwnedSessionProvider::Codex.session_id(&launch),
+                owned_launch: OwnedLaunchObservation {
+                    launch_id: launch,
+                    provider: OwnedLaunchProvider::Codex.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+        if old_present {
+            panes.push(pane("different-pane", "old-window", old_session));
+        }
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let source = WorkerCreateSource {
+        pane_id: old_team.0.clone(),
+        session_id: new_session.into(),
+        intent_digest: vec![1; 32],
+        ..Default::default()
+    };
+    let picker = async || {
+        let response = fixture
+            .rpc("FormationService/ReadPickerView", "directory-worker")
+            .body(
+                encode_proto(&ReadPickerViewRequest {
+                    worker_create: source.clone().into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let response: ReadPickerViewResponse = decode_proto(&response).unwrap();
+        response
+    };
+    let create = async |command: &str, name: &str| {
+        let destination = SeatBinding {
+            node_id: "node".into(),
+            pane_id: old_team.0.clone(),
+            session_id: new_session.into(),
+            window_id: None,
+        };
+        let (_, revision, _) = transport
+            .connections
+            .observed_seat_identity(&destination)
+            .unwrap();
+        fixture
+            .rpc("FormationService/StartRun", "directory-worker")
+            .body(
+                encode_proto(&StartRunRequest {
+                    worker_create: source.clone().into(),
+                    team_name: name.into(),
+                    formation_toml:
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                            .into(),
+                    command_id: command.into(),
+                    initial_seats: vec![SeatAdd {
+                        role_id: "lead".into(),
+                        member_id: "new-leader".into(),
+                        target: SeatTarget {
+                            node_id: destination.node_id,
+                            pane_id: destination.pane_id,
+                            session_id: destination.session_id,
+                            binding_revision: revision,
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    report(1, true).await;
+    assert!(
+        !picker()
+            .await
+            .panes
+            .iter()
+            .any(|pane| pane.pane.pane_id == old_team.0)
+    );
+    assert!(
+        !create("while-old-present", "old-present")
+            .await
+            .status()
+            .is_success()
+    );
+
+    report(2, false).await;
+    assert!(
+        picker()
+            .await
+            .panes
+            .iter()
+            .any(|pane| pane.pane.pane_id == old_team.0)
+    );
+    let response = create("create-replacement", "replacement-team")
+        .await
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let response: StartRunResponse = decode_proto(&response).unwrap();
+    assert_eq!(response.team_name, "replacement-team");
+    let discovered = fixture
+        .rpc("WorkerService/DiscoverMemberSeats", "directory-worker")
+        .body(
+            encode_proto(&azami_protocol::azami::v1::DiscoverMemberSeatsRequest {
+                pane_id: old_team.0.clone(),
+                session_id: new_session.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let discovered: azami_protocol::azami::v1::DiscoverMemberSeatsResponse =
+        decode_proto(&discovered).unwrap();
+    assert_eq!(discovered.seats.len(), 1);
+    assert_eq!(discovered.seats[0].run_id, response.run_id);
+    assert_eq!(
+        transport
+            .storage
+            .read_run_events(&old_team)
+            .await
+            .unwrap()
+            .len(),
+        old_events
+    );
+    assert!(
+        !create("already-occupied", "occupied")
+            .await
+            .status()
+            .is_success()
+    );
+}

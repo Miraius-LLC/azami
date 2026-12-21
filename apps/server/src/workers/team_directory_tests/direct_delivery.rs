@@ -3466,3 +3466,542 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert_eq!(offered.expected_session_id, next_session);
     assert!(offered.message.body.ends_with(body));
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturningWindow {
+    Unique,
+    Different,
+    ReconnectAfterMissing,
+    ReconnectBeforeSend,
+    ReconnectChangedWindow,
+    ReconnectAfterPreview,
+    ReconnectReplacedConversation,
+    ReconnectNativeWindow,
+    ReconnectNativeAddressOnly,
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_same_window_returns() {
+    waiting_message_after_window_return(ReturningWindow::Unique).await;
+}
+
+#[tokio::test]
+async fn waiting_message_does_not_follow_an_unrelated_window() {
+    waiting_message_after_window_return(ReturningWindow::Different).await;
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectAfterMissing).await;
+}
+
+#[tokio::test]
+async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
+}
+
+#[tokio::test]
+async fn waiting_message_follows_verified_conversation_to_a_new_window_automatically() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectChangedWindow).await;
+}
+
+#[tokio::test]
+async fn verified_reconnect_preview_leaves_the_message_waiting_until_explicit_reconnect() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectAfterPreview).await;
+}
+
+#[tokio::test]
+async fn reconnect_moves_a_replaced_conversation_only_from_the_same_pane() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectReplacedConversation).await;
+}
+
+#[tokio::test]
+async fn native_claude_reconnect_finds_the_old_foreground_by_exact_uuid() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectNativeWindow).await;
+}
+
+#[tokio::test]
+async fn native_claude_reconnect_preserves_a_binding_when_only_the_window_changes() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectNativeAddressOnly).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_claude_reconnect_finds_the_old_foreground_by_exact_uuid() {
+    let url = azami_storage::test_fixtures::native_reconnect_fixture_url().await;
+    exercise_waiting_message_after_window_return(
+        Fixture::with_database(&url).await,
+        ReturningWindow::ReconnectNativeWindow,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reconnect_moves_a_replaced_conversation_only_from_the_same_pane() {
+    let url = azami_storage::test_fixtures::replaced_reconnect_fixture_url().await;
+    exercise_waiting_message_after_window_return(
+        Fixture::with_database(&url).await,
+        ReturningWindow::ReconnectReplacedConversation,
+    )
+    .await;
+}
+
+async fn waiting_message_after_window_return(returning: ReturningWindow) {
+    exercise_waiting_message_after_window_return(Fixture::new().await, returning).await;
+}
+
+async fn exercise_waiting_message_after_window_return(
+    fixture: Fixture,
+    returning: ReturningWindow,
+) {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use futures_util::FutureExt as _;
+
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let target = "run:recipient";
+    fixture.seed("a", "owner").await;
+    let uuid = "c7a08a8d-7489-4367-b615-57380a386f5a";
+    let legacy_claude = r#"["herdr:claude","claude","c7a08a8d-7489-4367-b615-57380a386f5a"]"#;
+    let native_old = format!("claude:tty:100:1000:{uuid}");
+    let native_new = format!("claude:tty:200:2000:{uuid}");
+    let native_case = matches!(
+        returning,
+        ReturningWindow::ReconnectNativeWindow | ReturningWindow::ReconnectNativeAddressOnly
+    );
+    let moved_window = native_case
+        || matches!(
+            returning,
+            ReturningWindow::ReconnectChangedWindow
+                | ReturningWindow::ReconnectAfterPreview
+                | ReturningWindow::ReconnectReplacedConversation
+        );
+    let old_session = if native_case {
+        native_old.as_str()
+    } else if moved_window {
+        legacy_claude
+    } else {
+        target
+    };
+    fixture.seed_at_session(target, "owner", old_session).await;
+    let named_team = "reconnect-recipient";
+    let unrelated_team = "unrelated-reconnect-team";
+    let principal = RunPrincipal::Operator {
+        operator_id: "owner".into(),
+    };
+    for (id, name) in [(target, named_team), ("a", unrelated_team)] {
+        transport
+            .lifecycle
+            .rename_team(
+                &principal,
+                &RunId(id.into()),
+                &format!("name-{id}"),
+                2,
+                &azami_formation::TeamName::parse(name).unwrap(),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+    }
+    let connect = |generation| {
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        transport.connections.subscribe("node", generation).unwrap()
+    };
+    let mut generation = "generation";
+    let mut deliveries = connect(generation);
+
+    let report = async |generation: &str, sequence, report| {
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let pane = |id: &str, session: &str, window: &str| ObservedPane {
+        pane_id: id.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: session.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let snapshot = |mut recipient: Vec<ObservedPane>| {
+        recipient.push(pane("a", "a", "sender-window"));
+        report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+            panes: recipient,
+            ..Default::default()
+        }))
+    };
+    let original = || pane(target, old_session, "recipient-window");
+    let manually_reconnect = matches!(
+        returning,
+        ReturningWindow::ReconnectAfterPreview | ReturningWindow::ReconnectReplacedConversation
+    );
+    let new_conversation = r#"["herdr:claude","claude","e167dc6e-e24b-4eef-ada8-b2d26d78e56e"]"#;
+    let current_pane =
+        if manually_reconnect || returning == ReturningWindow::ReconnectNativeAddressOnly {
+            target
+        } else {
+            "native-pane"
+        };
+    let current_session = match returning {
+        ReturningWindow::ReconnectAfterPreview | ReturningWindow::ReconnectNativeAddressOnly => {
+            old_session
+        }
+        ReturningWindow::ReconnectNativeWindow => native_new.as_str(),
+        ReturningWindow::ReconnectReplacedConversation => new_conversation,
+        ReturningWindow::ReconnectChangedWindow => legacy_claude,
+        _ => "native-session",
+    };
+    let prepare_tasks = async |team_name: Option<&str>| {
+        let intent = Intent::TaskList {
+            cursor: None,
+            open_only: false,
+        };
+        fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: if team_name.is_none() {
+                        target.into()
+                    } else {
+                        String::new()
+                    },
+                    team_name: team_name.map(str::to_owned),
+                    pane_id: current_pane.into(),
+                    session_id: current_session.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    report(generation, 1, snapshot(vec![original()])).await;
+    if returning == ReturningWindow::ReconnectBeforeSend {
+        generation = "replacement";
+        deliveries = connect(generation);
+    } else {
+        report(generation, 2, snapshot(vec![])).await;
+    }
+
+    let team = RunId("a".into());
+    let member = MemberId("leader".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+        window_id: None,
+    };
+    let credential = digest("directory-worker");
+    let scope = MessageScope {
+        team: &team,
+        member: &member,
+        binding: &binding,
+        credential: (&fixture.origin, &credential),
+        confirm_live: &|_| Ok(()),
+    };
+    let body = b"A waiting Message";
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::TeamCoordinator(RunId(target.into())),
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let written = storage
+        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+        .await
+        .unwrap();
+    let delivery = format!("delivery:{}", written.receipt.id);
+    transport.push_direct_to(&prepared.recipient).await;
+    let lookup = async || {
+        let MessageOutcome::Recorded(message) = storage
+            .lookup_message(scope, &prepared.command_id)
+            .await
+            .unwrap()
+        else {
+            panic!("the original Message must still exist");
+        };
+        message.notice
+    };
+    let sent = storage.sent_messages(scope, true).await.unwrap();
+    assert_eq!(sent.messages.len(), 1);
+    let missing = Some("The recipient's seated window is no longer available.");
+    if returning == ReturningWindow::ReconnectBeforeSend {
+        assert_ne!(sent.messages[0].reason.as_deref(), missing);
+        assert!(deliveries.next().now_or_never().is_none());
+    } else {
+        assert_eq!(sent.messages[0].reason.as_deref(), missing);
+        let notice = next(&mut deliveries).await;
+        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+    }
+
+    match returning {
+        ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+        ReturningWindow::ReconnectAfterMissing => {
+            generation = "replacement";
+            deliveries = connect(generation);
+            report(generation, 1, snapshot(vec![original()])).await;
+        }
+        ReturningWindow::ReconnectBeforeSend => {
+            report(generation, 1, snapshot(vec![original()])).await;
+        }
+        ReturningWindow::ReconnectChangedWindow
+        | ReturningWindow::ReconnectAfterPreview
+        | ReturningWindow::ReconnectReplacedConversation
+        | ReturningWindow::ReconnectNativeWindow
+        | ReturningWindow::ReconnectNativeAddressOnly => {
+            generation = "replacement";
+            deliveries = connect(generation);
+            let mut replacement = pane(current_pane, current_session, "native-window");
+            let session = replacement.session.as_option_mut().unwrap();
+            session.foreground_launch = Some("a".repeat(64));
+            if returning == ReturningWindow::ReconnectChangedWindow || native_case {
+                session.reconnect_source = Some(uuid.into());
+            }
+            let mut unrelated = pane("other-pane", new_conversation, "other-window");
+            unrelated.session.as_option_mut().unwrap().foreground_launch = Some("b".repeat(64));
+            let mut views = vec![replacement.clone()];
+            if returning == ReturningWindow::ReconnectReplacedConversation {
+                views.push(unrelated.clone());
+            }
+            report(generation, 1, snapshot(views.clone())).await;
+            report(generation, 2, snapshot(views)).await;
+            if manually_reconnect {
+                use azami_protocol::azami::v1::{
+                    ContinuationBinding, ReconnectMemberSeatRequest, ReconnectMemberSeatResponse,
+                    reconnect_member_seat_request::{ExitEvidence, Source},
+                    reconnect_member_seat_response::Outcome,
+                };
+                assert!(!prepare_tasks(None).await.is_success());
+                let request = ReconnectMemberSeatRequest {
+                    command_id: "verified-window-reconnect".into(),
+                    team_id: target.into(),
+                    destination: ContinuationBinding {
+                        pane_id: current_pane.into(),
+                        session_id: current_session.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    foreground_launch: "a".repeat(64),
+                    allow_replaced_window: returning
+                        == ReturningWindow::ReconnectReplacedConversation,
+                    sources: vec![Source {
+                        session_id:
+                            if returning == ReturningWindow::ReconnectReplacedConversation {
+                                new_conversation
+                            } else {
+                                legacy_claude
+                            }
+                            .into(),
+                        evidence: ExitEvidence::SameConversation.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let reconnect = async |request| {
+                    let response = fixture
+                        .rpc("WorkerService/ReconnectMemberSeat", "directory-worker")
+                        .body(encode_proto(&request).unwrap())
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap()
+                        .bytes()
+                        .await
+                        .unwrap();
+                    let response: ReconnectMemberSeatResponse = decode_proto(&response).unwrap();
+                    response
+                };
+                let denied = reconnect(ReconnectMemberSeatRequest {
+                    foreground_launch: "b".repeat(64),
+                    preview: true,
+                    ..request.clone()
+                })
+                .await;
+                assert_eq!(denied.outcome.as_known(), Some(Outcome::DestinationPending));
+                assert!(denied.team_id.is_empty());
+                assert!(!prepare_tasks(Some(named_team)).await.is_success());
+                let named_preview = |name: &str| ReconnectMemberSeatRequest {
+                    team_id: String::new(),
+                    team_name: Some(name.into()),
+                    preview: true,
+                    ..request.clone()
+                };
+                if returning == ReturningWindow::ReconnectReplacedConversation {
+                    // Another window claims this live UUID. Neither a preview
+                    // nor a move may use that ambiguous observation.
+                    let denied = reconnect(named_preview(named_team)).await;
+                    assert_eq!(denied.outcome.as_known(), Some(Outcome::DestinationPending));
+                    assert!(denied.team_id.is_empty());
+                    let denied = reconnect(request.clone()).await;
+                    assert_eq!(denied.outcome.as_known(), Some(Outcome::DestinationPending));
+                    assert!(deliveries.next().now_or_never().is_none());
+
+                    report(generation, 3, snapshot(vec![unrelated])).await;
+                    let denied = reconnect(ReconnectMemberSeatRequest {
+                        destination: ContinuationBinding {
+                            pane_id: "other-pane".into(),
+                            session_id: new_conversation.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        foreground_launch: "b".repeat(64),
+                        ..request.clone()
+                    })
+                    .await;
+                    assert_eq!(denied.outcome.as_known(), Some(Outcome::NoPlacement));
+                    let still_visible = ObservedPane {
+                        pane_id: "old-pane".into(),
+                        session: Default::default(),
+                        ..original()
+                    };
+                    report(
+                        generation,
+                        4,
+                        snapshot(vec![replacement.clone(), still_visible]),
+                    )
+                    .await;
+                    let denied = reconnect(request.clone()).await;
+                    assert_eq!(denied.outcome.as_known(), Some(Outcome::NoPlacement));
+                    assert!(deliveries.next().now_or_never().is_none());
+                    report(generation, 5, snapshot(vec![replacement])).await;
+                }
+                let named = reconnect(named_preview(named_team)).await;
+                assert_eq!(named.outcome.as_known(), Some(Outcome::Eligible));
+                assert_eq!(named.team_id, target);
+                let unrelated = reconnect(named_preview(unrelated_team)).await;
+                assert_eq!(unrelated.outcome.as_known(), Some(Outcome::NoPlacement));
+                assert!(unrelated.team_id.is_empty());
+                let preview = reconnect(ReconnectMemberSeatRequest {
+                    preview: true,
+                    ..request.clone()
+                })
+                .await;
+                assert_eq!(preview.outcome.as_known(), Some(Outcome::Eligible));
+                assert_eq!(preview.team_id, target);
+                assert!(deliveries.next().now_or_never().is_none());
+                let moved = reconnect(request.clone()).await;
+                assert_eq!(moved.outcome.as_known(), Some(Outcome::Moved));
+                let lookup = reconnect(ReconnectMemberSeatRequest {
+                    lookup: true,
+                    allow_replaced_window: false,
+                    team_id: String::new(),
+                    sources: Vec::new(),
+                    ..request
+                })
+                .await;
+                assert_eq!(lookup.outcome.as_known(), Some(Outcome::Moved));
+                assert_eq!(lookup.team_id, target);
+                assert!(prepare_tasks(None).await.is_success());
+            }
+        }
+        ReturningWindow::Different => {
+            report(
+                generation,
+                3,
+                snapshot(vec![pane(target, target, "different-window")]),
+            )
+            .await;
+            assert!(
+                deliveries.next().now_or_never().is_none(),
+                "reusing the pane does not authorize delivery"
+            );
+            assert!(matches!(
+                lookup().await,
+                MessageNotice::Direct {
+                    stage: "waiting",
+                    ..
+                }
+            ));
+            return;
+        }
+    }
+
+    let offered = next_for(&mut deliveries, &delivery).await;
+    if moved_window {
+        assert_eq!(offered.pane_id, current_pane);
+        assert_eq!(offered.window_id.as_deref(), Some("native-window"));
+    } else {
+        assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+    }
+    assert_eq!(
+        offered.action.as_known(),
+        Some(DeliveryAction::DirectHandOff)
+    );
+    assert!(!offered.retransmission);
+    assert_eq!(offered.message.body.as_bytes(), body);
+    assert!(deliveries.next().now_or_never().is_none());
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: delivery,
+                connection_generation: generation.into(),
+                window_id: offered.window_id.clone(),
+                direct_offer_reference: offered.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(matches!(
+        lookup().await,
+        MessageNotice::Direct {
+            stage: "handed_off",
+            ..
+        }
+    ));
+    if manually_reconnect {
+        let sequence = if returning == ReturningWindow::ReconnectReplacedConversation {
+            6
+        } else {
+            3
+        };
+        report(generation, sequence, snapshot(vec![original()])).await;
+        assert!(!prepare_tasks(None).await.is_success());
+    }
+}

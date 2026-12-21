@@ -34,6 +34,16 @@ pub struct Request {
     pub command: String,
     pub team: Option<String>,
     pub lookup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+}
+
+/// Read-only eligibility for the same deployment and Team selected by the caller.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub origin: String,
+    pub team_name: Option<String>,
 }
 
 impl Request {
@@ -49,7 +59,16 @@ impl Request {
                     && team.strip_prefix("run:").is_some_and(|id| !id.is_empty())
                     && !team.chars().any(char::is_control)
             })
-            && (!self.lookup || self.team.is_none())
+            && (!self.lookup || (self.team.is_none() && self.preview.is_none()))
+            && self.preview.as_ref().is_none_or(|preview| {
+                preview.origin.len() <= 512
+                    && preview.team_name.as_deref().is_none_or(|name| {
+                        self.team.is_none()
+                            && !name.is_empty()
+                            && name.len() <= 512
+                            && !name.chars().any(char::is_control)
+                    })
+            })
     }
 }
 
@@ -62,6 +81,9 @@ pub enum Reply {
     },
     Ambiguous {
         teams: Vec<String>,
+    },
+    Eligible {
+        team: String,
     },
     NoPlacement,
     MissingHistory,
@@ -128,6 +150,8 @@ pub struct VerifiedReconnect {
     pub generation: String,
     team: Option<String>,
     lookup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview: Option<Preview>,
     pane: String,
     binding: String,
     native_session: String,
@@ -151,7 +175,7 @@ impl VerifiedReconnect {
             sources,
         } = timeout(
             REQUEST_BUDGET,
-            provider.claude_reconnect(pid, request.lookup),
+            provider.claude_reconnect(pid, request.lookup || request.preview.is_some()),
         )
         .await
         .map_err(|_| Reply::CallerUnverified)?
@@ -165,6 +189,7 @@ impl VerifiedReconnect {
             generation,
             team: request.team,
             lookup: request.lookup,
+            preview: request.preview,
             pane: destination.identity.target.0,
             binding: destination.identity.binding.0,
             native_session: destination.identity.id,
@@ -193,6 +218,15 @@ impl VerifiedReconnect {
         if worker.generation() != self.generation {
             return Reply::WorkerUnavailable;
         }
+        if self.preview.is_some() && !worker.supports_window_reconnect() {
+            return Reply::Unsupported;
+        }
+        if self.preview.as_ref().is_some_and(|preview| {
+            worker.origin().to_string().trim_end_matches('/')
+                != preview.origin.trim_end_matches('/')
+        }) {
+            return Reply::NoPlacement;
+        }
         let destination = ReconnectDestination {
             identity: NativeSessionIdentity {
                 target: TargetId(self.pane),
@@ -220,30 +254,74 @@ impl VerifiedReconnect {
         ) {
             return Reply::CallerUnverified;
         }
-        let result = worker
-            .reconnect_member_seat(ReconnectMemberSeatRequest {
-                command_id: self.command,
-                team_id: self.team.unwrap_or_default(),
-                lookup: self.lookup,
-                foreground_launch,
-                destination: ContinuationBinding {
-                    pane_id: destination.identity.target.0,
-                    session_id: destination.identity.binding.0,
-                    ..Default::default()
-                }
-                .into(),
-                sources: self
-                    .sources
-                    .into_iter()
-                    .map(|(session_id, evidence)| Source {
-                        session_id,
-                        evidence: evidence.into(),
-                        ..Default::default()
-                    })
-                    .collect(),
+        let request = ReconnectMemberSeatRequest {
+            command_id: self.command,
+            team_id: self.team.unwrap_or_default(),
+            lookup: self.lookup,
+            preview: self.preview.is_some(),
+            team_name: self.preview.and_then(|preview| preview.team_name),
+            foreground_launch,
+            destination: ContinuationBinding {
+                pane_id: destination.identity.target.0.clone(),
+                session_id: destination.identity.binding.0.clone(),
                 ..Default::default()
-            })
-            .await;
+            }
+            .into(),
+            ..Default::default()
+        };
+        let request_preview = request.preview;
+        let legacy = || ReconnectMemberSeatRequest {
+            sources: self
+                .sources
+                .into_iter()
+                .map(|(session_id, evidence)| Source {
+                    session_id,
+                    evidence: evidence.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..request.clone()
+        };
+        let submit = async {
+            if self.lookup {
+                return worker.reconnect_member_seat(request.clone()).await;
+            }
+            if !worker.supports_window_reconnect() {
+                return worker.reconnect_member_seat(legacy()).await;
+            }
+            let mut request = ReconnectMemberSeatRequest {
+                sources: vec![Source {
+                    session_id: destination.identity.id.clone(),
+                    evidence: ExitEvidence::SameConversation.into(),
+                    ..Default::default()
+                }],
+                ..request.clone()
+            };
+            if crate::claude::uses_account_claude_store(destination.claude) {
+                let exact = worker.reconnect_member_seat(request.clone()).await;
+                let Ok(mut response) = exact else {
+                    return exact;
+                };
+                if response.outcome.as_known() != Some(Outcome::NoPlacement) {
+                    return Ok(response);
+                }
+                if !provider.confirm_claude_reconnect(&destination).await {
+                    response.outcome = Outcome::DestinationPending.into();
+                    return Ok(response);
+                }
+            }
+            request.allow_replaced_window = true;
+            let same_pane = worker.reconnect_member_seat(request).await;
+            if !request_preview
+                && matches!(&same_pane, Ok(reply) if reply.outcome.as_known() == Some(Outcome::NoPlacement))
+            {
+                return worker.reconnect_member_seat(legacy()).await;
+            }
+            same_pane
+        };
+        let Ok(result) = timeout(REQUEST_BUDGET, submit).await else {
+            return Reply::CannotConfirm;
+        };
         let response = match result {
             Ok(response) => response,
             Err(ClientError::ProtocolIncompatible) => return Reply::Unsupported,
@@ -256,6 +334,9 @@ impl VerifiedReconnect {
             },
             Some(Outcome::Ambiguous) => Reply::Ambiguous {
                 teams: response.candidate_teams,
+            },
+            Some(Outcome::Eligible) if request_preview => Reply::Eligible {
+                team: response.team_id,
             },
             Some(Outcome::NoPlacement) => Reply::NoPlacement,
             Some(Outcome::MissingHistory) => Reply::MissingHistory,
@@ -303,6 +384,7 @@ mod tests {
             command: "reconnect-original".into(),
             team: Some("run:sample".into()),
             lookup: false,
+            preview: None,
         };
         let server = async {
             let (report, peer) = listener.receive_hook(REQUEST_BUDGET).await.unwrap();
@@ -336,6 +418,7 @@ mod tests {
                 command: request.command.clone(),
                 team: None,
                 lookup: true,
+                preview: None,
             };
             assert!(matches!(
                 call(&path, &lookup).await,

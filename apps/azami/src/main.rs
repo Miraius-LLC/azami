@@ -1141,6 +1141,7 @@ async fn reconnect_member(
         command: args.request_id(),
         lookup: args.command_id.is_some(),
         team: args.team,
+        preview: None,
     };
     if !request.valid() {
         return Err(Failure::InvalidArguments);
@@ -1241,7 +1242,7 @@ command_id: {}
                 .collect(),
         ),
         Reply::NoPlacement | Reply::Ambiguous { .. } => (Reason::NoPlacement, manual()),
-        Reply::CannotConfirm => (Reason::CannotConfirm, vec![inspect()]),
+        Reply::CannotConfirm | Reply::Eligible { .. } => (Reason::CannotConfirm, vec![inspect()]),
     };
     Err(Failure::Reconnect {
         error,
@@ -2697,9 +2698,13 @@ async fn create_from_enrolled_pane(
         recorded
     } else {
         if binding.owned_generation.is_empty() {
-            let seats = configured_member_seats_with_binding(verified_binding).await?;
-            if !seats.is_empty() {
-                return Ok(Some(seats));
+            match configured_member_seats_with_binding(verified_binding).await {
+                Ok(seats) if !seats.is_empty() => return Ok(Some(seats)),
+                Ok(_) | Err(Failure::MemberConnection(ClientError::MemberCredentialRejected)) => {
+                    // The enrolled creation path verifies the pinned foreground and
+                    // its vacancy independently of the former Member placement.
+                }
+                Err(error) => return Err(error),
             }
         }
         action

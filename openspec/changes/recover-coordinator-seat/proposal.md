@@ -14,10 +14,10 @@ A coordinator can lose their own seat this way.
   same conversation in one foreground launch. Reuse the Worker-authorized
   reconnect intent and shared rebind write.
 - Let the verified caller use `azami member reconnect` once if automatic
-  recovery has not run. The first release covers the same provider
-  conversation UUID, including an exact resume. Protect Member
-  authority, private Messages and automatic input from transfer to
-  another person's window.
+  recovery has not run. After a provider restart, an explicitly verified
+  caller in the same pane can recover even if its conversation UUID has
+  changed. A registered Node can also start a separate Team from that
+  pane while preserving the existing placement.
 - When a normal Member operation finds a recoverable seat, explain the
   stale placement and show the existing reconnect command.
 - Retain the Team, Member, Role and work. Wake eligible waiting Messages

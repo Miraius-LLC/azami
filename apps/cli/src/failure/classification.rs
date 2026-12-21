@@ -95,6 +95,12 @@ impl Failure {
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
+            Self::MemberReconnectRequired { .. } => (
+                "member_reconnect_required",
+                false,
+                "azami member reconnect --help",
+                2,
+            ),
             Self::RebindMemberNotFound { inspect } => {
                 ("member_rebind_target_not_found", false, inspect.as_str(), 2)
             }

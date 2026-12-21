@@ -39,13 +39,20 @@ without an Operator credential.
 
 - **WHEN** the old window is still present or its absence is unverified, the exact UUID, Node or OS user cannot be matched, a different live attachment also claims the conversation, or the observation is stale or contradictory
 - **THEN** neither recovery route changes the placement or discloses private Messages or other Members' placements
-- **AND** a pane label, reused pane ID, caller-supplied session ID or detached child cannot authorize a move
+- **AND** a pane label, pane ID or caller-supplied session ID alone cannot authorize a move, and a detached child cannot stand for the verified foreground
 
 #### Scenario: A caller requests explicit reconnect
 
 - **WHEN** a CLI caller requests explicit reconnect
 - **THEN** the Worker verifies the local peer's kernel identity and confirms that the verified foreground process and start identity appear in the caller's ancestry before it may submit the claim
 - **AND** an unverified caller cannot transfer the seat
+
+#### Scenario: A provider restart opens a new conversation in the same pane
+
+- **WHEN** a verified local caller requests reconnect from the current Claude foreground in the same pane on the same enrolled Node and OS account, and complete observations show that the old window is absent
+- **THEN** the existing writer may move its seat to the new conversation even if its UUID differs
+- **AND** a caller from a different pane cannot use this recovery path
+- **AND** a new Team requested through the registered Node can use the verified source pane without moving the old seat
 
 #### Scenario: The claimed placement changes before commit
 

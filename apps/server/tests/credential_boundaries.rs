@@ -33,6 +33,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
             activity: None,
             continuity_only: false,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node", "generation");
@@ -98,6 +99,7 @@ fn a_returning_old_window_cannot_prepare_a_credential_for_the_new_seat() {
             activity: None,
             continuity_only: false,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut observation = ObservationProjection::new("node", "generation");
@@ -162,6 +164,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
             activity: None,
             continuity_only: false,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node", "generation");
@@ -250,6 +253,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
             agent_runtime_id: None,
             activity: None,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut projection = ObservationProjection::new("node-1", "generation");
@@ -305,7 +309,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         "node-1",
         "generation",
         2,
-        ObservationReport::PaneUpdated(pane("session-2")),
+        ObservationReport::PaneUpdated(Box::new(pane("session-2"))),
     );
     assert!(!credentials.authenticate(&new_token, &binding, &projection, expiry));
     assert!(
@@ -423,6 +427,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
             agent_runtime_id: None,
             activity: None,
             foreground_launch: None,
+            reconnect_source: None,
         }),
     };
     let mut observations = ObservationProjection::new(node, generation);
@@ -604,7 +609,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
             node,
             generation,
             2,
-            ObservationReport::PaneUpdated(observed(&replaced))
+            ObservationReport::PaneUpdated(Box::new(observed(&replaced)))
         ),
         ReportOutcome::Accepted,
     );

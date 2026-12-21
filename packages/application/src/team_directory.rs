@@ -87,7 +87,9 @@ pub fn authorize_team_directory(
             for team in teams.iter().filter(|team| !team.is_ended()) {
                 for role in team.effective_roles() {
                     if let Some(member) = team.occupant(&role.id)
-                        && team.seat_binding(member) == Some(binding)
+                        && team
+                            .seat_binding(member)
+                            .is_some_and(|saved| saved.matches_member_observation(binding))
                     {
                         let (owner, coordinator) = member_team_directory_owner(team, &role.id)?;
                         context.extend([

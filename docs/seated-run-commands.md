@@ -102,7 +102,7 @@ reconciliation. If the seat needs recovery, the coordinator can
 The owning Operator can
 [restore the coordinator's seat](#restore-the-coordinators-seat).
 
-## Reconnect after Claude exits in the same pane
+## Reconnect a Claude seat after its window changes
 
 From the new foreground Claude Code conversation on macOS or Linux, run:
 
@@ -110,19 +110,25 @@ From the new foreground Claude Code conversation on macOS or Linux, run:
 azami member reconnect
 ```
 
-This can restore a coordinator or Member when the enrolled Worker observed
-the old Claude in the same live Herdr pane and can verify its exit. If
-multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
-pane for unrelated work. A later Claude in the same pane can inherit the
-seat, including its retained Messages and coordinator authority.
+This can restore a coordinator or Member whose old window is gone. The
+Worker verifies that you are calling from the current foreground Claude on
+the same enrolled Node. After a Herdr restart, run it from the same pane
+even if Claude opened a new conversation. If multiple Teams qualify, select
+one with `--team TEAM-ID`. Use a different pane for unrelated work. A
+reconnected seat retains its existing authority, Tasks, and eligible
+waiting Messages.
+
+If you want to start a separate Team from the replacement pane, use
+`azami team create` with the enrolled Worker. The old seat stays with its
+original Team until you recover or release it.
 
 If the command gives an uncertain result, use
 `azami member reconnect --command-id COMMAND-ID` to inspect the original
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
-read the Team's open Tasks. For lost Worker history, unsupported providers,
-or a changed Herdr instance, follow the authorized recovery steps below.
+read the Team's open Tasks. If the Worker cannot verify the current pane or the old window still exists,
+follow the authorized recovery steps below.
 
 ## Restore a Member's seat
 

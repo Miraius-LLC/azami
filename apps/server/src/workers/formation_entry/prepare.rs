@@ -23,7 +23,11 @@ impl WorkerTransport {
                     if self.connections.stock_codex_retired() && session.is_stock_codex() {
                         return Err(crate::workers::stock_codex_rejected());
                     }
-                    if session.session_id != binding.session_id {
+                    if session.session_id != binding.session_id
+                        || binding.window_id.as_ref().is_some_and(|window| {
+                            pane.observation.window_id.as_ref() != Some(window)
+                        })
+                    {
                         return Err(crate::workers::member_binding_rejected());
                     }
                     Ok(Some((generation.to_owned(), pane.revision.opaque_token())))
@@ -33,7 +37,10 @@ impl WorkerTransport {
                         .observation
                         .session
                         .as_ref()
-                        .is_some_and(|session| session.session_id != binding.session_id) =>
+                        .is_some_and(|session| session.session_id != binding.session_id)
+                        || binding.window_id.as_ref().is_some_and(|window| {
+                            pane.observation.window_id.as_ref() != Some(window)
+                        }) =>
                 {
                     Err(crate::workers::member_binding_rejected())
                 }
@@ -116,7 +123,7 @@ impl WorkerTransport {
             .transpose()
             .map_err(|_| EntryError::InvalidScope.rpc_error())?;
         let (origin, digest) = request_credential(ctx)?;
-        let binding = SeatBinding {
+        let mut binding = SeatBinding {
             window_id: None,
             node_id: self.authenticate_credential(origin, &digest).await?,
             pane_id: request.pane_id,
@@ -130,7 +137,27 @@ impl WorkerTransport {
         {
             return Err(EntryError::Rejected.rpc_error());
         }
+        if !scope.cli_owned {
+            binding.window_id = self
+                .connections
+                .observed_seat_identity(&binding)
+                .and_then(|(_, _, window)| window);
+        }
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
+        if scope.route == Route::TaskList
+            && self
+                .storage
+                .task_list_has_only_old_windows(
+                    (origin, &digest),
+                    &binding,
+                    selected_team.as_ref(),
+                    team_name.as_ref(),
+                )
+                .await
+                .map_err(crate::workers::rebind::rebind_error)?
+        {
+            return Err(member_selection_no_match());
+        }
         if scope.route == Route::MessageSent {
             let mut placements = self
                 .storage

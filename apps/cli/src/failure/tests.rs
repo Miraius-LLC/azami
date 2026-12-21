@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn old_window_guidance_keeps_the_same_action_in_both_languages_and_json() {
+    let command = "azami member reconnect --team run:example";
+    let failure = Failure::MemberReconnectRequired {
+        next: vec![command.into()],
+    };
+    let english = failure.terminal_report(Language::English);
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert!(english.message.contains("refers to the old window"));
+    assert!(japanese.message.contains("以前の窓を指しています"));
+    assert_eq!(english.next_commands, vec![command]);
+    assert_eq!(japanese.next_commands, vec![command]);
+    assert!(japanese.to_string().contains(command));
+
+    let json = serde_json::to_value(failure.report()).unwrap();
+    assert_eq!(json["code"], "member_reconnect_required");
+    assert_eq!(json["retry_safe"], false);
+    assert_eq!(json["exit_code"], 2);
+    assert_eq!(json["message"], english.message);
+    assert_eq!(json["next_commands"], serde_json::json!([command]));
+}
+
+#[test]
 fn protected_storage_refusals_share_one_public_classification() {
     for failure in [
         Failure::LocalProtectedStateUnsupported {
