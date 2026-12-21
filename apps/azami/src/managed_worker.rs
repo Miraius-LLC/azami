@@ -477,7 +477,13 @@ async fn send<T: Serialize>(
     stream: &mut (impl tokio::io::AsyncWrite + Unpin),
     value: &T,
 ) -> io::Result<()> {
-    let (size, bytes) = encode_frame(value)?;
+    write_frame(stream, encode_frame(value)?).await
+}
+
+async fn write_frame(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    (size, bytes): ([u8; 4], Vec<u8>),
+) -> io::Result<()> {
     stream.write_all(&size).await?;
     stream.write_all(&bytes).await
 }
@@ -520,10 +526,11 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
     }
 
     async fn send(&mut self, value: &impl Serialize) -> Result<(), Error> {
+        let frame = encode_frame(value)?;
         // A timeout or cancellation may leave a partial frame in the peer's
         // reader. Dropping the write half makes that peer see EOF.
         let mut writer = self.writer.take().ok_or(Error::Protocol)?;
-        timeout(Duration::from_secs(2), send(&mut writer, value))
+        timeout(Duration::from_secs(2), write_frame(&mut writer, frame))
             .await
             .map_err(|_| Error::Timeout)??;
         self.writer = Some(writer);
@@ -550,6 +557,7 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
             Err(error) => error.into(),
         };
         self.writer = None;
+        self.reader.abort();
         Err(error)
     }
 
@@ -1009,6 +1017,17 @@ impl DeliveryChild {
         if let Some(identity) = self.identity.take() {
             receipts.detach(&identity);
         }
+    }
+
+    fn disconnect(&mut self, receipts: &ReceiptHost) {
+        self.detach(receipts);
+        self.admission.update(|previous| match previous {
+            AdmissionState::Open
+            | AdmissionState::AwaitingChild
+            | AdmissionState::Connecting
+            | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
+            other => other,
+        });
     }
 
     async fn stop(&mut self, wait_budget: Duration) {
@@ -1761,7 +1780,7 @@ async fn serve_host(
                                 emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
-                        Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
+                        Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {
                             match current.ready(activation, message, recovery.is_some()).await {
                                 Ok(()) => {
                                     if let Some(pending) = recovery.take() {
@@ -1777,12 +1796,7 @@ async fn serve_host(
                         }
                         Some(_) => {}
                         None => {
-                            current.detach(activation.receipts);
-                            current.admission.update(|previous| match previous {
-                                AdmissionState::Open | AdmissionState::AwaitingChild
-                                | AdmissionState::Connecting | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
-                                other => other,
-                            });
+                            current.disconnect(activation.receipts);
                             // No replacement authority follows an unexpected child exit.
                             if current.process.try_wait()?.is_some() && current.committing.is_none() {
                                 activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delivery = None;
@@ -1851,8 +1865,8 @@ async fn serve_host(
                     current.protocol_version >= SESSION_START_CHILD_VERSION
                         && current.opened && current.committing.is_none()
                         && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
-                }) {
-                    current.link.try_send_hint(&ToChild::SessionStart { target, session })?;
+                }) && current.link.try_send_hint(&ToChild::SessionStart { target, session }).is_err() {
+                    current.disconnect(activation.receipts);
                 }
             }
         }

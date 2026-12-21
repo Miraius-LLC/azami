@@ -150,31 +150,128 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
 }
 
 #[tokio::test]
-async fn an_incomplete_hint_closes_the_write_half_before_the_next_frame() {
-    let (local, mut peer) = UnixStream::pair().unwrap();
-    rustix::net::sockopt::set_socket_send_buffer_size(&local, 4096).unwrap();
-    let mut link = Link::<FromChild>::new(local);
+async fn an_incomplete_hint_closes_only_the_child_link() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let (installs, mut requests) = mpsc::channel(1);
+    let (_seat, mut seat) = mpsc::channel(1);
+    let (send_hint, mut hints) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let fingerprint = initial.fingerprint.clone();
+
     timeout(Duration::from_secs(3), async {
-        link.writer.as_ref().unwrap().writable().await.unwrap();
-        let hint = ToChild::SessionStart {
-            target: "x".repeat(FRAME_LIMIT / 2),
-            session: "test-session".into(),
+        let writer = initial.link.writer.as_ref().unwrap();
+        rustix::net::sockopt::set_socket_send_buffer_size(writer.as_ref(), 4096).unwrap();
+        writer.writable().await.unwrap();
+        let target = "x".repeat(FRAME_LIMIT / 2);
+        let session = "test-session".to_owned();
+        let (header, body) = encode_frame(&ToChild::SessionStart {
+            target: target.clone(),
+            session: session.clone(),
+        })
+        .unwrap();
+        send_hint
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target,
+                session,
+            })
+            .ok()
+            .unwrap();
+
+        let mut child = Some(initial);
+        let activation = fixture.activation();
+        let caller = async {
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).await.unwrap();
+            assert!(received.len() > header.len());
+            assert!(received.len() < header.len() + body.len());
+            assert_eq!(&received[..header.len()], &header);
+            assert_eq!(
+                &received[header.len()..],
+                &body[..received.len() - header.len()]
+            );
+
+            let report = status(&receipt, std::process::id())
+                .await
+                .expect("the installer must still answer after the child link closes");
+            assert_eq!(
+                report.admission.unwrap().state,
+                AdmissionState::ChildDisconnected
+            );
+            assert!(!report.delivery_ready);
+            assert!(!report.recovery_pending);
+
+            let mut connection = UnixStream::connect(installer_socket(&receipt))
+                .await
+                .unwrap();
+            send(
+                &mut connection,
+                &Install {
+                    version: HOST_VERSION,
+                    host_pid: std::process::id(),
+                    target: fingerprint,
+                    inspect: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                recv::<InstallResult>(&mut connection).await.unwrap(),
+                InstallResult::ChildUnavailable
+            ));
+            fixture.stop.send_replace(true);
         };
-        let (header, body) = encode_frame(&hint).unwrap();
-        assert!(link.try_send_hint(&hint).is_err());
-        assert!(link.send(&ToChild::Stop).await.is_err());
-        let mut received = Vec::new();
-        peer.read_to_end(&mut received).await.unwrap();
-        assert!(received.len() > header.len());
-        assert!(received.len() < header.len() + body.len());
-        assert_eq!(&received[..header.len()], &header);
-        assert_eq!(
-            &received[header.len()..],
-            &body[..received.len() - header.len()]
+
+        let control = serve_control(
+            &installer,
+            &installs,
+            &fixture.status,
+            &fixture.intake_fault,
         );
+        let host = serve_host(
+            &mut requests,
+            &mut seat,
+            &mut hints,
+            &mut child,
+            &activation,
+        );
+        let outcome = tokio::select! {
+            (outcome, ()) = async { tokio::join!(host, caller) } => outcome,
+            () = control => panic!("installer listener stopped"),
+        };
+        outcome.unwrap();
+        assert!(
+            *fixture.stop.borrow(),
+            "the host exited before the installer reply"
+        );
+        let mut child = child.unwrap();
+        assert!(child.identity.is_none());
+        assert!(child.link.send(&ToChild::Stop).await.is_err());
     })
     .await
-    .expect("a truncated hint must end with EOF");
+    .expect("a torn hint must leave the parent available");
+}
+
+#[tokio::test]
+async fn an_invalid_frame_leaves_the_link_available() {
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    let mut link = Link::<FromChild>::new(local);
+    timeout(Duration::from_secs(3), async {
+        assert!(matches!(
+            link.send(&"x".repeat(FRAME_LIMIT)).await,
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        link.send(&ToChild::Stop).await.unwrap();
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Stop
+        ));
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
