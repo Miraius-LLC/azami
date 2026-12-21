@@ -58,10 +58,16 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 
 #### Scenario: Drain a burst after Worker capacity returns
 
-- **WHEN** seven Tasks are submitted and two Deliveries are deferred before admission for Worker capacity
-- **THEN** those two Tasks remain visible as waiting for recovery
-- **AND** recovery continues on the same Worker connection after capacity returns, eventually handing off both once while it remains eligible
+- **WHEN** the bounded offer queue is full and Deliveries are deferred before admission for Worker capacity
+- **THEN** those Tasks remain visible as waiting for recovery
+- **AND** recovery continues on the same Worker connection after capacity returns, eventually handing off each once while it remains eligible
 - **AND** neither cancellation nor Task recreation is required
+
+#### Scenario: Capacity recovery has no scheduled time yet
+
+- **WHEN** a Task is waiting for automatic capacity recovery and no next check time is available
+- **THEN** human-readable status SHALL say the original Delivery is queued for automatic recovery
+- **AND** it SHALL preserve the reason and leave the structured next check timestamp absent
 
 #### Scenario: Recover a disconnected Worker or missing Codex executable
 

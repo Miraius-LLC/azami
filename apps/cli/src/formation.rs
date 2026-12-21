@@ -889,9 +889,22 @@ impl RecoveryOutput<'_> {
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
         let reason = escape_terminal_text(reason_code, false);
         let attempt = self.attempt_count.to_string();
-        let next = self
+        let time = self
             .next_retry_at_unix_ms
             .map_or_else(|| "—".into(), |time| time.to_string());
+        let next = if self.next_retry_at_unix_ms.is_none()
+            && self.state == "waiting"
+            && reason_code == "worker_at_capacity"
+        {
+            render_run_message(language, "cli-delivery-recovery-capacity", &[])
+        } else {
+            render_run_message(
+                language,
+                "cli-delivery-recovery-next",
+                &[("time", MessageValue::Text(&time))],
+            )
+        }
+        .unwrap_or(time);
         let values = [
             ("task", MessageValue::Text(&task)),
             ("delivery", MessageValue::Text(&delivery)),
@@ -4427,6 +4440,38 @@ mod tests {
         assert_eq!(json["root_delivery_id"], "delivery:original");
         assert_eq!(json["state"], "retrying");
         assert_eq!(json["attempt_count"], 2);
+    }
+
+    #[test]
+    fn capacity_without_a_timestamp_shows_automatic_recovery_in_both_languages() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "worker_at_capacity".into(),
+            ..Default::default()
+        };
+        for (language, queued) in [
+            (Language::English, "Queued for automatic recovery"),
+            (
+                Language::Japanese,
+                "順番待ちです。元の配送を自動で再確認します",
+            ),
+        ] {
+            let render = |summary| {
+                let mut text = Vec::new();
+                RecoveryOutput::from(summary)
+                    .write(&mut text, language)
+                    .unwrap();
+                String::from_utf8(text).unwrap()
+            };
+            assert!(render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = Some(123_456);
+            assert!(render(&summary).contains("123456"));
+            assert!(!render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = None;
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert!(json["next_retry_at_unix_ms"].is_null());
+        assert_eq!(json["reason_code"], "worker_at_capacity");
     }
 
     #[test]

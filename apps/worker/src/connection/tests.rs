@@ -584,10 +584,7 @@ async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
 async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_completion() {
     let stopping = std::cell::Cell::new(false);
     let gate = handoff_gate();
-    let mut queued = QueuedOffers {
-        work: Some(Delivery::default()),
-        notices: VecDeque::new(),
-    };
+    let mut queued = full_work_queue("next");
     let delivery = poll_fn(|_| {
         if gate.is_open() {
             Poll::Pending
@@ -770,13 +767,7 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
     )])
     .await;
     let gate = handoff_gate();
-    let mut queued = QueuedOffers {
-        work: Some(Delivery {
-            delivery_id: "second".into(),
-            ..Delivery::default()
-        }),
-        notices: VecDeque::new(),
-    };
+    let mut queued = full_work_queue("second");
     let attempt = poll_fn(|_| {
         if gate.is_open() {
             Poll::Pending
@@ -819,10 +810,7 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
 #[tokio::test]
 async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
     let gate = handoff_gate();
-    let mut queued = QueuedOffers {
-        work: Some(Delivery::default()),
-        notices: VecDeque::new(),
-    };
+    let mut queued = full_work_queue("next");
     let mut last = Some(Delivery {
         delivery_id: "last".into(),
         ..Delivery::default()
@@ -858,10 +846,7 @@ async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
 #[tokio::test]
 async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again() {
     let gate = handoff_gate();
-    let mut queued = QueuedOffers {
-        work: Some(Delivery::default()),
-        notices: VecDeque::new(),
-    };
+    let mut queued = full_work_queue("next");
     let eof = std::cell::Cell::new(false);
     let attempt = poll_fn(|_| {
         assert!(
@@ -898,8 +883,8 @@ async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again()
 #[tokio::test]
 async fn sustained_offers_cannot_starve_the_current_delivery() {
     let gate = handoff_gate();
-    let mut queued = QueuedOffers::default();
-    let mut next_id = 2;
+    let mut queued = full_work_queue("2");
+    let mut next_id = 3;
     let deferrals = std::cell::RefCell::new(Vec::new());
     let mut polls = 0;
     let attempt = poll_fn(|_| {
@@ -941,8 +926,8 @@ async fn sustained_offers_cannot_starve_the_current_delivery() {
 #[tokio::test]
 async fn pending_capacity_report_does_not_hold_the_work_slot() {
     let gate = handoff_gate();
-    let mut queued = QueuedOffers::default();
-    let mut offers = VecDeque::from(["next", "overflow"]);
+    let mut queued = full_work_queue("next");
+    let mut offers = VecDeque::from(["overflow"]);
     let reporting = std::cell::Cell::new(false);
     let active = async {
         assert!(
@@ -990,7 +975,7 @@ async fn pending_capacity_report_does_not_hold_the_work_slot() {
 
     let next = queued.take().unwrap();
     assert_eq!(next.delivery_id, "next");
-    assert!(queued.work.is_none());
+    assert_eq!(queued.work.len(), PENDING_WORK_OFFERS - 1);
     let next_gate = DeliveryInputGate::for_offer(&next, "generation");
     let disconnect = std::cell::Cell::new(false);
     let next = async {
@@ -1029,7 +1014,7 @@ async fn pending_capacity_report_does_not_hold_the_work_slot() {
 }
 
 #[tokio::test]
-async fn a_third_offer_is_deferred_without_reconnecting_or_losing_the_second() {
+async fn overflow_is_deferred_without_reconnecting_or_losing_queued_work() {
     for (status, content_type, body) in [
         (
             "200 OK",
@@ -1058,15 +1043,15 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     use std::collections::VecDeque;
 
     let gate = handoff_gate();
-    let mut queued = QueuedOffers::default();
-    let mut incoming = VecDeque::from(["second", "third"]);
+    let mut queued = full_work_queue("second");
+    let mut incoming = VecDeque::from(["overflow"]);
     let attempt = async {
         assert!(gate.is_open());
         Ok(())
     };
     tokio::pin!(attempt);
     let defer = |offer: Delivery| async move {
-        assert_eq!(offer.delivery_id, "third");
+        assert_eq!(offer.delivery_id, "overflow");
         defer_capacity_offer(worker, offer).await
     };
     let mut capacity_report = None;
@@ -1109,11 +1094,68 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     )
     .await;
     assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
+    for index in 1..PENDING_WORK_OFFERS {
+        assert_eq!(
+            queued.take().unwrap().delivery_id,
+            format!("queued-{index}")
+        );
+    }
     assert!(queued.take().is_none());
     settle_capacity_report(&mut capacity_report).await.unwrap();
 }
 
 mod lifecycle;
+
+fn full_work_queue(first: &str) -> QueuedOffers {
+    let mut queued = QueuedOffers::default();
+    for id in std::iter::once(first.to_owned())
+        .chain((1..PENDING_WORK_OFFERS).map(|index| format!("queued-{index}")))
+    {
+        assert!(
+            queued
+                .push(Delivery {
+                    delivery_id: id,
+                    ..Delivery::default()
+                })
+                .is_none()
+        );
+    }
+    queued
+}
+
+#[tokio::test]
+async fn an_eight_task_burst_waits_in_order_behind_the_active_handoff() {
+    let gate = handoff_gate();
+    let mut queued = QueuedOffers::default();
+    let mut offers = (1..=8).map(|index| Delivery {
+        delivery_id: format!("task-{index}"),
+        pane_id: format!("pane-{index}"),
+        purpose: DeliveryPurpose::Work.into(),
+        ..Delivery::default()
+    });
+    let active = async { Ok(()) };
+    tokio::pin!(active);
+    let outcome = supervise_delivery(
+        async || match offers.next() {
+            Some(offer) => Ok(Some(offer)),
+            None => pending().await,
+        },
+        async |_| panic!("the eight Tasks must fit without a capacity report"),
+        pending(),
+        active.as_mut(),
+        &gate,
+        &mut queued,
+        &mut None,
+    )
+    .await;
+    assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
+    for index in 1..=8 {
+        let offer = queued.take().unwrap();
+        assert_eq!(offer.delivery_id, format!("task-{index}"));
+        assert_eq!(offer.pane_id, format!("pane-{index}"));
+    }
+    assert!(queued.take().is_none());
+}
 
 #[test]
 fn pending_message_notices_leave_the_work_queue_available() {
@@ -1135,11 +1177,13 @@ fn pending_message_notices_leave_the_work_queue_available() {
             .push(delivery("later-notice", DeliveryPurpose::TeamMessage))
             .is_some()
     );
-    assert!(
-        queued
-            .push(delivery("work", DeliveryPurpose::Work))
-            .is_none()
-    );
+    for index in 0..PENDING_WORK_OFFERS {
+        assert!(
+            queued
+                .push(delivery(&format!("work-{index}"), DeliveryPurpose::Work))
+                .is_none()
+        );
+    }
     assert_eq!(
         queued
             .push(delivery("overflow-work", DeliveryPurpose::Work))
@@ -1147,7 +1191,9 @@ fn pending_message_notices_leave_the_work_queue_available() {
             .delivery_id,
         "overflow-work",
     );
-    assert_eq!(queued.take().unwrap().delivery_id, "work");
+    for index in 0..PENDING_WORK_OFFERS {
+        assert_eq!(queued.take().unwrap().delivery_id, format!("work-{index}"));
+    }
     for id in ["notice", "notice-2", "notice-3"] {
         assert_eq!(queued.take().unwrap().delivery_id, id);
     }

@@ -621,7 +621,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     [blocked] recovery blocked; inspect the reason and read the original Task with azami task list
     [uncertain] input outcome unknown; inspect existing evidence without resending
    *[stopped] automatic recovery stopped
-    }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
+    }. Reason: { cli-delivery-reason } ({ $reason }). { $next }
+cli-delivery-recovery-next = Next check (Unix ms; — means unscheduled): { $time }.
+cli-delivery-recovery-capacity = Queued for automatic recovery.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Canceled Task { $task }{ $scope }

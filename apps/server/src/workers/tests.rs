@@ -7,6 +7,7 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod capacity;
 mod owned_cutover;
 mod owned_seating;
 mod unreadable_team;

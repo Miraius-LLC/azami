@@ -46,6 +46,9 @@ use crate::observations::{
 
 use super::{delivery_receipt_error, now_ms};
 
+// Buffer one eight-seat Task burst while the subscription catches up.
+const SUBSCRIPTION_OFFER_CAPACITY: usize = 8;
+
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
@@ -607,7 +610,7 @@ impl WorkerConnections {
             if connection.deliveries.is_some() {
                 return Err(ConnectError::already_exists("Worker is already subscribed"));
             }
-            let (deliveries, receiver) = mpsc::channel(1);
+            let (deliveries, receiver) = mpsc::channel(SUBSCRIPTION_OFFER_CAPACITY);
             connection.deliveries = Some(deliveries);
             let direct = connection.subscribe_direct();
             Subscription {
@@ -2838,7 +2841,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2846,7 +2851,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)
@@ -2919,7 +2924,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2927,7 +2934,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)

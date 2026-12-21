@@ -621,7 +621,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     [blocked] 自動復旧できません。理由を確認し、azami task list で元の Task を読んでください
     [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
    *[stopped] 自動復旧を停止しました
-    }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
+    }。理由: { cli-delivery-reason }（{ $reason }）。{ $next }
+cli-delivery-recovery-next = 次回確認（Unix ms、— は予定なし）: { $time }。
+cli-delivery-recovery-capacity = 順番待ちです。元の配送を自動で再確認します。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = 取り消した Task { $task }{ $scope }
