@@ -116,10 +116,12 @@ azami worker start
 ```
 
 Once the Worker reports that it is connected, open another terminal in
-`azami-preview` and read Teams with the trial's Operator credential.
+`azami-preview` and read Teams with the trial's Server URL and Operator
+credential.
 
 ```sh
-AZAMI_TOKEN="$(cat operator-token)" azami team list --operator
+AZAMI_SERVER_URL=http://127.0.0.1:7420 AZAMI_TOKEN="$(cat operator-token)" \
+  azami team list --operator
 ```
 
 <a id="seat-the-panes"></a>
