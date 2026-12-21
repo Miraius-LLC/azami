@@ -4843,6 +4843,7 @@ async fn reoffer_unadmitted_delivery(
             projection.id(),
             destination,
             projection.delivery_root(&delivery),
+            false,
         )
         .await?
     {

@@ -19,7 +19,6 @@ pub(super) async fn prepare_task_delivery(
     kinds: &mut HashSet<(&'static str, i64)>,
 ) -> Result<[NewLedgerEvent; 2], LedgerError> {
     for event in [
-        GatedEventKind::DeliveryRegistered,
         GatedEventKind::DeliveryDeferred,
         GatedEventKind::DeliveryOfferReserved,
     ] {
@@ -41,19 +40,21 @@ pub(super) async fn prepare_task_delivery(
         generation: None,
         reason,
     };
-    let capacity_waiting = projection.has_earlier_capacity_waiter(destination, None)
-        || recovery::other_team_capacity_waits(
-            transaction.connection(),
-            projection.id(),
-            destination,
-            None,
-        )
-        .await?;
-    let reservation = if capacity_waiting {
-        Err(DeliveryDeferralReason::WorkerQueueFull)
-    } else {
-        reserve(destination, None)
-    };
+    // Check registration and the current window's other seats in one read.
+    let other_team_waiting = recovery::other_team_capacity_waits(
+        transaction.connection(),
+        projection.id(),
+        destination,
+        None,
+        kinds.insert((GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION)),
+    )
+    .await?;
+    let reservation =
+        if other_team_waiting || projection.has_earlier_capacity_waiter(destination, None) {
+            Err(DeliveryDeferralReason::WorkerQueueFull)
+        } else {
+            reserve(destination, None)
+        };
     let transition = match reservation {
         Ok((generation, fenced)) => {
             match require_active(

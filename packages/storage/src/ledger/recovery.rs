@@ -177,36 +177,52 @@ pub(super) async fn other_team_capacity_waits(
     run: &RunId,
     destination: &SeatBinding,
     before: Option<&DeliveryId>,
+    check_registration: bool,
 ) -> Result<bool, LedgerError> {
-    const SQL: &str = "SELECT DISTINCT team_id FROM azami_delivery_seats WHERE node_id = $1 AND team_id <> $2 AND (
-        (window_id IS NOT NULL AND window_id = $3)
-        OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5))";
-    let teams: Vec<String> = match connection.reborrow() {
+    const SQL: &str = "SELECT gate.active, peers.team_id
+        FROM (SELECT NOT $6 OR EXISTS (
+            SELECT 1 FROM azami_ledger_active_events WHERE event_type = $7 AND schema_version = $8
+        ) AS active) AS gate
+        LEFT JOIN (
+            SELECT DISTINCT team_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND team_id <> $2 AND (
+                (window_id IS NOT NULL AND window_id = $3)
+                OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
+            )
+        ) AS peers ON TRUE";
+    let rows: Vec<(bool, Option<String>)> = match connection.reborrow() {
         LedgerConnection::Sqlite(c) => {
-            sqlx::query_scalar(SQL)
+            sqlx::query_as(SQL)
                 .bind(&destination.node_id)
                 .bind(&run.0)
                 .bind(&destination.window_id)
                 .bind(&destination.pane_id)
                 .bind(&destination.session_id)
+                .bind(check_registration)
+                .bind(GatedEventKind::DeliveryRegistered.name())
+                .bind(SCHEMA_VERSION)
                 .fetch_all(c)
                 .await
         }
         LedgerConnection::Postgres(c) => {
-            sqlx::query_scalar(SQL)
+            sqlx::query_as(SQL)
                 .bind(&destination.node_id)
                 .bind(&run.0)
                 .bind(&destination.window_id)
                 .bind(&destination.pane_id)
                 .bind(&destination.session_id)
+                .bind(check_registration)
+                .bind(GatedEventKind::DeliveryRegistered.name())
+                .bind(SCHEMA_VERSION)
                 .fetch_all(c)
                 .await
         }
     }
     .map_err(|_| LedgerError::Read)?;
-    if teams.is_empty() {
-        return Ok(false);
+    if !rows.first().is_some_and(|(active, _)| *active) {
+        return Err(LedgerError::EventKindUnavailable);
     }
+    let teams = rows.into_iter().filter_map(|(_, team)| team);
     let mut skipped = HashSet::new();
     let mut before_sequence = None;
     for team in teams {
@@ -287,7 +303,7 @@ impl Storage {
                         projection.has_earlier_capacity_waiter(destination, Some(&delivery))
                         || other_team_capacity_waits(
                             tx.connection(), &run, destination,
-                            Some(&root),
+                            Some(&root), false,
                         ).await?;
                     candidates.push(DeliveryRecoveryCandidate {
                         registration_sequence,
@@ -350,6 +366,7 @@ impl Storage {
                     &candidate.run,
                     &candidate.destination,
                     Some(&candidate.root),
+                    false,
                 )
                 .await?
             {
