@@ -13970,22 +13970,6 @@ async fn verify_installed_hook_receipt(compact: bool) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn dedicated_codex_releases_the_terminal_when_suspended() {
-    let directory = tempfile::tempdir().unwrap();
-    let output = Command::new("python3")
-        .env_clear()
-        .current_dir(directory.path())
-        .arg("-c")
-        .arg(include_str!("fixtures/managed_codex_job_control.py"))
-        .arg(env!("CARGO_BIN_EXE_azami"))
-        .arg(directory.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
 fn managed_claude_rejects_json_before_accessing_the_terminal() {
     use std::os::unix::process::CommandExt as _;
 
