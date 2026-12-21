@@ -1,4 +1,7 @@
 #[cfg(unix)]
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
+#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
@@ -568,6 +571,8 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
+        let _operator =
+            fixture_operator::FixtureOperator::save(root.path(), &origin, "fixture-operator-token");
         let credentials = azami_config::CredentialStore::new(
             Some(root.path().join("data/azami/credentials")),
             azami_config::OsKeyring,
@@ -575,9 +580,6 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         let operator =
             azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Client)
                 .unwrap();
-        credentials
-            .save_enrollment(&operator, Ok("fixture-operator-token".into()))
-            .unwrap();
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
