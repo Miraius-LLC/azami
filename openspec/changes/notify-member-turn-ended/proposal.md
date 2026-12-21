@@ -4,7 +4,8 @@
 
 A coordinator can wait indefinitely when the window of a Member with open
 Tasks disappears. Start with that observable loss. A turn ending without a
-Report is a separate follow-up.
+Report, a stalled Task delivery and an unverified coordinator seat are
+separate follow-ups.
 
 ## What Changes
 
@@ -13,6 +14,8 @@ Report is a separate follow-up.
   Tasks and show how to start recovery. Use the Team's language.
 - Later, consider a direct Message for the first qualifying verified turn
   end since the latest Report on the same Team and Task.
+- Surface a Task whose scheduled recovery failed to make progress, and
+  preserve Reports and Messages waiting for a coordinator seat.
 - Keep the Task and its seat as they were. Use the existing Message
   record, Command ID, and direct delivery route across terminal providers.
 

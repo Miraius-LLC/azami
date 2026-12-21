@@ -77,3 +77,42 @@ signal and the lack of a Report as of that observation.
 
 - **WHEN** otherwise qualifying turn evidence cannot reveal whether a detached build or a reply in ordinary chat is pending
 - **THEN** the notice leaves that reason unspecified and asks for neither a restart nor a resubmission
+
+### Requirement: Surface a missed Task recovery check
+
+Azami SHALL notify the current coordinator once for an open Task's
+Delivery intent if its scheduled recovery check made no progress by the
+end of the existing check-response budget. The notice SHALL distinguish
+the missed check from input or turn-start evidence.
+
+#### Scenario: The original Task is still waiting
+
+- **WHEN** the budget for a scheduled check expires with no progress on the same delivery head
+- **AND** the Task, head and recipient are still eligible at the write decision
+- **THEN** Azami records one delivery-failure Message naming the Task, assignee and missed check time
+- **AND** later overdue checks, reconnect and repeated writes for the same Delivery intent do not create another notice
+
+#### Scenario: Progress supersedes the missed check
+
+- **WHEN** readiness advances, the head is replaced, handoff is recorded, or the Task stops qualifying before the notice decision
+- **THEN** Azami records no notice for the old check and leaves the established recovery rules in force
+
+### Requirement: Preserve work for an unverified coordinator seat
+
+Azami SHALL preserve a committed Report or Message and its original
+Delivery identity while the intended coordinator's seat cannot be
+verified. It SHALL expose the wait to the author through the existing
+read or response surface and hold any explanatory coordinator notice
+until a verified route is available.
+
+#### Scenario: Several submissions wait for a coordinator
+
+- **WHEN** Reports or Messages commit while the coordinator is known but the seat cannot be verified
+- **THEN** their original deliveries remain waiting, with at most one explanatory notice for that placement failure
+- **AND** Azami does not attempt input to an unverified window or notify another recipient
+
+#### Scenario: The coordinator's seat becomes verifiable
+
+- **WHEN** fresh evidence verifies the current coordinator seat
+- **THEN** the existing direct queue resumes delivery of the original waiting records, preserving their identities and existing input rules
+- **AND** the explanatory notice is suppressed if its waiting work was already superseded

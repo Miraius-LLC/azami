@@ -30,3 +30,16 @@
   with Codex in ordinary terminals without Herdr. Check an unsupported
   peer and a disappearing seat, and verify no periodic observation pass
   or schema change is required.
+
+## 3. Stalled delivery and unverifiable coordinator seat
+
+- [ ] 3.1 Reuse the scheduled check and its response budget to wake the
+  existing failure-notice writer. Cover an unpolled Worker subscription,
+  slow but successful readiness, a new head, repeated expiry and restart.
+  Verify that one notice names the Task and missed check without causing
+  another input attempt.
+- [ ] 3.2 Preserve committed Reports and Messages during a coordinator
+  placement failure, expose the reason to their authors and wake their
+  existing queue on verified placement. Cover multiple authors, a
+  replacement seat, direct delivery without a host plugin and one
+  explanatory notice with no recursive notices.

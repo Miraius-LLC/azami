@@ -117,3 +117,50 @@ An unsupported peer continues normal hook receipts and Message handling.
 The existing Message record provides durable deduplication for notices
 that committed. Process loss before that decision can lose the signal.
 No new Ledger Event, Delivery state, table, or migration is needed.
+
+## Follow-up: stalled Task delivery
+
+The last displayed recovery time describes when a read-only check becomes
+eligible. It does not establish that a check ran or that input reached the
+agent. Use the existing recovery owner and its deadline to detect a missed
+check, including when the Worker subscription stops being polled. Arm a
+Server-side wake for the earliest outstanding check on the Node when the
+recovery owner publishes the schedule. Allow the existing check-response
+budget after the scheduled time. At that point, compare the same delivery
+head and check identity with current evidence. A current check, new
+readiness outcome, handoff, cancellation, or replacement supersedes the
+old deadline. Leave normal capacity backoff and uncertain input recovery
+unchanged. Reconstruct the wake when ordinary recovery rebuilds the
+schedule after restart. This does not poll agent windows.
+
+If the same delivery has made no progress after that budget, use the
+existing delivery-failure Message writer and dispatcher. Identify the
+Task, assignee and missed check time. Key the notification by the original
+Delivery intent, so another attempt, another overdue time or a retried
+write cannot create another notice for the same intent. Confirm the open
+Task, current head and coordinator at the write decision. This notice
+does not authorize another input or ask the sender to recreate the Task.
+
+## Follow-up: unverified coordinator seat
+
+A recorded Report and a recorded Message remain available even when the
+coordinator's placement cannot be verified. After recording either, use
+the existing direct-dispatch decision for that recipient. If it identifies
+the current coordinator but has no verified route, preserve the original
+delivery and show its waiting reason to the author in the existing result
+or history view. Never treat lack of a verified route as evidence that
+input failed after admission. Include unresolved outcomes in the
+existing exact-ID lookup.
+
+Keep blocked items in the existing durable queue. When current seat
+evidence becomes available, wake that queue and hand off the original
+items using their existing identities. While blocked, a single direct
+notice per unverifiable placement may be recorded for the coordinator
+and held by that same queue. It names the waiting work without copying
+bodies. Suppress it if all affected work already reached a successor,
+and never create a notice about a notice. No unverified destination,
+alternate recipient or external channel is used.
+
+Both follow-ups obey [ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md).
+The decision, kept records, and native delivery belong to Azami. A host
+plugin may supply observations through the existing optional contract.
