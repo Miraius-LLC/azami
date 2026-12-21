@@ -247,6 +247,9 @@ for cross-Node Message and announcement notice delivery. Use
 `AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
 an unreadable Event. Its temporary schema version must stay outside the
 Team directory seen by other tests.
+Use `AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL` for the owned Delivery
+loss-boundary test. Give it a separate, empty database so it can register
+a reader from before owned Delivery Event versions were activated.
 Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests

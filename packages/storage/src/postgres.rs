@@ -140,6 +140,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL",
             "AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL",
             "AZAMI_TEST_POSTGRES_TASK_REPLAY_URL",
+            "AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL",
         ];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
