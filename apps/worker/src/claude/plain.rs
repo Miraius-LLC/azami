@@ -432,6 +432,7 @@ fn observed_panes(
             PaneObservation {
                 target: target.clone(),
                 window_id: Some(target.0.clone()),
+                workspace_id: None,
                 label: Some(format!("Codex ({})", &reference[..8])),
                 session: Some(SessionObservation {
                     id: SessionId(azami_client::OwnedSessionProvider::Codex.session_id(&reference)),
