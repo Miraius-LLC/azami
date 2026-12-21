@@ -279,20 +279,28 @@ impl Windows {
             let choice = match choices.canonical.entry(target.clone()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
+                    let first = if self.pins.is_some()
+                        && self.publishes_observations
+                        && fresh_alias.is_none()
+                    {
+                        local
+                    } else {
+                        counterpart.unwrap_or(local)
+                    };
                     let mut chosen = Choice {
-                        observation: counterpart.unwrap_or(local).observation.clone(),
+                        observation: first.observation.clone(),
                         alias: fresh_alias.clone(),
                         process: local.process,
                     };
                     if let Some((pins, (leader, owner))) = self.pins.as_ref().zip(evidence.as_ref())
                     {
-                        match pins.load(&target.0, *leader)? {
-                            Some((process, None)) => {
+                        match pins.load(&target.0, *leader) {
+                            Ok(Some((process, None))) => {
                                 chosen.process = Some(process);
                                 chosen.observation = local.observation.clone();
                                 chosen.alias = None;
                             }
-                            Some((_, Some(saved))) => {
+                            Ok(Some((_, Some(saved)))) => {
                                 chosen.observation = local.observation.clone();
                                 chosen.observation.target = TargetId(saved.target.clone());
                                 chosen.observation.window_id = Some(saved.window.clone());
@@ -303,18 +311,21 @@ impl Windows {
                                 }
                                 chosen.alias = Some(saved);
                             }
-                            None if self.publishes_observations => {
-                                if chosen.alias.is_none() {
-                                    chosen.observation = local.observation.clone();
-                                }
-                                pins.save(
+                            Ok(None) if self.publishes_observations => {
+                                if let Err(error) = pins.save(
                                     &target.0,
                                     *leader,
                                     (owner.pid, owner.generation),
                                     chosen.alias.as_ref(),
-                                )?;
+                                ) {
+                                    window_store_error(error);
+                                }
                             }
-                            None => {}
+                            Ok(None) => {}
+                            Err(error) => {
+                                // Keep the same live choice as on a first observation.
+                                window_store_error(error);
+                            }
                         }
                     }
                     entry.insert(chosen)
@@ -324,7 +335,11 @@ impl Windows {
                 if let Some((pins, (leader, owner))) = self.pins.as_ref().zip(evidence.as_ref())
                     && self.publishes_observations
                 {
-                    pins.save(&target.0, *leader, (owner.pid, owner.generation), None)?;
+                    if let Err(error) =
+                        pins.save(&target.0, *leader, (owner.pid, owner.generation), None)
+                    {
+                        window_store_error(error);
+                    }
                 }
                 choice.process = local.process;
             }
@@ -341,12 +356,14 @@ impl Windows {
                             self.pins.as_ref().zip(evidence.as_ref())
                         && self.publishes_observations
                     {
-                        pins.save(
+                        if let Err(error) = pins.save(
                             &target.0,
                             *leader,
                             (owner.pid, owner.generation),
                             Some(&alias),
-                        )?;
+                        ) {
+                            window_store_error(error);
+                        }
                     }
                     choice.observation = other.observation.clone();
                     choice.alias = Some(alias);
@@ -725,6 +742,70 @@ mod tests {
                 session_id: "conversation".into(),
             },
         ))
+    }
+
+    #[test]
+    fn an_unreadable_window_pin_does_not_interrupt_other_observations() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let leader = Leader(pid, process_stamp(pid, uid).unwrap().0);
+        let evidence = |target: &TargetId| {
+            Some((
+                leader,
+                ProcessConversation {
+                    pid: if target.0 == "tty:broken" {
+                        SYNTHETIC_PID
+                    } else {
+                        OTHER_SYNTHETIC_PID
+                    },
+                    generation: NonZeroU64::MIN,
+                    session_id: "conversation".into(),
+                },
+            ))
+        };
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("windows");
+        let before = Windows::persistent(directory.clone(), true);
+        before.pins.as_ref().unwrap().prepare().unwrap();
+        let broken = pane("tty:broken", "tty:broken", SYNTHETIC_PID);
+        let (provider_target, provider_pane) =
+            pane("provider-pane", "provider-window", SYNTHETIC_PID);
+        let mut provider = Panes::from([(provider_target.clone(), provider_pane)]);
+        let broken_view = Panes::from([broken.clone()]);
+        before.merge(&broken_view, &provider, evidence).unwrap();
+        before.merge(&broken_view, &Panes::new(), evidence).unwrap();
+        assert!(before.alias(&provider_target).is_some());
+
+        let pin = std::fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(pin, b"invalid pin").unwrap();
+        provider.get_mut(&provider_target).unwrap().conversation = Some("old-conversation".into());
+
+        let replacement = Windows::persistent(directory, true);
+        replacement.pins.as_ref().unwrap().prepare().unwrap();
+        let broken_target = broken.0.clone();
+        let current = broken.1.observation.clone();
+        let (live_target, live) = pane("tty:live", "tty:live", OTHER_SYNTHETIC_PID);
+        let healthy = live.observation.clone();
+        let native = Panes::from([broken, (live_target.clone(), live)]);
+        let initial = replacement.merge(&native, &provider, evidence).unwrap();
+        assert_eq!(initial[&broken_target].observation, current);
+        assert!(!initial.contains_key(&provider_target));
+        assert!(replacement.hidden(&provider_target));
+        assert!(replacement.alias(&provider_target).is_none());
+        assert_eq!(initial[&live_target].observation, healthy);
+
+        let updated = replacement.merge(&native, &Panes::new(), evidence).unwrap();
+        assert_eq!(updated.len(), OTHER_SYNTHETIC_PID);
+        assert_eq!(updated[&broken_target].observation, current);
+        assert_eq!(updated[&live_target].observation, healthy);
+        assert!(replacement.alias(&provider_target).is_none());
     }
 
     #[test]

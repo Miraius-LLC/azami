@@ -83,6 +83,12 @@ pub struct ClaudeHost {
 }
 
 impl ClaudeHost {
+    #[cfg(test)]
+    pub(crate) fn with_test_config(mut self, config: PathBuf) -> Self {
+        self.plain = plain::PlainClaude::from_test_config(config);
+        self
+    }
+
     /// Attach plugin observations to an independently observed native terminal set.
     pub fn new(terminal: Option<Arc<dyn WorkerHost>>) -> Self {
         Self {

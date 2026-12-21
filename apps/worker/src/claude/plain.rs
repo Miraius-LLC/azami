@@ -162,6 +162,14 @@ pub(super) async fn calling_identity(
 }
 
 impl PlainClaude {
+    #[cfg(test)]
+    pub(super) fn from_test_config(config: PathBuf) -> Self {
+        Self {
+            configured: Some(config),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn new() -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)

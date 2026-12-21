@@ -1341,6 +1341,212 @@ mod tests {
         assert!(server.await.unwrap().is_empty());
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    async fn an_unreadable_pin_delivers_once_to_the_current_conversation() {
+        use std::{
+            io::{BufRead as _, BufReader, Read as _, Write as _},
+            process::{Command, Stdio},
+        };
+
+        use azami_plugin::{HostFuture, HostUnavailable, ObservationSubscription};
+        use sha2::{Digest as _, Sha256};
+
+        use crate::claude::ClaudeHost;
+
+        struct NoTerminal;
+        impl WorkerHost for NoTerminal {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                Box::pin(std::future::ready(Err(HostUnavailable)))
+            }
+
+            fn submit<'a>(
+                &'a self,
+                _: azami_plugin::Submission<'a>,
+            ) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("a native Claude offer cannot use terminal input");
+            }
+        }
+
+        const TERMINAL: &str = r#"
+import os
+import pty
+import socket
+import sys
+
+control, output = os.dup(0), os.dup(1)
+pid, master = pty.fork()
+if pid:
+    _, status = os.waitpid(pid, 0)
+    os.close(master)
+    raise SystemExit(os.waitstatus_to_exitcode(status))
+
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(sys.argv[1])
+os.chmod(sys.argv[1], 0o600)
+listener.listen()
+os.write(output, f"{os.getpid()}\n".encode())
+os.read(control, 1)
+listener.setblocking(False)
+while True:
+    try:
+        stream, _ = listener.accept()
+    except BlockingIOError:
+        break
+    with stream:
+        for chunk in iter(lambda: stream.recv(4096), b""):
+            os.write(output, chunk)
+"#;
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let pins = root.path().join("windows");
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let mut terminals = Vec::new();
+        for session in ["broken", "healthy"] {
+            let socket = root.path().join(format!("{session}.sock"));
+            let mut terminal = Command::new("python3")
+                .args(["-c", TERMINAL])
+                .arg(&socket)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut output = BufReader::new(terminal.stdout.take().unwrap());
+            let mut pid = String::new();
+            output.read_line(&mut pid).unwrap();
+            let registration = serde_json::json!({
+                "pid": pid.trim().parse::<u32>().unwrap(),
+                "sessionId": session,
+                "messagingSocketPath": socket,
+            });
+            std::fs::write(
+                sessions.join(format!("{}.json", pid.trim())),
+                registration.to_string(),
+            )
+            .unwrap();
+            terminals.push((terminal, output));
+        }
+
+        let host = || {
+            ClaudeHost::new(Some(Arc::new(NoTerminal)))
+                .with_window_pins(pins.clone(), true)
+                .with_test_config(root.path().to_owned())
+        };
+        let original = host();
+        drop(original.observe().await.unwrap());
+        let identities = original.native_sessions().await.unwrap();
+        let target = |session| {
+            identities
+                .iter()
+                .find(|identity| identity.id == session)
+                .unwrap()
+                .target
+                .clone()
+        };
+        let broken = target("broken");
+        let healthy = target("healthy");
+        let offer = |target: &TargetId, reference: &str| {
+            let mut offer = Delivery {
+                delivery_id: format!("offer-{reference}"),
+                action: azami_client::DeliveryAction::DirectHandOff.into(),
+                pane_id: target.0.clone(),
+                window_id: Some(target.0.clone()),
+                expected_session_id: target.0.clone(),
+                short_reference: reference.into(),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().body = "Offer body".into();
+            offer
+        };
+        let issued = offer(&broken, "1234abcd");
+        let pin = pins.join(hex::encode(Sha256::digest(&broken.0)));
+        assert!(pin.is_file());
+        std::fs::write(&pin, b"invalid pin").unwrap();
+        for entry in std::fs::read_dir(&sessions).unwrap() {
+            let path = entry.unwrap().path();
+            let mut registration: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if registration["sessionId"] == "broken" {
+                registration["sessionId"] = "replacement-conversation".into();
+                std::fs::write(path, registration.to_string()).unwrap();
+            }
+        }
+
+        let replacement = Arc::new(host());
+        let published = replacement.observe().await.unwrap().initial;
+        assert_eq!(published.panes.len(), 2);
+
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
+            .collect();
+        let outcome_ack = (
+            "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "200 OK",
+            "application/proto",
+            Vec::new(),
+        );
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![outcome_ack.clone(), outcome_ack],
+            &capabilities,
+        )
+        .await;
+        let agents = Arc::new(AgentCatalog::bundled().unwrap());
+        let send = |offer, retransmission, tracking| {
+            let worker = worker.clone();
+            let host = replacement.clone();
+            let agents = agents.clone();
+            async move {
+                submit(
+                    &worker,
+                    Some((&*host, &agents)),
+                    offer,
+                    retransmission,
+                    tracking,
+                )
+                .await
+            }
+        };
+        let mut deliveries = DirectDeliveries::default();
+        deliveries.push(issued.clone(), &send);
+        deliveries.push(issued, &send);
+        deliveries.push(offer(&healthy, "abcd1234"), &send);
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(5), deliveries.advance(&send))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(deliveries.events.is_empty());
+        assert_eq!(server.await.unwrap().len(), 2);
+        assert_eq!(std::fs::read(pin).unwrap(), b"invalid pin");
+
+        for ((mut terminal, mut output), session) in terminals
+            .into_iter()
+            .zip(["replacement-conversation", "healthy"])
+        {
+            terminal.stdin.take().unwrap().write_all(b"\n").unwrap();
+            let mut bytes = Vec::new();
+            output.read_to_end(&mut bytes).unwrap();
+            assert!(terminal.wait().unwrap().success());
+            // Parsing exactly one JSON value also rejects a duplicate input.
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["session_id"], session);
+            assert!(
+                payload["message"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Offer body")
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn direct_delivery_passes_the_full_text_and_reports_once() {
