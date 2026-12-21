@@ -762,7 +762,7 @@ mod tests {
             assert_eq!(current[&target].observation, before[&target].observation);
             if expected == "pane" {
                 let mut ambiguous = plugin.clone();
-                ambiguous.extend([pane("other-pane", "other-window", 1)]);
+                ambiguous.extend([pane("other-pane", "other-window", SYNTHETIC_PID)]);
                 let pinned = replacement.pins.as_deref();
                 let duplicates = replacement.merge(&native, &ambiguous, pinned, evidence);
                 assert!(duplicates.contains_key(&TargetId("tty:plain".into())));

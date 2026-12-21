@@ -2,6 +2,8 @@
 //! in a subprocess. The control socket is independent of stdout and stderr.
 
 use super::*;
+use azami_protocol::azami::v1::{SubscribeDeliveriesRequest, WorkerHeartbeatRequest};
+use buffa::Message as _;
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Pid, Signal, kill_process},
@@ -201,9 +203,9 @@ async fn check_exit(
 #[derive(Debug)]
 enum Event {
     Handshake(async_mpsc::UnboundedSender<()>),
-    Subscribe(async_mpsc::UnboundedSender<Option<&'static str>>),
+    Subscribe(String, async_mpsc::UnboundedSender<Option<&'static str>>),
     Deferral(Vec<u8>),
-    Heartbeat(Vec<u8>),
+    Heartbeat(String),
 }
 
 fn field(message: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
@@ -273,8 +275,12 @@ async fn serve_request(
         }
     } else if path.ends_with("/SubscribeDeliveries") {
         let (send, mut commands) = async_mpsc::unbounded_channel();
+        let generation = SubscribeDeliveriesRequest::decode(request.as_slice())
+            .unwrap()
+            .connection_generation
+            .unwrap();
+        events.send(Event::Subscribe(generation, send)).unwrap();
         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/connect+proto\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").await?;
-        events.send(Event::Subscribe(send)).unwrap();
         while let Some(Some(id)) = commands.recv().await {
             let mut offer = vec![56, 4]; // FencedHandOff
             field(&mut offer, 10, id.as_bytes());
@@ -300,7 +306,10 @@ async fn serve_request(
         events.send(Event::Deferral(request)).unwrap();
         field(&mut body, 10, b"fixture-event");
     } else if path.ends_with("/WorkerHeartbeat") {
-        events.send(Event::Heartbeat(request)).unwrap();
+        let generation = WorkerHeartbeatRequest::decode(request.as_slice())
+            .unwrap()
+            .connection_generation;
+        events.send(Event::Heartbeat(generation)).unwrap();
     } else {
         panic!("unexpected fixture RPC: {path}");
     }
@@ -350,9 +359,9 @@ async fn matching<T>(
 
 async fn subscribe(
     incoming: &mut async_mpsc::UnboundedReceiver<Event>,
-) -> async_mpsc::UnboundedSender<Option<&'static str>> {
+) -> (String, async_mpsc::UnboundedSender<Option<&'static str>>) {
     matching(incoming, |event| match event {
-        Event::Subscribe(sender) => Some(sender),
+        Event::Subscribe(generation, sender) => Some((generation, sender)),
         _ => None,
     })
     .await
@@ -377,15 +386,9 @@ async fn deferral(incoming: &mut async_mpsc::UnboundedReceiver<Event>, id: &str)
     .await;
 }
 
-async fn heartbeat(incoming: &mut async_mpsc::UnboundedReceiver<Event>, generation: &[u8]) {
+async fn heartbeat(incoming: &mut async_mpsc::UnboundedReceiver<Event>, generation: &str) {
     matching(incoming, |event| match event {
-        Event::Heartbeat(body)
-            if body
-                .windows(generation.len())
-                .any(|bytes| bytes == generation) =>
-        {
-            Some(())
-        }
+        Event::Heartbeat(observed) if observed == generation => Some(()),
         _ => None,
     })
     .await;
@@ -408,7 +411,7 @@ async fn full_shared_pipe_preserves_worker_progress_and_success_exit() {
         .send_to(b"go", control_path.with_extension("go"))
         .await
         .unwrap();
-    let first = subscribe(&mut events).await;
+    let (first_generation, first) = subscribe(&mut events).await;
     fill_pipe(&writer);
     drop(writer);
     // Invalid IDs exercise the diagnostic before the no-route outcome,
@@ -417,11 +420,23 @@ async fn full_shared_pipe_preserves_worker_progress_and_success_exit() {
     marker(&control, "before-write").await;
     deferral(&mut events, "first\n").await;
     delivery(&mut events, &first, "second\n").await;
-    heartbeat(&mut events, b"generation-1").await;
+    heartbeat(&mut events, &first_generation).await;
     first.send(None).unwrap();
-    let second = subscribe(&mut events).await;
+    // The early reconnect may subscribe and time out. Only the generation
+    // that enters the Worker loop sends a heartbeat.
+    let mut subscriptions = std::collections::HashMap::new();
+    let second = matching(&mut events, |event| match event {
+        Event::Subscribe(generation, sender) => {
+            subscriptions.insert(generation, sender);
+            None
+        }
+        Event::Heartbeat(generation) if generation != first_generation => {
+            subscriptions.remove(&generation)
+        }
+        _ => None,
+    })
+    .await;
     delivery(&mut events, &second, "third\n").await;
-    heartbeat(&mut events, b"generation-2").await;
     kill_process(
         Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap(),
         Signal::TERM,
