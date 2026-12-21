@@ -409,12 +409,10 @@ impl Windows {
             if choice.observation.target == *target && choice.process != local.process {
                 if let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
                     && self.publishes_observations
-                {
-                    if let Err(error) =
+                    && let Err(error) =
                         pins.save(&target.0, *leader, (owner.pid, owner.generation), None)
-                    {
-                        window_store_error(error);
-                    }
+                {
+                    window_store_error(error);
                 }
                 choice.process = local.process;
             }
@@ -429,15 +427,14 @@ impl Windows {
                     if choice.alias.as_ref() != Some(&alias)
                         && let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
                         && self.publishes_observations
-                    {
-                        if let Err(error) = pins.save(
+                        && let Err(error) = pins.save(
                             &target.0,
                             *leader,
                             (owner.pid, owner.generation),
                             Some(&alias),
-                        ) {
-                            window_store_error(error);
-                        }
+                        )
+                    {
+                        window_store_error(error);
                     }
                     choice.observation = other.observation.clone();
                     choice.alias = Some(alias);
