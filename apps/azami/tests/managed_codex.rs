@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{self, Read as _},
-    os::unix::{fs::PermissionsExt as _, net::UnixListener, process::CommandExt as _},
+    os::unix::{net::UnixListener, process::CommandExt as _},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -28,16 +28,15 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for cooperative in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let fake = directory.path().join("codex");
-        fs::write(
+        executable_fixture::write_executable(
             &fake,
             r#"#!/bin/sh
 export FIXTURE_MODE="$1"
 export FIXTURE_ADDRESS="${3-}"
 exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let mut terminal = pairing_terminal::Terminal::new();
         let executable = std::env::current_exe().unwrap();
         let mut supervisor = Command::new(&executable)
@@ -238,3 +237,7 @@ impl Drop for FixtureJob {
         }
     }
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

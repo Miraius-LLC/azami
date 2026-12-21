@@ -739,6 +739,8 @@ struct PinnedImage {
 async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
     let directory = tempfile::tempdir_in(&plan.state)?;
     let executable = directory.path().join("azami");
+    // The supervisor orders pinning and process creation. Provider commands
+    // run in the delivery child, which cannot inherit this writer.
     std::fs::copy(&plan.executable, &executable)?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500))?;
     if fingerprint(&executable)? != selected {

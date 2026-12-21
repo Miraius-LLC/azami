@@ -1507,16 +1507,15 @@ mod hook_install_tests {
 
     #[test]
     fn generated_hook_quotes_its_path_and_tolerates_a_missing_binary() {
-        use std::{os::unix::fs::PermissionsExt as _, process::Command};
+        use std::process::Command;
 
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("-Azami's\nbinary");
-        std::fs::write(
+        crate::executable_fixture::write_executable(
             &executable,
             "#!/bin/sh\n[ \"$#:$1\" = 1:hook-receipt ] && : > invoked\necho diagnostic >&2\nexit 2\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let command = receipt_hook_command(&executable).unwrap();
         let run = || {
             let output = Command::new("/bin/sh")
@@ -1815,3 +1814,7 @@ mod noun_command_tests {
         assert!(!workflow.contains("--check-ready"));
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

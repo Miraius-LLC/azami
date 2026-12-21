@@ -13695,7 +13695,7 @@ fn hook_install_and_uninstall_round_trip_settings() {
 fn hook_install_and_uninstall_accept_a_renamed_executable() {
     let fixture = ServerConfigFixture::new("hook-renamed");
     let executable = fixture.0.join("azami-dev");
-    std::fs::copy(env!("CARGO_BIN_EXE_azami"), &executable).unwrap();
+    executable_fixture::copy_executable(env!("CARGO_BIN_EXE_azami"), &executable);
     for path in ["claude/settings.json", "codex/hooks.json"] {
         fixture.write(path, "{}\n");
     }
@@ -14680,3 +14680,7 @@ fn team_selectors_explain_invalid_input_and_conflicting_spellings() {
         );
     }
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

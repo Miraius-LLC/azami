@@ -61,6 +61,9 @@ use azami_server::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

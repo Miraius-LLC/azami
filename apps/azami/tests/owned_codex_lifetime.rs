@@ -6,7 +6,6 @@ mod pairing_terminal;
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -16,7 +15,7 @@ use std::{
 fn loss_of_owner_stops_a_stalled_provider_and_its_child() {
     let root = tempfile::tempdir().unwrap();
     let fixture = root.path().join("codex");
-    fs::write(
+    executable_fixture::write_executable(
         &fixture,
         r#"#!/bin/sh
 sleep 30 &
@@ -24,9 +23,8 @@ descendant=$!
 printf '%s %s\n' "$$" "$descendant" > "$FIXTURE_PIDS"
 wait "$descendant"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let pids_file = root.path().join("pids");
     let search_path =
         std::env::join_paths([root.path().to_path_buf(), "/usr/bin".into(), "/bin".into()])
@@ -95,7 +93,7 @@ async fn a_path_wrapper_starts_a_local_conversation_beside_a_capable_relay() {
     let wrapper = root.path().join("codex");
     let provider = root.path().join("provider");
     let request_log = root.path().join("requests");
-    fs::write(
+    executable_fixture::write_executable(
         &wrapper,
         r#"#!/bin/sh
 set -eu
@@ -103,9 +101,9 @@ set -eu
 [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ]
 exec "$FIXTURE_PROVIDER" "$@"
 "#,
-    )
-    .unwrap();
-    fs::write(
+        0o700,
+    );
+    executable_fixture::write_executable(
         &provider,
         r#"#!/bin/sh
 set -eu
@@ -119,11 +117,8 @@ while IFS= read -r request; do
     esac
 done
 "#,
-    )
-    .unwrap();
-    for executable in [&wrapper, &provider] {
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+        0o700,
+    );
 
     let mut terminal = pairing_terminal::Terminal::new();
     let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -192,7 +187,7 @@ fn typing_mode_preserves_direct_input_paste_and_cancellation() {
     let requests = root.path().join("requests");
     let release = root.path().join("release-approval");
     let decision = root.path().join("decision");
-    fs::write(
+    executable_fixture::write_executable(
         &provider,
         r#"#!/bin/sh
 set -eu
@@ -217,9 +212,8 @@ while IFS= read -r request; do
     esac
 done
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
 
     let mut terminal = pairing_terminal::Terminal::new();
     // Darwin reports whether a file description was written. Keep the
@@ -295,3 +289,7 @@ done
     assert!(pairing_terminal::finish(owner).status.success());
     terminal.assert_restored();
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

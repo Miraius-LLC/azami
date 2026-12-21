@@ -40,7 +40,7 @@ fn install_herdr_fixture(package: &Path) -> (PathBuf, PathBuf) {
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let compiled = env!("CARGO_BIN_EXE_azami");
     if fs::hard_link(compiled, &executable).is_err() {
-        fs::copy(compiled, &executable).unwrap();
+        executable_fixture::copy_executable(compiled, &executable);
     }
     let manifest = package.join("share/azami/herdr/herdr-plugin.toml");
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
@@ -61,8 +61,7 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
         let path = bin.join(program);
         #[cfg(unix)]
         {
-            fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            executable_fixture::write_executable(&path, "#!/bin/sh\nexit 1\n", 0o755);
         }
         #[cfg(not(unix))]
         // These cases exercise presence detection only.
@@ -419,12 +418,11 @@ fn interactive_setup_cancels_without_writing() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude", "codex"]);
     let herdr = root.path().join("bin/herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &herdr,
         "#!/bin/sh\n[ \"$1\" = --version ] && printf 'herdr 0.9.5\\n'\n",
-    )
-    .unwrap();
-    fs::set_permissions(herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let (mut terminal, mut child) =
         spawn_setup_at(command.env("AZAMI_LANG", "ja").arg("setup"), 92, 32);
     let first = terminal.wait_output(&mut child, "Esc 中止");
@@ -755,7 +753,7 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
         let standalone_bin = root.path().join("standalone/bin");
         fs::create_dir_all(&standalone_bin).unwrap();
         let executable = standalone_bin.join("azami");
-        fs::copy(compiled, &executable).unwrap();
+        executable_fixture::copy_executable(compiled, &executable);
         executable
     } else {
         compiled.to_path_buf()
@@ -880,7 +878,7 @@ fn stub_managed_herdr(root: &Path) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let herdr = bin.join("herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &herdr,
         r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -924,9 +922,8 @@ case "$2" in
     *) exit 1 ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 }
 
 #[test]
@@ -1200,7 +1197,7 @@ fn plugin_setup_retries_the_skill_after_registration_succeeds() {
     };
     let _ = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &herdr,
         r#"#!/bin/sh
 case "$1:$2" in
@@ -1222,9 +1219,8 @@ case "$1:$2" in
     *) exit 1 ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let first = failed_setup(&run());
     let plugin = first["steps"]
         .as_array()
@@ -1333,7 +1329,7 @@ fn setup_with_unselected_adapter_fixture(
 ) -> (Command, std::os::unix::net::UnixListener) {
     let command = env(root, &["claude"]);
     let path = root.join("bin/herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &path,
         r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -1343,9 +1339,8 @@ else
     exit 1
 fi
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let socket = root.join("home/.config/herdr/herdr.sock");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
@@ -1491,8 +1486,7 @@ fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
-    fs::write(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    executable_fixture::write_executable(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n", 0o755);
     let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
     assert!(
@@ -1572,7 +1566,7 @@ fn herdr_registry_lookup_waits_for_confirmation() {
     let (executable, _) = install_herdr_fixture(&root.path().join("package"));
     let mut command = setup_env(Command::new(&executable), root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &herdr,
         r#"#!/bin/sh
 case "$1" in
@@ -1580,9 +1574,8 @@ case "$1" in
     *) : > "$HOME/queried-registry" ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(checklist.contains("[x] Herdr"), "{checklist}");
@@ -1620,7 +1613,7 @@ fn invalid_herdr_status_reports_the_read_operation_on_apply() {
     let (executable, _) = install_herdr_fixture(&root.path().join("package"));
     let mut command = setup_env(Command::new(&executable), root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
-    fs::write(
+    executable_fixture::write_executable(
         &herdr,
         r#"#!/bin/sh
 case "$1:$2" in
@@ -1629,9 +1622,8 @@ case "$1:$2" in
     *) : > "$HOME/ran-installer" ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready");
     let failure = report["steps"]
@@ -1773,7 +1765,9 @@ fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state(
         .unwrap();
         fs::write(home.join("enabled"), format!("{enabled}\n")).unwrap();
         let herdr = bin.join("herdr");
-        fs::write(&herdr, r#"#!/bin/sh
+        executable_fixture::write_executable(
+            &herdr,
+            r#"#!/bin/sh
 case "$1:$2" in
     --version:) printf 'herdr 0.9.5\n' ;;
     plugin:list)
@@ -1788,8 +1782,9 @@ case "$1:$2" in
         ;;
     *) exit 1 ;;
 esac
-"#).unwrap();
-        fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+            0o755,
+        );
         let first = result(&run());
         let plugin = first["steps"]
             .as_array()
@@ -2652,3 +2647,7 @@ fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
     assert_eq!(fs::read_to_string(settings).unwrap(), original);
     assert!(!runtime.exists());
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

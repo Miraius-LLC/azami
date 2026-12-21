@@ -4512,7 +4512,7 @@ pub mod native_input {
 
         fn queue_fixture(directory: &std::path::Path) -> PathBuf {
             let program = directory.join("codex-fixture");
-            std::fs::write(
+            crate::delivery::executable_fixture::write_executable(
                 &program,
                 r#"#!/bin/sh
 case "$#:$1:$2:$3" in
@@ -4530,9 +4530,8 @@ esac
 printf '%s\n' "$request" >> "$(dirname "$0")/transcript"
 printf '%s\n' '{"id":2,"result":{}}'
 "#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+                0o700,
+            );
             program
         }
 
@@ -4781,7 +4780,7 @@ printf '%s\n' '{"id":2,"result":{}}'
 done
 "#,
                 );
-                std::fs::write(&executable, script).unwrap();
+                crate::delivery::executable_fixture::write_executable(&executable, script, 0o700);
                 let host = Host {
                     agent: "codex",
                     socket: None,
@@ -6310,8 +6309,11 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let catalog = runtime_catalog(Language::English).unwrap();
             let directory = tempfile::tempdir().unwrap();
             let executable = directory.path().join("codex");
-            std::fs::write(&executable, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap();
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::delivery::executable_fixture::write_executable(
+                &executable,
+                "#!/bin/sh\nexec /bin/sleep 10\n",
+                0o700,
+            );
             let environment = std::collections::BTreeMap::from([(
                 "PATH".to_owned(),
                 directory.path().to_str().unwrap().to_owned(),
@@ -10984,3 +10986,7 @@ pub mod hook_receipts {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

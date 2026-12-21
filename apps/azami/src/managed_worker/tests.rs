@@ -187,12 +187,11 @@ impl Fixture {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = std::fs::canonicalize(directory.path()).unwrap();
         let executable = root.join("candidate");
-        std::fs::write(
+        crate::executable_fixture::write_executable(
             &executable,
             format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500)).unwrap();
+            0o500,
+        );
         let store = ReceiptStore::open(&root, origin).unwrap();
         Self {
             _directory: directory,
@@ -389,8 +388,38 @@ async fn managed_host_admission_compares_canonical_origins() {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn run_pin_test_in_own_process() -> bool {
+    const PIN_TEST_CHILD: &str = "AZAMI_PIN_TEST_CHILD";
+    if std::env::var_os(PIN_TEST_CHILD).is_some() {
+        return false;
+    }
+    // The real supervisor orders its process launches. Other tests sharing
+    // this test runner can fork while an image's writer is still open.
+    let thread = std::thread::current();
+    let name = thread.name().expect("named pinned-image test");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(PIN_TEST_CHILD, "1")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+        "{output:?}"
+    );
+    true
+}
+
 #[tokio::test]
 async fn installer_disconnect_before_commit_leaves_the_old_child() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
     let fixture = Fixture::new();
     let activation = fixture.activation();
     let (child, mut peer) = fixture.child();
@@ -552,6 +581,11 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
 
 #[tokio::test]
 async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
     const LATE_LIMIT: usize = 64;
     let fixture = Fixture::new();
     let (mut current, mut peer) = fixture.child();
@@ -563,7 +597,11 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     }
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(candidate, "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n").unwrap();
+    crate::executable_fixture::write_executable(
+        candidate,
+        "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n",
+        0o700,
+    );
     let target = fingerprint(candidate).unwrap();
     let image = pin_image(&fixture.plan, &target).await.unwrap();
     assert_eq!(image.protocol_version, LEGACY_CHILD_VERSION);
@@ -601,11 +639,11 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             .await
             .is_err()
     );
-    std::fs::write(
+    crate::executable_fixture::write_executable(
         candidate,
         format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
-    )
-    .unwrap();
+        0o700,
+    );
     let mut child = Some(current);
     let mut recovery = None;
     let (installer, _client) = UnixStream::pair().unwrap();

@@ -47,12 +47,9 @@ async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment(
     fs::create_dir(&runtime).unwrap();
     // Model npm's env-node launcher: locating codex alone is insufficient.
     let codex = bin.join("codex");
-    fs::write(&codex, b"#!/usr/bin/env node\nfixture\n").unwrap();
+    crate::executable_fixture::write_executable(&codex, b"#!/usr/bin/env node\nfixture\n", 0o700);
     let node = runtime.join("node");
-    fs::write(&node, b"#!/bin/sh\n[ -n \"$HOME\" ] || exit 1\n[ -n \"$AZAMI_WORKER_SERVICE_STATE\" ] || exit 2\n[ \"$PWD\" = \"$HOME\" ] || exit 3\n[ \"$2\" = queue ] && [ \"$3\" = --help ] || exit 4\nprintf '%s\\n' '--thread --message'\n").unwrap();
-    for file in [&codex, &node] {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    crate::executable_fixture::write_executable(&node, b"#!/bin/sh\n[ -n \"$HOME\" ] || exit 1\n[ -n \"$AZAMI_WORKER_SERVICE_STATE\" ] || exit 2\n[ \"$PWD\" = \"$HOME\" ] || exit 3\n[ \"$2\" = queue ] && [ \"$3\" = --help ] || exit 4\nprintf '%s\\n' '--thread --message'\n", 0o700);
     assert!(service_codex(&paths, &plan).await.is_none());
     plan.environment
         .insert("PATH".into(), string(&bin).unwrap());
@@ -69,7 +66,11 @@ async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment(
         paths.state.display()
     )));
     assert_eq!(service_codex(&paths, &plan).await, Some(codex.clone()));
-    fs::write(&node, b"#!/bin/sh\nprintf '%s\\n' 'unsupported command'\n").unwrap();
+    crate::executable_fixture::write_executable(
+        &node,
+        b"#!/bin/sh\nprintf '%s\\n' 'unsupported command'\n",
+        0o700,
+    );
     assert!(service_codex(&paths, &plan).await.is_none());
 }
 

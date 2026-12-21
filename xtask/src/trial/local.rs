@@ -772,14 +772,13 @@ mod tests {
         fs::create_dir(root.path().join("work")).unwrap();
         let origin = "https://localhost:34567";
         let cli = root.path().join("azami");
-        fs::write(
+        super::executable_fixture::write_executable(
             &cli,
             format!(
                 "#!/bin/sh\n[ \"$*\" = '--json operator forget' ] && [ \"$AZAMI_SERVER_URL\" = '{origin}' ] || exit 2\nexit {forget_exit}\n",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let mut trial = Trial {
             root: root.path().to_owned(),
             repo: root.path().to_owned(),
@@ -959,3 +958,7 @@ mod late_stop_tests {
         assert_eq!(exit, 0);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;
