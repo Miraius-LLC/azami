@@ -16,6 +16,8 @@ This comes before every release item.
 
 - [ ] Keep everyday commands responsive. Close when the median of each [baseline command](docs/experiments/server/everyday-writer-history-reuse.md#read-commands) is about 0.1 seconds in everyday use or the record accounts for the remaining floor.
 
+- [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when the returned rows scale with placements needing recovery. Today each eligible heartbeat reads every distinct pane, window and session placement on that Node that has a window ID.
+
 ## Install and stay current
 
 - [ ] Install and update from the supported channel on macOS, Linux, and Windows. Close when a new user can register to a remote Server, upgrade, and uninstall, with matching hooks and skills and no manual recovery. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)

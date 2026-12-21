@@ -39,7 +39,7 @@ covered by a test remain uncertain.
 Keep the benchmark separate from deployed Server, database and Worker
 processes. Passing means identical projections and Event counts,
 zero full-history decodes after the first round, focused checks and
-Clippy, and one full mini PostgreSQL check. The reconstruction only
+Clippy, and one full PostgreSQL check on macOS. The reconstruction only
 tests the weight mechanism. It does not attribute deployed latency
 to a measured implementation change.
 

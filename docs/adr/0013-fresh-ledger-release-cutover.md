@@ -37,6 +37,15 @@ work. A compatible development replacement retains PostgreSQL migrations
 0001–0019 and SQLite migrations 0001–0023, including the matching SQLx
 history. Those numbers belong to the retained history and cannot be reused
 for a new baseline. Choose and verify the release baseline separately.
+
+The development Ledger initialized by revision `451bfe41` uses the fresh
+baseline. Its migration history starts at PostgreSQL `0016_v003_baseline`
+or SQLite `0020_v003_baseline`. A retained-history replacement expects
+the applied versions and checksums to match a prefix of its own migration
+history, so it refuses that database at startup. Deploy the retained-history
+build against the approved Ledger with the retained history. Keep the
+fresh-baseline database paired with its matching build.
+
 Obtain maintainer approval before replacing the development Ledger and
 keep the original build, effective configuration, and verified backup
 together for rollback. A replacement can activate Event versions that the
