@@ -783,8 +783,6 @@ async fn postgres_oversized_codex_payload_is_deferred_before_input() {
 #[cfg(unix)]
 async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     use azami_client::{CreateAssignmentRequest, MemberCredentialBinding, ReadInboxRequest};
-    use std::os::unix::fs::PermissionsExt as _;
-
     // Keep both the Codex executable and daemon discovery inside the fixture.
     const QUEUE_MARKER: &str = "AZAMI_TEST_PAYLOAD_QUEUE_MARKER";
     let root = tempfile::tempdir().unwrap();
@@ -1038,8 +1036,6 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, case: BeginInpu
     };
     use azami_formation::DeliveryDeferralReason;
     use sha2::{Digest as _, Sha256};
-    use std::os::unix::fs::PermissionsExt as _;
-
     const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
     const SUMMARY: &str = "Check recovery after input refusal";
     let retirement = matches!(case, BeginInputCase::Retirement);
