@@ -1648,6 +1648,46 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .is_err()
     );
 
+    send("run:c", "The confirmed input precedes the sender offer").await;
+    let original = next(&mut unrelated).await;
+    let storage = &fixture.transport.storage;
+    storage
+        .record_direct_message_outcome(
+            &original.delivery_id,
+            "node",
+            ("independent-window", None),
+            (&fixture.origin, &digest),
+            azami_storage::messages::DirectMessageOutcome::InputUnknown("Receipt delayed"),
+        )
+        .await
+        .unwrap();
+    let notice_id = format!("non-delivery:{}", original.delivery_id);
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(storage, &notice_id)
+            .await
+            .unwrap()
+            .2,
+        None,
+    );
+    report(
+        "unrelated",
+        &original.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(storage, &notice_id)
+            .await
+            .unwrap()
+            .2
+            .as_deref(),
+        Some("suppressed"),
+    );
+
     let message = send("run:c", "The hook arrives after Worker replacement").await;
     let offered = next(&mut unrelated).await;
     assert_eq!(offered.message.message_id, message);
@@ -1871,6 +1911,14 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .await
         .unwrap();
     let original_notice = format!("non-delivery:{}", previous.delivery_id);
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(storage, &original_notice)
+            .await
+            .unwrap()
+            .2
+            .as_deref(),
+        Some("suppressed"),
+    );
     assert!(
         !confirmed
             .iter()
@@ -1991,7 +2039,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         azami_storage::test_fixtures::direct_input_evidence(storage, &unsent_offer.delivery_id)
             .await
             .unwrap(),
-        (2, true),
+        (2, true, Some("direct".into())),
         "an older Server reads a definitive refusal conservatively"
     );
     drop(restarted);

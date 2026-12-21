@@ -241,22 +241,14 @@ pub async fn save_legacy_direct_refusal(
 pub async fn direct_input_evidence(
     storage: &Storage,
     delivery: &str,
-) -> Result<(i32, bool), LedgerError> {
+) -> Result<(i32, bool, Option<String>), LedgerError> {
     let mut tx = storage.begin_ledger_read().await?;
-    let sql = "SELECT input_unknown, input_unknown <> 0 FROM azami_direct_deliveries
+    let sql = "SELECT input_unknown, input_unknown <> 0, offer_route FROM azami_direct_deliveries
                WHERE delivery_id = $1";
     let result = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_as::<_, (i32, bool)>(sql)
-                .bind(delivery)
-                .fetch_one(conn)
-                .await
-        }
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).bind(delivery).fetch_one(conn).await,
         LedgerConnection::Postgres(conn) => {
-            sqlx::query_as::<_, (i32, bool)>(sql)
-                .bind(delivery)
-                .fetch_one(conn)
-                .await
+            sqlx::query_as(sql).bind(delivery).fetch_one(conn).await
         }
     };
     tx.finish(result.map_err(|_| LedgerError::Read)).await
