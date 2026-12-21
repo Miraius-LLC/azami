@@ -66,6 +66,7 @@ const SCHEMA_VERSION: i64 = 1;
 const ENROLLED_CREATE_VERSION: i64 = 2;
 const FENCED_OFFER_VERSION: i64 = 2;
 const CONTINUATION_REBIND_VERSION: i64 = 2;
+const UNADMITTED_REBIND_VERSION: i64 = 2;
 const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const OWNED_BIND_VERSION: i64 = 3;
@@ -435,7 +436,7 @@ enum CommandAppend {
     Recorded(LedgerCommandResult, bool),
     TaskReplay {
         recorded: LedgerCommandResult,
-        reoffer: Result<(), LedgerError>,
+        reoffer: Result<bool, LedgerError>,
     },
 }
 
@@ -455,6 +456,7 @@ pub enum LedgerError {
     TeamNameConflict,
     TeamNameUnchanged,
     CommitUnknown,
+    DeliveryCommitUnknown(Box<Run>),
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
@@ -499,7 +501,7 @@ impl LedgerError {
             Self::CommandConflict => "ledger_command_conflict",
             Self::TeamNameConflict => "team_name_conflict",
             Self::TeamNameUnchanged => "invalid_arguments",
-            Self::CommitUnknown => "formation_outcome_unknown",
+            Self::CommitUnknown | Self::DeliveryCommitUnknown(_) => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
@@ -572,7 +574,9 @@ impl std::fmt::Display for LedgerError {
             Self::TeamNameUnchanged => {
                 f.write_str("Choose a name different from the Team's current name.")
             }
-            Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
+            Self::CommitUnknown | Self::DeliveryCommitUnknown(_) => {
+                f.write_str("The ledger could not confirm COMMIT.")
+            }
             Self::TaskFullIdRequired => f.write_str("Select the Task by its full ID."),
             Self::DeliveryReferenceConflict => f.write_str("The Delivery reference is already registered."),
             Self::ReservedMemberId => {
@@ -1908,6 +1912,7 @@ impl Storage {
             confirm_connection,
         )
         .await
+        .map(|recorded| recorded.map(|(event, _)| event))
     }
 
     /// Records a deferral after revalidating the supplied Worker credential.
@@ -1922,7 +1927,8 @@ impl Storage {
         occurred_at: i64,
         (non_submission, credential, check_route): WorkerDeferralEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<String>, LedgerError> {
+    ) -> Result<Option<(String, Option<azami_formation::message::MessageEndpoint>)>, LedgerError>
+    {
         let (node, generation) = worker;
         let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
         let mut transaction = crate::ledger::ledger_write!(self).await?;
@@ -1975,6 +1981,7 @@ impl Storage {
                 }
                 Ok(())
             };
+            let mut notice = None;
             if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
                 if !matching_delivery_retry(&prior.entry, &entry) {
                     if prior.entry.node_id.as_deref() == Some(node)
@@ -2019,9 +2026,15 @@ impl Storage {
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
                 append_worker_event_in_write(&mut transaction, &entry).await?;
+                notice = messages::direct::register_task_failure(
+                    &mut transaction,
+                    &projection,
+                    delivery,
+                )
+                .await?;
             }
             confirm_connection()?;
-            Ok(Some(event_id))
+            Ok(Some((event_id, notice)))
         }
         .await;
         transaction.finish(outcome).await
@@ -3139,6 +3152,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 
     match transition {
+        RunTransition::RegisterReboundDelivery {
+            before_admission: true,
+            ..
+        } => UNADMITTED_REBIND_VERSION,
         RunTransition::RebindMessageNotice {
             source_pane: Some(_),
             ..
@@ -3908,12 +3925,33 @@ async fn append_command_with_admission(
     }
     .await;
 
+    let wakes_delivery = matches!(
+        first.event.transition,
+        RunTransition::IssueTask { .. } | RunTransition::RecordReport { .. }
+    );
+    let inject_ack_loss = |committed: bool| {
+        #[cfg(feature = "test-fixtures")]
+        if committed {
+            return storage
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel);
+        }
+        let _ = committed;
+        false
+    };
     let outcome = match outcome {
         Ok(CommandAppend::TaskReplay {
             mut recorded,
             reoffer,
         }) => {
-            recorded.delivery_reoffer_error = transaction.finish(reoffer).await.err();
+            let wrote_offer = reoffer.as_ref().is_ok_and(|wrote| *wrote);
+            let completion = transaction.finish(reoffer).await;
+            recorded.delivery_reoffer_error =
+                if wrote_offer && (completion.is_err() || inject_ack_loss(true)) {
+                    Some(LedgerError::CommitUnknown)
+                } else {
+                    completion.err()
+                };
             if let Some(admission) = admission {
                 (admission.record_outcome)(MemberWriteOutcome::Replayed);
             }
@@ -3933,16 +3971,21 @@ async fn append_command_with_admission(
         };
         #[cfg(feature = "test-fixtures")]
         let completion = if completion.is_ok()
-            && outcome.as_ref().is_ok_and(|(_, replayed)| !replayed)
-            && storage
-                .lose_prepared_commit_ack
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            && inject_ack_loss(outcome.as_ref().is_ok_and(|(_, replayed)| !replayed))
         {
             Err(LedgerError::Write)
         } else {
             completion
         };
-        let (result, status) = prepared_completion(outcome, completion);
+        let (result, status) = match (wakes_delivery, outcome, completion) {
+            (true, Ok((result, _)), Err(_)) => (
+                Err(LedgerError::DeliveryCommitUnknown(Box::new(
+                    result.projection,
+                ))),
+                MemberWriteOutcome::CommitUnknown,
+            ),
+            (_, outcome, completion) => prepared_completion(outcome, completion),
+        };
         (admission.record_outcome)(status);
         result
     } else if let Some(guard) = seating_guard {
@@ -3952,7 +3995,17 @@ async fn append_command_with_admission(
             .await;
         prepared_completion(outcome, completion).0
     } else {
-        transaction.finish(outcome.map(|(result, _)| result)).await
+        match outcome {
+            Ok((result, _)) if wakes_delivery => {
+                if transaction.0.complete(true).await.is_err() {
+                    return Err(LedgerError::DeliveryCommitUnknown(Box::new(
+                        result.projection,
+                    )));
+                }
+                Ok(result)
+            }
+            other => transaction.finish(other.map(|(result, _)| result)).await,
+        }
     }
 }
 
@@ -4521,6 +4574,11 @@ async fn append_in_transaction(
         }
         sequences.push(sequence);
     }
+    if let Some([_, outcome]) = &delivery_events
+        && let RunTransition::DeferDelivery { delivery, .. } = &outcome.event.transition
+    {
+        messages::direct::register_task_failure(transaction, &projection, delivery).await?;
+    }
     for entry in entries {
         if let RunTransition::ChangeSeat(change) = &entry.event.transition {
             let member = match change {
@@ -4541,7 +4599,7 @@ async fn append_in_transaction(
         messages::direct::record_moved_message_notices(transaction, run, None, None).await?;
     }
     if moves_coordinator {
-        messages::direct::retarget_waiting_reports(transaction, &projection).await?;
+        messages::direct::retarget_coordinator_deliveries(transaction, &projection).await?;
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
     Ok(CommandAppend::Recorded(
@@ -4927,11 +4985,11 @@ async fn reoffer_unadmitted_delivery(
     command: &str,
     caller: &SeatBinding,
     reserve: DeliveryReservation<'_>,
-) -> Result<(), LedgerError> {
+) -> Result<bool, LedgerError> {
     let mut projection = load_reoffer_run(transaction, &original.event.run).await?;
     let delivery = DeliveryId(format!("delivery:{command}"));
     let Some((destination, previous)) = projection.delivery_reoffer_target(&delivery) else {
-        return Ok(());
+        return Ok(false);
     };
     if projection.occupant(&projection.start_facts().definition.coordinator)
         != original.actor.member.as_ref()
@@ -4944,7 +5002,7 @@ async fn reoffer_unadmitted_delivery(
         )
         .is_err()
     {
-        return Ok(());
+        return Ok(false);
     }
     match require_active(
         transaction,
@@ -4954,11 +5012,11 @@ async fn reoffer_unadmitted_delivery(
     .await
     {
         Ok(()) => {}
-        Err(LedgerError::EventKindUnavailable) => return Ok(()),
+        Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
     let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
-        return Ok(());
+        return Ok(false);
     };
     if !fenced {
         return Err(LedgerError::DeliveryTransition(
@@ -4975,7 +5033,8 @@ async fn reoffer_unadmitted_delivery(
         generation,
         previous,
     )
-    .await
+    .await?;
+    Ok(true)
 }
 
 async fn load_reoffer_run(
@@ -5393,6 +5452,11 @@ impl EventRow {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
             ENROLLED_CREATE_VERSION
                 if self.event_type == GatedEventKind::RunStartedWithName.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            UNADMITTED_REBIND_VERSION
+                if self.event_type == GatedEventKind::DeliveryReboundRegistered.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
@@ -7346,14 +7410,14 @@ async fn worker_delivery_fence_contract(url: &str) {
         .unwrap();
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
-        Ok(Some(saved_detail.clone()))
+        Ok(Some((saved_detail.0.clone(), None)))
     );
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NativeExecutableMissing).await,
         Err(LedgerError::CommandConflict)
     );
     let detail_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
-    assert_eq!(detail_event.entry.event_id, saved_detail);
+    assert_eq!(detail_event.entry.event_id, saved_detail.0);
     assert_eq!(detail_event.schema_version, DETAILED_DEFERRAL_VERSION);
     assert!(matches!(
         detail_event.entry.event.transition,
@@ -7400,11 +7464,11 @@ async fn worker_delivery_fence_contract(url: &str) {
 
     let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
-    assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
+    assert_eq!(defer_oversized().await, Ok(Some((saved.0.clone(), None))));
     let events = storage.read_run_events(&run).await.unwrap();
     assert_eq!(events.len(), before_deferral.len() + 1);
     let last = events.last().unwrap();
-    assert_eq!(last.entry.event_id, saved);
+    assert_eq!(last.entry.event_id, saved.0);
     assert_eq!(last.schema_version, PAYLOAD_SIZE_DEFERRAL_VERSION);
     assert!(matches!(
         &last.entry.event.transition,

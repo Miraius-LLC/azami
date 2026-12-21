@@ -15,6 +15,18 @@ its stored body expires.
 - **THEN** the recipient's conversation receives the whole body without reading the Server
 - **AND** one outcome is recorded after the item itself
 
+#### Scenario: Reply to a Member in the same Team
+
+- **WHEN** a Member receives a Message from another Member in the same Team
+- **THEN** the conversation input and the recipient's human-readable Message lookup show a reply command with the sender's full Member ID and the receiving Team ID
+- **AND** the reply selects only that Member ID and fails if the sender no longer has a seat on the Team
+- **AND** the sender's own Message lookup omits the reply command
+
+#### Scenario: The Server does not support exact Message recipients
+
+- **WHEN** a CLI using an exact Member ID connects to a Server that does not advertise `formation.message-exact-recipient`
+- **THEN** the CLI reports the unsupported operation and directs the caller to update the Server without sending a preparation or retrying with a Role selector
+
 #### Scenario: An older Worker already received an offer
 
 - **WHEN** the Server has reserved an offer on the previous route
@@ -74,6 +86,11 @@ recovery rules.
 - **THEN** it withdraws the pending offer from the original Worker
 - **AND** the Worker checks the withdrawal locally before writing input
 
+#### Scenario: An earlier outcome arrives after reseating in the same window
+
+- **WHEN** the seat is rebound to another conversation in the same window and an outcome for the earlier offer arrives
+- **THEN** the earlier outcome does not settle the replacement offer
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat
@@ -84,6 +101,19 @@ recovery rules.
 
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
 told once with the reason.
+
+#### Scenario: A recorded Task cannot reach its assignee
+
+- **WHEN** a Task is blocked by a confirmed delivery failure
+- **THEN** the coordinator SHALL receive at most one notice naming the Task, the current reason, and the next action
+- **AND** the Server SHALL skip the notice if the Task is closed or delivery recovers before the claim
+- **AND** temporary capacity, observation, and connection gaps SHALL remain waiting without a failure notice
+
+#### Scenario: Reseating after a Task was deferred before input
+
+- **WHEN** a placement changes and the Ledger proves that a waiting Task was deferred before input admission
+- **THEN** the existing recovery check SHALL verify the new placement before the successor is offered
+- **AND** an uncertain previous input SHALL remain ineligible for automatic resubmission
 
 #### Scenario: The window cannot receive input
 
@@ -124,6 +154,13 @@ told once with the reason.
 - **AND** closing the recipient Team records the notice in the closure transaction if the sender belongs to another Team
 - **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
 
+#### Scenario: A Task failure notice remains pending during a coordinator change
+
+- **WHEN** the coordinator changes while a Task failure notice is waiting
+- **THEN** the seat change SHALL move the waiting notice and invalidate its former offer
+- **AND** dispatch SHALL suppress the notice if the Task is closed or the failure has been superseded
+- **AND** when the Worker changes and the same notice may already have been submitted, the replacement SHALL check for evidence without submitting it again
+
 #### Scenario: A saved start Receipt is pending when an offer returns
 
 - **WHEN** a returning offer has the same reference as a locally saved start Receipt
@@ -138,9 +175,16 @@ told once with the reason.
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
 - **AND** matching history or a start Receipt establishes pickup without a second submission
-- **AND** the Worker SHALL keep the outcome unknown without submitting input when evidence is missing or only the queue entry matches
+- **AND** the Worker SHALL keep the offer unresolved without submitting input when only the queue entry matches
+- **AND** for a Message, the Worker SHALL check once before reporting a missing write reply as unknown
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
+
+#### Scenario: A Worker reconnects before observing the recipient
+
+- **WHEN** the current Worker generation has not supplied a current observation or reports the original window without a verified conversation
+- **THEN** the Server SHALL wait for a current observation with a verified conversation before offering input
+- **AND** the Server SHALL withhold missing-window notices until a current observation shows the window is absent
 
 #### Scenario: An older Worker connects during replacement
 
@@ -157,7 +201,7 @@ told once with the reason.
 
 - **WHEN** the delivery has left the queue but has yet to appear in the thread history
 - **AND** Codex still reports the thread as active
-- **THEN** the Worker records the outcome as unknown without resubmitting
+- **THEN** the Worker leaves the Message offer unresolved and checks again without sending a notice or resubmitting
 
 #### Scenario: Handoff and turn start are separate evidence
 
@@ -166,13 +210,34 @@ told once with the reason.
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
 
-#### Scenario: Codex accepts a queue entry without a confirmed reader
+#### Scenario: Codex accepts a Message into its queue
 
-- **WHEN** Codex accepts a delivery into the queue and its selected App Server did not confirm an active conversation before enqueue
-- **THEN** the Worker SHALL keep pickup unconfirmed until a matching start Receipt or conversation history confirms it
-- **AND** the sender's notice SHALL explain that pickup is unconfirmed and how to check the original conversation before resending
-- **AND** the Worker SHALL reconcile any further offer without submitting the input again
-- **AND** queue acceptance for an active conversation SHALL retain its separate queued status
+- **WHEN** Codex accepts a Message into the queue
+- **THEN** the Worker SHALL reconcile the original offer without submitting the input again
+- **AND** the sent list SHALL show that a confirmed queue entry is waiting for the conversation to start reading it, including after an earlier unknown outcome for the same offer
+- **AND** the Worker SHALL withhold the unknown notice while the queue contains the Message or the conversation remains active
+- **AND** a matching start Receipt or conversation history confirms pickup
+
+#### Scenario: The Worker can no longer confirm queued Message pickup
+
+- **WHEN** the original conversation is idle with no matching queue or history entry, or the Worker can no longer verify the original window or Codex endpoint
+- **THEN** the sender receives at most one unknown notice for that delivery with instructions to check its current stage before resending
+- **AND** a late matching start Receipt updates the original Message to started without resubmitting the input
+
+#### Scenario: Codex queues other input for an active conversation
+
+- **WHEN** Codex accepts other direct input into the queue after confirming an active conversation
+- **THEN** queue acceptance SHALL retain its separate queued status
+
+#### Scenario: The selected Codex App Server reports the thread as unloaded
+
+- **WHEN** the exact destination thread is unloaded before queue input
+- **THEN** the Worker SHALL keep the delivery waiting in Azami without enqueuing it
+- **AND** the Worker SHALL end the offer as a definitive refusal before input
+- **AND** the existing heartbeat SHALL ask for a read-only check while a Message is waiting
+- **AND** the Server SHALL create the existing notice only after another explicit unloaded result
+- **AND** a loaded result SHALL trigger a fresh Server offer before the Worker attempts input
+- **AND** the Worker SHALL leave resuming the thread to the recipient's Codex client
 
 ### Requirement: Show how far each item got
 

@@ -1398,7 +1398,9 @@ async fn receive_for_delivery<
                     Some(offer) if matches!(
                         offer.action.as_known(),
                         Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
-                    ) => {
+                    ) || crate::delivery::is_codex_delivery_check(&offer)
+                        || (offer.action.as_known() == Some(DeliveryAction::Reconcile)
+                            && crate::delivery::is_task_failure_notice(&offer)) => {
                         if worker.supports_direct_delivery() {
                             let receipt = replay_directory
                                 .filter(|_| offer.retransmission && !offer.short_reference.is_empty())

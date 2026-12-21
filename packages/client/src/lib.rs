@@ -56,6 +56,7 @@ pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, ReconnectMemberSeatRequest,
     claim_continuation_seat_request, reconnect_member_seat_request, reconnect_member_seat_response,
 };
+pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{
     DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
@@ -177,6 +178,8 @@ pub enum ClientError {
     RoleAdditionUnsupported,
     #[error("The peer does not support reporting an oversized Delivery payload")]
     DeliveryPayloadSizeUnsupported,
+    #[error("The server does not support exact Message recipient selection")]
+    ExactMessageRecipientUnsupported,
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
@@ -606,7 +609,8 @@ impl ClientError {
             Self::MemberBinding(stage) => stage.classification().code(),
             Self::ProtocolIncompatible
             | Self::RoleAdditionUnsupported
-            | Self::DeliveryPayloadSizeUnsupported => "client_protocol_incompatible",
+            | Self::DeliveryPayloadSizeUnsupported
+            | Self::ExactMessageRecipientUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
             Self::WorkerOwnedCodexActivationBlocked => {
                 azami_protocol::WORKER_OWNED_CODEX_ACTIVATION_BLOCKED
@@ -665,7 +669,8 @@ impl ClientError {
             | Self::WorkerPairingScopeMismatch => 12,
             Self::ProtocolIncompatible
             | Self::RoleAdditionUnsupported
-            | Self::DeliveryPayloadSizeUnsupported => 13,
+            | Self::DeliveryPayloadSizeUnsupported
+            | Self::ExactMessageRecipientUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
@@ -693,9 +698,9 @@ impl ClientError {
             Self::ProtocolIncompatible | Self::DeliveryPayloadSizeUnsupported => {
                 RecoveryAction::UpdateClient
             }
-            Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
-                RecoveryAction::CheckVersion
-            }
+            Self::RoleAdditionUnsupported
+            | Self::ExactMessageRecipientUnsupported
+            | Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded
             | Self::WaitPreparationDeadlineExceeded(_)
             | Self::FormationReportReaderExpired
@@ -887,6 +892,8 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     direct_delivery_supported: bool,
+    codex_delivery_checks_supported: bool,
+    codex_awaiting_pickup_supported: bool,
     direct_receipts: Arc<Mutex<Vec<DirectReceiptWatch>>>,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
@@ -1126,6 +1133,15 @@ impl ConnectedWorker {
     /// Whether both peers support Messages sent directly to the current pane.
     pub const fn supports_direct_delivery(&self) -> bool {
         self.direct_delivery_supported
+    }
+
+    pub const fn supports_codex_delivery_checks(&self) -> bool {
+        self.codex_delivery_checks_supported
+    }
+
+    /// Whether the Server can record queue evidence without settling the offer.
+    pub const fn supports_codex_awaiting_pickup(&self) -> bool {
+        self.codex_awaiting_pickup_supported
     }
 
     /// Correlate prompt evidence with the current native submission.
@@ -2364,6 +2380,7 @@ impl Client {
             capabilities.push(direct);
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
+            capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY);
             if self.seating_notices {
                 capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
             }
@@ -2451,6 +2468,15 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == direct),
+            codex_delivery_checks_supported: capabilities.contains(&direct)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY
+                }),
+            codex_awaiting_pickup_supported: response
+                .peer
+                .capabilities
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY),
             direct_receipts: Arc::default(),
             retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
                 && response
@@ -3277,10 +3303,12 @@ impl Client {
                 .iter()
                 .any(|capability| capability == required)
         {
-            return Err(if required == azami_protocol::ROLE_ADDITION_CAPABILITY {
-                ClientError::RoleAdditionUnsupported
-            } else {
-                ClientError::ProtocolIncompatible
+            return Err(match required {
+                azami_protocol::ROLE_ADDITION_CAPABILITY => ClientError::RoleAdditionUnsupported,
+                azami_protocol::EXACT_MESSAGE_RECIPIENT_CAPABILITY => {
+                    ClientError::ExactMessageRecipientUnsupported
+                }
+                _ => ClientError::ProtocolIncompatible,
             });
         }
         Ok((version, response))
@@ -3716,12 +3744,15 @@ impl OriginTransport {
         .with_root_certificates(roots)
         .with_no_client_auth();
         // All requests originate from the validated URI, and redirects never reach the connector.
+        let mut tcp = HttpConnector::new();
+        tcp.enforce_http(false);
+        tcp.set_nodelay(true);
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_or_http()
             .enable_http1()
             .enable_http2()
-            .build();
+            .wrap_connector(tcp);
         let mut builder = HyperClient::builder(TokioExecutor::new());
         builder.retry_canceled_requests(false);
         Ok(Self {

@@ -211,10 +211,11 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL smoke tests covering
-reports, coordinator Role additions, cross-Team Messages, lists from
-Member seats, Task completion, Team changes, waits for open Tasks, and
-coordinator announcements.
+CI prepares separate, empty databases for PostgreSQL smoke tests and
+experiments. Use the [workspace job's database setup and environment](../.github/workflows/ci.yml)
+for the full list of targets. The round-trip trials use separate databases
+for empty, many-Team, and active-Team fixtures. The shared-entry lock tests
+and the Member and coordinator rebind smoke tests each have their own target.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
 fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
 handshake, `AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL` for native

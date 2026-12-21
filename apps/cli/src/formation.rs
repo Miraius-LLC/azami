@@ -2392,6 +2392,11 @@ impl InboxArgs {
                 )
                 .map_err(Failure::OutputFailed)?;
                 if !all {
+                    for recovery in &entry.delivery_recovery {
+                        if recovery.state != "recovered" {
+                            RecoveryOutput::from(recovery).write(&mut output, language)?;
+                        }
+                    }
                     continue;
                 }
             }
@@ -4141,6 +4146,44 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_task_list_shows_the_current_delivery_failure() {
+        use super::{InboxArgs, Language};
+
+        let page = azami_client::ReadInboxResponse {
+            entries: vec![azami_client::InboxEntry {
+                assignment_id: "task:still-waiting".into(),
+                assignee_member_id: "reviewer".into(),
+                task_status: "open".into(),
+                summary: "Read the fixture".into(),
+                sequence: 1,
+                delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
+                    task_id: "task:still-waiting".into(),
+                    current_delivery_id: "delivery:still-waiting".into(),
+                    state: "blocked".into(),
+                    reason_code: "binding_changed".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut text = Vec::new();
+        InboxArgs::render_page(
+            page,
+            "azami task list",
+            false,
+            false,
+            &mut text,
+            false,
+            Language::English,
+        )
+        .unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("Read the fixture"));
+        assert!(text.contains("binding_changed"));
+    }
+
     #[test]
     fn operator_create_origin_suggestion_preserves_values_and_language() {
         use super::*;

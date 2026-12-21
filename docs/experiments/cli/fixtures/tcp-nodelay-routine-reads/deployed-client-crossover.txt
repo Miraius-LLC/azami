@@ -1,0 +1,16 @@
+azami azami 0.0.3-dev (commit 01035c36bdf8322acb9668f51d2ed85b83adadae; sour
+azami.prev azami 0.0.3-dev (commit 72d95cee2fa35f23d7009813b405af4e1b1ef105; sour
+6:14  up 21:54, 3 users, load averages: 7.21 15.79 17.20
+member list   before p50    180  p90    479  min    64
+member list   after  p50     29  p90    328  min    24
+  failed 0
+member show   before p50     85  p90    255  min    79
+member show   after  p50     42  p90    277  min    35
+  failed 0
+task list     before p50    117  p90    496  min    69
+task list     after  p50     34  p90    268  min    26
+  failed 0
+message list  before p50    122  p90    543  min    68
+message list  after  p50     29  p90    396  min    24
+  failed 0
+6:15  up 21:55, 3 users, load averages: 9.90 15.48 17.03

@@ -148,6 +148,10 @@ impl Fixture {
             command.arg("start");
         }
         let log = path.join("native-delivery-server.log");
+        let lost_outcome = path.join("lose-direct-outcome-ack");
+        if lost_outcome.exists() {
+            command.env("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK", lost_outcome);
+        }
         let output = if log.exists() {
             Stdio::from(std::fs::OpenOptions::new().append(true).open(log).unwrap())
         } else {
@@ -3708,6 +3712,72 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert!(!status.success(), "{lookup}");
     assert_eq!(lookup["code"], "message_outcome_pending");
 
+    // The coordinator is still recorded in the ledger, but the live pane
+    // now belongs to another session. Only the explicit send may wait for it.
+    let changed = fixture.socket.with_file_name("fixture-review-session");
+    let observe_review = async |session: &str| {
+        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                if view.panes.iter().any(|pane| {
+                    pane.pane.pane_id == REVIEW_PANE
+                        && pane.binding_revision.is_some()
+                        && pane.pane.session.session_id == expected
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Worker publishes the new review session");
+    };
+    std::fs::write(&changed, "replacement-review-session").unwrap();
+    observe_review("replacement-review-session").await;
+    let (status, sent) = fixture
+        .invoke_from(binary, PANE, &args, Some(TEXT), true)
+        .await;
+    assert!(status.success(), "{sent}");
+    assert_eq!(sent["result"]["recorded"], 1, "{sent}");
+    let skipped = serde_json::json!([DESTINATION]);
+    assert_eq!(sent["result"]["skipped_unseated_teams"], skipped);
+    let (status, refused) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--all", "--team", TEAM],
+            Some(TEXT),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{refused}");
+    assert_eq!(refused["code"], "message_audience_empty");
+    assert_eq!(refused["skipped_unseated_teams"], skipped);
+    let explicit = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "write", DESTINATION, "--team", TEAM],
+        Some(TEXT),
+    )
+    .await;
+    assert_eq!(explicit["result"]["recipient_team_id"], DESTINATION);
+    std::fs::remove_file(&changed).unwrap();
+    observe_review(REVIEW_SESSION).await;
+    let id = sent["result"]["command_id"].as_str().unwrap();
+    let (status, lookup) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--operator", "--command-id", id],
+            None,
+            true,
+        )
+        .await;
+    assert!(status.success(), "{lookup}");
+    assert_eq!(lookup["result"]["skipped_unseated_teams"], skipped);
+
     // Let the real Server seal a refused preparation before losing its reply.
     // Closing a pinned recipient after Prepare gives a deterministic refusal.
     let storage = azami_storage::Storage::connect(&fixture.database_url)
@@ -7211,6 +7281,11 @@ async fn check_member_rebind(database: Option<&str>) {
     herdr.abort();
     let _ = herdr.await;
     std::fs::remove_file(&fixture.socket).unwrap();
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
     let replacement =
         start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "review-replacement");
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
@@ -7232,6 +7307,11 @@ async fn check_member_rebind(database: Option<&str>) {
     })
     .await
     .unwrap();
+    let successor_window = observations
+        .iter()
+        .find(|view| view.pane.pane_id == SUCCESSOR_PANE)
+        .and_then(|view| view.pane.window_id.clone())
+        .expect("the replacement Worker observes the new seat window");
     for seat in &mut seats {
         let current = observations
             .iter()
@@ -7387,6 +7467,14 @@ async fn check_member_rebind(database: Option<&str>) {
     let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
     assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
     assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
+    let seats = storage
+        .direct_seats_for_team(&azami_formation::RunId(TEAM.into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        seats["reviewer"].2.as_deref(),
+        Some(successor_window.as_str())
+    );
     assert_eq!(
         restored["result"]["registered_deliveries"][0]["task_id"],
         "task:fixture-non-submission"
@@ -7394,6 +7482,10 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(
         restored["result"]["registered_deliveries"][0]["state"],
         "input_unconfirmed_at_registration"
+    );
+    assert_eq!(
+        restored["result"]["registered_deliveries"][1]["task_id"],
+        "task:matrix-task"
     );
     assert!(
         restored["result"]["next_commands"][1]
@@ -7412,7 +7504,7 @@ async fn check_member_rebind(database: Option<&str>) {
     );
     assert_eq!(
         restored["result"]["unsent_task_ids"],
-        serde_json::json!(["task:fixture-unresolved", "task:matrix-task"])
+        serde_json::json!(["task:fixture-unresolved"])
     );
     assert!(
         restored["result"]["next_commands"][0]
@@ -7471,7 +7563,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.status.success(), "{text:?}");
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("立て直した席"));
-    assert!(text.contains("task:matrix-task"));
+    assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
     let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
@@ -7502,15 +7594,21 @@ async fn check_member_rebind(database: Option<&str>) {
                 predecessor,
                 destination,
                 delivery,
+                before_admission,
             } => {
-                assert_eq!(
-                    restored["result"]["registered_deliveries"][0]["delivery_id"],
-                    delivery.0
+                assert!(
+                    restored["result"]["registered_deliveries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|registered| registered["delivery_id"] == delivery.0)
                 );
                 Some((
                     predecessor.0.as_str(),
                     destination.pane_id.as_str(),
                     row.entry.causation_id.as_deref(),
+                    *before_admission,
+                    row.schema_version,
                 ))
             }
             _ => None,
@@ -7518,11 +7616,22 @@ async fn check_member_rebind(database: Option<&str>) {
         .collect::<Vec<_>>();
     assert_eq!(
         rebound,
-        [(
-            "delivery:fixture-non-submission",
-            SUCCESSOR_PANE,
-            Some("member-rebind:fixture-rebind")
-        )]
+        [
+            (
+                "delivery:fixture-non-submission",
+                SUCCESSOR_PANE,
+                Some("member-rebind:fixture-rebind"),
+                false,
+                1
+            ),
+            (
+                "delivery:matrix-task",
+                SUCCESSOR_PANE,
+                Some("member-rebind:fixture-rebind"),
+                true,
+                2
+            ),
+        ]
     );
 
     stop(&mut worker).await;
@@ -8095,6 +8204,50 @@ async fn current_worker_delivers_on_the_previous_server() {
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, Path::new(CURRENT), herdr).await;
     send_fixture_direct_message(&fixture, &old, "New Worker on the previous Server").await;
     await_fixture_native_input(&capture, "New Worker on the previous Server").await;
+
+    let current = Path::new(CURRENT);
+    let sent_args = ["message", "list", "--sent", "--team", TEAM];
+    let recorded_count = || async {
+        let list = successful_member(&fixture, current, PANE, &sent_args, None).await;
+        list["messages"].as_array().unwrap().len()
+    };
+    let before = recorded_count().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    let (status, refusal) = fixture
+        .invoke_from(
+            current,
+            PANE,
+            &[
+                "message",
+                "write",
+                "member",
+                "--member-id",
+                "reviewer",
+                "--team",
+                TEAM,
+            ],
+            Some("Do not downgrade an exact recipient to a selector."),
+            false,
+        )
+        .await;
+    let calls = trace.take_all();
+    assert!(calls.contains(&HANDSHAKE), "{calls:?}");
+    assert!(!calls.contains(&PREPARE_ENTRY), "{calls:?}");
+    assert!(!calls.contains(&EXECUTE_ENTRY), "{calls:?}");
+    assert_eq!(status.code(), Some(13), "{refusal}");
+    assert_eq!(refusal["code"], "client_protocol_incompatible", "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("update the Server"),
+        "{refusal}"
+    );
+    assert_eq!(recorded_count().await, before);
+    send_fixture_direct_message(&fixture, current, "New CLI with an ordinary recipient").await;
+    await_fixture_native_input(&capture, "New CLI with an ordinary recipient").await;
+
     stop(&mut worker).await;
     native.process.kill().await.unwrap();
     stop(&mut fixture.server).await;
@@ -8105,7 +8258,7 @@ async fn current_worker_delivers_on_the_previous_server() {
 async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     let current = Path::new(CURRENT);
     let body = "The joined Worker sent the whole body on the native route.";
-    for (provider, route, lose_reply, no_reader) in [
+    for (provider, route, lose_reply, drop_from_queue) in [
         ("claude", "session_socket", false, false),
         ("codex", "session_queue", false, false),
         ("codex", "session_queue", true, false),
@@ -8119,8 +8272,13 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         if lose_reply {
             std::fs::write(root.join("home/lose-native-reply"), b"").unwrap();
         }
-        if no_reader {
-            std::fs::write(root.join("home/no-queue-reader"), b"").unwrap();
+        if provider == "codex" {
+            std::fs::write(root.join("home/track-reviewer-queue"), b"").unwrap();
+            std::fs::write(
+                root.join("fixture-leader-session"),
+                "b7f50e36-032b-4f94-ac73-5fafe2712690",
+            )
+            .unwrap();
         }
         std::fs::write(&log, b"").unwrap();
         fixture.restart(current).await;
@@ -8144,7 +8302,69 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
         let sent = send_fixture_direct_message(&fixture, current, body).await;
         await_fixture_native_input(&capture, body).await;
-        if lose_reply {
+        let sender = sent["result"]["source_member_id"].as_str().unwrap();
+        let reply_command =
+            format!("azami message write member --member-id='{sender}' --team='{TEAM}'");
+        assert!(
+            std::fs::read_to_string(&capture)
+                .unwrap()
+                .contains(&reply_command),
+            "native input should include the full reply address"
+        );
+        let command = sent["result"]["command_id"].as_str().unwrap();
+        let message_id = format!("message:{command}");
+        let delivery_id = format!("delivery:{message_id}");
+        let notice_id = format!("non-delivery:{delivery_id}");
+        let list = ["message", "list", "--sent", "--team", TEAM];
+        if provider == "codex" && !lose_reply {
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let sent = successful_member(&fixture, current, PANE, &list, None).await;
+                    let row = &sent["messages"][0];
+                    if row["reason"] == "codex_queued" {
+                        assert_eq!(row["message_id"], message_id);
+                        assert_eq!(row["delivery_stage"], "waiting", "{sent}");
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the sent list should show that Codex is waiting to pick up the Message");
+            let output = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["--lang", "en"])
+                .args(list)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.contains("Accepted into the Codex queue"), "{stdout}");
+            assert!(
+                stdout.contains("Waiting for the conversation to start reading it"),
+                "{stdout}"
+            );
+            if !drop_from_queue {
+                await_fixture_native_input(
+                    &fixture
+                        .directory
+                        .path()
+                        .join("home/reconciled-native-queue"),
+                    &delivery_id,
+                )
+                .await;
+            }
+            assert!(
+                !std::fs::read_to_string(&capture)
+                    .unwrap()
+                    .contains(&notice_id)
+            );
+            std::fs::remove_file(fixture.directory.path().join("home/reviewer-queue")).unwrap();
+        }
+        if provider == "codex" && !drop_from_queue {
             let root = fixture.directory.path();
             let input = std::fs::read_to_string(&capture).unwrap();
             let queue: serde_json::Value =
@@ -8196,7 +8416,9 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 output.status.success() && output.stderr.is_empty(),
                 "{output:?}"
             );
-            std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+            if lose_reply {
+                std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+            }
         }
         timeout(Duration::from_secs(10), async {
             loop {
@@ -8206,13 +8428,14 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .any(|entry| {
                         let fields = &entry["fields"];
-                        if lose_reply {
+                        if provider == "codex" && !drop_from_queue {
                             fields["event"] == "direct_delivery_started"
+                                && fields["delivery_id"] == delivery_id
                         } else {
                             fields["event"] == "direct_delivery_outcome"
                                 && fields["route"] == route
-                                && fields["handed_off"] == !no_reader
-                                && fields["codex_queued"] == (provider == "codex" && !no_reader)
+                                && fields["handed_off"] == !drop_from_queue
+                                && fields["delivery_id"] == delivery_id
                         }
                     })
                 {
@@ -8228,7 +8451,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 std::fs::read_to_string(&log).unwrap()
             )
         });
-        let command = sent["result"]["command_id"].as_str().unwrap();
         let delivery = successful_member(
             &fixture,
             current,
@@ -8239,22 +8461,102 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         .await;
         assert_eq!(
             delivery["result"]["notice_state"],
-            if no_reader { "pending" } else { "received" }
+            if drop_from_queue {
+                "pending"
+            } else {
+                "received"
+            }
         );
         assert_eq!(
             delivery["result"]["delivery_stage"],
-            if no_reader {
+            if drop_from_queue {
                 "unknown"
-            } else if lose_reply {
+            } else if provider == "codex" {
                 "started"
             } else {
                 "handed_off"
             }
         );
-        if provider == "codex" && !lose_reply && !no_reader {
-            assert_eq!(delivery["result"]["notice_reason"], "codex_queued");
-        } else {
-            assert!(delivery["result"]["notice_reason"].is_null());
+        assert!(delivery["result"]["notice_reason"].is_null());
+        if provider == "codex" {
+            let sent = successful_member(&fixture, current, PANE, &list, None).await;
+            let row = &sent["messages"][0];
+            assert_eq!(row["message_id"], message_id);
+            assert_eq!(
+                row["delivery_stage"],
+                if drop_from_queue {
+                    "unknown"
+                } else {
+                    "started"
+                }
+            );
+            assert_ne!(row["reason"], "codex_queued");
+            if drop_from_queue {
+                await_fixture_native_input(&capture, &notice_id).await;
+            }
+            let inputs: Vec<serde_json::Value> = std::fs::read_to_string(&capture)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input["params"]["clientUserMessageId"] == delivery_id)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input["params"]["clientUserMessageId"] == notice_id)
+                    .count(),
+                usize::from(drop_from_queue)
+            );
+        }
+        if provider == "claude" {
+            let read = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", REVIEW_PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["message", "read", &message_id, "--team", TEAM])
+                .output()
+                .await
+                .unwrap();
+            assert!(read.status.success(), "{read:?}");
+            let stdout = String::from_utf8(read.stdout).unwrap();
+            assert!(stdout.contains(&reply_command), "{stdout}");
+            assert!(stdout.contains(body), "{stdout}");
+            let sent_read = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["message", "read", &message_id, "--team", TEAM])
+                .output()
+                .await
+                .unwrap();
+            assert!(sent_read.status.success(), "{sent_read:?}");
+            assert_eq!(
+                String::from_utf8(sent_read.stdout).unwrap().trim_end(),
+                body
+            );
+            let reply = successful_member(
+                &fixture,
+                current,
+                REVIEW_PANE,
+                &[
+                    "message",
+                    "write",
+                    "member",
+                    "--member-id",
+                    sender,
+                    "--team",
+                    TEAM,
+                ],
+                Some("Reply to the original sender"),
+            )
+            .await;
+            assert_eq!(reply["result"]["recipient_member_id"], sender);
         }
         stop(&mut worker).await;
         if lose_reply {
@@ -8280,6 +8582,255 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         stop(&mut fixture.server).await;
         herdr.abort();
     }
+}
+
+#[tokio::test]
+async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notice() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start(binary, false).await;
+    let root = fixture.directory.path().to_owned();
+    let outcome_marker = root.join("lose-direct-outcome-ack");
+    let log = root.join("native-delivery-server.log");
+    for file in [
+        &outcome_marker,
+        &log,
+        &root.join("native-delivery-windows"),
+        &root.join("home/track-reviewer-queue"),
+    ] {
+        std::fs::write(file, b"").unwrap();
+    }
+    std::fs::write(
+        root.join("fixture-leader-session"),
+        "b7f50e36-032b-4f94-ac73-5fafe2712690",
+    )
+    .unwrap();
+    fixture.restart(binary).await;
+    install_fixture_codex(&root);
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        None,
+        "fixture",
+        REVIEW_SESSION,
+        None,
+    );
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let body = "Codex picked this up without emitting a start receipt.";
+    let sent = send_fixture_direct_message(&fixture, binary, body).await;
+    let message = format!("message:{}", sent["result"]["command_id"].as_str().unwrap());
+    let delivery = format!("delivery:{message}");
+    let notice = format!("non-delivery:{delivery}");
+    let original_sender = sent["result"]["source_member_id"].as_str().unwrap();
+    let capture = root.join("home/native-input");
+    await_fixture_native_input(&capture, body).await;
+    await_fixture_native_input(&root.join("home/reconciled-native-queue"), &delivery).await;
+
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+        .await
+        .unwrap();
+    let sender = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers()
+    .with_direct_delivery()
+    .connect_input_worker(
+        WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            ..Default::default()
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    let mut notices = sender.subscribe_deliveries().await.unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let seat = azami_formation::SeatBinding {
+        node_id: enrollment.node_id,
+        pane_id: "remote-notice-pane".into(),
+        session_id: "remote-notice-session".into(),
+        window_id: Some("remote-notice-window".into()),
+    };
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        &storage,
+        TEAM,
+        original_sender,
+        &seat,
+    )
+    .await
+    .unwrap();
+    sender
+        .report_observations(
+            1,
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: seat.pane_id.clone(),
+                    window_id: seat.window_id.clone(),
+                    session: ObservedSession {
+                        session_id: seat.session_id,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
+
+    // End the period in which the shared queue can show that it has the input.
+    // Keep the sender's offer unconsumed on the second Node.
+    std::fs::remove_file(root.join("home/reviewer-queue")).unwrap();
+    let receive_notice = async |stream: &mut azami_client::DeliverySubscription| {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let offer = stream.receive().await.unwrap().unwrap();
+                if offer.delivery_id == notice {
+                    return offer;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let offer = receive_notice(&mut notices).await;
+    assert_eq!(offer.pane_id, seat.pane_id);
+    assert_eq!(
+        offer.action.as_known(),
+        Some(azami_client::DeliveryAction::DirectHandOff)
+    );
+    stop(&mut worker).await;
+
+    let delivery_events = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|entry| entry["fields"]["delivery_id"] == delivery)
+            .filter_map(|entry| entry["fields"]["event"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let prior_events = delivery_events().len();
+    let (_daemon_socket, daemon) = fixture_codex_history_socket(&root, delivery.clone()).await;
+    std::fs::write(&outcome_marker, &delivery).unwrap();
+    let counts = azami_storage::test_fixtures::direct_delivery_row_counts(&storage)
+        .await
+        .unwrap();
+    let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
+    let withdraw = receive_notice(&mut notices).await;
+    assert_eq!(
+        withdraw.action.as_known(),
+        Some(azami_client::DeliveryAction::WithdrawDirect)
+    );
+    assert!(
+        !outcome_marker.exists(),
+        "the outcome commit acknowledgement was dropped"
+    );
+    assert!(
+        timeout(Duration::from_millis(150), notices.receive())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        &delivery_events()[prior_events..],
+        [
+            "direct_delivery_commit_recovered",
+            "direct_delivery_outcome"
+        ],
+    );
+    assert_eq!(
+        std::fs::read_to_string(&capture).unwrap().lines().count(),
+        1
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::direct_delivery_row_counts(&storage)
+            .await
+            .unwrap(),
+        counts
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    daemon.abort();
+    herdr.abort();
+}
+
+struct FixtureSocketPath(PathBuf);
+
+impl Drop for FixtureSocketPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn fixture_codex_history_socket(
+    root: &Path,
+    delivery: String,
+) -> (FixtureSocketPath, tokio::task::JoinHandle<()>) {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let alias = root.join("home/.codex/app-server-control/app-server-control.sock");
+    std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let endpoint = azami_worker::native_input::codex_protected_socket_path(&alias).unwrap();
+    match std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(endpoint.parent().unwrap())
+    {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => panic!("prepare the fixture socket directory: {error}"),
+    }
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let path = FixtureSocketPath(endpoint);
+    std::os::unix::fs::symlink(&path.0, &alias).unwrap();
+    let daemon = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let delivery = delivery.clone();
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let result = match request["method"].as_str().unwrap() {
+                        "initialize" => json!({}),
+                        "initialized" => continue,
+                        "thread/read" => json!({"thread": {
+                            "id": request["params"]["threadId"], "status": {"type": "idle"}
+                        }}),
+                        "thread/queue/list" => json!({"data": []}),
+                        "thread/turns/list" => {
+                            assert_eq!(request["params"]["threadId"], REVIEW_SESSION);
+                            json!({"data":[{"itemsView":"summary","items":[
+                                {"type":"userMessage","clientId":delivery}
+                            ]}],"nextCursor":null})
+                        }
+                        method => panic!("unexpected history fixture RPC {method}"),
+                    };
+                    socket
+                        .send(Message::Text(
+                            json!({"id":request["id"],"result":result})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    (path, daemon)
 }
 
 #[tokio::test]
@@ -8413,6 +8964,20 @@ async fn await_fixture_native_input(capture: &Path, body: &str) {
 
 #[tokio::test]
 async fn codex_fixture_exits_when_its_home_is_removed_while_withholding_a_reply() {
+    let (directory, child, _input) = codex_fixture_withheld_reply().await;
+    directory.close().unwrap();
+    assert_fixture_codex_exits(child).await;
+}
+
+#[tokio::test]
+async fn codex_fixture_exits_on_parent_pipe_eof_while_withholding_a_reply() {
+    let (directory, child, input) = codex_fixture_withheld_reply().await;
+    drop(input);
+    assert_fixture_codex_exits(child).await;
+    assert!(directory.path().join("home/lose-native-reply").is_file());
+}
+
+async fn codex_fixture_withheld_reply() -> (TempDir, Child, tokio::process::ChildStdin) {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -8440,10 +9005,13 @@ async fn codex_fixture_exits_when_its_home_is_removed_while_withholding_a_reply(
         .unwrap();
     await_fixture_native_input(&home.join("native-input"), "fixture reply withheld").await;
 
-    directory.close().unwrap();
+    (directory, child, input)
+}
+
+async fn assert_fixture_codex_exits(mut child: Child) {
     let status = timeout(Duration::from_secs(2), child.wait())
         .await
-        .expect("fake Codex should exit when the fixture is removed")
+        .expect("fake Codex should exit when the fixture or its input is gone")
         .unwrap();
     assert!(status.success(), "{status}");
 }
@@ -8484,22 +9052,39 @@ case "$*" in
         IFS= read -r queue
         ;;
       *'"method":"thread/queue/list"'*)
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/reviewer-queue" ] && IFS= read -r queued < "$HOME/reviewer-queue"; then
+          printf '%s\n' "$queued" >> "$HOME/reconciled-native-queue"
+          printf '{"id":3,"result":{"data":[{"clientUserMessageId":"%s","input":[]}]}}\n' "$queued"
+          exit 0
+        fi
         printf '%s\n' '{"id":3,"result":{"data":[]}}'
         IFS= read -r history
-        case "$history" in *'"method":"thread/read"'*'"includeTurns":true'*) ;; *) exit 1 ;; esac
         status=idle
         if [ -f "$HOME/reviewer-busy" ]; then status=active; fi
-        printf '{"id":4,"result":{"thread":{"id":"%s","status":{"type":"%s"},"turns":[]}}}\n' "$thread" "$status"
+        case "$history" in
+          *'"method":"thread/turns/list"'*)
+            printf '%s\n' '{"id":4,"result":{"data":[],"nextCursor":null}}'
+            IFS= read -r history
+            case "$history" in *'"method":"thread/read"'*'"includeTurns":false'*) ;; *) exit 1 ;; esac
+            printf '{"id":5,"result":{"thread":{"id":"%s","status":{"type":"%s"}}}}\n' "$thread" "$status"
+            queue_id=6
+            ;;
+          *'"method":"thread/read"'*'"includeTurns":true'*)
+            printf '{"id":4,"result":{"thread":{"id":"%s","status":{"type":"%s"},"turns":[]}}}\n' "$thread" "$status"
+            queue_id=5
+            ;;
+          *) exit 1 ;;
+        esac
         IFS= read -r queue
         case "$queue" in *'"method":"thread/queue/list"'*) ;; *) exit 1 ;; esac
-        printf '%s\n' '{"id":5,"result":{"data":[]}}'
+        printf '{"id":%s,"result":{"data":[]}}\n' "$queue_id"
         IFS= read -r queue || exit 0
         ;;
     esac
     case "$queue" in
       *'"method":"thread/read"'*'"includeTurns":false'*|*'"includeTurns":false'*'"method":"thread/read"'*)
         status=active
-        if [ -f "$HOME/no-queue-reader" ]; then status=notLoaded; fi
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/track-reviewer-queue" ]; then status=idle; fi
         printf '{"id":6,"result":{"thread":{"id":"%s","status":{"type":"%s"}}}}\n' "$thread" "$status"
         IFS= read -r queue || exit 0
         ;;
@@ -8507,11 +9092,26 @@ case "$*" in
     case "$queue" in *'"method":"thread/queue/add"'*"\"threadId\":\"$thread\""*) ;; *) exit 1 ;; esac
     lose_reply=no
     if [ -f "$HOME/lose-native-reply" ]; then lose_reply=yes; fi
+    if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/track-reviewer-queue" ]; then
+      queued=${queue#*'"clientUserMessageId":"'}
+      quote='"'
+      printf '%s\n' "${queued%%$quote*}" > "$HOME/reviewer-queue"
+    fi
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
-      # The test may exit before signaling the lost reply.
-      while [ -d "$HOME" ] && [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
-      exit 0
+      # Replace the fixture process so parent EOF also ends the withheld reply.
+      HOME=/var/empty exec /usr/bin/python3 -c '
+import os
+import select
+import sys
+from pathlib import Path
+
+home = Path(sys.argv[1])
+while (home / "lose-native-reply").is_file() and not (home / "drop-native-reply").exists():
+    readable, _, _ = select.select([0], [], [], 0.01)
+    if readable and not os.read(0, 4096):
+        break
+' "$HOME"
     fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;

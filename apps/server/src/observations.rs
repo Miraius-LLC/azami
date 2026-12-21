@@ -309,7 +309,7 @@ impl ObservationProjection {
         !self.current
             || matches!(self.pane(pane_id), PaneView::Current(pane)
             if pane.observation.owned_launch.is_none()
-                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only))
+                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only || (self.stock_codex_retired && session.is_stock_codex())))
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
@@ -597,6 +597,26 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn a_missing_pane_is_pending_until_a_conversation_is_observed() {
+        let mut projection = current_projection();
+        assert!(!projection.input_observation_pending(PANE));
+        projection.report(NODE, GENERATION, 2, ObservationReport::Snapshot(vec![]));
+        assert!(projection.input_observation_pending(PANE));
+        projection.report(
+            NODE,
+            GENERATION,
+            3,
+            ObservationReport::Snapshot(vec![observed_pane("another-session")]),
+        );
+        assert!(!projection.input_observation_pending(PANE));
+        assert!(
+            projection
+                .current_input_binding_revision(NODE, PANE, SESSION)
+                .is_none()
+        );
     }
 
     #[test]

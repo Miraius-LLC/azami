@@ -51,8 +51,10 @@ of the dispatch queue.
 
 If seating changes immediately after claim, the old window can receive the
 body once and the new seat still receives it.
-When a Report returns to the same window, an old outcome for that window
-can settle the new offer because the body already reached that window.
+An Outcome applies to the exact offer and the seat placement it selected,
+even when a replacement uses the same window. An older Worker can report
+by window alone when that window has only had one offer for the Delivery
+on the connection.
 
 A transient dispatch failure wakes a retry only after failure. The retry
 backs off and ends when dispatch succeeds or the Worker disconnects.
@@ -80,10 +82,30 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
 
+Task delivery can remain pending across a Worker reconnect. An explicit
+blocking outcome records one direct coordinator notice keyed by the Task.
+Storage checks and renders Task failure notices from a read snapshot, then
+checks the last Event sequence under the writer before claiming or deleting
+the notice. Pending Task failure notices follow the coordinator in the
+seating transaction, with the former offer invalidated. A Worker replacement
+reconciles an uncertain offer to the same coordinator without another input.
+Temporary observation gaps, Worker downtime, and capacity limits remain
+waiting outcomes.
+
+For a newly recorded placement, the Server can keep the window identity
+from the matching Worker observation. A window mark belongs to the specific
+placement Event. A retried seating command does not mark older placements.
+
+Rebind registers a successor for a Task that was deferred before input
+admission. The existing deferred-delivery scan checks the new placement before
+it offers the successor. Upgrade all Ledger readers to support
+`delivery_rebound_registered` v2 before enabling writes of pre-admission
+successors. The v1 event still requires confirmed non-submission after admission.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
-  started. An idle or unverified Codex conversation needs pickup evidence
-  before queue acceptance can settle the delivery.
+  started. A queued or steered Codex Message needs pickup evidence
+  before the delivery is settled.
 - **Not handed off**: the row stays `waiting`. The Server tells the sender
   once, with the reason, through the same path. A failed notice does not
   create another notice.
@@ -92,15 +114,27 @@ outcomes. Historical Reports do not produce new offers at upgrade.
   The sender can receive one unknown notice through the existing
   non-delivery path and check the current stage with `azami message list --sent`.
 
+When a Message is handed off or its turn starts, the Server excludes its
+pending failure notice from selection and claim. The same Ledger write
+marks an unoffered notice as suppressed. The Server withdraws an
+outstanding notice offer so the Worker can stop before input. Delivery rows
+stay in the Ledger. If a Message outcome commit loses its acknowledgement,
+the Server checks the committed row against the authenticated offer before
+replying. A confirmed outcome completes the offer and withdraws any
+outstanding failure notice without another input or Ledger write. A
+repeated confirmation of the same offer uses the same check.
+
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client
 message ID or delivery reference in conversation history establishes handoff.
-A match in the queue leaves pickup unconfirmed. Codex
-can dequeue the input before the prompt hook finishes and before the user
-message appears in history. Empty or idle observations leave the outcome
-unknown. A matching start hook can also confirm input from the original
-conversation after a Worker replacement. Only an existing, definitive
+For Messages, a queue match or an active conversation keeps the offer unresolved
+without a sender notice. Codex can dequeue the input before the prompt hook
+finishes and before the user message appears in history. If the original
+conversation is idle and neither queue nor history contains the Message, or the
+window or endpoint can no longer be verified, the Worker reports the outcome as
+unknown through the existing notice path. A matching start hook can also
+confirm input from the original conversation after a Worker replacement. Only an existing, definitive
 pre-input failure can follow the ordinary input retry path. A fresh
 reference for a different conversation in the same window can be offered
 after the prior attempt is definitively refused. The Worker keeps an offer
@@ -167,10 +201,20 @@ A steer acknowledgement shows that the window accepted the Message.
 Codex 0.179.0 runs the installed Azami `UserPromptSubmit` hook for steered
 input as well as newly queued turns. The existing hook supplies the started
 receipt. A history `clientId` can corroborate that the input was recorded.
-A steer acknowledgement leaves the outcome unknown while the Worker
-checks for the hook or a matching history entry. If the turn ends before
-either records the input, the sender can use the unknown notice to decide
-whether to send a new Message.
+A steer acknowledgement keeps the offer unresolved while the Worker checks
+for the hook or a matching history entry. If the conversation becomes idle
+with no matching queue or pickup evidence, the sender receives the ordinary
+unknown notice and can check the current stage before sending a new Message.
+
+For Codex reconciliation, the Worker looks for positive pickup evidence in
+recent turn summaries when the App Server supports paginated reads. It
+checks the same client ID or final delivery reference used for full history.
+An unmatched summary or a scan stopped at the page limit leaves input
+unknown. A complete history with no match returns no pickup only when the
+queue is empty on both sides and the thread is idle. A Server without
+pagination still uses the bounded full-history read. The check never sends
+input. Up to two history scans are allowed per offer. Incomplete evidence
+ends local polling for that offer.
 
 ## Terminal fallback
 
@@ -210,7 +254,27 @@ subject to the existing reconciliation.
 Before adding to the queue, the Worker checks whether the selected App Server
 reports that conversation as active. For active conversations, keep the distinct
 queue acceptance route and the previous handoff stage for JSON consumers. An
-idle, unloaded, or unverified conversation stays unconfirmed after queue
+idle or unverified conversation stays unconfirmed after queue
 acceptance until the existing start Receipt or history confirms pickup. The
 sender can ask the recipient to reopen the original conversation and check the
 existing delivery before resending.
+
+When a Unix App Server reports the exact thread as unloaded before Message
+input, the Worker ends the offer without submitting. The Server keeps the
+waiting row and sends a bodyless recovery check on the existing heartbeat,
+with one read per window and conversation. The Worker runs the check
+independently of the input queue, even when the same Message has a fresh
+body offer. The `worker.codex-delivery-checks-v2` capability selects the
+`codex_check` outcome field. A foreground Codex TUI may own the
+conversation in a separate App Server while the shared daemon reports it
+as unloaded. When the Worker verifies that foreground conversation, it
+can use the shared queue and still waits for pickup evidence. If the
+conversation is ready, the Server claims a fresh offer in ledger order
+before the Worker attempts input. If the check confirms that the
+conversation is still unloaded, the Server records the existing sender
+notice once. An inconclusive check leaves the Message on hold for the
+next heartbeat without issuing the notice.
+The Worker leaves thread resumption to the recipient's Codex client. The
+loaded-socket requirement survives reoffers and definitive pre-input failures.
+The existing Message sweep registers any missing sender notice when a held
+Message expires.

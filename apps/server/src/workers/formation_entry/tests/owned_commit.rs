@@ -510,7 +510,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
             &proof,
             NAMED_ORIGIN,
             &credential,
-            None,
+            &axum::http::Extensions::new(),
         )
         .await
         .unwrap();
@@ -531,7 +531,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         panic!("recovery must add the seat change and the proven unsubmitted successor");
     };
     assert!(matches!(&successor.entry.event.transition,
-        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination }
+        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination, before_admission: false }
             if delivery.0 == continued.delivery_id
                 && predecessor.0 == "delivery:retired-non-submission"
                 && destination == &replacement));
@@ -1686,13 +1686,14 @@ async fn verify_order(
     } else {
         storage.pause_owned_result_before_gate()
     };
+    let extensions = axum::http::Extensions::new();
     let write = transport.execute_prepared_write(
         command(&command_id),
         &pending,
         &proof,
         NAMED_ORIGIN,
         &credential,
-        None,
+        &extensions,
     );
     let invalidate = async {
         paused.await.unwrap();
@@ -1804,7 +1805,7 @@ async fn verify_order(
                 &held_proof,
                 NAMED_ORIGIN,
                 &credential,
-                None,
+                &axum::http::Extensions::new(),
             )
             .await
             .is_err()

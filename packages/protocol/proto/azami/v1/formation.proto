@@ -113,15 +113,34 @@ message ReportDirectDeliveryOutcomeRequest {
   DirectDeliveryRoute route = 5;
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
+  CodexDeliveryCheck codex_check = 7;
+  // Echo the reference of the direct offer being acknowledged.
+  optional string direct_offer_reference = 8;
+}
+
+message CodexDeliveryCheck {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_HELD_BEFORE_INPUT = 1;
+    STATE_LOADED = 2;
+    STATE_STILL_UNLOADED = 3;
+  }
+  State state = 1;
+  // The expected session in the read-only offer. Omitted for the initial refusal.
+  string session_id = 2;
 }
 
 message ReportDirectDeliveryOutcomeResponse {}
 
 enum DirectDeliveryOutcome {
+  // Retired draft outcomes for the unloaded, ready, and still-unloaded checks.
+  reserved 4 to 6;
   DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
   DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
+  // A Message is queued in Codex and still needs pickup evidence.
+  DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7;
 }
 
 enum DirectDeliveryRoute {
@@ -187,6 +206,8 @@ message PrepareTeamMessage {
     string coordinator_team_id = 2;
     string own_member_id = 3;
     string coordinator_team_name = 5;
+    // A separate destination so older Servers reject it instead of matching a Role.
+    string own_exact_member_id = 6;
     bool all_coordinators = 18;
   }
   bytes body_sha256 = 4 [debug_redact = true];
@@ -248,6 +269,7 @@ message TeamMessageReceipt {
 message CoordinatorAnnouncementReceipt {
   repeated CoordinatorAnnouncementRecipient recipients = 1;
   optional string command_id = 2;
+  repeated string skipped_unseated_teams = 3;
 }
 
 message CoordinatorAnnouncementRecipient {
@@ -777,6 +799,7 @@ message Delivery {
   // The target session verified when the Delivery was registered.
   string expected_session_id = 8;
 
+  // Identifies a read-only recovery check or a direct Codex offer after a hold.
   string recovery_check_id = 9;
   DeliveryPurpose purpose = 10;
   // Monotonic within one optional Team Message notice. Zero for other offers.
@@ -798,6 +821,9 @@ message Delivery {
 
   // Display labels for the fixed first-turn notice. No Task or Message body.
   SeatingNotice seating_notice = 17;
+
+  // Identifies this direct offer, independent of its reusable hook reference.
+  optional string direct_offer_reference = 18;
 }
 
 message SeatingNotice {

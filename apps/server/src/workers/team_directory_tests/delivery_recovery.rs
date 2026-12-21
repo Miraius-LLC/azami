@@ -85,6 +85,7 @@ async fn task_retry_reoffers_only_with_recovery(fixture: &Fixture, run: &RunId) 
             principal(run),
             request.clone(),
             None,
+            None,
         )
         .await
         .unwrap()

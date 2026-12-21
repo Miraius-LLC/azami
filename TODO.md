@@ -18,7 +18,8 @@ This comes before every release item.
   [Codex fresh seats](docs/research/codex-fresh-seat.md)
 - [ ] A sender learns about non-delivery without asking. Close when every
   failure case in the [direct delivery spec](openspec/changes/deliver-directly/specs/direct-delivery/spec.md)
-  passes in an installed environment.
+  passes in an installed environment, including verifying receipt after a lost
+  acknowledgement and withdrawing an undelivered failure notice.
 - [ ] A seat keeps working after its agent restarts or its conversation
   changes. Close when nobody has to bind a seat again in those cases.
 - [ ] Seating several windows at once gives the coordinator the whole

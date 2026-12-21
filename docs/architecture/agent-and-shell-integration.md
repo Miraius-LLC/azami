@@ -62,8 +62,10 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ### Manual Tasks in an owned Codex conversation
 
-On Linux, macOS, and Windows, run `azami agent run codex` in a dedicated
-Herdr pane with a connected, enrolled Worker. On Windows 11 x64, run
+Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
+and macOS, select the owned conversation with
+`azami agent run codex --team TEAM-ID`. On Windows, run
+`azami agent run codex`. On Windows 11 x64, run
 `azami worker start` as a standard user in a separate pane in the same Herdr
 session. When the pane reports that the conversation is ready, use the
 Formation picker from a separate coordinator seat on Linux or macOS to
@@ -348,6 +350,15 @@ Claude's background agent view for a foreground-only setup, set
 foreground attachment before using a prompt.
 [Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
 
+
+## Start Codex with a dedicated App Server
+
+On macOS or Linux, run `azami agent run codex` in a Herdr pane.
+Use `azami agent run codex -- resume THREAD_ID` to reopen a conversation
+in any foreground terminal.
+Azami starts a private listener and closes it with the terminal session.
+Herdr is optional for launch. Azami currently uses Herdr observation to
+route Messages to this listener, including while a Codex turn is active.
 
 ## Start a fresh Claude Code conversation in the same terminal
 

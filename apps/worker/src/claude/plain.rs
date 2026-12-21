@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    io::ErrorKind,
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -28,6 +29,7 @@ use azami_plugin::claude_process::{
 #[derive(Clone, Default)]
 pub(super) struct PlainClaude {
     configs: Arc<Mutex<HashSet<PathBuf>>>,
+    configured: Option<PathBuf>,
     home: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
     changed: Arc<Notify>,
@@ -140,15 +142,13 @@ impl PlainClaude {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute());
-        let configs = std::env::var_os("CLAUDE_CONFIG_DIR")
+        let configured = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|home| home.join(".claude")))
-            .into_iter()
-            .filter(|path| path.is_absolute())
-            .collect();
+            .filter(|path| path.is_absolute());
         Self {
-            configs: Arc::new(Mutex::new(configs)),
+            configured,
             home,
             ..Self::default()
         }
@@ -198,17 +198,24 @@ impl PlainClaude {
     }
 
     async fn routes(&self) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
-        let configs = self
-            .configs
-            .lock()
-            .expect("Claude configuration paths")
-            .clone();
+        let learned = self.configs.clone();
+        let configured = self.configured.clone();
         tokio::task::spawn_blocking(move || {
+            let mut configs = learned.lock().expect("Claude configuration paths").clone();
+            configs.extend(configured);
             let uid = worker_effective_uid().ok_or(HostUnavailable)?;
             let mut routes = HashMap::new();
             let mut ambiguous = HashSet::new();
+            let mut missing = HashSet::new();
             for config in configs {
-                let config = std::fs::canonicalize(&config).unwrap_or(config);
+                let config = match std::fs::canonicalize(&config) {
+                    Ok(canonical) => canonical,
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        missing.insert(config);
+                        continue;
+                    }
+                    Err(_) => config,
+                };
                 let Ok(records) = std::fs::read_dir(config.join("sessions")) else {
                     continue;
                 };
@@ -237,6 +244,14 @@ impl PlainClaude {
                         }
                     }
                 }
+            }
+            if !missing.is_empty() {
+                learned
+                    .lock()
+                    .expect("Claude configuration paths")
+                    .retain(|config| {
+                        !missing.contains(config) || !matches!(config.try_exists(), Ok(false))
+                    });
             }
             routes.retain(|target, _| !ambiguous.contains(target));
             Ok(routes)
@@ -366,6 +381,32 @@ impl ObservationUpdates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn removed_learned_config_directories_stop_accumulating() {
+        let root = tempfile::tempdir().unwrap();
+        let keep = root.path().join("keep");
+        std::fs::create_dir(&keep).unwrap();
+        let configured = root.path().join("configured");
+        let host = PlainClaude {
+            configured: Some(configured.clone()),
+            ..Default::default()
+        };
+        host.configs.lock().unwrap().insert(keep.clone());
+        let mut counts = Vec::new();
+        for index in 0..4 {
+            let config = root.path().join(format!("temporary-{index}"));
+            std::fs::create_dir(&config).unwrap();
+            host.configs.lock().unwrap().insert(config.clone());
+            host.routes().await.unwrap();
+            std::fs::remove_dir(&config).unwrap();
+            host.routes().await.unwrap();
+            counts.push(host.configs.lock().unwrap().len());
+        }
+        assert_eq!(counts, [1, 1, 1, 1]);
+        assert!(host.configs.lock().unwrap().contains(&keep));
+        assert_eq!(host.configured.as_deref(), Some(configured.as_path()));
+    }
 
     #[tokio::test]
     #[ignore = "measures CPU with 30 disposable foreground terminal processes"]

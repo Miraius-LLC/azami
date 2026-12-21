@@ -1,7 +1,8 @@
 //! Verified-seat access to private correspondence.
 
-use azami_formation::message::{
-    MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute,
+use azami_formation::{
+    SeatBinding,
+    message::{MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute},
 };
 use azami_protocol::{
     azami::v1::{
@@ -16,9 +17,9 @@ use azami_protocol::{
 use azami_storage::{
     LedgerError,
     messages::{
-        AnnouncementReceipt, AnnouncementScope, MessageAuthor, MessageDestination, MessageError,
-        MessageNotice, MessageOutcome, MessageRead, MessageReceipt, MessageScope,
-        MessageWriteReceipt,
+        AnnouncementAudience, AnnouncementReceipt, AnnouncementScope, MessageAuthor,
+        MessageDestination, MessageError, MessageNotice, MessageOutcome, MessageRead,
+        MessageReceipt, MessageScope, MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -30,12 +31,13 @@ use super::{
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
-) -> Result<MessageDestination, ConnectError> {
+    audience: AnnouncementAudience<'_>,
+) -> Result<MessageDestination<'_>, ConnectError> {
     match destination {
         Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
-        Some(Destination::AllCoordinators(true)) => Ok(MessageDestination::AllCoordinators {
-            response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-        }),
+        Some(Destination::AllCoordinators(true)) => {
+            Ok(MessageDestination::AllCoordinators(audience))
+        }
         Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
             Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
         }
@@ -45,6 +47,9 @@ pub(super) fn message_destination(
         }
         Some(Destination::OwnMemberId(member)) if identifier(&member) => {
             Ok(MessageRoute::OwnMember(MemberId(member)).into())
+        }
+        Some(Destination::OwnExactMemberId(member)) if identifier(&member) => {
+            Ok(MessageDestination::ExactOwnMember(MemberId(member)))
         }
         _ => Err(invalid_input()),
     }
@@ -66,11 +71,27 @@ fn validate_submit(
 }
 
 impl WorkerTransport {
+    pub(super) fn announcement_seat_absent(&self, binding: &SeatBinding) -> bool {
+        use crate::observations::PaneView;
+
+        !binding.awaiting_session()
+            && self
+                .connections
+                .with_active_projection(&binding.node_id, |_, projection| {
+                    matches!(projection.pane(&binding.pane_id), PaneView::Current(pane)
+                    if pane.observation.session.as_ref().is_some_and(|session| {
+                        !session.continuity_only && session.session_id != binding.session_id
+                    }))
+                })
+                .unwrap_or(false)
+    }
+
     pub(super) async fn execute_prepared_message(
         &self,
         command: Command,
         proof: &PreparedEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         let [placement] = proof.placements.as_slice() else {
             return Err(source_required());
@@ -110,8 +131,7 @@ impl WorkerTransport {
                         .uses_legacy_message_notice(&binding.node_id)
                 };
                 let receipt = if proof.request.announcement {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_announcement(
                             AnnouncementScope::Member(scope),
                             &request.command_id,
@@ -120,13 +140,9 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => Ok(self.push_announcement(receipt).await),
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Announcement)
                 } else {
-                    match self
-                        .storage
+                    self.storage
                         .submit_direct_message(
                             scope,
                             &request.command_id,
@@ -135,21 +151,13 @@ impl WorkerTransport {
                             &legacy,
                         )
                         .await
-                    {
-                        Ok(receipt) => {
-                            self.push_direct_to(&receipt.receipt.recipient).await;
-                            Ok(WireResult::Recorded(Box::new(
-                                self.wire_write_receipt(receipt),
-                            )))
-                        }
-                        Err(error) => Err(error),
-                    }
+                        .map(MessageOutcome::Recorded)
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                receipt.map_err(message_error)?
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -164,6 +172,7 @@ impl WorkerTransport {
         command: Command,
         proof: &OperatorEntry,
         token: &str,
+        admission: Option<&crate::AdmittedRequest>,
     ) -> Result<TeamMessageResponse, ConnectError> {
         use azami_protocol::formation_entry::Route;
 
@@ -206,8 +215,8 @@ impl WorkerTransport {
                         &legacy,
                     )
                     .await
-                    .map_err(message_error)?;
-                self.push_announcement(receipt).await
+                    .map(MessageOutcome::Announcement);
+                self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),
         };
@@ -330,7 +339,40 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
-    async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+    async fn finish_message_delivery(
+        &self,
+        receipt: Result<MessageOutcome, MessageError>,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> Result<WireResult, ConnectError> {
+        let receipt =
+            match receipt {
+                Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                    futures_util::future::join_all(recipients.iter().map(|recipient| {
+                        self.push_admitted_direct_to(recipient, admission.cloned())
+                    }))
+                    .await;
+                    return Err(message_error(MessageError::CommitUnknown));
+                }
+                other => other.map_err(message_error)?,
+            };
+        Ok(match receipt {
+            MessageOutcome::Recorded(receipt) => {
+                self.push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
+                    .await;
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+            }
+            MessageOutcome::Announcement(receipt) => {
+                self.push_announcement(receipt, admission).await
+            }
+            other => return self.wire_outcome(other),
+        })
+    }
+
+    async fn push_announcement(
+        &self,
+        receipt: AnnouncementReceipt,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> WireResult {
         futures_util::future::join_all(
             receipt
                 .recipients
@@ -338,7 +380,9 @@ impl WorkerTransport {
                 .filter(|recipient| {
                     !matches!(recipient.notice, MessageNotice::State("not_registered"))
                 })
-                .map(|recipient| self.push_direct_to(&recipient.endpoint)),
+                .map(|recipient| {
+                    self.push_admitted_direct_to(&recipient.endpoint, admission.cloned())
+                }),
         )
         .await;
         self.wire_announcement(receipt)
@@ -429,6 +473,7 @@ impl WorkerTransport {
                     }
                 })
                 .collect(),
+            skipped_unseated_teams: receipt.skipped_unseated_teams,
             ..Default::default()
         }))
     }
@@ -532,7 +577,20 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
             ConnectError::failed_precondition("message_destination_changed")
         }
         MessageError::AudienceLimit => ConnectError::failed_precondition("message_audience_limit"),
-        MessageError::EmptyAudience => ConnectError::failed_precondition("message_audience_empty"),
+        MessageError::EmptyAudience(skipped_unseated_teams) => {
+            let error = ConnectError::failed_precondition("message_audience_empty");
+            if skipped_unseated_teams.is_empty() {
+                error
+            } else {
+                error.with_detail(connectrpc::ErrorDetail::from_message(
+                    "azami.v1.CoordinatorAnnouncementReceipt",
+                    &CoordinatorAnnouncementReceipt {
+                        skipped_unseated_teams,
+                        ..Default::default()
+                    },
+                ))
+            }
+        }
         MessageError::AnnouncementExpired => {
             ConnectError::failed_precondition("message_announcement_expired")
         }
@@ -550,6 +608,8 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
         MessageError::Capacity => ConnectError::resource_exhausted("message_capacity_exhausted"),
         MessageError::Storage => registry_unavailable(),
-        MessageError::CommitUnknown => ConnectError::failed_precondition("message_commit_unknown"),
+        MessageError::CommitUnknown | MessageError::DeliveryCommitUnknown(_) => {
+            ConnectError::failed_precondition("message_commit_unknown")
+        }
     }
 }

@@ -12,6 +12,17 @@ fn roundtrip<T: Message + Default>(message: &T) -> T {
 }
 
 #[test]
+fn direct_outcome_offer_reference_leaves_field_seven_for_codex_checks() {
+    use azami_protocol::azami::v1::ReportDirectDeliveryOutcomeRequest;
+
+    let request = ReportDirectDeliveryOutcomeRequest {
+        direct_offer_reference: Some("ref".into()),
+        ..Default::default()
+    };
+    assert_eq!(request.encode_to_vec(), b"\x42\x03ref");
+}
+
+#[test]
 fn pairing_confirmation_keeps_scope_and_node_binding() {
     let request = EnrollRequest {
         scope: EnrollmentScope::Worker.into(),

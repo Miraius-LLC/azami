@@ -544,6 +544,8 @@ async fn exercise(url: &str, arrival: Arrival) {
             .is_success()
     );
     let store = &fixture.transport.storage;
+    let seats = store.direct_seats_for_team(&run).await.unwrap();
+    assert_eq!(seats["lead-member"].2.as_deref(), Some("w-lead"));
     assert!(
         store
             .read_run_events(&RunId(azami_protocol::start_run_id(
@@ -756,7 +758,15 @@ async fn exercise(url: &str, arrival: Arrival) {
             .status()
             .is_client_error()
     );
-    observe(5, snapshot(fresh())).await;
+    let mut active_tester = fresh();
+    active_tester[3] = pane("tester", "w-tester", Some("tester-session"));
+    observe(5, snapshot(active_tester)).await;
+    add("seat-active-tester", "tester", target("tester"))
+        .await
+        .error_for_status()
+        .unwrap();
+    let seats = store.direct_seats_for_team(&run).await.unwrap();
+    assert_eq!(seats["tester-member"].2.as_deref(), Some("w-tester"));
 
     let credential = fixture
         .credential_for(&run.0, "lead-member", "lead", "lead-session")

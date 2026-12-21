@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -236,8 +236,9 @@ pub(super) type OwnedTaskListReleasePause = (
 
 pub(super) struct FormationPreparations {
     capacity: usize,
+    write_slots: Arc<tokio::sync::Semaphore>,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], PendingEntry<Proof>>,
+    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Weak<tokio::sync::OwnedSemaphorePermit>)>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
@@ -249,6 +250,20 @@ struct PendingEntry<T = PreparedEntry> {
 enum Proof {
     Member(PreparedEntry),
     Operator(OperatorEntry),
+}
+
+impl Proof {
+    fn starts_delivery(&self) -> bool {
+        let scope = match self {
+            Self::Member(prepared) => &prepared.request,
+            Self::Operator(prepared) => &prepared.request,
+        };
+        !scope.reconcile_only
+            && matches!(
+                scope.route,
+                Route::TaskCreate | Route::TaskWrite | Route::MessageWrite
+            )
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -268,6 +283,9 @@ impl FormationPreparations {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            write_slots: Arc::new(tokio::sync::Semaphore::new(
+                capacity.min(tokio::sync::Semaphore::MAX_PERMITS),
+            )),
             issuer: super::random_identifier()
                 .ok()
                 .and_then(|id| HeaderValue::from_str(&id).ok()),
@@ -291,8 +309,14 @@ impl FormationPreparations {
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
-        self.proofs.retain(|_, pending| now < pending.expires_at);
-        if self.proofs.len() >= self.capacity {
+        let delivery = scope.starts_delivery();
+        let mut count = 0;
+        self.proofs.retain(|_, (pending, _)| {
+            let live = now < pending.expires_at;
+            count += usize::from(live && pending.scope.starts_delivery() == delivery);
+            live
+        });
+        if count >= self.capacity {
             return Err(EntryError::Unavailable);
         }
         let mut randomness = [0; 32];
@@ -304,8 +328,37 @@ impl FormationPreparations {
         let Entry::Vacant(entry) = self.proofs.entry(token_digest(&token)) else {
             return Err(EntryError::Unavailable);
         };
-        entry.insert(PendingEntry { scope, expires_at });
+        entry.insert((PendingEntry { scope, expires_at }, Weak::new()));
         Ok(SecretString::from(token))
+    }
+
+    fn write_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, EntryError> {
+        Arc::clone(&self.write_slots)
+            .try_acquire_owned()
+            .map_err(|_| EntryError::Unavailable)
+    }
+
+    fn start_delivery(
+        &mut self,
+        token: &str,
+        now: Instant,
+    ) -> Result<Option<Arc<tokio::sync::OwnedSemaphorePermit>>, EntryError> {
+        let Some((pending, running)) = self.proofs.get_mut(&token_digest(token)) else {
+            return Ok(None);
+        };
+        if now >= pending.expires_at || !pending.scope.starts_delivery() {
+            return Ok(None);
+        }
+        if running.strong_count() != 0 {
+            return Err(EntryError::Rejected);
+        }
+        let slot = Arc::new(
+            Arc::clone(&self.write_slots)
+                .try_acquire_owned()
+                .map_err(|_| EntryError::Unavailable)?,
+        );
+        *running = Arc::downgrade(&slot);
+        Ok(Some(slot))
     }
 
     fn open_reader(
@@ -333,7 +386,7 @@ impl FormationPreparations {
     }
 
     pub(super) fn inspect(&self, token: &str, now: Instant) -> Option<PreparedEntry> {
-        let pending = self.proofs.get(&token_digest(token))?;
+        let (pending, _) = self.proofs.get(&token_digest(token))?;
         let Proof::Member(scope) = &pending.scope else {
             return None;
         };
@@ -362,7 +415,7 @@ impl FormationPreparations {
         let Entry::Occupied(entry) = self.proofs.entry(token_digest(token)) else {
             return Err(EntryError::Rejected);
         };
-        let prepared = entry.get();
+        let (prepared, _) = entry.get();
         if now >= prepared.expires_at || !matches(&prepared.scope) {
             return Err(EntryError::Rejected);
         }
@@ -391,20 +444,19 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
         Route::TeamList => MemberEntryAccess::ActiveDirectory,
-        Route::TeamShow | Route::MemberList | Route::TaskRead => {
-            MemberEntryAccess::SharedReadSnapshot
-        }
-        Route::TaskList | Route::TaskClose => MemberEntryAccess::SharedWriterFence,
-        // Task creation and reporting revalidate the prepared placement in
-        // the transaction that appends the Event.
-        Route::MessageRead
+        Route::TeamShow
+        | Route::MemberShow
+        | Route::MemberList
+        | Route::TaskRead
+        | Route::MessageRead
         | Route::MessageSent
         | Route::PaneList
         | Route::MemberRebindPreview
         | Route::TaskCreate
         | Route::TaskWrite
         | Route::TaskWait
-        | Route::TaskWaitOpen => MemberEntryAccess::ReadSnapshot,
+        | Route::TaskWaitOpen => MemberEntryAccess::SharedReadSnapshot,
+        Route::TaskList | Route::TaskClose => MemberEntryAccess::SharedWriterFence,
         _ => MemberEntryAccess::WriterFence,
     }
 }
@@ -653,7 +705,7 @@ impl WorkerTransport {
         };
         if let Some(message) = request.message_write.into_option() {
             use super::team_messages::{message_destination, message_error};
-            use azami_storage::messages::MessageEntryIntent;
+            use azami_storage::messages::{AnnouncementAudience, MessageEntryIntent};
 
             let body = message
                 .body_sha256
@@ -663,9 +715,16 @@ impl WorkerTransport {
             if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
                 return Err(EntryError::InvalidScope.rpc_error());
             }
+            let seat_absent = |binding: &SeatBinding| self.announcement_seat_absent(binding);
             let intent = match &scope.command_id {
                 Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
-                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
+                None => MessageEntryIntent::Fresh(message_destination(
+                    message.destination,
+                    AnnouncementAudience {
+                        response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                        seat_absent: &seat_absent,
+                    },
+                )?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return self
@@ -1383,7 +1442,10 @@ impl WorkerTransport {
                 &operator_id,
                 scope.command_id.as_deref(),
                 body,
-                connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                azami_storage::messages::AnnouncementAudience {
+                    response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                    seat_absent: &|binding| self.announcement_seat_absent(binding),
+                },
                 |id| issue(Some(id)),
             )
             .await
@@ -1488,14 +1550,63 @@ impl WorkerTransport {
             .await
     }
 
+    pub(crate) fn legacy_delivery_slot(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
+        self.formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .write_slot()
+            .map_err(|error| error.rpc_error())
+    }
+
     pub(super) async fn execute_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
         request: ServiceRequest<'_, ExecuteFormationEntryRequest>,
     ) -> ServiceResult<impl Encodable<ExecuteFormationEntryResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
+        if matches!(
+            request.command.as_ref(),
+            Some(
+                WireCommand::SubmitMessage(_)
+                    | WireCommand::CreateTask(_)
+                    | WireCommand::WriteTask(_)
+            )
+        ) && let Some(transport) = ctx.extensions().get::<Arc<Self>>().cloned()
+            && let Some(token) = ctx
+                .header(FORMATION_PREPARATION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .filter(|token| looks_like_formation_proof(token))
+        {
+            let slot = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex")
+                .start_delivery(token, Instant::now())
+                .map_err(|error| match error {
+                    EntryError::Rejected => self.formation_proof_rejection(),
+                    other => other.rpc_error(),
+                })?;
+            if let Some(slot) = slot {
+                let ctx = crate::hold_delivery_slot(ctx, Some(slot));
+                return crate::run_delivery_write(async move {
+                    transport.execute_entry(ctx, request).await
+                })
+                .await;
+            }
+        }
+        self.execute_entry(ctx, request).await
+    }
+
+    async fn execute_entry(
+        &self,
+        ctx: RequestContext,
+        request: ExecuteFormationEntryRequest,
+    ) -> ServiceResult<ExecuteFormationEntryResponse> {
         let command = request.command;
         let (origin, digest) = request_credential(&ctx)?;
+        let admission = ctx.extensions().get::<crate::AdmittedRequest>();
         if let Some(reader) = ctx.header(azami_protocol::FORMATION_REPORT_READER_HEADER) {
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             let reader = reader
@@ -1532,7 +1643,7 @@ impl WorkerTransport {
             preparations
                 .proofs
                 .get(&token_digest(token))
-                .and_then(|stored| {
+                .and_then(|(stored, _)| {
                     let Proof::Operator(scope) = &stored.scope else {
                         return None;
                     };
@@ -1559,7 +1670,7 @@ impl WorkerTransport {
                     .await?
             } else {
                 let message = self
-                    .execute_operator_message(command, &pending, token)
+                    .execute_operator_message(command, &pending, token, admission)
                     .await?;
                 WireResult::Message(Box::new(message))
             };
@@ -1577,22 +1688,22 @@ impl WorkerTransport {
         let Some(pending) = pending else {
             return Err(self.reject_formation_proof(origin, &digest).await);
         };
-        let dispatcher = ctx.extensions().get::<Arc<Self>>();
+        let extensions = ctx.extensions();
         let result = if RequestedEntry::spends_write_proof_on_refusal(pending.request.route) {
-            self.execute_single_use_write(command, &pending, token, origin, &digest, dispatcher)
+            self.execute_single_use_write(command, &pending, token, origin, &digest, extensions)
                 .await?
         } else {
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             match pending.request.route {
                 Route::TaskCreate | Route::TaskWrite => {
                     self.execute_prepared_write(
-                        command, &pending, token, origin, &digest, dispatcher,
+                        command, &pending, token, origin, &digest, extensions,
                     )
                     .await?
                 }
                 Route::MessageRead | Route::MessageSent | Route::MessageWrite => {
                     WireResult::Message(Box::new(
-                        self.execute_prepared_message(command, &pending, token)
+                        self.execute_prepared_message(command, &pending, token, admission)
                             .await?,
                     ))
                 }
@@ -1616,11 +1727,11 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
-        dispatcher: Option<&Arc<Self>>,
+        extensions: &axum::http::Extensions,
     ) -> Result<WireResult, ConnectError> {
         let result = match command {
             Some(command) => {
-                self.execute_prepared_write(command, pending, token, origin, digest, dispatcher)
+                self.execute_prepared_write(command, pending, token, origin, digest, extensions)
                     .await
             }
             None => Err(EntryError::InvalidScope.rpc_error()),
@@ -1672,7 +1783,7 @@ impl WorkerTransport {
         token: &str,
         origin: &str,
         digest: &[u8; 32],
-        dispatcher: Option<&Arc<Self>>,
+        extensions: &axum::http::Extensions,
     ) -> Result<WireResult, ConnectError> {
         use crate::run_commands::{
             cancel_task_with_authority, close_task_with_authority, create_task_with_authority,
@@ -1916,6 +2027,7 @@ impl WorkerTransport {
                     principal,
                     *request,
                     Some(admission),
+                    Some(self),
                 )
                 .await?;
                 Ok(WireResult::CreatedTask(Box::new(response.body)))
@@ -1940,17 +2052,15 @@ impl WorkerTransport {
                         .reconcile_prepared_write(pending, admission, &request.command_id)
                         .await;
                 }
-                let (response, recipient) = submit_report_with_authority(
+                let response = submit_report_with_authority(
                     &self.lifecycle,
                     principal,
                     *request,
                     Some(admission),
                     &self.connections,
+                    extensions,
                 )
                 .await?;
-                if let (Some(recipient), Some(dispatcher)) = (recipient, dispatcher) {
-                    dispatcher.wake_report(recipient);
-                }
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
             }
             _ => Err(EntryError::InvalidScope.rpc_error()),
@@ -2730,7 +2840,6 @@ impl WorkerTransport {
             &prepared_principal(pending, placement),
             request,
             Some(read_scope(pending, placement, &live)),
-            pending.request.route == Route::TaskWait,
         )
         .await?;
         live().map_err(prepared_observation_error)?;
@@ -3374,6 +3483,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn announcements_keep_seats_without_confirmed_replacement_sessions() {
+        use azami_protocol::azami::v1::{
+            ObservationSnapshot, ObservedPane, ObservedSession, ReportObservationsRequest,
+            WorkerResources,
+        };
+        use azami_storage::messages::{AnnouncementAudience, AnnouncementScope, MessageError};
+        use sha2::{Digest as _, Sha256};
+
+        const TEAM: &str = "run:named-team-lead";
+        const BODY: &[u8] = b"Announcement fixture";
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let (_, binding, _) = named_team_fixture(&storage, false).await;
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport.connections.connect(
+            &binding.node_id,
+            "generation",
+            WorkerResources::default(),
+            vec![azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        for (sequence, (case, present, session, eligible)) in [
+            ("no session", true, None, true),
+            ("continuity only", true, Some(true), true),
+            ("no pane", false, None, true),
+            ("confirmed replacement", true, Some(false), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let panes = present
+                .then(|| ObservedPane {
+                    pane_id: binding.pane_id.clone(),
+                    session: session
+                        .map(|continuity_only| ObservedSession {
+                            session_id: "replacement".into(),
+                            continuity_only,
+                            ..Default::default()
+                        })
+                        .into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            transport
+                .connections
+                .report_observations(
+                    &binding.node_id,
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence: sequence as u64 + 1,
+                        report: Some(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let prepared = storage
+                .prepare_operator_announcement(
+                    TEAM,
+                    None,
+                    Sha256::digest(BODY).into(),
+                    AnnouncementAudience {
+                        response_limit: usize::MAX,
+                        seat_absent: &|seat| transport.announcement_seat_absent(seat),
+                    },
+                    Ok::<_, MessageError>,
+                )
+                .await;
+            if eligible {
+                let id = prepared
+                    .unwrap_or_else(|error| panic!("{case}: {error}"))
+                    .unwrap();
+                let receipt = storage
+                    .submit_announcement(AnnouncementScope::Operator(TEAM), &id, BODY, || Ok(()))
+                    .await
+                    .unwrap();
+                assert_eq!(receipt.recipients[0].endpoint.team.0, TEAM, "{case}");
+                assert!(receipt.skipped_unseated_teams.is_empty(), "{case}");
+            } else {
+                assert_eq!(
+                    prepared,
+                    Err(MessageError::EmptyAudience(vec![TEAM.into()])),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn sqlite_prepared_views_recheck_seat_set_and_remote_revocation() {
         let directory = tempfile::tempdir().unwrap();
         let url = format!(
@@ -3979,8 +4191,27 @@ mod tests {
             issuer.issue(scope.clone(), now, lifetime),
             Err(EntryError::Unavailable)
         ));
+        let running = issuer
+            .start_delivery(token.expose_secret(), now)
+            .unwrap()
+            .unwrap();
+        assert!(issuer.start_delivery(token.expose_secret(), now).is_err());
         issuer.consume(token.expose_secret(), &scope, now).unwrap();
-        issuer.issue(scope.clone(), now, lifetime).unwrap();
+        let next = issuer.issue(scope.clone(), now, lifetime).unwrap();
+        assert!(matches!(
+            issuer.start_delivery(next.expose_secret(), now),
+            Err(EntryError::Unavailable)
+        ));
+        let mut read = scope.clone();
+        read.request.route = Route::TaskRead;
+        assert!(issuer.issue(read, now, lifetime).is_ok());
+        drop(running);
+        assert!(
+            issuer
+                .start_delivery(next.expose_secret(), now)
+                .unwrap()
+                .is_some()
+        );
         assert!(
             issuer
                 .issue(scope.clone(), now + lifetime, lifetime)

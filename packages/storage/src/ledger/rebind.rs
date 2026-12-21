@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::MemberPlacement;
-use azami_formation::ShortReference;
+use azami_formation::{DeliveryRecoveryProof, ShortReference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -119,7 +119,7 @@ pub enum RebindAuthority<'a> {
 }
 
 impl RebindAuthority<'_> {
-    fn permits(&self, run: &Run, rows: &[LedgerEvent], target: &MemberId) -> bool {
+    fn permits(&self, run: &Run, rows: HistoryEvents<'_>, target: &MemberId) -> bool {
         let role = &run.start_facts().definition.coordinator;
         let occupant = run.occupant(role);
         match self {
@@ -129,7 +129,7 @@ impl RebindAuthority<'_> {
                     && &placement.seat.role == role
                     && occupant == Some(&placement.seat.member)
                     && &placement.seat.member != target
-                    && member_entry::placement_event_id(rows, &placement.seat.member)
+                    && member_entry::placement_event_id_in(rows, &placement.seat.member)
                         == Some(placement.event_id.as_str())
             }
         }
@@ -242,21 +242,19 @@ impl Storage {
         authority: &RebindAuthority<'_>,
         target: &MemberId,
     ) -> Result<(Run, String), LedgerError> {
-        let rows = self.read_run_events(team).await?;
-        if rows.is_empty() {
-            return Err(LedgerError::RunActorRequired);
-        }
-        let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        if run.is_ended() || !authority.permits(&run, &rows, target) {
-            return Err(LedgerError::RunActorRequired);
-        }
-        if run.seat_binding(target).is_none() {
-            return Err(LedgerError::TargetSessionIneligible);
-        }
-        let event =
-            member_entry::placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
-        Ok((run, event.into()))
+        self.with_run_history(team, |run, rows| {
+            if run.is_ended() || !authority.permits(run, rows, target) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            if run.seat_binding(target).is_none() {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
+            let event_id = member_entry::placement_event_id_in(rows, target)
+                .ok_or(LedgerError::InvalidEvent)?;
+            Ok((run.clone(), event_id.to_owned()))
+        })
+        .await?
+        .ok_or(LedgerError::RunActorRequired)?
     }
 
     /// Look up a committed owner recovery without using the current placement.
@@ -380,7 +378,9 @@ impl Storage {
             }
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.is_ended() || !authority.permits(&run, &rows, request.member) {
+            if run.is_ended()
+                || !authority.permits(&run, HistoryEvents::from_slice(&rows), request.member)
+            {
                 return Err(LedgerError::RunActorRequired);
             }
             if delivery != RebindDelivery::Native
@@ -446,8 +446,9 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
+            let placement = format!("member-rebind:{}", request.command_id);
             let entry = NewLedgerEvent {
-                event_id: format!("member-rebind:{}", request.command_id),
+                event_id: placement.clone(),
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
@@ -473,6 +474,16 @@ impl Storage {
             let finalize = async {
                 let window = checked?;
                 authority.confirm_live()?;
+                if let Some(window) = &window {
+                    messages::direct::record_seating_window(
+                        &mut tx,
+                        request.run,
+                        request.member,
+                        &placement,
+                        window,
+                    )
+                    .await?;
+                }
                 messages::direct::record_moved_message_notices(
                     &mut tx,
                     request.run,
@@ -564,12 +575,29 @@ pub(super) async fn append_rebind(
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
+    let allow_before_admission = delivery == RebindDelivery::Native
+        && ledger_event_is_active(
+            tx.connection(),
+            GatedEventKind::DeliveryReboundRegistered.name(),
+            UNADMITTED_REBIND_VERSION,
+        )
+        .await?;
     let heads: Vec<_> = if delivery == RebindDelivery::OwnedManual {
         Vec::new()
     } else {
         run.rebind_delivery_heads(request.member)
             .into_iter()
-            .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
+            .filter_map(|id| match run.delivery_recovery_proof(&id) {
+                Some(DeliveryRecoveryProof::BeforeAdmission) if allow_before_admission => {
+                    Some((id, true))
+                }
+                Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+                    if has_exact_non_submission(rows, &id, &old.node_id) =>
+                {
+                    Some((id, false))
+                }
+                _ => None,
+            })
             .collect()
     };
     let notices = if handoff_notices && delivery == RebindDelivery::Native {
@@ -587,7 +615,7 @@ pub(super) async fn append_rebind(
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
-        messages::direct::retarget_waiting_reports(tx, run).await?;
+        messages::direct::retarget_coordinator_deliveries(tx, run).await?;
     }
     if !heads.is_empty() {
         require_active(
@@ -598,7 +626,7 @@ pub(super) async fn append_rebind(
         .await?;
     }
     let mut continued = Vec::new();
-    for predecessor in heads {
+    for (predecessor, before_admission) in heads {
         let id = format!(
             "delivery:rebind-{}",
             hex::encode(Sha256::digest(predecessor.0.as_bytes()))
@@ -622,6 +650,7 @@ pub(super) async fn append_rebind(
                     delivery: DeliveryId(id.clone()),
                     predecessor,
                     destination: request.destination.clone(),
+                    before_admission,
                 },
             },
         };

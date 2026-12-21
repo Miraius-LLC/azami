@@ -21,7 +21,7 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
-azami --json task create --team '[TEAM ID]' --member '[MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
+azami --json task create --team '[TEAM ID]' --member '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
 ```
 
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
@@ -59,12 +59,12 @@ On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane lau
 
 ## Accept evidence
 
-Check files, tests, failures and skips. Use `task read` for the latest Report or `--history` for all.
+Check files, tests, failures and skips. `azami task read TASK` shows the latest Report. `--history` lists Reports by page.
 
 ```sh
 azami task close '[TASK ID]' --team '[TEAM ID]'
 ```
 
-Specify the Task for close and cancel. Cancel requires `--reason`.
+Specify the Task. Cancel requires `--reason`.
 
 Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills show coordinator`.

@@ -1,6 +1,6 @@
 //! Fault injection for disposable storage fixtures.
 
-use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
+use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
@@ -84,6 +84,15 @@ pub async fn direct_delivery_fault_fixture_url() -> String {
     .await
 }
 
+/// Create the Codex hold fixture in its own disposable PostgreSQL schema.
+pub async fn direct_codex_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_direct_codex_fixture",
+        "CREATE SCHEMA azami_direct_codex_fixture",
+    )
+    .await
+}
+
 /// Create the direct Report fixture in its own PostgreSQL schema.
 ///
 /// # Panics
@@ -92,6 +101,18 @@ pub async fn direct_report_fixture_url() -> String {
     direct_delivery_fixture_url(
         "azami_direct_report_fixture",
         "CREATE SCHEMA azami_direct_report_fixture",
+    )
+    .await
+}
+
+/// Create the Task offer fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn task_offer_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_task_offer_fixture",
+        "CREATE SCHEMA azami_task_offer_fixture",
     )
     .await
 }
@@ -112,6 +133,42 @@ async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> Stri
     url.query_pairs_mut()
         .append_pair("options", &format!("-csearch_path={schema}"));
     url.into()
+}
+
+/// Expire a fixture Message and return its previous deadline.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot be expired.
+pub async fn expire_fixture_message(storage: &Storage, delivery: &str) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let deadline = crate::ledger::database_time_ms(&mut tx).await? - 1;
+    let select = "SELECT m.expires_ms FROM azami_messages m
+        JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence WHERE d.delivery_id = $1";
+    let update = "UPDATE azami_messages SET expires_ms = $2 WHERE sequence =
+        (SELECT message_sequence FROM azami_direct_deliveries WHERE delivery_id = $1)";
+    let result = async {
+        macro_rules! update_expiry {
+            ($conn:expr) => {{
+                let previous = sqlx::query_scalar::<_, i64>(select)
+                    .bind(delivery)
+                    .fetch_one(&mut *$conn)
+                    .await?;
+                sqlx::query(update)
+                    .bind(delivery)
+                    .bind(deadline)
+                    .execute(&mut *$conn)
+                    .await?;
+                Ok(previous)
+            }};
+        }
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => update_expiry!(conn),
+            LedgerConnection::Postgres(conn) => update_expiry!(conn),
+        }
+    }
+    .await
+    .map_err(|_: sqlx::Error| LedgerError::Write);
+    tx.finish(result).await
 }
 
 /// Replace the body of a fixture Message with invalid UTF-8.
@@ -185,22 +242,14 @@ pub async fn save_legacy_direct_refusal(
 pub async fn direct_input_evidence(
     storage: &Storage,
     delivery: &str,
-) -> Result<(i32, bool), LedgerError> {
+) -> Result<(i32, bool, Option<String>), LedgerError> {
     let mut tx = storage.begin_ledger_read().await?;
-    let sql = "SELECT input_unknown, input_unknown <> 0 FROM azami_direct_deliveries
+    let sql = "SELECT input_unknown, input_unknown <> 0, offer_route FROM azami_direct_deliveries
                WHERE delivery_id = $1";
     let result = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_as::<_, (i32, bool)>(sql)
-                .bind(delivery)
-                .fetch_one(conn)
-                .await
-        }
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).bind(delivery).fetch_one(conn).await,
         LedgerConnection::Postgres(conn) => {
-            sqlx::query_as::<_, (i32, bool)>(sql)
-                .bind(delivery)
-                .fetch_one(conn)
-                .await
+            sqlx::query_as(sql).bind(delivery).fetch_one(conn).await
         }
     };
     tx.finish(result.map_err(|_| LedgerError::Read)).await
@@ -357,6 +406,55 @@ pub async fn fixture_pending_notice_counts(storage: &Storage) -> Result<(i64, i6
         LedgerConnection::Postgres(_) => Err(LedgerError::InvalidCommand),
     };
     tx.finish(result).await
+}
+
+/// Count direct delivery rows and Events in a disposable Ledger.
+/// # Errors
+/// Returns a Ledger error if either count cannot be read.
+pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT (SELECT COUNT(*) FROM azami_direct_deliveries),
+                      (SELECT COUNT(*) FROM azami_ledger_events)";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(sql).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
+/// Place a direct notice sender on another Node in a disposable fixture.
+/// # Errors
+/// Returns a Ledger error if the fixture projection cannot be updated.
+pub async fn place_direct_notice_sender(
+    storage: &Storage,
+    team: &str,
+    member: &str,
+    seat: &SeatBinding,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let sql = "UPDATE azami_delivery_seats
+               SET node_id = $1, pane_id = $2, session_id = $3, window_id = $4
+               WHERE team_id = $5 AND member_id = $6";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(sql)
+                .bind(&seat.node_id)
+                .bind(&seat.pane_id)
+                .bind(&seat.session_id)
+                .bind(&seat.window_id)
+                .bind(team)
+                .bind(member)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let changed = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    };
+    assert_eq!(changed.map_err(|_| LedgerError::Write)?, 1);
+    tx.finish(Ok(())).await
 }
 
 /// Replace the first Event's schema version in a disposable Team and return its prior value.

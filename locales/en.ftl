@@ -94,7 +94,7 @@ cli-error-report-input-unreadable = Could not read the Report body from standard
 cli-error-report-input-encoding = The Report body on standard input is not valid UTF-8. Convert it to UTF-8, then submit the Report again.
 cli-assigned = Recorded Task { $id } (command { $command }).
 cli-task-create-queued = Delivery was queued for the Worker. Check Team status for a Receipt.
-cli-task-create-deferred = A Delivery deferral was recorded: { cli-delivery-reason }.
+cli-task-create-deferred = The Task has not been delivered yet: { cli-delivery-reason }.
 cli-task-create-worker-ended = Delivery not confirmed: the reserved Worker connection ended.
 cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-reason }, and the Server could not confirm recording the deferral.
 cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
@@ -614,6 +614,7 @@ cli-run-members-guidance = Observations do not establish Task progress or stoppi
 cli-run-members-template = Report template: replace TASK_ID with a complete ID above.
 cli-run-members-state-open = open
 cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+    [pending] delivery is still unconfirmed
     [waiting] waiting for automatic recovery
     [retrying] retrying; handoff remains unconfirmed
     [recovered] handoff evidence recorded
@@ -897,13 +898,14 @@ cli-message-unavailable-outcome = The original outcome could not be verified. A 
 cli-message-not-recorded = The Message was not recorded. Send it again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
 cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID from the send result with the original Team or Operator mode.
-cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
+cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --history --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
 cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.
 cli-message-capacity = Capacity was exhausted before recording. Maintenance can free capacity for a new send.
 cli-message-pending = The outcome is pending. The preparation has at most { $seconds } seconds remaining. Repeat the lookup.
 cli-message-incompatible = This server does not support the Message operation. Check that the client and server releases match.
+cli-message-exact-recipient-unsupported = The connected Azami Server does not support --member-id. Ask the Operator to update the Server to a release that supports exact Message recipients, then run the original command again. The command below shows the local CLI version.
 cli-message-lookup-connection = The lookup could not obtain a server reply. The write outcome is still unknown.
 cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
 cli-message-recorded = Recorded Message
@@ -911,6 +913,7 @@ cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
 cli-message-delivery-handed-off = Handed off to the window
 cli-message-delivery-codex-queued = Accepted into the Codex queue
+cli-message-delivery-codex-awaiting-pickup = Waiting for the conversation to start reading it
 cli-message-delivery-codex-queued-reason = Codex reads queued messages in order after its current work
 cli-message-delivery-started = Started reading
 cli-message-delivery-unknown = Unknown
@@ -1091,6 +1094,7 @@ herdr-picker-unknown-help = ↵ check original result  q close
 
 cli-message-audience-limit = No Messages recorded. The audience exceeds 64 active Teams or 32 eligible coordinators. { $advice }
 cli-message-announcement-recorded = Messages recorded: { $count }
+cli-message-announcement-skipped-unseated = Teams skipped because no coordinator was seated: { $teams }
 cli-message-announcement-no-separate-notice = Message recorded. No separate notice. Read it in this Team.
 cli-message-operator = Operator
 cli-message-announcement-relay = Ask a coordinator to relay it.
@@ -1122,7 +1126,7 @@ cli-option-rebind-operator = Recover the coordinator as the Operator who owns th
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch Claude Code under Azami in this terminal. Without a verified Worker observation, only local launch is available.
+cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
@@ -1391,6 +1395,7 @@ formation-delivery-preview-empty = No preview
 formation-delivery-reason-window = Azami could not verify the recipient's window.
 formation-delivery-reason-checking = Azami is still checking the recipient's window.
 formation-delivery-reason-codex-awaiting-pickup = Codex queued the delivery, but Azami has not confirmed that the conversation started reading it.
+formation-delivery-reason-codex-hold-expired = The Message expired before Azami could verify the recipient’s Codex conversation.
 formation-delivery-reason-legacy-timeout = The previous route timed out before confirming delivery.
 formation-delivery-reason-waiting-for-window = The Message has not reached the recipient’s window yet.
 formation-delivery-reason-size = The previous route could not accept the Message size.

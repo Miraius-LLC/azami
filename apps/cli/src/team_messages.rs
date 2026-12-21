@@ -26,10 +26,10 @@ pub struct MessageWriteArgs {
     #[arg(value_name = "MEMBER", requires = "destination")]
     pub member_target: Option<String>,
     /// Send to the active coordinators.
-    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "command_id"])]
+    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "member_id", "command_id"])]
     pub all_coordinators: bool,
     /// Use the Operator credential.
-    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target"])]
+    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target", "member_id"])]
     pub operator: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
@@ -37,8 +37,11 @@ pub struct MessageWriteArgs {
     /// Select a seated recipient by Member ID or Role ID in your active Team.
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
+    /// Select a seated recipient by exact Member ID when the destination is member.
+    #[arg(long, value_name = "MEMBER_ID", requires = "destination", conflicts_with_all = ["member", "member_target"])]
+    pub member_id: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
-    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target"])]
+    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target", "member_id"])]
     pub command_id: Option<String>,
 }
 
@@ -90,11 +93,12 @@ impl MessageCommand {
                     .as_ref()
                     .zip(args.member.as_ref())
                     .is_none_or(|(target, option)| target == option);
+                let recipient = args.member_id.as_deref().or_else(|| args.recipient());
                 let valid = agrees
                     && match args.destination.as_deref() {
-                        Some("coordinator") => args.recipient().is_none(),
-                        Some("member") => args.recipient().is_some_and(identifier),
-                        Some(team) => args.recipient().is_none() && team_selector(team),
+                        Some("coordinator") => recipient.is_none(),
+                        Some("member") => recipient.is_some_and(identifier),
+                        Some(team) => recipient.is_none() && team_selector(team),
                         None => {
                             args.all_coordinators
                                 || (args.team.is_some() || args.operator)
@@ -147,6 +151,7 @@ pub struct MessageFailure {
     pub lookup: bool,
     pub team_address: bool,
     pub candidates: Vec<(String, String)>,
+    pub skipped_unseated_teams: Box<[String]>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -158,6 +163,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
         lookup: false,
         team_address: false,
         candidates: Vec::new(),
+        skipped_unseated_teams: Box::default(),
     }))
 }
 
@@ -242,6 +248,9 @@ impl MessageFailure {
             } => "cli-message-rate",
             Error::Capacity => "cli-message-capacity",
             Error::Pending { .. } => "cli-message-pending",
+            Error::Connection(ClientError::ExactMessageRecipientUnsupported) => {
+                "cli-message-exact-recipient-unsupported"
+            }
             Error::Connection(ClientError::ProtocolIncompatible) => "cli-message-incompatible",
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",
@@ -279,6 +288,9 @@ impl MessageFailure {
             let advice = render(language, "cli-message-team-address-advice", &[]);
             return format!("{message} {advice}");
         }
+        if let Some(skipped) = announcement_skipped_line(language, &self.skipped_unseated_teams) {
+            return format!("{message}\n{skipped}");
+        }
         if self.candidates.is_empty() {
             return message;
         }
@@ -291,6 +303,21 @@ impl MessageFailure {
             .join("\n");
         format!("{message}\n{heading}\n{rows}")
     }
+}
+
+pub fn announcement_skipped_line(language: Language, teams: &[String]) -> Option<String> {
+    (!teams.is_empty()).then(|| {
+        let teams = teams
+            .iter()
+            .map(|team| team.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        render(
+            language,
+            "cli-message-announcement-skipped-unseated",
+            &[("teams", MessageValue::Text(&teams))],
+        )
+    })
 }
 
 pub fn render(language: Language, key: &str, values: &[(&str, MessageValue<'_>)]) -> String {

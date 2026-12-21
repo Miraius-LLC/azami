@@ -102,8 +102,12 @@ pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-wind
 /// Ability to check a direct reoffer for evidence without submitting its body.
 pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
     "worker.direct-delivery-read-only-reconciliation";
+/// Ability to check unloaded Codex threads on the Worker heartbeat.
+pub const WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY: &str = "worker.codex-delivery-checks-v2";
 /// A direct Message refusal ends all input attempts under that offer.
 pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery-final-refusal";
+/// The Server can record a Codex Message awaiting pickup without settling its offer.
+pub const WORKER_CODEX_AWAITING_PICKUP_CAPABILITY: &str = "worker.codex-awaiting-pickup";
 /// Ability to submit a fixed seating notice before a conversation is known.
 pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.
@@ -149,6 +153,9 @@ pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 
 /// Negotiated support for v1 shared Formation entry.
 pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
+
+/// Exact Member ID selection for private Messages.
+pub const EXACT_MESSAGE_RECIPIENT_CAPABILITY: &str = "formation.message-exact-recipient";
 
 /// Sensitive, issuer-local proof for one prepared Formation invocation.
 pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";

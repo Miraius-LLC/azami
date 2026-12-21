@@ -20,6 +20,12 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 - **AND** changing tabs preserves the Picker draft and closing restores the previous Herdr focus
 - **AND** the invoking context supplies no credentials or authority
 
+#### Scenario: Terminal input disconnects
+
+- **WHEN** the popup loses terminal input
+- **THEN** the popup exits
+- **AND** any review that was not confirmed makes no changes
+
 #### Scenario: Herdr is already showing a modal
 
 - **WHEN** Herdr refuses to open the popup because another modal is active
@@ -104,6 +110,11 @@ local configuration or Herdr.
 Picker SHALL use one Formation TOML and the existing enrolled Worker create
 path. It SHALL display eligible vacant windows from the shared read and
 keep their exact binding revisions for submission.
+
+#### Scenario: The Formation path is not a regular file
+
+- **WHEN** the Formation path points to a non-regular file
+- **THEN** Picker reports the existing file-read failure without waiting for input from that file
 
 #### Scenario: Confirm initial seating
 
@@ -293,6 +304,11 @@ The seating writer SHALL accept one Message per occupied seat in the
 seating transaction. The current renderer SHALL supply only the
 coordinator's Message. Picker SHALL preview its format. Delivery failure
 SHALL leave seating committed.
+
+#### Scenario: The Formation path is not a regular file
+
+- **WHEN** the Formation path points to a non-regular file
+- **THEN** Picker reports the existing file-read failure without waiting for input from that file
 
 #### Scenario: Confirm initial seating
 

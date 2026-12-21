@@ -283,6 +283,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "shared_entry_sqlite_process_matrix_and_rollback",
     ),
     (
+        "azami-storage",
+        "ledger::messages::direct::waiting_tests::waiting_delivery_large_postgres_plan",
+    ),
+    (
         "azami::shared_entry_compat",
         "stock_claude_receives_reports_once_with_a_waiting_coordinator",
     ),

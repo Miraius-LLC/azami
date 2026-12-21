@@ -519,6 +519,71 @@ async fn check_role_selector(url: &str) {
     );
     let fresh = send(&storage, lead, route, "A fresh send uses the new occupant.").await;
     assert_eq!(fresh.recipient.member, reviewer.placement.seat.member);
+
+    let member = worker_member.placement.seat.member.clone();
+    let successor = MemberId("successor".into());
+    let operator = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    for (id, transition) in [
+        (
+            "replace-sender",
+            RunTransition::SeatingPlanApplied { entries: 1 },
+        ),
+        (
+            "replace-sender-seat",
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: RoleId(member.0.clone()),
+                outgoing: member.clone(),
+                successor: successor.clone(),
+                binding: worker_member.binding.clone(),
+                tasks: Vec::new(),
+            }),
+        ),
+    ] {
+        append(
+            tx.connection(),
+            &NewLedgerEvent {
+                event_id: id.into(),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some("replace-sender".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition,
+                },
+            },
+            Some(&operator),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    assert_eq!(
+        storage
+            .prepare_message(
+                lead.scope(),
+                MessageDestination::ExactOwnMember(member.clone()),
+                [0; 32],
+            )
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+    let ordinary = send(
+        &storage,
+        lead,
+        MessageRoute::OwnMember(member),
+        "An ordinary Role selector still reaches its current occupant.",
+    )
+    .await;
+    assert_eq!(ordinary.recipient.member, successor);
 }
 
 async fn seed_team_with_name(
@@ -740,7 +805,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             .record_direct_message_outcome(
                 &delivery,
                 node,
-                window,
+                (window, None),
                 (ORIGIN, &recipient.digest),
                 direct::DirectMessageOutcome::InputUnknown("The outcome was lost"),
             )
@@ -989,7 +1054,14 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
+    let mut notified = Vec::new();
+    let failed = message_notices::FAIL_NOTICE_SWEEP
+        .scope(
+            (),
+            storage.sweep_messages_dispatching(|senders| notified.extend(senders)),
+        )
+        .await;
+    assert!(failed.is_err());
     assert_eq!(
         notified,
         vec![MessageEndpoint {
@@ -1011,6 +1083,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
         .unwrap();
     let notice = item.notice.as_ref().unwrap();
     assert_eq!(notice.reason, LEGACY_EXPIRED_WAITING);
+    assert_eq!(notice.issue, Some(DeliveryIssue::WaitingForWindow));
     assert!(!notice.input_unknown);
     let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
     assert_eq!(sent.messages[0].stage, "waiting");
@@ -1056,7 +1129,9 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     assert!(
         rows.iter()
             .any(|row| row.notice.as_ref().is_some_and(|notice| {
-                notice.reason == LEGACY_EXPIRED_WAITING && notice.input_unknown
+                notice.reason == LEGACY_EXPIRED_WAITING
+                    && notice.issue == Some(DeliveryIssue::WaitingForWindow)
+                    && notice.input_unknown
             }))
     );
 }
@@ -2240,6 +2315,11 @@ async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
     }).await.expect("lookup must acquire the writer fence and observe the committed result");
 }
 
+const UNOBSERVED_AUDIENCE: AnnouncementAudience<'static> = AnnouncementAudience {
+    response_limit: usize::MAX,
+    seat_absent: &|_| false,
+};
+
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
     const OWNER: &str = "shared-seat-announcement-owner";
     const BODY: &[u8] = b"Announcement for other seats";
@@ -2292,9 +2372,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 infer_task: false,
             },
             lead.scope().credential,
-            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
-                response_limit: usize::MAX,
-            }),
+            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(UNOBSERVED_AUDIENCE)),
             digest,
             |placements| {
                 let [source] = placements.try_into().map_err(|_| MessageError::Source)?;
@@ -2362,7 +2440,7 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         OWNER,
         None,
         digest,
-        usize::MAX,
+        UNOBSERVED_AUDIENCE,
     )
     .await
     .unwrap();
@@ -2438,7 +2516,7 @@ async fn announcement_notices_share_a_binding(storage: &Storage) {
                 OWNER,
                 None,
                 Sha256::digest(BODY.as_bytes()).into(),
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>,
             )
             .await
@@ -2562,7 +2640,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
                 OWNER,
                 None,
                 Sha256::digest(BODY).into(),
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>,
             )
             .await
@@ -2594,7 +2672,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
             .record_direct_message_outcome(
                 &waiting[0].delivery_id,
                 NODE,
-                WINDOW,
+                (WINDOW, None),
                 (ORIGIN, &seats[0].digest),
                 DirectMessageOutcome::HandedOff,
             )
@@ -2670,7 +2748,13 @@ async fn announcement_contract(storage: &Storage) {
     let [peer, _] = seed_team(storage, "run:announcement-b", OWNER, "announcement-node", 4).await;
     let start = async || {
         storage
-            .prepare_operator_announcement(OWNER, None, digest, usize::MAX, Ok::<_, MessageError>)
+            .prepare_operator_announcement(
+                OWNER,
+                None,
+                digest,
+                UNOBSERVED_AUDIENCE,
+                Ok::<_, MessageError>,
+            )
             .await
             .and_then(std::convert::identity)
     };
@@ -2734,7 +2818,7 @@ async fn announcement_contract(storage: &Storage) {
                 OWNER,
                 Some(&child),
                 digest,
-                usize::MAX,
+                UNOBSERVED_AUDIENCE,
                 Ok::<_, MessageError>
             )
             .await,

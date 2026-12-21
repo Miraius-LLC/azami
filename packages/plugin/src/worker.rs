@@ -281,6 +281,24 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Confirm that the observed native session still has a foreground agent.
+    /// An unavailable observation is distinct from an observed absence.
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(std::future::ready(Err(HostUnavailable)))
+    }
+
+    /// Find a listener specific to a verified window and session, if the provider owns one.
+    fn native_socket_for_window<'a>(
+        &'a self,
+        _identity: &'a NativeSessionIdentity,
+        _window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Verify that a known native agent process is still foreground in the target.
     fn is_foreground_process<'a>(
         &'a self,
@@ -433,6 +451,21 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions_at(target)
+    }
+
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).native_session_is_foreground(identity)
+    }
+
+    fn native_socket_for_window<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        (**self).native_socket_for_window(identity, window_id)
     }
 
     fn is_foreground_process<'a>(

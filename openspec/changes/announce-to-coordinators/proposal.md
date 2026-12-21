@@ -18,7 +18,8 @@ to each Team.
   per shared Node, pane, and session binding. Refuse over-limit audiences
   before preparing a write.
 - Return one public Command ID for read-only lookup. Show the recorded
-  count and each recipient's notice state. Any reply address comes from
+  count, each recipient's notice state, and any Teams skipped for missing
+  coordinator seats. Any reply address comes from
   the text supplied by the sender.
 
 ## Capabilities

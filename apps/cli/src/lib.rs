@@ -222,6 +222,9 @@ pub enum AgentCommand {
         /// Select a Member by ID within the selected Team.
         #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         member: Option<String>,
+        /// Arguments passed to Codex after `--`.
+        #[arg(last = true, allow_hyphen_values = true, conflicts_with = "team")]
+        arguments: Vec<std::ffi::OsString>,
     },
 }
 
@@ -748,6 +751,7 @@ mod tests {
                     runtime: ManagedAgentRuntime::Codex,
                     team: Some(team),
                     member: Some(member),
+                    ..
                 }
             } if team == "run:fixture" && member == "member-2"
         ));

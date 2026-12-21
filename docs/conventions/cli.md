@@ -715,7 +715,10 @@ body in your terminal or agent transcript.
 For example, use `azami message write member lead` when the coordinator's
 Role is `lead`. A current exact Member ID takes precedence over a matching
 Role ID. A vacant or ambiguous Role cannot receive a Message. Use the
-recipient list to find the intended Member ID.
+recipient list to find the intended Member ID. Use
+`azami message write member --member-id MEMBER_ID` for an exact Member ID.
+Reply commands use this form so a reply fails if its original sender no
+longer has a seat on the Team. This form requires an updated Server.
 
 Use `azami message list --sent` to see the latest 20 recipients of Messages
 sent from your current Member seat. An announcement has one row per recipient.

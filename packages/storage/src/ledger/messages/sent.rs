@@ -35,7 +35,7 @@ const LIMIT: usize = 20;
 const RECENT: &str = "SELECT sequence AS message_sequence
     FROM azami_messages
     WHERE source_team = $1 AND source_member = $2 AND source_operator IS NULL
-    ORDER BY accepted_ms DESC LIMIT 20";
+    ORDER BY accepted_ms DESC, sequence DESC LIMIT 20";
 
 const WAITING: &str = "SELECT message_sequence FROM azami_direct_deliveries
     WHERE state = 'waiting' AND kind = 'message'";
@@ -99,12 +99,12 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
-                       AND d.offer_route = 'direct'), FALSE) AS input_unknown,
+                       AND d.offer_route = 'direct' AND d.reason IS DISTINCT FROM 'codex_queued'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
                    CASE n.state
                        WHEN 'pending' THEN 'legacy_pending'
                        WHEN 'expired' THEN CASE WHEN ({direct_waiting})
-                           THEN '{LEGACY_EXPIRED_WAITING}' ELSE 'expired' END
+                           THEN 'legacy_expired_waiting' ELSE 'expired' END
                        WHEN 'skipped_capacity' THEN 'skipped_capacity'
                        WHEN 'suppressed' THEN 'suppressed'
                        WHEN 'admitted' THEN 'unconfirmed'
@@ -129,7 +129,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
-                       WHEN legacy_reason IN ('legacy_pending', '{LEGACY_EXPIRED_WAITING}') THEN 'waiting'
+                       WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'
                        ELSE 'waiting'
                    END AS stage
@@ -149,7 +149,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
                     WHEN expires_ms <= $3 THEN 'expired'
-                    WHEN legacy_reason = '{LEGACY_EXPIRED_WAITING}' THEN legacy_reason
+                    WHEN legacy_reason = 'legacy_expired_waiting' THEN '{LEGACY_EXPIRED_WAITING}'
                     ELSE COALESCE(direct_reason, legacy_reason,
                         CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)
                 END AS reason
@@ -334,7 +334,8 @@ mod tests {
                 'message', 'waiting', NULL, NULL, 0, NULL, NULL);
         WITH RECURSIVE keys(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM keys WHERE n<19)
         INSERT INTO azami_messages
-            SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member', n, 1000 FROM keys;
+            SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member',
+                   CASE WHEN n = 8 THEN 9 ELSE n END, 1000 FROM keys;
         INSERT INTO azami_direct_deliveries
             SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
                    'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
@@ -396,6 +397,7 @@ mod tests {
                 );
                 assert_eq!(rows[0].total - LIMIT as i64, 6);
             } else {
+                assert_eq!(rows.last().unwrap().command_id, "older-9");
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
                 assert_eq!(delivered.stage, "handed_off");

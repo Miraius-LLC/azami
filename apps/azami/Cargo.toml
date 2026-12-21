@@ -52,7 +52,9 @@ unicode-width = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 interprocess = { version = "2.4.4", features = ["tokio"] }

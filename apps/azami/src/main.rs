@@ -56,6 +56,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod managed_codex;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
@@ -81,6 +83,10 @@ fn main() -> ExitCode {
         return code;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = managed_codex::internal_invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = managed_claude::internal_invocation() {
         return code;
@@ -121,11 +127,29 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
     } else {
         None
     };
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
-    if !matches!(
-        invocation.command,
-        Ok(Some(Command::Server { .. } | Command::Worker { .. }))
-    ) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let codex_launch = matches!(
+        &invocation.command,
+        Ok(Some(Command::Agent {
+            action: azami_cli::AgentCommand::Run {
+                runtime: azami_cli::ManagedAgentRuntime::Codex,
+                ..
+            },
+        }))
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let codex_launch = false;
+    let mut runtime = if codex_launch {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    if !codex_launch
+        && !matches!(
+            invocation.command,
+            Ok(Some(Command::Server { .. } | Command::Worker { .. }))
+        )
+    {
         runtime.worker_threads(1);
     }
     let mut worker_output = worker_output::WorkerOutput::default();
@@ -1590,9 +1614,10 @@ async fn run_command(
                     runtime: azami_cli::ManagedAgentRuntime::Claude,
                     team,
                     member: _,
+                    arguments,
                 },
         } => {
-            if team.is_some() {
+            if team.is_some() || !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
             managed_claude::run()
@@ -1608,8 +1633,20 @@ async fn run_command(
                     runtime: azami_cli::ManagedAgentRuntime::Codex,
                     team,
                     member,
+                    arguments,
                 },
         } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if !json && team.is_none() && (!arguments.is_empty() || managed_codex::in_herdr()) {
+                return managed_codex::run(arguments)
+                    .await
+                    .map_err(|error| Failure::AgentLaunch {
+                        diagnostic: error.to_string(),
+                    });
+            }
+            if !arguments.is_empty() {
+                return Err(Failure::InvalidArguments);
+            }
             let selection = azami_client::formation_entry::FormationEntryActor {
                 team_id: team.unwrap_or_default(),
                 member_id: member.unwrap_or_default(),

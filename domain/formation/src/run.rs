@@ -423,6 +423,7 @@ pub enum RunTransition {
         delivery: DeliveryId,
         predecessor: DeliveryId,
         destination: SeatBinding,
+        before_admission: bool,
     },
     RecordDeliveryRecovery {
         delivery: DeliveryId,
@@ -1062,7 +1063,13 @@ impl Run {
                 delivery,
                 predecessor,
                 destination,
-            } => self.register_rebound_delivery(delivery, predecessor, destination),
+                before_admission,
+            } => self.register_rebound_delivery(
+                delivery,
+                predecessor,
+                destination,
+                *before_admission,
+            ),
             RunTransition::RecordDeliveryRecovery { delivery, outcome } => {
                 self.record_delivery_recovery(delivery, *outcome)
             }

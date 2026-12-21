@@ -146,6 +146,21 @@ impl WorkerHost for QualifiedHost {
         self.provider.receipt_session_match(session_id, agent)
     }
 
+    fn native_session_is_foreground<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        self.provider.native_session_is_foreground(identity)
+    }
+
+    fn native_socket_for_window<'a>(
+        &'a self,
+        identity: &'a NativeSessionIdentity,
+        window_id: &'a str,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
+        self.provider.native_socket_for_window(identity, window_id)
+    }
+
     fn native_socket<'a>(
         &'a self,
         target: &'a azami_plugin::TargetId,

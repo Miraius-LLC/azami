@@ -9,7 +9,7 @@ use crossterm::event::KeyCode;
 use super::{Closure, Edit, Outcome, Popup, Tab, label};
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, plain, wrap},
+    terminal_screen::{Screen, clip, input_closed, plain, wrap},
 };
 
 const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);

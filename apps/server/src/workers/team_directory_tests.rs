@@ -19,7 +19,8 @@ struct Fixture {
     origin: String,
     http: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
-    _reader: azami_storage::LedgerReaderLease,
+    phase: watch::Sender<crate::ServerPhase>,
+    active: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Drop for Fixture {
@@ -46,7 +47,7 @@ impl Fixture {
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
             .unwrap();
-        let reader = storage.register_ledger_reader().await.unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         storage
@@ -76,34 +77,35 @@ impl Fixture {
             WorkerResources::default(),
             vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
         );
-        let router = Arc::clone(&transport)
-            .router(false)
-            .merge(super::with_request_origin(
-                crate::authenticated_api(
-                    crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
-                    hashes,
-                ),
-                false,
-            ))
-            .merge(crate::run_commands::router(
-                Arc::clone(&transport.lifecycle),
-                Arc::clone(&transport.connections),
-                hashes,
-                None,
-            ))
-            .layer(axum::Extension(Arc::clone(&transport)));
+        let (phase, view) = watch::channel(crate::ServerPhase::Ready);
+        let active = Arc::new(tokio::sync::RwLock::new(()));
+        let router = crate::api_router(
+            Arc::clone(&transport),
+            hashes,
+            false,
+            crate::ApiAdmission {
+                reader,
+                phase: view,
+                active: Arc::clone(&active),
+            },
+        );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             transport,
             origin,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
+            http: Self::http_client(),
             server,
-            _reader: reader,
+            phase,
+            active,
         }
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
     }
 
     fn rpc(&self, method: &str, bearer: &str) -> reqwest::RequestBuilder {
@@ -254,6 +256,80 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn warm_member_recipients_do_not_read_the_full_team_history() {
+    use azami_protocol::azami::v1::ReadRunStatusRequest;
+    use azami_storage::{
+        ActiveMemberSeat, MemberEntryAccess, MemberPlacement, MemberReadScope,
+        test_fixtures::{count_cold_snapshot_replays, count_run_event_reads},
+    };
+
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "operator").await;
+    let transport = &fixture.transport;
+    let run = RunId("a".into());
+    let member = MemberId("leader".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+        window_id: None,
+    };
+    let (_, _, event_id) = transport
+        .storage
+        .read_member_placement_snapshot(&run, &member)
+        .await
+        .unwrap()
+        .unwrap();
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: run.clone(),
+            team_name: None,
+            member: member.clone(),
+            role: role.clone(),
+        },
+        event_id,
+        ended: false,
+        inferred_task: None,
+    };
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member,
+        role,
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    let credential = digest("directory-worker");
+    let read = || {
+        crate::formation_reads::read_status_with_entry(
+            &transport.lifecycle,
+            &transport.connections,
+            &principal,
+            ReadRunStatusRequest {
+                run_id: run.0.clone(),
+                message_recipients_only: true,
+                ..Default::default()
+            },
+            Some(MemberReadScope {
+                placement: &placement,
+                binding: &binding,
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|| Ok(()),
+                proof_access: Some(MemberEntryAccess::SharedReadSnapshot),
+            }),
+        )
+    };
+    let ((response, cold_reads), full_reads) =
+        count_run_event_reads(count_cold_snapshot_replays(read())).await;
+    let response = response.unwrap().body;
+    let recipients = response.message_recipients.as_option().unwrap();
+    assert_eq!(recipients.member_ids, ["leader"]);
+    assert_eq!(recipients.recipients[0].role_id, "lead");
+    assert_eq!(full_reads, (0, 0));
+    assert_eq!(cold_reads, (0, 0));
+}
+
+#[tokio::test]
 async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
@@ -268,6 +344,8 @@ async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement(
     for (intent, team) in [
         (Intent::TeamShow, ""),
         (Intent::TeamShow, "a"),
+        (Intent::MemberShow, ""),
+        (Intent::MemberShow, "a"),
         (Intent::MemberList, ""),
         (Intent::MemberList, "a"),
     ] {
@@ -1207,6 +1285,7 @@ async fn notice_observation_gap(replace_generation: bool) {
             acceptance_criteria: vec!["Input once".into()],
             ..Default::default()
         },
+        None,
         None,
     )
     .await

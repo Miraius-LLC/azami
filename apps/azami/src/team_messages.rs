@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
-use super::formation_copy::{DeliveryIssue, bounded_line, delivery_action};
+use azami_storage::messages::DeliveryIssue;
+
+use super::formation_copy::{bounded_line, delivery_action, delivery_reason};
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
@@ -240,9 +242,12 @@ fn write_sent(
             let issue = receipt
                 .notice_reason
                 .as_deref()
-                .and_then(DeliveryIssue::from_reason);
+                .and_then(DeliveryIssue::from_legacy_reason);
             if let Some(reason) = receipt.notice_reason.as_deref() {
                 let localized = match reason {
+                    "codex_queued" if stage == "waiting" => {
+                        render(language, "cli-message-delivery-codex-awaiting-pickup", &[])
+                    }
                     "codex_queued" => {
                         render(language, "cli-message-delivery-codex-queued-reason", &[])
                     }
@@ -258,7 +263,7 @@ fn write_sent(
                         render(language, &notice_label(reason, None, true), &[])
                     }
                     _ => issue
-                        .map(|issue| render(language, issue.reason(), &[]))
+                        .map(|issue| render(language, delivery_reason(issue), &[]))
                         .unwrap_or_else(|| {
                             render(language, "formation-delivery-reason-unavailable", &[])
                         }),
@@ -271,7 +276,12 @@ fn write_sent(
                     write!(output, "  {line}")?;
                 }
             }
-            if receipt.notice_reason.is_some() && matches!(stage, "waiting" | "unknown") {
+            if receipt
+                .notice_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "codex_queued")
+                && matches!(stage, "waiting" | "unknown")
+            {
                 let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
                 write!(output, "  {}", sent_line(&action))?;
             }
@@ -360,7 +370,7 @@ async fn read_messages(
     write_page(
         &mut output,
         &page,
-        &read_command,
+        &actor,
         args.page_size,
         exact,
         json,
@@ -369,7 +379,7 @@ async fn read_messages(
     output.flush().map_err(Failure::OutputFailed)
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn message_history_command(team: &str) -> String {
     format!(
         "azami message read --team={} --history",
@@ -409,7 +419,13 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
+                if let Some(member) = &args.member_id {
+                    Destination::OwnExactMemberId(member.clone())
+                } else {
+                    Destination::OwnMemberId(
+                        args.recipient().expect("checked recipient").to_owned(),
+                    )
+                },
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -454,6 +470,7 @@ async fn send(
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure))
             if args.destination.as_deref() == Some("member")
+                && args.member_id.is_none()
                 && matches!(failure.error, MessageCallError::DestinationUnavailable) =>
         {
             if let Some((scope, candidates)) = message_recipient_candidates(team).await {
@@ -543,6 +560,7 @@ async fn operator_message(
     } else {
         let body = body.ok_or(Failure::InvalidArguments)?.into_bytes();
         let digest: [u8; 32] = Sha256::digest(&body).into();
+        let mut skipped = Vec::new();
         let proof = MessageSender::prepare_operator(
             &client,
             Intent::MessageWrite(digest),
@@ -553,10 +571,12 @@ async fn operator_message(
                 ..Default::default()
             }),
             deadline,
+            |ids| skipped = ids,
         )
         .await
-        .map_err(|error| {
-            write_failure(error, "azami team list --operator", false, None).for_operator()
+        .map_err(|error| match error {
+            MessageCallError::EmptyAudience => empty_announcement(skipped, true),
+            _ => write_failure(error, "azami team list --operator", false, None).for_operator(),
         })?;
         let id = proof.scope.message_command_id.clone();
         let outcome = sender.send(proof, &id, digest, body, deadline).await;
@@ -677,6 +697,7 @@ fn write_failure(
         | Error::DestinationUnavailable
         | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
+        Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
         Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
@@ -690,6 +711,26 @@ fn write_failure(
         lookup: false,
         candidates: Vec::new(),
         command_id: None,
+        skipped_unseated_teams: Box::default(),
+    }))
+}
+
+#[cfg(unix)]
+pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: bool) -> Failure {
+    Failure::Message(Box::new(MessageFailure {
+        command_id: None,
+        prepare_timed_out: false,
+        error: MessageCallError::EmptyAudience,
+        next: if operator {
+            "azami team list --operator"
+        } else {
+            "azami team list"
+        }
+        .into(),
+        lookup: false,
+        team_address: false,
+        candidates: Vec::new(),
+        skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
     }))
 }
 
@@ -719,6 +760,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         candidates: Vec::new(),
         command_id: None,
         prepare_timed_out: false,
+        skipped_unseated_teams: Box::default(),
         team_address: false,
     }))
 }
@@ -844,7 +886,7 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 
 #[cfg(any(test, unix))]
 fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
-    if stage == "handed_off" && reason == Some("codex_queued") {
+    if matches!(stage, "waiting" | "handed_off") && reason == Some("codex_queued") {
         return Some("cli-message-delivery-codex-queued");
     }
     Some(match stage {
@@ -936,6 +978,9 @@ fn render_announcement(
             "command_id": command, "recorded": recipients.len(), "recipients": recipients,
             "lookup_command": recovery,
         });
+        if !receipt.skipped_unseated_teams.is_empty() {
+            result["skipped_unseated_teams"] = json!(receipt.skipped_unseated_teams);
+        }
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -972,6 +1017,12 @@ fn render_announcement(
                 recipient.member_id.escape_debug(),
                 label
             )?;
+        }
+        if let Some(skipped) = azami_cli::team_messages::announcement_skipped_line(
+            language,
+            &receipt.skipped_unseated_teams,
+        ) {
+            writeln!(output, "{skipped}")?;
         }
         if let Some(next) = next {
             writeln!(output, "{next}")?;
@@ -1060,7 +1111,7 @@ fn write_receipt(
 fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,
-    command: &str,
+    actor: &MemberArgs,
     page_size: Option<u32>,
     exact: bool,
     json: bool,
@@ -1106,6 +1157,18 @@ fn write_page(
             writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
                 .map_err(Failure::OutputFailed)?;
         }
+        if !receipt.operator_sender
+            && actor.run == receipt.recipient_team_id
+            && actor.as_member == receipt.recipient_member_id
+            && let Some(reply) = azami_message::formation::message_reply_command(
+                &receipt.source_team_id,
+                &receipt.source_member_id,
+                &receipt.recipient_team_id,
+                &receipt.recipient_member_id,
+            )
+        {
+            writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
+        }
         let body = item
             .body
             .as_deref()
@@ -1114,6 +1177,7 @@ fn write_page(
         writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
     }
     if !page.next_page_token.is_empty() {
+        let command = message_history_command(&actor.run);
         let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
         writeln!(
             output,
@@ -1284,12 +1348,9 @@ mod tests {
             (Language::English, "original Team"),
             (Language::Japanese, "元の Team"),
         ] {
-            assert!(
-                explicit
-                    .terminal_report(language)
-                    .message
-                    .contains(original)
-            );
+            let message = explicit.terminal_report(language).message;
+            assert!(message.contains(original));
+            assert!(message.contains("azami message read --team TEAM --history --json"));
         }
     }
 
@@ -1329,7 +1390,10 @@ mod tests {
         write_page(
             &mut output,
             &page,
-            "azami message read --team='run:fixture'",
+            &MemberArgs {
+                run: "run:fixture".into(),
+                as_member: "reviewer".into(),
+            },
             Some(1),
             false,
             false,
@@ -1339,7 +1403,7 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(
             output.contains(
-                "azami message read --team='run:fixture' --page-size=1 --page-token='fixture-token'"
+                "azami message read --team='run:fixture' --history --page-size=1 --page-token='fixture-token'"
             ),
             "{output}"
         );
@@ -1394,18 +1458,20 @@ mod tests {
     fn announcement_text_uses_short_states_and_one_read_hint() {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
-        for (language, received, deferred, no_notice) in [
+        for (language, received, deferred, no_notice, skipped) in [
             (
                 Language::English,
                 "Handed off",
                 "Could not notify",
                 "Message recorded. No separate notice. Read it in this Team.",
+                "Teams skipped because no coordinator was seated: run:vacant-a, run:vacant-b",
             ),
             (
                 Language::Japanese,
                 "引き渡し済み",
                 "通知不可",
                 "Message 記録済み。個別通知なし（この Team で読めます）。",
+                "司令塔の席が無いので送らなかった Team: run:vacant-a, run:vacant-b",
             ),
         ] {
             for states in [
@@ -1413,7 +1479,10 @@ mod tests {
                 ["received", "deferred", "expired"],
                 ["received", "not_registered", "turn_started"],
             ] {
-                let mut receipt = CoordinatorAnnouncementReceipt::default();
+                let mut receipt = CoordinatorAnnouncementReceipt {
+                    skipped_unseated_teams: vec!["run:vacant-a".into(), "run:vacant-b".into()],
+                    ..Default::default()
+                };
                 receipt
                     .recipients
                     .resize_with(states.len(), Default::default);
@@ -1432,6 +1501,11 @@ mod tests {
                     output
                         .lines()
                         .any(|line| line == format!("run:fixture-0 / lead: {received}"))
+                );
+                assert_eq!(
+                    output.lines().filter(|line| *line == skipped).count(),
+                    1,
+                    "{output}"
                 );
                 assert_eq!(
                     output.matches("azami message read").count(),

@@ -28,6 +28,10 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexAwaitingPickup,
     #[cfg(unix)]
+    CodexThreadMissing,
+    #[cfg(unix)]
+    CodexBusy,
+    #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
     CodexEndpointUnavailable,
@@ -46,6 +50,8 @@ pub(crate) enum DirectWindowError {
     SavedStartReceipt,
     #[error("The saved start Receipt could not be checked before input.")]
     ReceiptCheckUnavailable,
+    #[error("Could not verify the dedicated Codex listener and conversation before input.")]
+    CodexUnavailable,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +64,16 @@ pub(crate) enum OfferRejection {
     Purpose,
     #[error("invalid Delivery payload")]
     Payload,
+}
+
+pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
+    offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+        && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
+        && offer.message.as_option().is_none()
+}
+
+pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
+    offer.delivery_id.starts_with("non-delivery:task-notice:")
 }
 
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
@@ -101,6 +117,18 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
             && offer.recovery_check_id.is_empty())
     {
         return Err(OfferRejection::Binding);
+    }
+    if is_codex_delivery_check(offer) {
+        return if offer
+            .window_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty() && id.len() <= 256)
+            && offer.assignment_id.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(OfferRejection::Binding)
+        };
     }
     let session = azami_client::ExternalSession::classify(&offer.expected_session_id);
     if !(session.is_native() && offer.owned_binding_revision.is_none()
@@ -768,7 +796,13 @@ fn classify(
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
-    use std::{borrow::Cow, path::PathBuf, process::Stdio, sync::OnceLock, time::Duration};
+    use std::{
+        borrow::Cow,
+        path::PathBuf,
+        process::Stdio,
+        sync::{OnceLock, atomic::AtomicU8},
+        time::Duration,
+    };
 
     use azami_agent_runtime::AgentCatalog;
     use azami_client::{BindDeliverySessionRequest, DeliveryPurpose};
@@ -788,6 +822,12 @@ pub mod native_input {
     pub(crate) enum CodexReconciliation {
         None,
         Check,
+        WaitForListener,
+    }
+
+    struct CodexHistoryCheck<'a> {
+        reference: &'a str,
+        scans: &'a AtomicU8,
     }
 
     /// Route definitions and presentation messages for native Delivery.
@@ -1156,7 +1196,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
             impl Fn() -> F,
@@ -1168,7 +1213,7 @@ pub mod native_input {
             offer,
             target,
             text,
-            (deadline, reconciliation, codex_unconfirmed),
+            (deadline, reconciliation, codex_unconfirmed, history_scans),
             (codex_queue, watch, check_receipt),
         )
         .await
@@ -1181,7 +1226,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed): (Instant, CodexReconciliation, bool),
+        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+            Instant,
+            CodexReconciliation,
+            bool,
+            &AtomicU8,
+        ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1195,6 +1245,13 @@ pub mod native_input {
             .as_deref()
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
+        let task_notice_recheck = is_task_failure_notice(offer)
+            && (offer.action.as_known() == Some(azami_client::DeliveryAction::Reconcile)
+                || reconciliation != CodexReconciliation::None);
+        if task_notice_recheck {
+            check_receipt().await?;
+        }
+        let codex_unconfirmed = codex_unconfirmed || task_notice_recheck;
         let verify_window = || verify_direct_window(host, target, expected_window, deadline);
         let unobserved = || {
             if codex_unconfirmed {
@@ -1218,6 +1275,10 @@ pub mod native_input {
         let route = agents
             .resolve(&identity.agent_label)
             .and_then(|agent| agent.native_routes.first());
+        if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
+        {
+            return Err(DirectWindowError::Changed);
+        }
         if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
             return Ok(DirectInput::CodexRecheckOnReconnect);
         }
@@ -1227,7 +1288,7 @@ pub mod native_input {
         };
         match route {
             NativeRoute::SessionQueue => {
-                let reconcile = reconciliation != CodexReconciliation::None;
+                let reconcile = reconciliation != CodexReconciliation::None || task_notice_recheck;
                 let same_thread = offer.expected_session_id == identity.id
                     || offer.expected_session_id == identity.binding.0;
                 if reconcile && (!same_thread || offer.short_reference.is_empty()) {
@@ -1239,7 +1300,31 @@ pub mod native_input {
                         SubmissionOutcome::Unavailable,
                     ));
                 }
-                let outcome = match find_queue(&identity.id, deadline).await {
+                let endpoint = match until(
+                    deadline,
+                    host.native_socket_for_window(&identity, expected_window),
+                )
+                .await
+                {
+                    Some(Ok(Some(window))) => {
+                        verify_window().await?;
+                        Ok(CodexQueue {
+                            executable: PathBuf::new(),
+                            socket: Some(window.path.clone()),
+                            window: Some(window),
+                        })
+                    }
+                    Some(Ok(None)) => find_queue(&identity.id, deadline).await,
+                    Some(Err(reason)) => Err(reason),
+                    None => Err(NativeRouteRejection::DeadlineExpired),
+                };
+                let outcome = match endpoint {
+                    Ok(endpoint)
+                        if reconciliation == CodexReconciliation::WaitForListener
+                            && endpoint.socket.is_none() =>
+                    {
+                        return Ok(DirectInput::CodexEndpointUnavailable);
+                    }
                     Err(NativeRouteRejection::SocketMissing) if reconcile => {
                         return Ok(DirectInput::CodexEndpointUnavailable);
                     }
@@ -1265,27 +1350,54 @@ pub mod native_input {
                                 || !watch(&identity.id, Route::SessionQueue),
                                 async || {
                                     verify_window().await.map_err(DirectQueueError::Window)?;
+                                    if let Some(window) = &endpoint.window {
+                                        let current = until(deadline, host.native_sessions_at(target))
+                                            .await
+                                            .and_then(Result::ok)
+                                            .ok_or(DirectQueueError::Window(DirectWindowError::Unavailable))?;
+                                        if bound_session(current, target, &identity.binding)
+                                            .and_then(|live| compare_native_identity(&identity, &live))
+                                            .is_err()
+                                            || !matches!(until(deadline, host.native_socket_for_window(&identity, expected_window)).await,
+                                                Some(Ok(Some(live))) if live == *window)
+                                        {
+                                            return Err(DirectQueueError::Window(DirectWindowError::Unavailable));
+                                        }
+                                    }
                                     if !reconcile {
                                         check_receipt().await.map_err(DirectQueueError::Window)?;
                                     }
                                     Ok(())
                                 },
-                                reconcile.then_some(offer.short_reference.as_str()),
+                                reconcile.then_some(CodexHistoryCheck {
+                                    reference: &offer.short_reference,
+                                    scans: history_scans,
+                                }),
+                                (
+                                    !offer.recovery_check_id.is_empty(),
+                                    host.native_session_is_foreground(&identity),
+                                ),
                             ),
                             None,
                         )
                         .await
                         {
-                            Ok(codex::QueueReply::Accepted) => {
+                            Ok(codex::QueueReply::Accepted)
+                                if !offer.delivery_id.starts_with("delivery:message:") =>
+                            {
                                 return Ok(DirectInput::Native(
                                     Route::CodexQueued,
                                     direct_handoff(),
                                 ));
                             }
-                            Ok(codex::QueueReply::AwaitingPickup) => {
+                            Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
+                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
+                            Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
+                                return Ok(DirectInput::CodexRecheckOnReconnect);
+                            }
                             Ok(codex::QueueReply::Refused) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(
                                     NonSubmissionReason::RejectedBeforeInput,
@@ -1300,11 +1412,23 @@ pub mod native_input {
                             Ok(codex::QueueReply::EndpointUnavailable) => {
                                 return Ok(DirectInput::CodexEndpointUnavailable);
                             }
+                            Err(DirectQueueError::BeforeInput(NonSubmissionReason::RejectedBeforeInput))
+                                if endpoint.window.is_some() =>
+                            {
+                                return Err(DirectWindowError::CodexUnavailable);
+                            }
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
                             Err(DirectQueueError::Window(reason)) => return Err(reason),
+                            Ok(codex::QueueReply::NotLoaded) => {
+                                return Ok(DirectInput::CodexThreadMissing);
+                            }
                         }
+                    }
+                    Err(reason) => {
+                        log_native_deferral(offer, "selection", reason);
+                        SubmissionOutcome::Unavailable
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
@@ -2261,7 +2385,7 @@ pub mod native_input {
                 display_address(
                     &message.source_team_name,
                     &message.source_team_id,
-                    &message_sender_label(&message.source_member_id),
+                    &azami_message::formation::member_label(&message.source_member_id),
                 )
             };
             let address = if short.is_some() {
@@ -2277,6 +2401,17 @@ pub mod native_input {
                 } else {
                     format!("{sender} → {recipient}")
                 }
+            };
+            let address = if !message.operator_sender
+                && let Some(reply) = azami_message::formation::message_reply_command(
+                    &message.source_team_id,
+                    &message.source_member_id,
+                    &offer.run_id,
+                    &offer.member_id,
+                ) {
+                format!("{address}\n{reply}")
+            } else {
+                address
             };
             if let Some(body) = private_body {
                 return Ok(append_frame(&format!("{address}\n{body}")));
@@ -2348,20 +2483,6 @@ pub mod native_input {
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
     }
 
-    fn message_sender_label(member: &str) -> Cow<'_, str> {
-        match member.strip_prefix("member-") {
-            Some(suffix)
-                if suffix.len() == 64
-                    && suffix
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
-            {
-                Cow::Owned(format!("member-{}…", &suffix[..8]))
-            }
-            _ => Cow::Borrowed(member),
-        }
-    }
-
     fn display_address(name: &str, team: &str, member: &str) -> String {
         let label = if name.is_empty() { team } else { name };
         format!("{}/{}", display_id(label), display_id(member))
@@ -2431,6 +2552,7 @@ pub mod native_input {
     struct CodexQueue {
         executable: PathBuf,
         socket: Option<PathBuf>,
+        window: Option<azami_plugin::worker::NativeSocket>,
     }
 
     async fn codex_executable(
@@ -2461,19 +2583,11 @@ pub mod native_input {
                 NativeRouteRejection::NoEligibleRoute
             }
         })?;
-        Ok(CodexQueue { executable, socket })
-    }
-
-    /// Probe only the existing protected daemon. Never launch an app-server.
-    pub(crate) async fn codex_endpoint_ready() -> bool {
-        until(Instant::now() + Duration::from_secs(1), async {
-            let socket = codex_daemon_socket().await.ok().flatten()?;
-            let mut connection = CodexConnection::connect_socket(&socket).await.ok()?;
-            connection.initialize().await
+        Ok(CodexQueue {
+            executable,
+            socket,
+            window: None,
         })
-        .await
-        .flatten()
-        .is_some()
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -2631,6 +2745,60 @@ pub mod native_input {
         }
     }
 
+    /// Read the current Codex thread without starting a listener or resuming a thread.
+    pub(crate) async fn check_codex_delivery(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        (pane, window, session): (&str, &str, &str),
+    ) -> Option<bool> {
+        let target = TargetId(pane.into());
+        until(Instant::now() + Duration::from_millis(150), async {
+            if host.window_id_at(&target).await.ok().flatten().as_deref() != Some(window) {
+                return None;
+            }
+            let mut sessions = host
+                .native_sessions_at(&target)
+                .await
+                .ok()?
+                .into_iter()
+                .filter(|identity| identity.target == target);
+            let identity = sessions.next().filter(|_| sessions.next().is_none())?;
+            if identity.id != session && identity.binding.0 != session {
+                return None;
+            }
+            if agents
+                .resolve(&identity.agent_label)?
+                .native_routes
+                .first()?
+                != &NativeRoute::SessionQueue
+            {
+                return None;
+            }
+            let dedicated = host
+                .native_socket_for_window(&identity, window)
+                .await
+                .ok()?;
+            let path = match &dedicated {
+                Some(socket) => socket.path.clone(),
+                None => codex_daemon_socket().await.ok().flatten()?,
+            };
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
+                    .await
+                    .ok()?;
+            connection.initialize().await?;
+            let status = codex::thread_status(&mut connection, &identity.id).await?;
+            if status.is_loaded() || dedicated.is_some() {
+                return Some(status.is_loaded());
+            }
+            let foreground = host.native_session_is_foreground(&identity).await.ok()?;
+            (host.window_id_at(&target).await.ok().flatten().as_deref() == Some(window))
+                .then_some(foreground)
+        })
+        .await
+        .flatten()
+    }
+
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
         let home = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
@@ -2642,49 +2810,14 @@ pub mod native_input {
     }
 
     async fn codex_daemon_socket_at(home: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
-        use std::io::{Error, ErrorKind};
-        use std::os::unix::{
-            ffi::OsStrExt as _,
-            fs::{FileTypeExt as _, MetadataExt as _},
-        };
+        codex::resolve_protected_alias(&home.join("app-server-control/app-server-control.sock"))
+            .await
+    }
 
-        let directory = home.join("app-server-control");
-        let name = "app-server-control.sock";
-        let target = match tokio::fs::read_link(directory.join(name)).await {
-            Ok(target) => target,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-
-        // Codex uses an alias for its protected local endpoint. A socket bound
-        // directly at the alias can be an SSH forward.
-        let alias = tokio::fs::canonicalize(directory).await?.join(name);
-        let digest = Sha256::digest(alias.as_os_str().as_bytes());
-        let uid = nix::unistd::geteuid().as_raw();
-        let protected = tokio::fs::canonicalize("/tmp")
-            .await?
-            .join(format!("codex-daemon-{uid}"));
-        let endpoint = protected.join(hex::encode(digest));
-        if target != endpoint {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let metadata = match tokio::fs::symlink_metadata(&protected).await {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let metadata = match tokio::fs::symlink_metadata(&endpoint).await {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        Ok(Some(endpoint))
+    /// Compute the private Codex endpoint corresponding to a rendezvous alias.
+    /// This provides a cleanup path even if Codex died before publishing the alias.
+    pub fn codex_protected_socket_path(alias: &std::path::Path) -> std::io::Result<PathBuf> {
+        codex::protected_socket_path(alias)
     }
 
     struct CodexStdio {
@@ -2703,13 +2836,13 @@ pub mod native_input {
 
         async fn open(endpoint: &CodexQueue) -> Option<Self> {
             if let Some(path) = &endpoint.socket {
-                match Self::connect_socket(path).await {
+                match Self::connect_socket_with_window(path, endpoint.window.as_ref()).await {
                     Ok(socket) => return Some(socket),
                     Err(error)
                         if matches!(
                             error.kind(),
                             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                        ) => {}
+                        ) && endpoint.window.is_none() => {}
                     Err(_) => return None,
                 }
             }
@@ -2731,10 +2864,27 @@ pub mod native_input {
             })))
         }
 
+        #[cfg(test)]
         async fn connect_socket(path: &std::path::Path) -> std::io::Result<Self> {
-            let stream = tokio::net::UnixStream::connect(path).await?;
+            Self::connect_socket_with_window(path, None).await
+        }
+
+        async fn connect_socket_with_window(
+            path: &std::path::Path,
+            window: Option<&azami_plugin::worker::NativeSocket>,
+        ) -> std::io::Result<Self> {
+            let path = match window {
+                Some(window) => {
+                    std::borrow::Cow::Owned(codex::verify_window_socket_path(window).await?)
+                }
+                None => std::borrow::Cow::Borrowed(path),
+            };
+            let stream = tokio::net::UnixStream::connect(path.as_ref()).await?;
             if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(window) = window {
+                codex::verify_window_peer(&stream, window)?;
             }
             let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
                 .max_message_size(Some(Self::MAX_REPLY_BYTES))
@@ -2835,11 +2985,15 @@ pub mod native_input {
 
         async fn open_initialized(
             endpoint: &CodexQueue,
-            reconcile: bool,
+            socket_only: bool,
             stage: Option<&mut DeadlineStage>,
         ) -> Option<Self> {
-            let mut connection = match (&endpoint.socket, reconcile) {
-                (Some(path), true) => Self::connect_socket(path).await.ok()?,
+            let mut connection = match (&endpoint.socket, socket_only) {
+                (Some(path), true) => {
+                    Self::connect_socket_with_window(path, endpoint.window.as_ref())
+                        .await
+                        .ok()?
+                }
                 _ => Self::open(endpoint).await?,
             };
             if let Some(stage) = stage {
@@ -2873,7 +3027,12 @@ pub mod native_input {
             delivery_id,
             (None, false),
             request,
-            (permit_expired, async || Ok(()), None),
+            (
+                permit_expired,
+                async || Ok(()),
+                None,
+                (false, std::future::ready(Ok(false))),
+            ),
             Some(stage),
         )
         .await
@@ -2889,10 +3048,14 @@ pub mod native_input {
         delivery_id: &str,
         (client_message_id, steer_message): (Option<&str>, bool),
         request: Submission<'_>,
-        (permit_expired, verify_window, reconciliation): (
+        (permit_expired, verify_window, reconciliation, (held, foreground)): (
             impl Fn() -> bool,
             impl Fn() -> F,
-            Option<&str>,
+            Option<CodexHistoryCheck<'_>>,
+            (
+                bool,
+                impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
+            ),
         ),
         mut stage: Option<&mut DeadlineStage>,
     ) -> Result<codex::QueueReply, E> {
@@ -2903,11 +3066,18 @@ pub mod native_input {
                 NonSubmissionReason::RejectedBeforeInput
             }
         };
+        if held && endpoint.socket.is_none() {
+            return Ok(if reconciliation.is_some() {
+                codex::QueueReply::EndpointUnavailable
+            } else {
+                codex::QueueReply::NotLoaded
+            });
+        }
         let ready = until(
             request.deadline,
             CodexConnection::open_initialized(
                 endpoint,
-                reconciliation.is_some(),
+                reconciliation.is_some() || held,
                 stage.as_deref_mut(),
             ),
         )
@@ -2916,28 +3086,68 @@ pub mod native_input {
             if reconciliation.is_some() {
                 return Ok(codex::QueueReply::EndpointUnavailable);
             }
-            return Err(before_input().into());
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
         };
         if let Some(stage) = stage {
             *stage = DeadlineStage::BeforeWrite;
         }
-        if let Some(reference) = reconciliation {
+        let require_loaded = endpoint.window.is_some() || held;
+        let probe_thread = async |connection: &mut CodexConnection| {
+            let deadline = request
+                .deadline
+                .min(Instant::now() + Duration::from_millis(150));
+            until(deadline, codex::thread_status(connection, session))
+                .await
+                .flatten()
+        };
+        let mut checked = if require_loaded && (reconciliation.is_some() || steer_message) {
+            Some(probe_thread(&mut connection).await)
+        } else {
+            None
+        };
+        if let Some(history) = reconciliation {
+            if endpoint.window.is_some()
+                && !checked
+                    .flatten()
+                    .is_some_and(codex::ThreadStatus::is_loaded)
+            {
+                return Ok(codex::QueueReply::EndpointUnavailable);
+            }
             let found = until(
                 request.deadline,
-                codex::find_submission(&mut connection, session, delivery_id, reference),
+                codex::find_submission(
+                    &mut connection,
+                    session,
+                    delivery_id,
+                    history.reference,
+                    history.scans,
+                ),
             )
             .await
             .flatten();
+            let message = delivery_id.starts_with("delivery:message:");
             return Ok(match found {
+                Some(codex::SubmissionEvidence::Busy) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::Busy
+                }
                 Some(codex::SubmissionEvidence::Queued) => {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
+                }
+                Some(codex::SubmissionEvidence::Idle) if message => {
+                    verify_window().await?;
+                    codex::QueueReply::NoPickup
                 }
                 Some(codex::SubmissionEvidence::InHistory) => {
                     verify_window().await?;
                     codex::QueueReply::FoundInHistory
                 }
-                _ => codex::QueueReply::Uncertain,
+                _ => codex::QueueReply::ReconciliationIncomplete,
             });
         }
         let message_id = match client_message_id {
@@ -2948,7 +3158,14 @@ pub mod native_input {
         };
         let input =
             serde_json::json!([{"type": "text", "text": request.text, "text_elements": []}]);
-        if steer_message && reconciliation.is_none() {
+        let mut queue_reason = "non_message";
+        if steer_message
+            && (!require_loaded
+                || checked
+                    .flatten()
+                    .is_some_and(codex::ThreadStatus::is_loaded))
+        {
+            queue_reason = "no_in_progress_turn";
             let probe_deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
@@ -2958,19 +3175,25 @@ pub mod native_input {
                     Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
                         return Err(before_input().into());
                     }
-                    _ => {
+                    unavailable => {
+                        queue_reason = if unavailable.is_none() {
+                            "turn_probe_timed_out"
+                        } else {
+                            "turn_probe_invalid"
+                        };
                         // A late or oversized probe response must not be read as
                         // the reply to a later input on this connection.
                         drop(connection);
                         let Some(Some(fresh)) = until(
                             request.deadline,
-                            CodexConnection::open_initialized(endpoint, false, None),
+                            CodexConnection::open_initialized(endpoint, held, None),
                         )
                         .await
                         else {
                             return Err(before_input().into());
                         };
                         connection = fresh;
+                        checked = None;
                         None
                     }
                 };
@@ -2996,26 +3219,49 @@ pub mod native_input {
                 })
                 .await
                 .flatten();
-                if !codex::steer_was_refused(reply.as_ref(), &turn) {
+                let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
                     return Ok(codex::QueueReply::Uncertain);
-                }
+                };
+                queue_reason = refusal;
+                // Steering can be refused because the thread unloaded.
+                checked = None;
             }
         }
-        let active = if client_message_id.is_some() {
-            let probe_deadline = request
-                .deadline
-                .min(Instant::now() + Duration::from_millis(150));
-            until(
-                probe_deadline,
-                codex::thread_is_active(&mut connection, session),
-            )
-            .await
-            .unwrap_or(false)
-        } else {
-            false
+        let status = match checked {
+            Some(check) => check,
+            None if client_message_id.is_some() || require_loaded => {
+                probe_thread(&mut connection).await
+            }
+            None => None,
         };
+        let mut shared_foreground = false;
+        if matches!(connection, CodexConnection::Socket(_))
+            && status == Some(codex::ThreadStatus::NotLoaded)
+        {
+            if endpoint.window.is_none() && delivery_id.starts_with("delivery:message:") {
+                shared_foreground =
+                    matches!(until(request.deadline, foreground).await, Some(Ok(true)));
+            }
+            verify_window().await?;
+            if Instant::now() >= request.deadline || permit_expired() {
+                return Err(before_input().into());
+            }
+            if !shared_foreground {
+                return Ok(codex::QueueReply::NotLoaded);
+            }
+        }
+        if require_loaded
+            && !shared_foreground
+            && !status.is_some_and(codex::ThreadStatus::is_loaded)
+        {
+            return if held {
+                Ok(codex::QueueReply::NotLoaded)
+            } else {
+                Err(before_input().into())
+            };
+        }
         let queue = serde_json::json!({
             "id": 2,
             "method": "thread/queue/add",
@@ -3036,7 +3282,28 @@ pub mod native_input {
         })
         .await;
         let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
-        if reply == codex::QueueReply::Accepted && !active {
+        if client_message_id.is_some() {
+            let reason = match (queue_reason, status) {
+                ("no_in_progress_turn", Some(codex::ThreadStatus::NotLoaded)) => {
+                    "thread_not_loaded"
+                }
+                _ => queue_reason,
+            };
+            let event = serde_json::json!({
+                "event": "codex_queue_selected",
+                "delivery_id": delivery_id,
+                "reason": reason,
+                "daemon_socket_found": endpoint.socket.is_some(),
+                "transport": if matches!(connection, CodexConnection::Socket(_)) { "daemon_socket" } else { "stdio" },
+                "thread_status": status.map(codex::ThreadStatus::as_str),
+                "queue_accepted": reply == codex::QueueReply::Accepted,
+            });
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!("{event}"),
+            );
+        }
+        if reply == codex::QueueReply::Accepted && status != Some(codex::ThreadStatus::Active) {
             return Ok(codex::QueueReply::AwaitingPickup);
         }
         Ok(reply)
@@ -4048,6 +4315,7 @@ pub mod native_input {
             CodexQueue {
                 executable,
                 socket: None,
+                window: None,
             }
         }
 
@@ -4107,7 +4375,8 @@ printf '%s\n' '{"id":2,"result":{}}'
                     (
                         Instant::now() + Duration::from_secs(5),
                         CodexReconciliation::None,
-                        false
+                        false,
+                        &AtomicU8::default(),
                     ),
                     (
                         async |session: &str, _: Instant| {
@@ -4115,6 +4384,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                             Ok(CodexQueue {
                                 executable: executable.clone(),
                                 socket: None,
+                                window: None,
                             })
                         },
                         |_: &str, _| true,
@@ -4162,6 +4432,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Instant::now() + Duration::from_secs(5),
                     CodexReconciliation::None,
                     false,
+                    &AtomicU8::default(),
                 ),
                 (
                     async |_: &str, _: Instant| {
@@ -4200,13 +4471,22 @@ printf '%s\n' '{"id":2,"result":{}}'
             });
             let unknown = error("Unexpected rejection");
             let malformed = serde_json::json!({"id":4,"result":{"turnId":"next-turn"}});
-            for (purpose, status, reply, queue, thread_status) in [
+            for (purpose, status, reply, queue, thread_status, queue_reason) in [
                 (
                     DeliveryPurpose::Work,
                     "inProgress",
                     Some(&accepted),
                     true,
                     "active",
+                    Some("non_message"),
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "completed",
+                    Some(&accepted),
+                    true,
+                    "notLoaded",
+                    Some("thread_not_loaded"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4214,6 +4494,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&accepted),
                     true,
                     "idle",
+                    Some("no_in_progress_turn"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4221,6 +4502,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&accepted),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4228,6 +4510,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&stopped),
                     true,
                     "idle",
+                    Some("no_active_turn"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4235,6 +4518,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&mismatch),
                     true,
                     "active",
+                    Some("turn_id_mismatch"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4242,6 +4526,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&review),
                     true,
                     "active",
+                    Some("review"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4249,6 +4534,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&compact),
                     true,
                     "active",
+                    Some("compact"),
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4256,6 +4542,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&unknown),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4263,6 +4550,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Some(&malformed),
                     false,
                     "active",
+                    None,
                 ),
                 (
                     DeliveryPurpose::TeamMessage,
@@ -4270,6 +4558,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     None,
                     false,
                     "active",
+                    None,
                 ),
             ] {
                 let directory = tempfile::tempdir().unwrap();
@@ -4311,39 +4600,73 @@ done
                     lookup_delay: Duration::ZERO,
                 };
                 let offer = Delivery {
+                    delivery_id: if purpose == DeliveryPurpose::TeamMessage {
+                        "delivery:message:fixture".into()
+                    } else {
+                        "delivery:work:fixture".into()
+                    },
                     purpose: purpose.into(),
                     action: DeliveryAction::DirectHandOff.into(),
                     window_id: Some(WINDOW.into()),
                     ..offer()
                 };
                 let text = "Long private message.\n".repeat(900);
-                let result = try_direct_input_with(
-                    &host,
-                    &AgentCatalog::bundled().unwrap(),
-                    &offer,
-                    &TargetId(offer.pane_id.clone()),
-                    &text,
-                    (
-                        Instant::now() + Duration::from_secs(5),
-                        CodexReconciliation::None,
-                        false,
-                    ),
-                    (
-                        async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
-                        |_: &str, _| true,
-                        || std::future::ready(Ok(())),
+                let (logs, mut emitted) = tokio::sync::mpsc::unbounded_channel();
+                let result = crate::diagnostics::with_sink(
+                    move |_, line| logs.send(line).unwrap(),
+                    try_direct_input_with(
+                        &host,
+                        &AgentCatalog::bundled().unwrap(),
+                        &offer,
+                        &TargetId(offer.pane_id.clone()),
+                        &text,
+                        (
+                            Instant::now() + Duration::from_secs(5),
+                            CodexReconciliation::None,
+                            false,
+                            &AtomicU8::default(),
+                        ),
+                        (
+                            async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                            |_: &str, _| true,
+                            || std::future::ready(Ok(())),
+                        ),
                     ),
                 )
                 .await
                 .unwrap();
-                match (queue, thread_status, result) {
+                let actual = std::iter::from_fn(|| emitted.try_recv().ok())
+                    .map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap())
+                    .find(|entry| entry["event"] == "codex_queue_selected");
+                assert_eq!(
+                    actual.as_ref().and_then(|entry| entry["reason"].as_str()),
+                    queue_reason
+                );
+                if let Some(entry) = actual {
+                    assert_eq!(entry["delivery_id"], offer.delivery_id);
+                    assert_eq!(entry["daemon_socket_found"], false);
+                    assert_eq!(entry["transport"], "stdio");
+                    assert_eq!(entry["thread_status"], thread_status);
+                    assert_eq!(entry["queue_accepted"], true);
+                    assert!(!entry.to_string().contains("Long private message"));
+                }
+                match (purpose, queue, thread_status, result) {
                     (
+                        DeliveryPurpose::Work,
                         true,
                         "active",
-                        DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)),
+                        DirectInput::Native(
+                            azami_client::DirectDeliveryRoute::CodexQueued,
+                            SubmissionOutcome::ConfirmedHandoff(_),
+                        ),
                     )
-                    | (true, "idle", DirectInput::CodexAwaitingPickup)
-                    | (false, _, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
+                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup)
+                    | (
+                        DeliveryPurpose::TeamMessage,
+                        false,
+                        _,
+                        DirectInput::Native(_, SubmissionOutcome::Uncertain),
+                    ) => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
@@ -4391,6 +4714,7 @@ done
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: None,
+                window: None,
             };
             let result = submit_codex(
                 &endpoint,
@@ -4410,6 +4734,7 @@ done
                         Err(DirectQueueError::Window(DirectWindowError::Changed))
                     },
                     None,
+                    (false, std::future::ready(Ok(false))),
                 ),
                 None,
             )
@@ -4427,7 +4752,7 @@ done
             use serde_json::{Value, json};
             use tokio_tungstenite::tungstenite::Message;
 
-            let delivery = "delivery:lost-reply";
+            let delivery = "delivery:message:lost-reply";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Message body.", reference);
             let empty = json!({"data": [], "nextCursor": null});
@@ -4438,45 +4763,95 @@ done
                 "itemsView": "full",
                 "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
             }]}});
+            let paged_history = json!({"data": [{
+                "itemsView": "summary",
+                "items": [{"type": "userMessage", "clientId": delivery}],
+            }]});
             use codex::QueueReply;
-            for (reads, expected) in [
-                (vec![queued.clone()], QueueReply::AwaitingPickup),
-                (vec![empty.clone(), in_history], QueueReply::FoundInHistory),
+            for (reads, expected, prior_scans) in [
+                (vec![queued.clone()], QueueReply::AwaitingPickup, 0),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data": [{"itemsView": "summary", "items": []}], "nextCursor": "older"}),
+                        paged_history,
+                    ],
+                    QueueReply::FoundInHistory,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), in_history],
+                    QueueReply::FoundInHistory,
+                    0,
+                ),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
                     QueueReply::AwaitingPickup,
+                    0,
                 ),
                 (
                     vec![json!({"data": [], "nextCursor": "second-page"}), queued],
                     QueueReply::AwaitingPickup,
+                    0,
                 ),
                 (
                     vec![empty.clone(), Value::Null, empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::ReconciliationIncomplete,
+                    0,
                 ),
                 (
                     vec![empty.clone(), hook_running.clone(), empty.clone()],
-                    QueueReply::Uncertain,
-                ),
-                (
-                    vec![empty.clone(), hook_running, empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::Busy,
+                    0,
                 ),
                 (
                     vec![empty.clone(), idle.clone(), empty.clone()],
-                    QueueReply::Uncertain,
+                    QueueReply::NoPickup,
+                    0,
                 ),
-                (vec![empty.clone(), idle, empty], QueueReply::Uncertain),
+                (
+                    vec![empty.clone(), empty.clone(), idle.clone(), empty.clone()],
+                    QueueReply::NoPickup,
+                    0,
+                ),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data":[{"itemsView":"summary","items":[]}]}),
+                        empty.clone(),
+                    ],
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    std::iter::once(empty.clone())
+                        .chain(
+                            (1..=8).map(
+                                |page| json!({"data": [], "nextCursor": format!("page-{page}")}),
+                            ),
+                        )
+                        .chain(std::iter::once(empty.clone()))
+                        .collect(),
+                    QueueReply::ReconciliationIncomplete,
+                    0,
+                ),
+                (
+                    vec![empty.clone(), empty.clone()],
+                    QueueReply::ReconciliationIncomplete,
+                    2,
+                ),
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
                 let endpoint = CodexQueue {
                     executable: PathBuf::new(),
                     socket: Some(path.clone()),
+                    window: None,
                 };
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
-                let reconcile = || {
+                let reconcile = || async {
+                    let history_scans = AtomicU8::new(prior_scans);
                     submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -4488,9 +4863,18 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (|| false, async || Ok(()), Some(reference)),
+                        (
+                            || false,
+                            async || Ok(()),
+                            Some(CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
+                            (false, std::future::ready(Ok(false))),
+                        ),
                         None,
                     )
+                    .await
                 };
                 assert_eq!(reconcile().await.unwrap(), QueueReply::EndpointUnavailable);
                 let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -4503,22 +4887,55 @@ done
                         .await
                         .unwrap();
                     assert!(socket.next().await.unwrap().is_ok());
-                    let mut phase = 0;
+                    let mut history = false;
+                    let mut pages = 0;
                     let mut cursor = Value::Null;
                     for result in reads {
                         let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                        let request: Value = serde_json::from_str(&request).unwrap();
+                        let mut request: Value = serde_json::from_str(&request).unwrap();
                         assert_eq!(request["params"]["threadId"], SESSION);
-                        if phase == 1 {
-                            assert_eq!(request["method"], "thread/read");
-                            assert_eq!(request["params"]["includeTurns"], true);
-                            phase = 2;
-                        } else {
+                        if !history || prior_scans == 2 {
                             assert_eq!(request["method"], "thread/queue/list");
                             assert_eq!(request["params"]["cursor"], cursor);
                             cursor = result["nextCursor"].clone();
-                            if cursor.is_null() {
-                                phase = (phase + 1) % 3;
+                            history = cursor.is_null();
+                        } else if pages == 0 && result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            socket
+                                .send(Message::Text(
+                                    json!({"id": request["id"], "error": {"code": -32601}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await
+                                .unwrap();
+                            request = serde_json::from_str(
+                                &socket.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], true);
+                            history = false;
+                        } else if result.get("thread").is_some() {
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["includeTurns"], false);
+                            history = false;
+                        } else {
+                            assert_eq!(request["method"], "thread/turns/list");
+                            assert_eq!(request["params"]["itemsView"], "summary");
+                            assert_eq!(request["params"]["limit"], 16);
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            pages += 1;
+                            cursor = result["nextCursor"].clone();
+                            if pages == 8
+                                || result.is_null()
+                                || (cursor.is_null()
+                                    && result["data"]
+                                        .as_array()
+                                        .is_some_and(|data| !data.is_empty()))
+                            {
+                                history = false;
+                                cursor = Value::Null;
                             }
                         }
                         let reply = if result.is_null() {
@@ -4566,7 +4983,7 @@ done
                     .unwrap();
             }
 
-            let delivery = "delivery:interrupted-steer";
+            let delivery = "delivery:message:interrupted-steer";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -4575,6 +4992,7 @@ done
             let endpoint = CodexQueue {
                 executable: PathBuf::new(),
                 socket: Some(path),
+                window: None,
             };
             let server = async {
                 for status in [
@@ -4600,7 +5018,7 @@ done
                         reply(
                             &mut socket,
                             &read,
-                            json!({"thread": {"id": SESSION, "status": {"type": "notLoaded"}}}),
+                            json!({"thread": {"id": SESSION, "status": {"type": "idle"}}}),
                         )
                         .await;
                         let enqueue = request(&mut socket).await;
@@ -4667,6 +5085,18 @@ done
                             &["thread/queue/list", "thread/read", "thread/queue/list"][..]
                         };
                         for method in methods {
+                            if *method == "thread/read" {
+                                let page = request(&mut socket).await;
+                                assert_eq!(page["method"], "thread/turns/list");
+                                socket
+                                    .send(Message::Text(
+                                        json!({"id": page["id"], "error": {"code": -32601}})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                            }
                             let read = request(&mut socket).await;
                             assert_eq!(read["method"], *method);
                             assert_eq!(read["params"]["threadId"], SESSION);
@@ -4696,11 +5126,12 @@ done
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
                     (None, Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (Some(reference), Ok(QueueReply::Busy)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
                 ] {
+                    let history_scans = AtomicU8::default();
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -4712,7 +5143,15 @@ done
                             text: &text,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
-                        (|| false, async || Ok(()), reconciliation),
+                        (
+                            || false,
+                            async || Ok(()),
+                            reconciliation.map(|reference| CodexHistoryCheck {
+                                reference,
+                                scans: &history_scans,
+                            }),
+                            (false, std::future::ready(Ok(false))),
+                        ),
                         None,
                     )
                     .await;
@@ -4831,6 +5270,7 @@ done
                 stream.read_to_end(&mut bytes).await.unwrap();
                 serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
             };
+            let history_scans = AtomicU8::default();
             let (outcome, payload) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     try_direct_input(
@@ -4842,7 +5282,8 @@ done
                         (
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
-                            false
+                            false,
+                            &history_scans,
                         ),
                         (
                             |session: &str, route| {
@@ -4871,6 +5312,35 @@ done
                 format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
             );
 
+            offer.delivery_id = "non-delivery:task-notice:task:fixture".into();
+            offer.action = azami_client::DeliveryAction::Reconcile.into();
+            let outcome = try_direct_input(
+                &host,
+                &agents,
+                &offer,
+                &target,
+                text,
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::None,
+                    false,
+                    &history_scans,
+                ),
+                (
+                    |_: &str, _| panic!("an uncertain Task notice must not start another input"),
+                    || std::future::ready(Ok(())),
+                ),
+            )
+            .await;
+            assert!(matches!(outcome, DirectInput::CodexRecheckOnReconnect));
+            tokio::select! {
+                biased;
+                _ = listener.accept() => panic!("a retry connected to Claude's input socket"),
+                () = async {} => {}
+            }
+
+            offer.action = azami_client::DeliveryAction::DirectHandOff.into();
+
             offer.window_id = Some("closed-window".into());
             let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
@@ -4883,7 +5353,8 @@ done
                         (
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
-                            false
+                            false,
+                            &history_scans,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
                     ),
@@ -6071,6 +6542,20 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     inline,
                     "source-team/lead\n確認してください。\n\n[azami-delivery:v3 5a17c0de]"
                 );
+                let member = format!("member-{}", "a".repeat(64));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id.clone_from(&offer.run_id);
+                message.source_member_id.clone_from(&member);
+                let same_team =
+                    render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
+                        .unwrap();
+                assert!(same_team.contains(&format!(
+                    "azami message write member --member-id='{member}' --team='run:destination-team'"
+                )));
+                assert!(same_team.contains("source-team/member-aaaaaaaa…"));
+                let message = offer.message.as_option_mut().unwrap();
+                message.source_team_id = "run:source-team".into();
+                message.source_member_id = "lead".into();
                 offer.short_reference.clear();
             }
         }
@@ -6195,6 +6680,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         Ok(CodexQueue {
                             executable: program.clone(),
                             socket: None,
+                            window: None,
                         })
                     },
                 )
@@ -6296,6 +6782,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: Some(path),
+                window: None,
             };
             let mut connection = CodexConnection::open(&endpoint).await.unwrap();
             assert!(matches!(connection, CodexConnection::Stdio(_)));
@@ -6504,18 +6991,6 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             assert!(!dir.path().join("transcript").exists());
         }
 
-        #[test]
-        fn message_sender_label_preserves_ordinary_member_ids() {
-            for member in [
-                "lead".to_owned(),
-                "member-8".into(),
-                format!("member-{}", "f".repeat(63)),
-                format!("member-{}", "G".repeat(64)),
-            ] {
-                assert_eq!(message_sender_label(&member), member);
-            }
-        }
-
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_receives_the_whole_private_body() {
@@ -6539,9 +7014,11 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             let message = offer.message.get_or_insert_default();
             message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
             message.body.clear();
-            message.source_team_id = "run:source-team".into();
+            let team = offer.run_id.clone();
+            message.source_team_id.clone_from(&team);
             message.source_team_name = "source-team".into();
-            message.source_member_id = format!("member-01234567{}", "a".repeat(56));
+            let sender = format!("member-01234567{}", "a".repeat(56));
+            message.source_member_id.clone_from(&sender);
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
                 agent: "claude",
@@ -6599,6 +7076,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 text,
                 format!(
                     "source-team/member-01234567…
+azami message write member --member-id='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"

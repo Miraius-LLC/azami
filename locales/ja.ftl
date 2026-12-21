@@ -94,7 +94,7 @@ cli-error-report-input-unreadable = 標準入力から報告本文を読み取�
 cli-error-report-input-encoding = 標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。
 cli-assigned = Task { $id } を記録しました（command { $command }）。
 cli-task-create-queued = Worker のキューに配送を登録しました。Receipt は Team の状態で確認してください。
-cli-task-create-deferred = 配送の延期を記録しました。{ cli-delivery-reason }。
+cli-task-create-deferred = Task はまだ届いていません。{ cli-delivery-reason }。
 cli-task-create-worker-ended = 配送は未確認です。予約した Worker の接続が終了しました。
 cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery-reason }。Server は延期の記録を確認できませんでした。
 cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
@@ -614,6 +614,7 @@ cli-run-members-guidance = 観測からTaskの進み具合や停止は判断で�
 cli-run-members-template = 報告確認の共通形（TASK_IDを上の完全なIDに置換）:
 cli-run-members-state-open = 未終了
 cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+    [pending] 配送はまだ確認できていません
     [waiting] 自動復旧を待っています
     [retrying] 届け直し中です。入力結果はまだ確認できていません
     [recovered] 引き渡しの証拠を記録しました
@@ -897,13 +898,14 @@ cli-message-unavailable-outcome = 元の結果を確認できませんでした�
 cli-message-not-recorded = 記録されていません。送り直してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
 cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID を使い、元の Team または Operator モードを指定してください。
-cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
+cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --history --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
 cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。
 cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
 cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
 cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
+cli-message-exact-recipient-unsupported = 接続先の Azami Server は --member-id に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
@@ -911,6 +913,7 @@ cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
 cli-message-delivery-handed-off = 窓に渡した
 cli-message-delivery-codex-queued = Codex の列に入れました
+cli-message-delivery-codex-awaiting-pickup = 会話が読み始めるのを待っています
 cli-message-delivery-codex-queued-reason = 今の作業が終わると順に読みます
 cli-message-delivery-started = 読み始めた
 cli-message-delivery-unknown = 分からない
@@ -1091,6 +1094,7 @@ herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
 
 cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
 cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
+cli-message-announcement-skipped-unseated = 司令塔の席が無いので送らなかった Team: { $teams }
 cli-message-announcement-no-separate-notice = Message 記録済み。個別通知なし（この Team で読めます）。
 cli-message-operator = Operator
 cli-message-announcement-relay = コーディネーターに中継を頼んでください。
@@ -1122,7 +1126,7 @@ cli-option-rebind-operator = チームを所有する Operator としてコー�
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下に Claude Code を起動します。 Worker が現在の会話を確認できない場合は起動のみです。
+cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
@@ -1391,6 +1395,7 @@ formation-delivery-preview-empty = 本文の抜粋なし
 formation-delivery-reason-window = 宛先の窓を確認できませんでした。
 formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
 formation-delivery-reason-codex-awaiting-pickup = Codex の列に入りましたが、会話が読み始めたことは確認できていません。
+formation-delivery-reason-codex-hold-expired = 宛先の Codex の会話を確認できないまま、便りの期限が切れました。
 formation-delivery-reason-legacy-timeout = 以前の配送経路は、届いたことを確かめる前に時間切れになりました。
 formation-delivery-reason-waiting-for-window = 便りはまだ受け手の窓に届いていません。
 formation-delivery-reason-size = 以前の配送経路では、この長さの便りを送れませんでした。
