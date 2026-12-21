@@ -41,7 +41,20 @@ pub(super) async fn prepare_task_delivery(
         generation: None,
         reason,
     };
-    let transition = match reserve(destination, None) {
+    let capacity_waiting = projection.has_earlier_capacity_waiter(destination, None)
+        || recovery::other_team_capacity_waits(
+            transaction.connection(),
+            projection.id(),
+            destination,
+            None,
+        )
+        .await?;
+    let reservation = if capacity_waiting {
+        Err(DeliveryDeferralReason::WorkerQueueFull)
+    } else {
+        reserve(destination, None)
+    };
+    let transition = match reservation {
         Ok((generation, fenced)) => {
             match require_active(
                 transaction,

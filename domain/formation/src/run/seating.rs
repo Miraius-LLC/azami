@@ -56,6 +56,14 @@ impl SeatBinding {
         self.session_id.is_empty() && self.window_id.as_ref().is_some_and(|id| !id.is_empty())
     }
 
+    pub fn same_delivery_window(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && match (&self.window_id, &other.window_id) {
+                (Some(left), Some(right)) => left == right,
+                _ => self.pane_id == other.pane_id && self.session_id == other.session_id,
+            }
+    }
+
     fn overlaps_seating(&self, other: &Self) -> bool {
         self.session()
             .is_some_and(|session| Some(session) == other.session())

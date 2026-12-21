@@ -195,6 +195,54 @@ impl Run {
         })
     }
 
+    /// Original capacity-waiting intents for the same current window.
+    pub fn capacity_waiting_roots<'a>(
+        &'a self,
+        destination: &'a SeatBinding,
+    ) -> impl Iterator<Item = &'a DeliveryId> + 'a {
+        self.deliveries.iter().filter_map(move |(head, state)| {
+            if state.successor.is_some()
+                || !self.is_task_work_delivery(head)
+                || !state.destination.same_delivery_window(destination)
+            {
+                return None;
+            }
+
+            let mut id = head;
+            let mut at_capacity = false;
+            loop {
+                let ancestor = self.deliveries.get(id)?;
+                at_capacity |= matches!(
+                    ancestor.deferred,
+                    Some(
+                        DeliveryDeferralReason::WorkerQueueFull
+                            | DeliveryDeferralReason::WorkerAtCapacity
+                    )
+                );
+                match &ancestor.predecessor {
+                    Some(parent) => id = parent,
+                    None => {
+                        return (at_capacity && self.delivery_recovery_target(head).is_some())
+                            .then_some(id);
+                    }
+                }
+            }
+        })
+    }
+
+    /// Whether a capacity-waiting intent precedes this offer in the Team.
+    pub fn has_earlier_capacity_waiter(
+        &self,
+        destination: &SeatBinding,
+        before: Option<&DeliveryId>,
+    ) -> bool {
+        let before = before
+            .and_then(|delivery| self.delivery_root(delivery))
+            .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
+        self.capacity_waiting_roots(destination)
+            .any(|root| self.deliveries[root].registered_at < before)
+    }
+
     /// A deferred or newly rebound head that can be inspected without sending input.
     pub fn delivery_recovery_target(&self, delivery: &DeliveryId) -> Option<&SeatBinding> {
         let state = self.deliveries.get(delivery)?;

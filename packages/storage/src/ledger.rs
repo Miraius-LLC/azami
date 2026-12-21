@@ -88,6 +88,15 @@ pub(crate) enum LedgerConnection<'a> {
     Postgres(&'a mut PgConnection),
 }
 
+impl LedgerConnection<'_> {
+    fn reborrow(&mut self) -> LedgerConnection<'_> {
+        match self {
+            Self::Sqlite(connection) => LedgerConnection::Sqlite(connection),
+            Self::Postgres(connection) => LedgerConnection::Postgres(connection),
+        }
+    }
+}
+
 enum DatabaseTransaction {
     Sqlite(Transaction<'static, Sqlite>),
     Postgres(Transaction<'static, Postgres>),
@@ -4827,6 +4836,17 @@ async fn reoffer_unadmitted_delivery(
         Ok(()) => {}
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
+    }
+    if projection.has_earlier_capacity_waiter(destination, Some(&delivery))
+        || recovery::other_team_capacity_waits(
+            transaction.connection(),
+            projection.id(),
+            destination,
+            projection.delivery_root(&delivery),
+        )
+        .await?
+    {
+        return Ok(false);
     }
     let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
         return Ok(false);

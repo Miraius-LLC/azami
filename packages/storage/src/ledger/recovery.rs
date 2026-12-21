@@ -138,6 +138,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 #[derive(Debug, Clone)]
 pub struct DeliveryRecoveryCandidate {
     pub registration_sequence: i64,
+    pub waiting_for_earlier_work: bool,
     pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
     pub team_name: Option<String>,
@@ -148,7 +149,113 @@ pub struct DeliveryRecoveryCandidate {
     pub last_outcome: Option<DeliveryRecoveryOutcome>,
 }
 
+async fn delivery_registration_sequence(
+    connection: LedgerConnection<'_>,
+    delivery: &DeliveryId,
+) -> Result<Option<i64>, LedgerError> {
+    const SQL: &str = "SELECT sequence FROM azami_ledger_events WHERE event_id = $1";
+    match connection {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&delivery.0)
+                .fetch_optional(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&delivery.0)
+                .fetch_optional(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+// Only read the histories of other Teams with a current seat in this window.
+pub(super) async fn other_team_capacity_waits(
+    mut connection: LedgerConnection<'_>,
+    run: &RunId,
+    destination: &SeatBinding,
+    before: Option<&DeliveryId>,
+) -> Result<bool, LedgerError> {
+    const SQL: &str = "SELECT DISTINCT team_id FROM azami_delivery_seats WHERE node_id = $1 AND team_id <> $2 AND (
+        (window_id IS NOT NULL AND window_id = $3)
+        OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5))";
+    let teams: Vec<String> = match connection.reborrow() {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&destination.node_id)
+                .bind(&run.0)
+                .bind(&destination.window_id)
+                .bind(&destination.pane_id)
+                .bind(&destination.session_id)
+                .fetch_all(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&destination.node_id)
+                .bind(&run.0)
+                .bind(&destination.window_id)
+                .bind(&destination.pane_id)
+                .bind(&destination.session_id)
+                .fetch_all(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    if teams.is_empty() {
+        return Ok(false);
+    }
+    let mut skipped = HashSet::new();
+    let mut before_sequence = None;
+    for team in teams {
+        let Some((projection, _, _)) =
+            scan_delivery_history(connection.reborrow(), &RunId(team), i64::MAX, &mut skipped)
+                .await?
+        else {
+            continue;
+        };
+        let mut earlier = projection.capacity_waiting_roots(destination).peekable();
+        let Some(before) = before else {
+            if earlier.peek().is_some() {
+                return Ok(true);
+            }
+            continue;
+        };
+        for root in earlier {
+            let limit = match before_sequence {
+                Some(sequence) => sequence,
+                None => {
+                    let sequence = delivery_registration_sequence(connection.reborrow(), before)
+                        .await?
+                        .ok_or(LedgerError::InvalidEvent)?;
+                    before_sequence = Some(sequence);
+                    sequence
+                }
+            };
+            if delivery_registration_sequence(connection.reborrow(), root)
+                .await?
+                .is_some_and(|sequence| sequence < limit)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl Storage {
+    /// Look up the existing registration cursor after a Worker reports capacity.
+    pub async fn delivery_registration_sequence(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<i64>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = delivery_registration_sequence(tx.connection(), delivery).await;
+        tx.finish(result).await
+    }
+
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(
@@ -175,12 +282,20 @@ impl Storage {
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
+                    let root = projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone();
+                    let waiting_for_earlier_work =
+                        projection.has_earlier_capacity_waiter(destination, Some(&delivery))
+                        || other_team_capacity_waits(
+                            tx.connection(), &run, destination,
+                            Some(&root),
+                        ).await?;
                     candidates.push(DeliveryRecoveryCandidate {
                         registration_sequence,
+                        waiting_for_earlier_work,
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
-                        run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),
+                        run, root,
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,
                     });
@@ -228,6 +343,15 @@ impl Storage {
             // existing fenced recovery path owns an offer lost after commit.
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
+                || projection
+                    .has_earlier_capacity_waiter(&candidate.destination, Some(&candidate.delivery))
+                || other_team_capacity_waits(
+                    tx.connection(),
+                    &candidate.run,
+                    &candidate.destination,
+                    Some(&candidate.root),
+                )
+                .await?
             {
                 return Ok((None, None));
             }

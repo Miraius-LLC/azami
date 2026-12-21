@@ -10,30 +10,56 @@ use std::collections::VecDeque;
 
 #[tokio::test]
 async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
-    capacity_burst(8, false, false).await;
+    capacity_burst(8, false, false, false, None).await;
 }
 
 #[tokio::test]
 async fn subscription_capacity_drains_waiting_tasks_without_a_scheduled_retry() {
-    capacity_burst(12, true, false).await;
+    capacity_burst(12, true, false, false, None).await;
 }
 
 #[tokio::test]
 async fn worker_capacity_drains_waiting_tasks_after_a_handoff() {
-    capacity_burst(12, true, true).await;
+    capacity_burst(12, true, true, false, None).await;
+}
+
+#[tokio::test]
+async fn shared_subscription_does_not_let_new_tasks_overtake_capacity_waiters() {
+    capacity_burst(10, true, false, true, None).await;
+}
+
+#[tokio::test]
+async fn mixed_capacity_waits_keep_the_earlier_tasks_place_across_teams() {
+    capacity_burst(10, true, true, true, None).await;
+}
+
+pub(super) async fn verify_postgres_capacity_order(url: &str) {
+    capacity_burst(10, true, true, true, Some(url)).await;
 }
 
 #[tokio::test]
 #[ignore = "manual matched burst measurement"]
 async fn twelve_task_capacity_burst_trial() {
-    capacity_burst(12, false, false).await;
+    capacity_burst(12, false, false, false, None).await;
 }
 
-async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow: bool) {
-    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
-        .await
-        .unwrap();
-    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
+async fn capacity_burst(
+    count: usize,
+    no_scheduled_retry: bool,
+    worker_overflow: bool,
+    same_window: bool,
+    postgres: Option<&str>,
+) {
+    let sqlite_fixture = match postgres {
+        Some(_) => None,
+        None => Some(
+            azami_storage::test_fixtures::SqliteFixture::new()
+                .await
+                .unwrap(),
+        ),
+    };
+    let url = postgres.unwrap_or_else(|| sqlite_fixture.as_ref().unwrap().url());
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -54,6 +80,8 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
     );
     let run = RunId("run:burst".into());
     let generation = "burst-generation";
+    let mixed = worker_overflow && same_window;
+    let earlier_run = RunId("run:earlier-burst".into());
     let roles: Vec<_> = std::iter::once("lead".into())
         .chain((1..=count).map(|i| format!("member-{i}")))
         .collect();
@@ -85,34 +113,36 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
         });
         bindings.push(binding);
     }
-    transport
-        .lifecycle
-        .start_with_seating(
-            &SeatingCommand {
-                run: &run,
-                command_id: "start-burst",
-                occurred_at: 1,
-                actor: &SeatingActor::Operator {
+    for team in [&run].into_iter().chain(mixed.then_some(&earlier_run)) {
+        transport
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: team,
+                    command_id: &format!("start:{}", team.0),
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(&definition).unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "0.0.3".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
                     operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: seats.clone(),
                 },
-            },
-            InitialSeating {
-                start: RunStart {
-                    definition: FormationDefinition::from_toml(&definition).unwrap(),
-                    definition_digest: "fixture".into(),
-                    azami_version: "0.0.3".into(),
-                    policy_version: "1".into(),
-                    enrolled_create: None,
-                },
-                operator_id: "operator".into(),
-                communication_tag: None,
-                source_run: None,
-                seats,
-            },
-            |_| true,
-        )
-        .await
-        .unwrap();
+                |_| true,
+            )
+            .await
+            .unwrap();
+    }
     let connections = &transport.connections;
     connections.connect(
         node,
@@ -127,7 +157,18 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
             .map(str::to_owned)
             .collect(),
     );
-    let mut subscription = connections.subscribe(node, generation).unwrap();
+    let mut subscription = if same_window {
+        transport
+            .subscribe_node_deliveries(
+                node,
+                generation,
+                (origin, credential),
+                Duration::from_millis(100),
+            )
+            .unwrap()
+    } else {
+        connections.subscribe(node, generation).unwrap()
+    };
     connections
         .report_observations(
             node,
@@ -145,19 +186,19 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
         )
         .unwrap();
 
-    let create = async |role: &str, command_id: String| {
+    let create = async |team: &RunId, role: &str, command_id: String| {
         crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             connections,
             RunPrincipal::Member {
                 placement_event: None,
-                run: run.clone(),
+                run: team.clone(),
                 member: MemberId("lead".into()),
                 role: RoleId("lead".into()),
                 binding: bindings[0].clone(),
             },
             CreateAssignmentRequest {
-                run_id: run.0.clone(),
+                run_id: team.0.clone(),
                 command_id,
                 member_id: role.to_owned(),
                 summary: format!("Task for {role}"),
@@ -171,10 +212,10 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
         .unwrap()
         .body
     };
-    if no_scheduled_retry && !worker_overflow {
+    if no_scheduled_retry && !worker_overflow && !same_window {
         // The capacity wake must reach work beyond the first recovery scan page.
         for index in 0..33 {
-            let response = create("member-1", format!("history-{index}")).await;
+            let response = create(&run, "member-1", format!("history-{index}")).await;
             assert_eq!(
                 response.delivery_status.as_known(),
                 Some(TaskCreateDeliveryStatus::Queued)
@@ -200,13 +241,54 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
         *connections.recovery_clock.lock().unwrap() = Some(tokio::time::Instant::now());
     }
     let start = std::time::Instant::now();
+    if mixed {
+        // Record an older Worker-side wait in another Team, sharing member-1's window.
+        create(&earlier_run, "member-1", roles[count - 1].clone()).await;
+        let earlier = subscription.next().await.unwrap().unwrap();
+        assert_eq!(earlier.assignment_id, format!("task:{}", roles[count - 1]));
+        let delivery = DeliveryId(earlier.delivery_id);
+        transport
+            .lifecycle
+            .defer_delivery(
+                node,
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: "older-worker-capacity",
+                    occurred_at: 3,
+                },
+                generation,
+                DeliveryDeferralReason::WorkerAtCapacity,
+                None,
+            )
+            .await
+            .unwrap();
+        let sequence = storage
+            .delivery_registration_sequence(&delivery)
+            .await
+            .unwrap();
+        connections.remember_worker_capacity_waiter(node, generation, sequence);
+        connections.delivery_capacity_progress(node, generation, &delivery, true);
+    }
     let mut initial = Vec::new();
     let mut worker_queue = VecDeque::new();
-    for role in roles.iter().skip(1) {
-        let response = create(role, role.clone()).await;
+    for role in roles.iter().skip(1).take(if mixed {
+        count - 2
+    } else if same_window {
+        count - 1
+    } else {
+        count
+    }) {
+        let member = if mixed {
+            "member-2"
+        } else if same_window {
+            "member-1"
+        } else {
+            role
+        };
+        let response = create(&run, member, role.clone()).await;
         assert_eq!(response.assignment_id, format!("task:{role}"));
         match response.delivery_status.as_known() {
-            Some(TaskCreateDeliveryStatus::Queued) if worker_overflow => {
+            Some(TaskCreateDeliveryStatus::Queued) if worker_overflow && !mixed => {
                 let offer = subscription.next().await.unwrap().unwrap();
                 if initial.len() < 8 {
                     initial.push(response.assignment_id);
@@ -239,6 +321,13 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
             status => panic!("unexpected Task delivery status: {status:?}"),
         }
     }
+    if mixed {
+        let response = create(&run, "member-1", roles[count].clone()).await;
+        assert_eq!(
+            response.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Deferred)
+        );
+    }
     let mut recovered = connections.recover_deliveries(
         Arc::clone(&storage),
         Arc::clone(&transport.lifecycle),
@@ -249,9 +338,10 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
     );
     let mut delivered = std::collections::HashSet::new();
     let mut scheduled = 0;
+    let mut shared_window = Vec::new();
     for index in 0..count {
         let offer = tokio::time::timeout(Duration::from_secs(15), async {
-            if index < initial.len() {
+            if !mixed && index < initial.len() {
                 let offer = if worker_overflow {
                     worker_queue.pop_front().unwrap()
                 } else {
@@ -261,7 +351,11 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
                 return offer;
             }
             loop {
-                let offer = recovered.next().await.unwrap().unwrap();
+                let offer = if same_window {
+                    subscription.next().await.unwrap().unwrap()
+                } else {
+                    recovered.next().await.unwrap().unwrap()
+                };
                 if offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
                     && connections
                         .recovery_next_retry(&offer.delivery_id)
@@ -286,8 +380,19 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
         })
         .await
         .unwrap();
+        if same_window && !mixed && index == 0 {
+            let response = create(&run, "member-1", roles[count].clone()).await;
+            assert_eq!(
+                response.delivery_status.as_known(),
+                Some(TaskCreateDeliveryStatus::Deferred),
+                "a new Task for the same window cannot take the slot from the queued Task"
+            );
+        }
         assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
-        if no_scheduled_retry {
+        if mixed && offer.pane_id == "pane-member-1" {
+            shared_window.push(offer.assignment_id.clone());
+        }
+        if no_scheduled_retry && !mixed {
             assert_eq!(offer.assignment_id, format!("task:member-{}", index + 1));
         }
         assert!(
@@ -309,7 +414,7 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
             )
             .await
             .unwrap();
-        if worker_overflow {
+        if worker_overflow || same_window {
             connections.delivery_capacity_progress(node, generation, &delivery, false);
         }
     }
@@ -321,6 +426,15 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
             .map(|role| format!("task:{role}"))
             .collect()
     );
+    if mixed {
+        assert_eq!(
+            shared_window,
+            [
+                format!("task:{}", roles[count - 1]),
+                format!("task:{}", roles[count])
+            ]
+        );
+    }
     println!(
         "azami_burst {} {} {} {}",
         start.elapsed().as_nanos(),

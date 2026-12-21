@@ -177,8 +177,10 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
-    capacity_reoffer: Option<DeliveryId>,
+    capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
+    queued_task_windows: HashMap<DeliveryId, SeatBinding>,
     queued_task_scan_after: Option<i64>,
+    ordered_capacity_waiting: bool,
     worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
@@ -515,7 +517,9 @@ impl WorkerConnections {
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
             capacity_reoffer: None,
+            queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
+            ordered_capacity_waiting: false,
             worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
@@ -707,14 +711,42 @@ impl WorkerConnections {
             .get_mut(node)
             .and_then(|node| node.connection.as_mut())
         {
-            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
-                connection.queued_task_scan_after = Some(
-                    connection
-                        .queued_task_scan_after
-                        .map_or(after, |pending| pending.min(after)),
-                );
-            }
+            connection.ordered_capacity_waiting = true;
+            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
+            connection.queued_task_scan_after = Some(
+                connection
+                    .queued_task_scan_after
+                    .map_or(after, |pending| pending.min(after)),
+            );
             connection.observations_changed.send_replace(());
+        }
+    }
+
+    fn release_capacity_offer(&self, node: &str, generation: &str, delivery: &DeliveryId) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection
+                .capacity_reoffer
+                .as_ref()
+                .is_some_and(|(id, _)| id == delivery)
+        {
+            connection.capacity_reoffer = None;
+        }
+    }
+
+    pub(super) fn remember_worker_capacity_waiter(
+        &self,
+        node: &str,
+        generation: &str,
+        first_sequence: Option<i64>,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation) {
+            connection.ordered_capacity_waiting = true;
+            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
+            connection.queued_task_scan_after = Some(
+                connection
+                    .queued_task_scan_after
+                    .map_or(after, |pending| pending.min(after)),
+            );
         }
     }
 
@@ -729,7 +761,10 @@ impl WorkerConnections {
         let Ok(connection) = current(&mut nodes, node, generation) else {
             return;
         };
-        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        let recovered = connection
+            .capacity_reoffer
+            .as_ref()
+            .is_some_and(|(id, _)| id == delivery);
         if recovered {
             connection.capacity_reoffer = None;
         }
@@ -739,7 +774,7 @@ impl WorkerConnections {
         } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
             connection.worker_capacity = WorkerCapacity::Waiting;
         }
-        if recovered || released {
+        if recovered || released || connection.ordered_capacity_waiting {
             connection.observations_changed.send_replace(());
         }
     }
@@ -1030,6 +1065,13 @@ impl WorkerConnections {
         {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
+        if connection
+            .capacity_reoffer
+            .as_ref()
+            .is_some_and(|(_, waiting)| waiting.same_delivery_window(destination))
+        {
+            return Err(DeliveryDeferralReason::WorkerQueueFull);
+        }
         let sender = connection
             .deliveries
             .as_ref()
@@ -1069,8 +1111,8 @@ impl WorkerConnections {
         } = reservation;
         let delivery = DeliveryId(offer.delivery_id.clone());
         let reason = {
-            let nodes = self.nodes();
-            let Some(node) = nodes.get(&destination.node_id).filter(|node| {
+            let mut nodes = self.nodes();
+            let Some(node) = nodes.get_mut(&destination.node_id).filter(|node| {
                 node.has_live_connection(Instant::now())
                     && node
                         .connection
@@ -1097,18 +1139,17 @@ impl WorkerConnections {
                     Ok(current) if current == &revision => {
                         offer.owned_binding_revision =
                             owned_offer_revision(&destination, &revision);
-                        if let Some(connection) = node.connection.as_ref() {
-                            offer.action = handoff_action(
-                                &connection.capabilities,
-                                offer.owned_binding_revision.is_some(),
-                            )
-                            .into();
+                        let connection = node.connection.as_mut().expect("live Worker connection");
+                        offer.action = handoff_action(
+                            &connection.capabilities,
+                            offer.owned_binding_revision.is_some(),
+                        )
+                        .into();
+                        if permit.send(offer).is_closed() {
+                            return TaskOfferDispatch::WorkerConnectionEnded;
                         }
-                        return if permit.send(offer).is_closed() {
-                            TaskOfferDispatch::WorkerConnectionEnded
-                        } else {
-                            TaskOfferDispatch::Queued
-                        };
+                        connection.queued_task_windows.insert(delivery, destination);
+                        return TaskOfferDispatch::Queued;
                     }
                     Ok(_) if ExternalSession::classify(&destination.session_id).is_native() => {
                         DeliveryDeferralReason::ObservationUnavailable
@@ -2335,7 +2376,13 @@ impl DeliveryRecovery {
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
-            self.in_flight = None;
+            if let Some(prior) = self.in_flight.take() {
+                self.connections.release_capacity_offer(
+                    &self.node,
+                    &self.generation,
+                    &prior.delivery,
+                );
+            }
             if let Some(offer) = self.next_cancellation_offer().await? {
                 return Ok(Some(offer));
             }
@@ -2554,8 +2601,13 @@ impl Subscription {
                 () = sleep_until(deadline) => return None,
                 offer = direct::receive(&mut self.direct) => return offer,
                 offer = self.receiver.recv() => {
-                    if self.receiver.capacity() == 1 {
-                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    if let Some(offer) = &offer
+                        && let Ok(connection) = current(&mut self.owner.nodes(), &self.node_id, &self.generation)
+                    {
+                        let queued = connection.queued_task_windows.remove(&DeliveryId(offer.delivery_id.clone()));
+                        if self.receiver.capacity() == 1 || (queued.is_some() && connection.ordered_capacity_waiting) {
+                            connection.observations_changed.send_replace(());
+                        }
                     }
                     return offer;
                 }

@@ -5112,7 +5112,6 @@ id = 'lead'
     let _subscription = connect(generation, true);
     for i in 0..task_count {
         let command = format!("burst{suffix}-{i}");
-        let delivery = DeliveryId(format!("delivery:{command}"));
         before
             .lifecycle
             .create_task_with_fenced_delivery(
@@ -5139,6 +5138,11 @@ id = 'lead'
             )
             .await
             .unwrap();
+    }
+    // These offers were all already reserved when the Worker reported the
+    // capacity deferrals. Later Tasks now wait behind a capacity deferral.
+    for i in 0..task_count {
+        let delivery = DeliveryId(format!("delivery:burst{suffix}-{i}"));
         if i >= task_count - 2 {
             before
                 .lifecycle
@@ -5677,6 +5681,7 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
+    capacity::verify_postgres_capacity_order(&url).await;
 }
 
 #[tokio::test]

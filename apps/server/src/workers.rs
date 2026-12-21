@@ -287,7 +287,9 @@ impl WorkerTransport {
             let _ready = self.worker_connection_phase()?;
             self.connections.subscribe(node, generation)?
         };
-        let recovery = self.connections.recover_deliveries(
+        use futures_util::StreamExt as _;
+
+        let mut recovery = self.connections.recover_deliveries(
             Arc::clone(&self.storage),
             Arc::clone(&self.lifecycle),
             node.to_owned(),
@@ -295,13 +297,37 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        let stream =
-            futures_util::stream::select_with_strategy(subscription, recovery, |_: &mut ()| {
-                futures_util::stream::PollNext::Left
-            });
+        // Finish a recovery read independently of the next Worker poll. With
+        // the rollback journal, parking a read mid-transaction while serving
+        // an ordinary offer could block that offer's Receipt from committing.
+        let (offers, receive) = tokio::sync::mpsc::channel(1);
+        let start = Arc::new(tokio::sync::Notify::new());
+        let demand = Arc::clone(&start);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = offers.closed() => return,
+                () = start.notified() => {}
+            }
+            while let Ok(slot) = offers.reserve().await {
+                let next = tokio::select! {
+                    () = offers.closed() => return,
+                    next = recovery.next() => next,
+                };
+                let Some(offer) = next else { return };
+                slot.send(offer);
+            }
+        });
+        let recovery = futures_util::stream::unfold(
+            (receive, Some(demand)),
+            |(mut receive, demand)| async move {
+                if let Some(demand) = demand {
+                    demand.notify_one();
+                }
+                receive.recv().await.map(|offer| (offer, (receive, None)))
+            },
+        );
+        let stream = futures_util::stream::select(subscription, Box::pin(recovery));
         if let Some(mut phase) = self.server_phase.clone() {
-            use futures_util::StreamExt as _;
-
             // A normal stream end lets existing Workers reconnect before
             // the HTTP drain deadline can truncate the response body.
             let draining = async move {
@@ -1930,11 +1956,24 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        let worker_at_capacity = reason == DeliveryDeferralReason::WorkerAtCapacity;
+        if worker_at_capacity {
+            let sequence = self
+                .storage
+                .delivery_registration_sequence(&id)
+                .await
+                .unwrap_or(None);
+            self.connections.remember_worker_capacity_waiter(
+                &node,
+                &request.connection_generation,
+                sequence,
+            );
+        }
         self.connections.delivery_capacity_progress(
             &node,
             &request.connection_generation,
             &id,
-            reason == DeliveryDeferralReason::WorkerAtCapacity,
+            worker_at_capacity,
         );
         drop(_admission);
         if let Some(notice) = notice {
