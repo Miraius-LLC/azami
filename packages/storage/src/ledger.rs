@@ -38,6 +38,8 @@ mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // Storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
+mod command_delivery;
+mod event_encoding;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
@@ -55,25 +57,20 @@ pub(crate) mod write_secrets;
 pub(crate) mod writer_history;
 use writer_history::HistoryEvents;
 
+use command_delivery::task_delivery;
+use event_encoding::{
+    CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION, CROSS_PANE_NOTICE_VERSION,
+    DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION, FENCED_OFFER_VERSION, NATIVE_BIND_VERSION,
+    OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION, PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION,
+    UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
+    transition_schema_version,
+};
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
 use seating::{
     SeatingAdmission, SeatingCommitCheck, SeatingPreconditions, in_formation_order,
     is_seating_event, same_seating_actor, validate_seating, validate_seating_envelopes,
 };
-
-const SCHEMA_VERSION: i64 = 1;
-const ENROLLED_CREATE_VERSION: i64 = 2;
-const FENCED_OFFER_VERSION: i64 = 2;
-const CONTINUATION_REBIND_VERSION: i64 = 2;
-const UNADMITTED_REBIND_VERSION: i64 = 2;
-const CROSS_PANE_NOTICE_VERSION: i64 = 2;
-const NATIVE_BIND_VERSION: i64 = 2;
-const OWNED_BIND_VERSION: i64 = 3;
-const OWNED_DELIVERY_VERSION: i64 = 2;
-const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
-const DETAILED_DEFERRAL_VERSION: i64 = 3;
-const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2855,118 +2852,6 @@ async fn delivery_run_for_node(
     .map_err(|_| LedgerError::Read)
 }
 
-fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
-    match transition {
-        RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
-        RunTransition::RecordOperatorMessage { .. } => {
-            (GatedEventKind::OperatorMessageRecorded.name(), None)
-        }
-        RunTransition::RetryMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRetryScheduled.name(), None)
-        }
-        RunTransition::RegisterMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRegistered.name(), None)
-        }
-        RunTransition::RegisterCancellationNotice { task, .. } => (
-            GatedEventKind::CancellationNoticeRegistered.name(),
-            Some(task),
-        ),
-        RunTransition::RegisterDeliverySuccessor { .. } => {
-            (GatedEventKind::DeliverySuccessorRegistered.name(), None)
-        }
-        RunTransition::RebindMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRebound.name(), None)
-        }
-        RunTransition::RegisterReboundDelivery { .. } => {
-            (GatedEventKind::DeliveryReboundRegistered.name(), None)
-        }
-        RunTransition::RecordDeliveryRecovery { .. } => {
-            (GatedEventKind::DeliveryRecoveryObserved.name(), None)
-        }
-        RunTransition::Start(_) => ("run_started", None),
-        RunTransition::End => (GatedEventKind::RunEnded.name(), None),
-        RunTransition::StartWithSeating { name: Some(_), .. } => {
-            (GatedEventKind::RunStartedWithName.name(), None)
-        }
-        RunTransition::StartWithSeating { name: None, .. } => {
-            (GatedEventKind::RunStartedWithCommunication.name(), None)
-        }
-        RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
-        RunTransition::MemberSessionAttached { .. } => {
-            (GatedEventKind::MemberSessionAttached.name(), None)
-        }
-        RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
-        RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
-        RunTransition::SeatingPlanApplied { .. } => {
-            (GatedEventKind::SeatingPlanApplied.name(), None)
-        }
-        RunTransition::SeatingHandover { task, by, .. } => (
-            if by.is_some() {
-                "assignment_handed_over"
-            } else {
-                GatedEventKind::AssignmentHandedOverByOperator.name()
-            },
-            Some(task),
-        ),
-        RunTransition::ChangeSeat(change) => (
-            match change {
-                SeatingChange::Add { .. } => GatedEventKind::MemberSeatedWithActor.name(),
-                SeatingChange::Vacate { .. } => GatedEventKind::MemberUnseated.name(),
-                SeatingChange::Transfer { .. } => GatedEventKind::MemberTransferred.name(),
-                SeatingChange::Reseat { .. } => GatedEventKind::MemberReseated.name(),
-            },
-            None,
-        ),
-        RunTransition::SeatMember { .. } => ("member_seated", None),
-        RunTransition::IssueTask { task, .. } => ("assignment_issued", Some(&task.id)),
-        RunTransition::HandoverTask { task, .. } => ("assignment_handed_over", Some(task)),
-        RunTransition::AcknowledgeTask { task, .. } => ("assignment_acknowledged", Some(task)),
-        RunTransition::RecordReport { task, .. } => (report_content::KIND, Some(task)),
-        RunTransition::RegisterDelivery { task, .. } => {
-            (GatedEventKind::DeliveryRegistered.name(), Some(task))
-        }
-        RunTransition::ReserveFencedDeliveryOffer { .. } => {
-            (GatedEventKind::DeliveryFencedOfferReserved.name(), None)
-        }
-        RunTransition::ReserveDeliveryOffer { .. } => {
-            (GatedEventKind::DeliveryOfferReserved.name(), None)
-        }
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::WorkerAtCapacity,
-            ..
-        } => (GatedEventKind::DeliveryCapacityDeferred.name(), None),
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
-            ..
-        } => (GatedEventKind::CancellationNoticeUnsupported.name(), None),
-        RunTransition::DeferDelivery { .. } => (GatedEventKind::DeliveryDeferred.name(), None),
-        RunTransition::AdmitDeliveryInput { .. } => {
-            (GatedEventKind::DeliveryInputAdmitted.name(), None)
-        }
-        RunTransition::ConfirmDeliveryNoInput { .. } => {
-            (GatedEventKind::DeliveryInputNotSent.name(), None)
-        }
-        RunTransition::AbandonDeliveryInput { .. } => {
-            (GatedEventKind::DeliveryInputAbandoned.name(), None)
-        }
-        RunTransition::BindDeliverySession { .. } => {
-            (GatedEventKind::DeliverySessionBound.name(), None)
-        }
-        RunTransition::RecordDeliveryReceipt { receipt, .. } => {
-            let kind = if receipt.after_run_end {
-                GatedEventKind::DeliveryReceiptAfterEnd
-            } else {
-                GatedEventKind::DeliveryReceiptRecorded
-            };
-            (kind.name(), None)
-        }
-        RunTransition::CloseTask { task, .. } => ("assignment_closed", Some(task)),
-        RunTransition::CancelTask { task, .. } => {
-            (GatedEventKind::AssignmentCanceled.name(), Some(task))
-        }
-    }
-}
-
 fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
     is_seating_event(transition)
         || matches!(
@@ -3130,77 +3015,6 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
             _,
         ) => recorded.node_id == retry.node_id && recorded.event == retry.event,
         _ => recorded.event == retry.event,
-    }
-}
-
-fn event_envelope_version(transition: &RunTransition, actor_kind: Option<&str>) -> i64 {
-    match (transition, actor_kind) {
-        (RunTransition::MemberRebound { .. }, Some("enrolled_worker_continuation")) => {
-            CONTINUATION_REBIND_VERSION
-        }
-        _ => transition_schema_version(transition),
-    }
-}
-
-fn transition_schema_version(transition: &RunTransition) -> i64 {
-    if matches!(transition, RunTransition::StartWithSeating { start, name: Some(_), .. }
-        if start.enrolled_create.is_some())
-    {
-        return ENROLLED_CREATE_VERSION;
-    }
-    if matches!(transition, RunTransition::ReserveFencedDeliveryOffer { .. }) {
-        return FENCED_OFFER_VERSION;
-    }
-
-    match transition {
-        RunTransition::RegisterReboundDelivery {
-            before_admission: true,
-            ..
-        } => UNADMITTED_REBIND_VERSION,
-        RunTransition::RebindMessageNotice {
-            source_pane: Some(_),
-            ..
-        } => CROSS_PANE_NOTICE_VERSION,
-        RunTransition::BindDeliverySession {
-            evidence:
-                DeliveryBindEvidence::NativeHook {
-                    native_session_id: Some(_),
-                    ..
-                },
-            ..
-        } => NATIVE_BIND_VERSION,
-        RunTransition::BindDeliverySession {
-            evidence: DeliveryBindEvidence::Owned { .. },
-            ..
-        } => OWNED_BIND_VERSION,
-        RunTransition::RecordDeliveryReceipt {
-            owned_evidence: Some(_),
-            ..
-        }
-        | RunTransition::ConfirmDeliveryNoInput {
-            details:
-                azami_formation::DeliveryNonSubmission {
-                    route: azami_formation::DeliveryNativeRoute::Owned,
-                    ..
-                },
-            ..
-        } => OWNED_DELIVERY_VERSION,
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::PayloadTooLarge,
-            ..
-        } => PAYLOAD_SIZE_DEFERRAL_VERSION,
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::CodexThreadMissing,
-            ..
-        } => CODEX_THREAD_DEFERRAL_VERSION,
-        RunTransition::RetryMessageNotice {
-            codex_thread_missing: true,
-            ..
-        } => message_notices::CODEX_RETRY_VERSION,
-        RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
-            DETAILED_DEFERRAL_VERSION
-        }
-        _ => SCHEMA_VERSION,
     }
 }
 
@@ -4410,123 +4224,24 @@ async fn append_in_transaction(
         }
     }
     let delivery_events = if let Some(reserve) = reserve_delivery {
-        for event in [
-            GatedEventKind::DeliveryRegistered,
-            GatedEventKind::DeliveryDeferred,
-            GatedEventKind::DeliveryOfferReserved,
-        ] {
-            if kinds.insert((event.name(), SCHEMA_VERSION)) {
-                require_active(transaction, event.name(), SCHEMA_VERSION).await?;
-            }
-        }
-        let registration = task_delivery(first, command, &projection)?;
-        let RunTransition::RegisterDelivery {
-            delivery,
-            destination,
-            ..
-        } = &registration.event.transition
-        else {
-            return Err(LedgerError::InvalidEvent);
-        };
-        let defer = |reason| RunTransition::DeferDelivery {
-            delivery: delivery.clone(),
-            generation: None,
-            reason,
-        };
-        let transition = match reserve(destination, None) {
-            Ok((generation, fenced)) => {
-                match require_active(
-                    transaction,
-                    GatedEventKind::DeliveryCapacityDeferred.name(),
-                    SCHEMA_VERSION,
-                )
-                .await
-                {
-                    Ok(()) => match fenced {
-                        true => match require_active(
-                            transaction,
-                            GatedEventKind::DeliveryFencedOfferReserved.name(),
-                            FENCED_OFFER_VERSION,
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                kinds.insert((
-                                    GatedEventKind::DeliveryFencedOfferReserved.name(),
-                                    FENCED_OFFER_VERSION,
-                                ));
-                                RunTransition::ReserveFencedDeliveryOffer {
-                                    delivery: delivery.clone(),
-                                    generation,
-                                    previous_generation: None,
-                                }
-                            }
-                            Err(error) => return Err(error),
-                        },
-                        false => RunTransition::ReserveDeliveryOffer {
-                            delivery: delivery.clone(),
-                            generation,
-                        },
-                    },
-                    // A legacy reader can still read an ordinary deferral.
-                    // Keep the Assignment visible without streaming an offer
-                    // whose overflow cannot be recorded.
-                    Err(LedgerError::EventKindUnavailable) if !fenced => {
-                        defer(DeliveryDeferralReason::WorkerUnavailable)
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(DeliveryDeferralReason::AwaitingFirstTurn) => {
-                require_active(
-                    transaction,
-                    GatedEventKind::MemberSessionAttached.name(),
-                    SCHEMA_VERSION,
-                )
-                .await?;
-                defer(DeliveryDeferralReason::AwaitingFirstTurn)
-            }
-            Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
-        };
-        let (kind, _) = transition_fields(&transition);
-        let version = transition_schema_version(&transition);
-        if is_gated(kind, version) && kinds.insert((kind, version)) {
-            require_active(transaction, kind, version).await?;
-        }
-        let outcome = NewLedgerEvent {
-            event_id: format!("delivery-dispatch:{command}"),
-            causation_id: Some(registration.event_id.clone()),
-            event: RunEvent {
-                run: run.clone(),
-                transition,
-            },
-            ..registration.clone()
-        };
-        for entry in [&registration, &outcome] {
-            projection
-                .apply(&entry.event)
-                .map_err(LedgerError::DeliveryTransition)?;
-        }
-        Some([registration, outcome])
+        Some(
+            command_delivery::prepare_task_delivery(
+                transaction,
+                first,
+                command,
+                &mut projection,
+                reserve,
+                &mut kinds,
+            )
+            .await?,
+        )
     } else {
         None
     };
 
-    let cancellation_event = if matches!(first.event.transition, RunTransition::CancelTask { .. }) {
-        require_active(
-            transaction,
-            GatedEventKind::CancellationNoticeRegistered.name(),
-            SCHEMA_VERSION,
-        )
-        .await?;
-        let notice = cancellation::registration(first, command, &projection)?;
-        projection
-            .apply(&notice.event)
-            .map_err(LedgerError::DeliveryTransition)?;
-        Some(notice)
-    } else {
-        None
-    };
+    let cancellation_event =
+        command_delivery::prepare_task_cancellation(transaction, first, command, &mut projection)
+            .await?;
 
     let coordinator = &projection.start_facts().definition.coordinator;
     let moves_coordinator = entries.iter().any(|entry| {
@@ -4640,38 +4355,6 @@ async fn record_command_range(
             .map(|_| ()),
     }
     .map_err(|_| LedgerError::Write)
-}
-
-fn task_delivery(
-    first: &NewLedgerEvent,
-    command: &str,
-    projection: &Run,
-) -> Result<NewLedgerEvent, LedgerError> {
-    let RunTransition::IssueTask { task, .. } = &first.event.transition else {
-        return Err(LedgerError::InvalidCommand);
-    };
-    let destination = projection
-        .seat_binding(&task.member)
-        .cloned()
-        .ok_or(LedgerError::InvalidCommand)?;
-    let delivery = DeliveryId(format!("delivery:{command}"));
-    Ok(NewLedgerEvent {
-        event_id: delivery.0.clone(),
-        occurred_at: first.occurred_at,
-        source_at: None,
-        actor: LedgerActor::default(),
-        node_id: Some(destination.node_id.clone()),
-        command_id: Some(command.to_owned()),
-        causation_id: Some(first.event_id.clone()),
-        event: RunEvent {
-            run: first.event.run.clone(),
-            transition: RunTransition::RegisterDelivery {
-                delivery,
-                task: task.id.clone(),
-                destination,
-            },
-        },
-    })
 }
 
 fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
