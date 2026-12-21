@@ -245,9 +245,12 @@ The saved socket and other service settings stay in place.
 Install and status find Codex with the saved environment, working directory,
 and delivery's `codex queue --help` capability check. JSON exposes
 `codex_executable`, `codex_delivery`, `minimal_service_path`, and
-`codex_repair_commands`. A null executable or unavailable delivery means
-Codex-window delivery is unavailable even if registration succeeds. Verify
-delivery from the registered Worker before relying on the service.
+`codex_repair_commands`. For an installed service, a null executable or an
+`unavailable` status means the saved-environment check found no usable
+executable. At delivery time, the Worker checks a window's
+[dedicated App Server](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server)
+socket before looking for an executable. Confirm delivery to the intended
+window from the registered Worker before relying on the service.
 
 ## Repository policy
 
