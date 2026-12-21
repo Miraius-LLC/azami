@@ -222,7 +222,10 @@ async fn serve_request(
     use std::sync::atomic::Ordering::Relaxed;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).await?;
+    if reader.read_line(&mut line).await? == 0 {
+        // A bounded probe can close before it sends a request.
+        return Ok(());
+    }
     let path = line
         .split_whitespace()
         .nth(1)
