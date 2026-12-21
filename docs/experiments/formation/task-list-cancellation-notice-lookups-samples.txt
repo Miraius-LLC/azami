@@ -1,0 +1,131 @@
+=== A1 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.03s
+
+=== A2 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.02s
+
+=== A3 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.02s
+
+=== B1 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.03s
+
+=== B2 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.02s
+
+=== A4 (exit 0) ===
+
+running 1 test
+test cancellation_reads_respect_assignment_ownership_and_inbox_cursors ... trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 1
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-begin member
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end member
+trial-begin coordinator
+trial-assembled 2
+trial-assembled 2
+trial-assembled 2
+trial-end coordinator
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.02s

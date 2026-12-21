@@ -1202,17 +1202,14 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         _ => None,
     };
     if let Some(id) = notice_delivery
-        && let Some(notice) = run
-            .cancellation_notice_summaries()
-            .into_iter()
-            .find(|n| n.delivery_id == id.0)
-        && (is_coordinator || notice.member_id == recipient.0)
+        && let Some((task, member)) = run.cancellation_notice_target(id)
+        && (is_coordinator || member == recipient)
     {
         return Some(InboxEntry {
             cancellation_notices: Vec::new(),
             delivery_recovery: Vec::new(),
             sequence: event.sequence,
-            task: TaskId(notice.task_id),
+            task: task.clone(),
             task_details: None,
             kind: InboxKind::CancellationNotice,
             command_id: event.entry.command_id.clone(),

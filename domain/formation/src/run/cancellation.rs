@@ -24,6 +24,16 @@ impl Run {
         self.cancellation_notices.contains_key(delivery)
     }
 
+    /// Return the Task and recipient of a recorded cancellation notice.
+    pub fn cancellation_notice_target(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<(&TaskId, &MemberId)> {
+        self.cancellation_notices
+            .get(delivery)
+            .map(|notice| (&notice.task, &notice.member))
+    }
+
     pub fn cancellation_notice_summaries(&self) -> Vec<CancellationNoticeSummary> {
         let mut result: Vec<_> = self
             .cancellation_notices
