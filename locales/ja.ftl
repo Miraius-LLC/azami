@@ -870,7 +870,7 @@ cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の Member への返信は、表示された送信元 Member ID を message write member MEMBER_ID に指定します。
+    返信先はその Team のコーディネーターです。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member-id MEMBER_ID に指定します。
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
