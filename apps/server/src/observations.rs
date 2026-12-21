@@ -542,11 +542,7 @@ impl ObservationProjection {
                 }
             }
             ObservationReport::ContinuityLost => {
-                // A reported terminal gap invalidates the terminal view, while
-                // verified native launches remain on their independent feed.
-                self.panes
-                    .retain(|_, pane| self.current && pane.observation.is_independent_launch());
-                self.current = !self.panes.is_empty();
+                self.current = false;
                 self.clear_window_history();
                 return ReportOutcome::SnapshotRequired;
             }
@@ -618,8 +614,16 @@ impl ObservationProjection {
         received_at: SystemTime,
         received_tick: Instant,
     ) -> ProjectedPane {
+        // The fresh snapshot re-verifies independent launches after a terminal
+        // gap. Keep their revision only when that verification still matches.
+        let refreshing_terminal_gap = pane.is_independent_launch()
+            && self.last.as_ref().is_some_and(|last| {
+                last.sequence.checked_add(1) == Some(sequence)
+                    && matches!(last.report, ObservationReport::ContinuityLost)
+            });
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
-            self.current
+            (self.current || refreshing_terminal_gap)
+                && previous.revision.generation == self.generation
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
