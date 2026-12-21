@@ -1508,7 +1508,7 @@ mod hook_install_tests {
 
     #[test]
     fn generated_hook_quotes_its_path_and_tolerates_a_missing_binary() {
-        use std::os::unix::process::Command;
+        use std::process::Command;
 
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("-Azami's\nbinary");

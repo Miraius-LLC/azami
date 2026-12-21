@@ -3944,7 +3944,7 @@ pub mod native_input {
 
     #[cfg(test)]
     mod tests {
-        use std::sync::atomic::AtomicUsize;
+        use std::{os::unix::fs::PermissionsExt as _, sync::atomic::AtomicUsize};
 
         use azami_client::DeliveryHookEvidence;
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
@@ -8274,7 +8274,7 @@ pub(super) mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
-        use std::sync::atomic::AtomicUsize;
+        use std::{os::unix::fs::PermissionsExt as _, sync::atomic::AtomicUsize};
 
         struct RecordingAdapter(AtomicUsize);
 
