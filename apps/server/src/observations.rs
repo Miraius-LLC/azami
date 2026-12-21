@@ -181,6 +181,7 @@ struct LastReport {
     sequence: u64,
     report: ObservationReport,
     outcome: ReportOutcome,
+    preserves_independent_revisions: bool,
 }
 
 /// A Node's observation state, owned by the server connection registry.
@@ -483,12 +484,15 @@ impl ObservationProjection {
             return ReportOutcome::SnapshotRequired;
         }
 
-        let outcome = if self.current
+        let has_sequence_gap = self.current
             && self
                 .last
                 .as_ref()
-                .is_some_and(|last| last.sequence.checked_add(1) != Some(sequence))
-        {
+                .is_some_and(|last| last.sequence.checked_add(1) != Some(sequence));
+        let preserves_independent_revisions = self.current
+            && !has_sequence_gap
+            && matches!(report, ObservationReport::ContinuityLost);
+        let outcome = if has_sequence_gap {
             self.current = false;
             self.clear_window_history();
             ReportOutcome::SnapshotRequired
@@ -499,6 +503,7 @@ impl ObservationProjection {
             sequence,
             report,
             outcome,
+            preserves_independent_revisions,
         });
         outcome
     }
@@ -618,8 +623,8 @@ impl ObservationProjection {
         // gap. Keep their revision only when that verification still matches.
         let refreshing_terminal_gap = pane.is_independent_launch()
             && self.last.as_ref().is_some_and(|last| {
-                last.sequence.checked_add(1) == Some(sequence)
-                    && matches!(last.report, ObservationReport::ContinuityLost)
+                last.preserves_independent_revisions
+                    && last.sequence.checked_add(1) == Some(sequence)
             });
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
             (self.current || refreshing_terminal_gap)
@@ -684,6 +689,66 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn independent_launch_keeps_its_revision_only_after_a_contiguous_terminal_gap() {
+        let launch = OwnedLaunch {
+            id: "a".repeat(32),
+            provider: OwnedProvider::Codex,
+            task_delivery_supported: true,
+        };
+        let pane_id = format!("{NATIVE_LAUNCH_TARGET_PREFIX}{}", launch.id);
+        let binding = SeatBinding {
+            node_id: NODE.into(),
+            pane_id: pane_id.clone(),
+            session_id: launch.session(),
+            window_id: None,
+        };
+        let pane = PaneObservation {
+            pane_id,
+            session: None,
+            owned_launch: Some(launch),
+            ..observed_pane(SESSION)
+        };
+
+        for (losses, preserves_revision) in
+            [(&[2][..], true), (&[3][..], false), (&[2, 3][..], false)]
+        {
+            let mut projection = ObservationProjection::new(NODE, GENERATION);
+            let snapshot = ObservationReport::Snapshot(vec![pane.clone()]);
+            assert_eq!(
+                projection.report(NODE, GENERATION, 1, snapshot.clone()),
+                ReportOutcome::Accepted
+            );
+            let original = projection
+                .current_seating_binding_revision(&binding)
+                .unwrap()
+                .clone();
+
+            for &sequence in losses {
+                assert_eq!(
+                    projection.report(
+                        NODE,
+                        GENERATION,
+                        sequence,
+                        ObservationReport::ContinuityLost
+                    ),
+                    ReportOutcome::SnapshotRequired
+                );
+                assert_eq!(projection.current_seating_binding_revision(&binding), None);
+            }
+
+            let restored_sequence = losses.last().unwrap() + 1;
+            assert_eq!(
+                projection.report(NODE, GENERATION, restored_sequence, snapshot),
+                ReportOutcome::Accepted
+            );
+            let restored = projection
+                .current_seating_binding_revision(&binding)
+                .unwrap();
+            assert_eq!(restored == &original, preserves_revision, "{losses:?}");
+        }
     }
 
     #[test]
