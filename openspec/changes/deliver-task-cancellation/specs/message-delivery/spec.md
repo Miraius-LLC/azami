@@ -23,6 +23,12 @@ A cancellation Message SHALL have an explicit purpose and reference the committe
 - **THEN** the cancellation and notice remain durable with an explicit no-destination deferral
 - **AND** later seating does not automatically retarget the notice
 
+#### Scenario: Replay a notice for a seat awaiting its first conversation
+
+- **WHEN** a cancellation notice records the Node, pane, and empty session of a seat awaiting its first conversation
+- **THEN** the Team history remains readable even though the notice Event does not store a window ID
+- **AND** replay still requires the recorded Node, pane, and session to match the placement at cancellation
+
 ### Requirement: Recover cancellation notices before their first reservation
 
 The server SHALL discover committed, eligible cancellation notices without a prior reservation after restart or Worker reconnection. It SHALL atomically recheck eligibility and record one initial fenced reservation per Delivery before dispatch. Discovery SHALL NOT depend on an earlier offer generation or an old scan cursor. Admission, uncertain input, and terminal outcomes SHALL NOT be treated as unreserved work.

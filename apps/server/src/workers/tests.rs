@@ -7,6 +7,7 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod cancellation_notice_replay;
 mod unreadable_team;
 
 #[test]

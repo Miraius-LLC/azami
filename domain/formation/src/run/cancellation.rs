@@ -74,10 +74,13 @@ impl Run {
         destination: &Option<SeatBinding>,
     ) -> Result<(), TransitionError> {
         let work = self.tasks.get(task).ok_or(TransitionError::UnknownTask)?;
-        if work.cancellation_reason.is_none()
-            || &work.task.member != member
-            || self.seat_bindings.get(member) != destination.as_ref()
-        {
+        let seat = self.seat_bindings.get(member);
+        let matches_seat = match (seat, destination.as_ref()) {
+            (Some(seat), Some(destination)) => seat.same_pane_session(destination),
+            (None, None) => true,
+            _ => false,
+        };
+        if work.cancellation_reason.is_none() || &work.task.member != member || !matches_seat {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         if delivery.0.trim().is_empty()
@@ -91,7 +94,10 @@ impl Run {
             return Err(TransitionError::DuplicateDelivery);
         }
         let generation = work.generation;
-        if let Some(destination) = destination {
+        // The notice records only Node, pane and session. The placement owns
+        // any window evidence used by later delivery checks.
+        let destination = seat.cloned();
+        if let Some(destination) = &destination {
             self.deliveries.insert(
                 delivery.clone(),
                 DeliveryState::new(Some(task.clone()), generation, destination.clone()),
@@ -102,7 +108,7 @@ impl Run {
             CancellationNotice {
                 task: task.clone(),
                 member: member.clone(),
-                destination: destination.clone(),
+                destination,
                 withdrawn: false,
             },
         );
@@ -292,6 +298,35 @@ mod tests {
         )
         .unwrap();
     }
+
+    #[test]
+    fn legacy_message_notice_replay_keeps_the_waiting_seat_unavailable_for_input() {
+        let (mut run, _, mut seat) = fixture();
+        let member = MemberId("worker".into());
+        seat.session_id.clear();
+        seat.window_id = Some("waiting-window".into());
+        run.seat_bindings.insert(member.clone(), seat.clone());
+        let delivery = DeliveryId("delivery:legacy-message".into());
+        let mut recorded = SeatBinding {
+            window_id: None,
+            ..seat.clone()
+        };
+
+        recorded.session_id = "different-session".into();
+        assert_eq!(
+            run.register_message_notice(&delivery, &member, &recorded),
+            Err(TransitionError::InvalidDeliveryDestination)
+        );
+        recorded.session_id.clear();
+        run.register_message_notice(&delivery, &member, &recorded)
+            .unwrap();
+        assert_eq!(run.message_notice_destination(&delivery), Some(&seat));
+        assert_eq!(
+            run.eligible_delivery(&delivery),
+            Err(TransitionError::InvalidDeliveryDestination)
+        );
+    }
+
     fn bind(run: &mut Run, id: &DeliveryId) {
         apply(
             run,

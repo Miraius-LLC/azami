@@ -38,6 +38,12 @@ pub struct SeatBinding {
 }
 
 impl SeatBinding {
+    pub(super) fn same_pane_session(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && self.pane_id == other.pane_id
+            && self.session_id == other.session_id
+    }
+
     fn session(&self) -> Option<(&str, &str)> {
         (!self.session_id.is_empty()).then_some((&self.node_id, &self.session_id))
     }
