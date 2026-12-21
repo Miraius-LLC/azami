@@ -5538,21 +5538,26 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_member_cli_round_trip_budget() {
-        if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
-            postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false)
+    fn postgres_member_cli_round_trip_budget() {
+        run_member_report_fixture(async || {
+            if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
+                let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL")
+                    .expect("the timing experiment needs a disposable database URL");
+                postgres_member_cli_round_trip_fixture(&url, 0, false).await;
+                return;
+            }
+            for (additional_teams, keep_active) in [(0, false), (9, false), (2, true)] {
+                let database = azami_storage::PostgresDatabase::create().await.unwrap();
+                postgres_member_cli_round_trip_fixture(
+                    database.url(),
+                    additional_teams,
+                    keep_active,
+                )
                 .await;
-            return;
-        }
-        for (database, additional_teams, keep_active) in [
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
-        ] {
-            postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active).await;
-        }
+            }
+        });
     }
 
     #[cfg(unix)]
