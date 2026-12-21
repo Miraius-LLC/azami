@@ -162,8 +162,13 @@ pub enum Command {
         action: AgentCommand,
     },
     /// Inspect observed panes.
-    #[command(alias = "panes", visible_alias = "target")]
+    #[command(alias = "panes")]
     Pane {
+        #[command(subcommand)]
+        action: PaneCommand,
+    },
+    /// Inspect verified seating targets.
+    Target {
         #[command(subcommand)]
         action: PaneCommand,
     },
@@ -821,6 +826,12 @@ mod tests {
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
         let id = "a".repeat(64);
+        assert!(matches!(
+            Cli::try_parse_from(["azami", "target", "list", "--operator", "--machine", &id])
+                .unwrap().command,
+            Command::Target { action: PaneCommand::List { machine: Some(value), operator: true } }
+                if value == id
+        ));
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();
         assert!(
             matches!(parsed.command, Command::Pane { action: PaneCommand::List { machine: Some(value), operator: false }} if value == id)

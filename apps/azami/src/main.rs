@@ -311,6 +311,7 @@ async fn run_invocation(
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
+                | Command::Target { .. }
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
@@ -382,6 +383,7 @@ async fn run_invocation(
                         | Command::Member(_)
                         | Command::Task(_)
                         | Command::Pane { .. }
+                        | Command::Target { .. }
                 );
             let waiting_for_reports = matches!(&command, Command::Task(TaskCommand::Wait(_)));
             let language = invocation.language;
@@ -686,6 +688,7 @@ fn formation_invocation_deadline(
             | Command::Member(_)
             | Command::Task(_)
             | Command::Pane { .. }
+            | Command::Target { .. }
             | Command::Message(_)
     ) {
         return Ok(None);
@@ -708,6 +711,7 @@ fn formation_invocation_deadline(
                     | azami_cli::RunSubcommand::List(_)
             }
             | Command::Pane { .. }
+            | Command::Target { .. }
     ) {
         settings.unary_deadline_ms.value
     } else {
@@ -1496,6 +1500,11 @@ async fn run_command(
         Command::Pane {
             action: azami_cli::PaneCommand::List { machine, operator },
         } => write_pane_contexts(machine.as_deref(), operator, &mut *output, json, language).await,
+        Command::Target {
+            action: azami_cli::PaneCommand::List { machine, operator },
+        } => {
+            write_target_contexts(machine.as_deref(), operator, &mut *output, json, language).await
+        }
         Command::Run {
             action: azami_cli::RunSubcommand::List(args),
         } => {
@@ -2133,8 +2142,7 @@ async fn write_member_contexts(
     }
 }
 
-/// Buffer every authorized context before exposing any inventory.
-async fn write_pane_contexts(
+async fn write_target_contexts(
     machine: Option<&str>,
     operator: bool,
     output: &mut dyn io::Write,
@@ -2191,6 +2199,61 @@ async fn write_pane_contexts(
         }
         return Ok(());
     }
+    let mut bytes = Vec::new();
+    write_pane_contexts(machine, operator, &mut bytes, true, language).await?;
+    let mut inventory: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+    let result = &mut inventory["result"];
+    if let Some(contexts) = result
+        .get_mut("contexts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for context in contexts {
+            relabel_target_inventory(&mut context["result"], output, json)?;
+        }
+    } else {
+        relabel_target_inventory(result, output, json)?;
+    }
+    if json {
+        serde_json::to_writer(output, &inventory)
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+    }
+    Ok(())
+}
+
+fn relabel_target_inventory(
+    result: &mut serde_json::Value,
+    output: &mut dyn io::Write,
+    json: bool,
+) -> Result<(), Failure> {
+    let mut panes = result["panes"].take();
+    result
+        .as_object_mut()
+        .ok_or(Failure::InvalidArguments)?
+        .remove("panes");
+    for pane in panes.as_array_mut().ok_or(Failure::InvalidArguments)? {
+        let id = pane["pane_id"].take();
+        pane.as_object_mut()
+            .ok_or(Failure::InvalidArguments)?
+            .remove("pane_id");
+        if !json {
+            writeln!(output, "{}", id.as_str().unwrap_or_default().escape_debug())
+                .map_err(Failure::OutputFailed)?;
+        }
+        pane["target_id"] = id;
+    }
+    result["targets"] = panes;
+    Ok(())
+}
+
+/// Buffer every authorized context before exposing any inventory.
+async fn write_pane_contexts(
+    machine: Option<&str>,
+    operator: bool,
+    output: &mut dyn io::Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
     let mut terminal = Vec::new();
     if operator {
         let client = configured_operator_client().map_err(|error| Failure::SelectedActor {
