@@ -627,6 +627,45 @@ mod tests {
     }
 
     #[test]
+    fn report_display_evidence_follows_the_assignment_generation() {
+        let (mut run, original) = fixture();
+        let task = TaskId("task".into());
+        let member = MemberId("lead".into());
+        let destination = run.seat_binding(&member).unwrap().clone();
+        let report = |id: &str| RunTransition::RecordReport {
+            task: task.clone(),
+            report: Report {
+                id: ReportId(id.into()),
+                kind: ReportKind::Progress,
+                by: member.clone(),
+            },
+        };
+        apply(&mut run, report("original-progress")).unwrap();
+        assert!(run.delivery_has_current_assignment_report(&original));
+
+        // The original Member returns after a handover. Their previous Report
+        // still belongs to the earlier generation.
+        let state = run.tasks.get_mut(&task).unwrap();
+        state.reassign(&MemberId("successor".into()));
+        state.reassign(&member);
+        let returned = DeliveryId("delivery:returned".into());
+        apply(
+            &mut run,
+            RunTransition::RegisterDelivery {
+                delivery: returned.clone(),
+                task: task.clone(),
+                destination,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.task(&task).unwrap().reports().len(), 1);
+        assert!(!run.delivery_has_current_assignment_report(&returned));
+        apply(&mut run, report("new-progress")).unwrap();
+        assert!(run.delivery_has_current_assignment_report(&returned));
+        assert!(!run.delivery_has_current_assignment_report(&original));
+    }
+
+    #[test]
     fn rebind_keeps_work_and_does_not_revive_a_retired_head() {
         let (mut run, delivery) = fixture();
         let member = MemberId("lead".into());

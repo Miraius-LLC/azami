@@ -540,6 +540,7 @@ pub struct TaskState {
     closed: bool,
     cancellation_reason: Option<String>,
     reports: Vec<Report>,
+    current_report_start: usize,
     current_result: bool,
 }
 
@@ -1178,6 +1179,21 @@ impl Run {
         Ok(())
     }
 
+    /// Whether the assignment that owns this Delivery has a recorded Report.
+    #[must_use]
+    pub fn delivery_has_current_assignment_report(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries.get(delivery).is_some_and(|delivery| {
+            delivery
+                .task
+                .as_ref()
+                .and_then(|task| self.task(task))
+                .is_some_and(|task| {
+                    task.generation == delivery.task_generation
+                        && task.reports.len() > task.current_report_start
+                })
+        })
+    }
+
     /// Returns the original Task and destination of a registered Delivery.
     #[must_use]
     pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&TaskId, &SeatBinding)> {
@@ -1699,6 +1715,7 @@ impl Run {
                 closed: false,
                 cancellation_reason: None,
                 reports: Vec::new(),
+                current_report_start: 0,
                 current_result: false,
             },
         );
@@ -1779,6 +1796,7 @@ impl TaskState {
         self.generation += 1;
         // The recorded acknowledgment belongs to the previous assignee.
         self.acknowledged = false;
+        self.current_report_start = self.reports.len();
         self.current_result = false;
     }
 

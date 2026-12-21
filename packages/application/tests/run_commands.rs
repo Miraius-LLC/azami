@@ -1541,9 +1541,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     );
 }
 
-async fn reserved_delivery_with_result(
-    reference: Option<&str>,
-) -> (Fixture, TaskId, DeliveryId, String) {
+async fn reserved_delivery(reference: Option<&str>) -> (Fixture, TaskId, DeliveryId, String) {
     use sha2::{Digest as _, Sha256};
 
     let f = seated_run().await;
@@ -1589,18 +1587,98 @@ async fn reserved_delivery_with_result(
         )
         .await
         .unwrap();
+    (f, task.id, delivery, binding)
+}
+
+async fn reserved_delivery_with_result(
+    reference: Option<&str>,
+) -> (Fixture, TaskId, DeliveryId, String) {
+    let (f, task, delivery, binding) = reserved_delivery(reference).await;
     f.lifecycle
         .report_with_body(
-            &command("input-result"),
+            &RunCommand {
+                run: &f.run,
+                command_id: "input-result",
+                occurred_at: 2,
+            },
             &f.assignee,
-            &task.id,
+            &task,
             ReportId("result".into()),
             ReportKind::Result,
             "Fixture report",
         )
         .await
         .unwrap();
-    (f, task.id, delivery, binding)
+    (f, task, delivery, binding)
+}
+
+#[tokio::test]
+async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
+    for kind in [ReportKind::Progress, ReportKind::Result] {
+        let (f, task, delivery, bind) = reserved_delivery(None).await;
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: "session-worker",
+                    bind_event_id: &bind,
+                },
+                (60_000, 60_000),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let coordinator = MemberId("leader".into());
+        let read_inbox = async |open_only| {
+            f.lifecycle
+                .read_inbox_with_entry(&f.leader, &f.run, &coordinator, None, open_only, None)
+                .await
+                .unwrap()
+        };
+        let before = read_inbox(true).await;
+        assert_eq!(
+            before.entries[0].delivery_recovery[0].reason_code,
+            "input_outcome_unknown"
+        );
+        f.lifecycle
+            .report_with_body(
+                &RunCommand {
+                    run: &f.run,
+                    command_id: "report",
+                    occurred_at: 3,
+                },
+                &f.assignee,
+                &task,
+                ReportId("report".into()),
+                kind,
+                "Fixture report",
+            )
+            .await
+            .unwrap();
+        for open_only in [true, false] {
+            let page = read_inbox(open_only).await;
+            let entry = page
+                .entries
+                .iter()
+                .find(|entry| entry.task == task)
+                .unwrap();
+            assert!(entry.delivery_receipts.is_empty());
+            assert_eq!(entry.delivery_recovery[0].state, "uncertain");
+            assert_eq!(
+                entry.delivery_recovery[0].reason_code,
+                "report_recorded_input_unconfirmed"
+            );
+        }
+        let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+        assert_eq!(
+            status.delivery_recovery[0].reason_code,
+            "input_outcome_unknown"
+        );
+        assert!(status.delivery_receipts.is_empty());
+    }
 }
 
 #[tokio::test]

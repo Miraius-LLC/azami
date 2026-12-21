@@ -900,7 +900,12 @@ impl RecoveryOutput<'_> {
             ("reason", MessageValue::Text(&reason)),
             ("next", MessageValue::Text(&next)),
         ];
-        let message = render_run_message(language, "cli-delivery-recovery", &values)
+        let message_key = if reason_code == "report_recorded_input_unconfirmed" {
+            "cli-task-list-reported-input-unconfirmed"
+        } else {
+            "cli-delivery-recovery"
+        };
+        let message = render_run_message(language, message_key, &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         let guidance = match (self.state, reason_code) {
@@ -4179,6 +4184,72 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_list_shows_recorded_report_before_unconfirmed_input() {
+        use super::{InboxArgs, Language};
+
+        let page = azami_client::ReadInboxResponse {
+            entries: vec![azami_client::InboxEntry {
+                assignment_id: "task:reported".into(),
+                task_status: "open".into(),
+                summary: "Check the fixture".into(),
+                delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
+                    task_id: "task:reported".into(),
+                    current_delivery_id: "delivery:reported".into(),
+                    state: "uncertain".into(),
+                    reason_code: "report_recorded_input_unconfirmed".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for all in [false, true] {
+            for (language, expected, replaced) in [
+                (
+                    Language::English,
+                    "Report recorded (automatic input unconfirmed).",
+                    "input outcome unknown",
+                ),
+                (
+                    Language::Japanese,
+                    "Report あり（自動入力は未確認）。",
+                    "入力結果が不明",
+                ),
+            ] {
+                let mut text = Vec::new();
+                InboxArgs::render_page(
+                    page.clone(),
+                    "azami task list",
+                    all,
+                    false,
+                    &mut text,
+                    false,
+                    language,
+                )
+                .unwrap();
+                let text = String::from_utf8(text).unwrap();
+                assert!(text.contains(expected), "{text}");
+                assert!(!text.contains(replaced), "{text}");
+            }
+        }
+        let mut json = Vec::new();
+        InboxArgs::render_page(
+            page,
+            "azami task list",
+            false,
+            false,
+            &mut json,
+            true,
+            Language::English,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let recovery = &json["result"]["entries"][0]["delivery_recovery"][0];
+        assert_eq!(recovery["state"], "uncertain");
+        assert_eq!(recovery["reason_code"], "report_recorded_input_unconfirmed");
+    }
+
     #[test]
     fn open_task_list_shows_the_current_delivery_failure() {
         use super::{InboxArgs, Language};

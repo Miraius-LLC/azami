@@ -636,6 +636,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     [uncertain] input outcome unknown; inspect existing evidence without resending
    *[stopped] automatic recovery stopped
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
+cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }, attempt { $attempt }: Report recorded (automatic input unconfirmed).
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Canceled Task { $task }{ $scope }
