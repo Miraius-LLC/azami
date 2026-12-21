@@ -69,12 +69,15 @@ impl PaneObservation {
         })
     }
 
+    fn is_independent_launch(&self) -> bool {
+        self.owned_launch.as_ref().is_some_and(|launch| {
+            self.pane_id.strip_prefix(NATIVE_LAUNCH_TARGET_PREFIX) == Some(launch.id.as_str())
+        })
+    }
+
     // An independent launch is not a pane where a terminal window can reappear.
     fn may_hide_window(&self) -> bool {
-        self.window_id.is_none()
-            && !self.owned_launch.as_ref().is_some_and(|launch| {
-                self.pane_id.strip_prefix(NATIVE_LAUNCH_TARGET_PREFIX) == Some(launch.id.as_str())
-            })
+        self.window_id.is_none() && !self.is_independent_launch()
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -539,7 +542,11 @@ impl ObservationProjection {
                 }
             }
             ObservationReport::ContinuityLost => {
-                self.current = false;
+                // A reported terminal gap invalidates the terminal view, while
+                // verified native launches remain on their independent feed.
+                self.panes
+                    .retain(|_, pane| self.current && pane.observation.is_independent_launch());
+                self.current = !self.panes.is_empty();
                 self.clear_window_history();
                 return ReportOutcome::SnapshotRequired;
             }
