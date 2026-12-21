@@ -91,6 +91,7 @@ impl Terminal {
             match self.master.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(error) => panic!("PTY read failed: {error}"),
             }
@@ -153,7 +154,7 @@ impl Terminal {
         // Darwin sets PENDIN when canonical mode is restored. Observing
         // readability lets the kernel process that transient flag.
         let mut fds = [PollFd::new(&self.slave, PollFlags::IN)];
-        poll(&mut fds, Some(&Timespec::default())).unwrap();
+        rustix::io::retry_on_intr(|| poll(&mut fds, Some(&Timespec::default()))).unwrap();
         let restored = tcgetattr(&self.slave).unwrap();
         assert_eq!(restored.local_modes, self.original.local_modes);
         assert_eq!(restored.input_modes, self.original.input_modes);

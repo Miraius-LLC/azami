@@ -503,7 +503,10 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
 #[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
-    use std::net::TcpListener;
+    use std::{
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -538,11 +541,22 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         // The probe reaches TLS only after the URL was confirmed. Keep it
         // pending until the PTY shared by stdin and stderr is gone.
         let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-        let deadline = Timespec {
-            tv_sec: 5,
-            tv_nsec: 0,
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ready = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break false;
+            }
+            let timeout = Timespec {
+                tv_sec: remaining.as_secs() as i64,
+                tv_nsec: remaining.subsec_nanos().into(),
+            };
+            match poll(&mut fds, Some(&timeout)) {
+                Err(rustix::io::Errno::INTR) => continue,
+                result => break result.unwrap() != 0,
+            }
         };
-        if poll(&mut fds, Some(&deadline)).unwrap() == 0 {
+        if !ready {
             let _ = child.kill();
             let _ = child.wait();
             panic!("setup did not inspect the confirmed server");

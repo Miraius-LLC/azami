@@ -203,12 +203,14 @@ impl Popup {
                     result.unwrap();
                 }
             }
-            let count = self.terminal.read(&mut buffer).unwrap_or_else(|error| {
-                panic!(
+            let count = match self.terminal.read(&mut buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(count) => count,
+                Err(error) => panic!(
                     "popup ended before {expected}: {error}; {}",
                     String::from_utf8_lossy(&output)
-                )
-            });
+                ),
+            };
             assert!(
                 count > 0,
                 "popup reached EOF before {expected:?}, status {:?}, terminal output: {:?}",
