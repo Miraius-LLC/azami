@@ -240,29 +240,16 @@ impl WriterHistories {
                     )
                     .await?;
                     if rows.first().is_none_or(|row| row.sequence != sequence) {
-                        return self.complete_snapshot(rows, publish);
+                        return self.complete_snapshot(rows, publish).await;
                     }
                     rows.remove(0);
                     rows
                 }
             };
-            let weight = suffix
-                .iter()
-                .map(event_weight)
-                .fold(0, usize::saturating_add);
-            let suffix = decode_history(suffix)?;
-            #[cfg(test)]
-            member_discovery_tests::directory_trial::count_rows(suffix.len());
             if suffix.is_empty() {
                 return Ok(Some(prefix));
             }
-            let mut run = prefix.projection()?.clone();
-            run.replay_suffix(&formation_events(&suffix))
-                .map_err(|_| LedgerError::InvalidEvent)?;
-            let mut history = (*prefix).clone();
-            history.run = Some(Arc::new(run));
-            history.weight = history.weight.saturating_add(weight);
-            history.chunks.push(Arc::new(suffix));
+            let mut history = replay_read_snapshot(Some(prefix), suffix).await?;
             if publish {
                 history.compact_tail();
             }
@@ -277,10 +264,10 @@ impl WriterHistories {
         // Publish only complete validated reads
         // and let the cache's sequence check keep any newer committed value.
         let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, last).await?;
-        self.complete_snapshot(rows, publish)
+        self.complete_snapshot(rows, publish).await
     }
 
-    fn complete_snapshot(
+    async fn complete_snapshot(
         &self,
         rows: Vec<EventRow>,
         publish: bool,
@@ -288,23 +275,58 @@ impl WriterHistories {
         if rows.is_empty() {
             return Ok(None);
         }
-        let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
-        let rows = decode_history(rows)?;
-        #[cfg(test)]
-        member_discovery_tests::directory_trial::count_rows(rows.len());
-        let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
         #[cfg(feature = "test-fixtures")]
-        crate::test_fixtures::record_cold_snapshot_replay(rows.len());
-        let history = Arc::new(TeamHistory {
-            run: Some(Arc::new(run)),
-            chunks: vec![Arc::new(rows)],
-            weight,
-        });
+        let row_count = rows.len();
+        let history = Arc::new(replay_read_snapshot(None, rows).await?);
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::record_cold_snapshot_replay(row_count);
         if publish {
             self.remember(history.clone());
         }
         Ok(Some(history))
     }
+}
+
+async fn replay_read_snapshot(
+    prefix: Option<Arc<TeamHistory>>,
+    rows: Vec<EventRow>,
+) -> Result<TeamHistory, LedgerError> {
+    #[cfg(test)]
+    let row_count = rows.len();
+    #[cfg(test)]
+    member_discovery_tests::count_history_rows(row_count);
+    // Keep the transaction and publication on the caller. An owned batch
+    // can be decoded and replayed without occupying an async worker.
+    let history = tokio::task::spawn_blocking(move || {
+        let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
+        let rows = decode_history_rows(rows)?;
+        let events = formation_events(&rows);
+        let mut history = match prefix {
+            Some(prefix) => (*prefix).clone(),
+            None => TeamHistory {
+                run: None,
+                chunks: Vec::new(),
+                weight: 0,
+            },
+        };
+        if let Some(run) = &mut history.run {
+            Arc::make_mut(run)
+                .replay_suffix(&events)
+                .map_err(|_| LedgerError::InvalidEvent)?;
+        } else {
+            history.run = Some(Arc::new(
+                Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?,
+            ));
+        }
+        history.weight = history.weight.saturating_add(weight);
+        history.chunks.push(Arc::new(rows));
+        Ok::<_, LedgerError>(history)
+    })
+    .await
+    .map_err(|_| LedgerError::Read)??;
+    #[cfg(test)]
+    member_discovery_tests::directory_trial::count_rows(row_count);
+    Ok(history)
 }
 
 fn formation_events(rows: &[LedgerEvent]) -> Vec<RunEvent> {

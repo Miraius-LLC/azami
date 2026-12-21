@@ -5612,6 +5612,10 @@ async fn fetch_history_rows(
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_rows(rows.len());
+    decode_history_rows(rows)
+}
+
+fn decode_history_rows(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
         events.push(row.decode()?);
