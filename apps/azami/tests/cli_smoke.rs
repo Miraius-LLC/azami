@@ -6346,18 +6346,25 @@ mod worker_connection {
                         count.entry.history_ranges, count.entry.nonempty_history_ranges,
                         "{command}"
                     );
+                    assert_eq!(entry, 5 + count.entry.history_ranges, "{command}");
+                    assert_eq!(body, 12, "{command}");
                     count.entry.history_ranges
                 } else if keep_active && command == "member show" {
-                    // If recovery has not read the one-Event suffix, Prepare reads it.
-                    // Execute can also see an Event committed after Prepare's snapshot.
-                    assert!(count.entry.single_event_history_ranges <= 1, "{command}");
-                    assert_eq!(
-                        count.entry.nonempty_history_ranges,
-                        1 + count.entry.single_event_history_ranges,
+                    // The required range can itself contain one Event. A second
+                    // range reads the one-Event suffix if recovery has not warmed it.
+                    let prepare_refresh = count
+                        .entry
+                        .nonempty_history_ranges
+                        .checked_sub(1)
+                        .expect("Member show reads one required history range");
+                    assert!(prepare_refresh <= 1, "{command}");
+                    assert!(
+                        prepare_refresh <= count.entry.single_event_history_ranges,
                         "{command}"
                     );
+                    // Execute can also see an Event committed after Prepare.
                     assert!(count.body.nonempty_history_ranges <= 1, "{command}");
-                    count.entry.single_event_history_ranges + count.body.nonempty_history_ranges
+                    prepare_refresh + count.body.nonempty_history_ranges
                 } else {
                     0
                 };
