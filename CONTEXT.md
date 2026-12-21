@@ -105,9 +105,12 @@ The terms under **Avoid** can have other meanings in their own contexts.
 ## Delivery and state
 
 - **Delivery** is the server-managed handoff of a Message to its target.
-  The stage vocabulary distinguishes server acceptance for dispatch
-  (`sent`), a handoff confirmed by a Worker (`received`), and agent
-  acceptance to start a turn (`turn_started`).
+  A direct Delivery is `waiting`, `handed_off` to the window, `started`
+  when the agent begins reading it, or `unknown` when the handoff cannot
+  be confirmed. The legacy Receipt vocabulary uses `sent` for dispatch
+  acceptance, `received` for a confirmed handoff, and `turn_started`
+  for agent start evidence. See
+  [direct Delivery stages](openspec/changes/deliver-directly/specs/direct-delivery/spec.md#requirement-show-how-far-each-item-got).
 
   **Avoid** message or notification as names for a Delivery.
 - **Handoff route** is a way for a Worker to submit a Delivery to the
