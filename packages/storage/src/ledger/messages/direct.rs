@@ -95,6 +95,7 @@ pub struct DirectReport {
 pub struct WaitingDirectMessages {
     pub ready: Vec<DirectMessage>,
     pub malformed: Vec<MalformedDirectDelivery>,
+    pub as_of_ms: i64,
 }
 
 /// A waiting delivery that could not be decoded.
@@ -1390,7 +1391,10 @@ impl Storage {
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
-        let mut waiting = WaitingDirectMessages::default();
+        let mut waiting = WaitingDirectMessages {
+            as_of_ms: now,
+            ..WaitingDirectMessages::default()
+        };
         for row in result {
             match row.into_message() {
                 Ok(message) => waiting.ready.push(message),

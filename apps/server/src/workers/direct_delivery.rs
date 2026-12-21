@@ -41,7 +41,7 @@ impl WorkerTransport {
             .cancel_run_end_notices(team, command, recipients, render)
             .await;
         self.connections
-            .withdraw_direct_where(|delivery, _, _, _, _, _| ids.contains(delivery));
+            .withdraw_direct_where(false, |delivery, _, _, _, _, _| ids.contains(delivery));
         drop(gates);
         match canceled {
             Ok((recipients, mut unconfirmed)) => {
@@ -197,8 +197,9 @@ impl WorkerTransport {
         );
         match (seats, coordinator_deliveries) {
             (Ok(seats), Ok(coordinator_deliveries)) => {
-                self.connections
-                    .withdraw_direct_where(|id, node, run, member, pane, window| {
+                self.connections.withdraw_direct_where(
+                    false,
+                    |id, node, run, member, pane, window| {
                         run == team.0
                             && (coordinator_deliveries.get(id).is_some_and(
                                 |(recipient, offered)| recipient != member || !offered,
@@ -209,7 +210,8 @@ impl WorkerTransport {
                                         && current_window.as_deref() == window
                                 },
                             ))
-                    });
+                    },
+                );
                 self.connections
                     .withdraw_seating_notices(team, |node, notice| {
                         seats.get(&notice.member_id).is_some_and(
@@ -244,12 +246,13 @@ impl WorkerTransport {
         withdraw_original: bool,
     ) {
         let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
-        self.connections.withdraw_direct_where(|id, _, _, _, _, _| {
-            (withdraw_original && id == delivery)
-                || (delivery.starts_with("delivery:message:")
-                    && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
-                        == Some(delivery))
-        });
+        self.connections
+            .withdraw_direct_where(true, |id, _, _, _, _, _| {
+                (withdraw_original && id == delivery)
+                    || (delivery.starts_with("delivery:message:")
+                        && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
+                            == Some(delivery))
+            });
     }
 
     async fn lock_direct_dispatch(
@@ -744,8 +747,13 @@ impl DirectDispatcher {
             .map(|item| item.delivery_id.as_str())
             .chain(waiting.malformed.iter().map(|row| row.delivery_id.as_str()))
             .collect();
-        self.connections
-            .forget_completed_direct(node, generation, pane, &waiting_ids);
+        self.connections.forget_completed_direct(
+            node,
+            generation,
+            pane,
+            &waiting_ids,
+            waiting.as_of_ms,
+        );
         let mut notices = Vec::new();
         let mut blocked_codex = std::collections::HashSet::new();
         let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);

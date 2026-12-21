@@ -31,6 +31,19 @@ struct DirectOffer {
 }
 
 impl DirectOffer {
+    fn withdraw(&mut self, delivery: &str, sender: &mpsc::UnboundedSender<Delivery>) {
+        if !self.withdrawn && self.handed_off != Some(true) {
+            let _ = sender.send(Delivery {
+                delivery_id: delivery.to_owned(),
+                pane_id: self.pane.clone(),
+                window_id: self.window_id.clone(),
+                action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
+                ..Default::default()
+            });
+            self.withdrawn = true;
+        }
+    }
+
     fn waits_for_codex(&self, window: &str, session: &str) -> bool {
         self.codex_waiting
             && self.handed_off == Some(false)
@@ -364,6 +377,7 @@ impl WorkerConnections {
 
     pub(in crate::workers) fn withdraw_direct_where(
         &self,
+        terminal: bool,
         mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str, Option<&str>) -> bool,
     ) {
         for (node, entry) in self.nodes().iter_mut() {
@@ -375,9 +389,9 @@ impl WorkerConnections {
                 continue;
             };
             for (delivery, offer) in &mut direct.offered {
-                if offer.withdrawn
-                    || offer.handed_off == Some(true)
-                    || !should_withdraw(
+                if offer.handed_off != Some(true)
+                    && (!offer.withdrawn || terminal)
+                    && should_withdraw(
                         delivery,
                         node,
                         &offer.team,
@@ -386,16 +400,11 @@ impl WorkerConnections {
                         offer.window_id.as_deref(),
                     )
                 {
-                    continue;
+                    offer.withdraw(delivery, &direct.sender);
+                    if terminal {
+                        offer.handed_off = Some(true);
+                    }
                 }
-                let _ = direct.sender.send(Delivery {
-                    delivery_id: delivery.clone(),
-                    pane_id: offer.pane.clone(),
-                    window_id: offer.window_id.clone(),
-                    action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
-                    ..Default::default()
-                });
-                offer.withdrawn = true;
             }
         }
     }
@@ -630,21 +639,41 @@ impl WorkerConnections {
         true
     }
 
+    #[cfg(test)]
+    pub(in crate::workers) fn direct_offer_count(&self, node: &str, generation: &str) -> usize {
+        current(&mut self.nodes(), node, generation)
+            .unwrap()
+            .direct
+            .as_ref()
+            .unwrap()
+            .offered
+            .len()
+    }
+
     pub(in crate::workers) fn forget_completed_direct(
         &self,
         node: &str,
         generation: &str,
         pane: Option<&str>,
         waiting: &HashSet<&str>,
+        as_of_ms: i64,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
             direct.offered.retain(|id, offer| {
-                offer.handed_off != Some(true)
-                    || !offer.superseded_windows.is_empty()
-                    || pane.is_some_and(|pane| pane != offer.pane)
-                    || waiting.contains(id.as_str())
+                if pane.is_some_and(|pane| pane != offer.pane) || waiting.contains(id.as_str()) {
+                    return true;
+                }
+                if id.starts_with("delivery:message:")
+                    && offer
+                        .expires_ms
+                        .is_some_and(|deadline| deadline <= as_of_ms)
+                {
+                    offer.withdraw(id, &direct.sender);
+                    return false;
+                }
+                offer.handed_off != Some(true) || !offer.superseded_windows.is_empty()
             });
         }
     }

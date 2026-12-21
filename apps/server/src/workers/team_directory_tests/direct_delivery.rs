@@ -766,6 +766,69 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         return;
     }
 
+    if !failures {
+        let generation = "offer-retention";
+        let mut subscription = connect(generation);
+        observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+        let transport = &fixture.transport;
+        let confirmed = "delivery:report:retention-fixture";
+        let expired = "delivery:message:expired-retention-fixture";
+        let live = "delivery:message:live-retention-fixture";
+        for (id, deadline) in [
+            (confirmed, None),
+            (expired, Some(1)),
+            (live, Some(i64::MAX)),
+        ] {
+            transport.connections.send_direct(
+                "node",
+                generation,
+                "retention-placement".into(),
+                Delivery {
+                    delivery_id: id.into(),
+                    run_id: "a".into(),
+                    member_id: "leader".into(),
+                    pane_id: "a".into(),
+                    expected_session_id: "a".into(),
+                    window_id: Some("sender-window".into()),
+                    action: DeliveryAction::DirectHandOff.into(),
+                    ..Default::default()
+                },
+                deadline,
+            );
+            assert_eq!(next(&mut subscription).await.delivery_id, id);
+        }
+        transport
+            .withdraw_confirmed_direct_offer(confirmed, true)
+            .await;
+        let withdrawal = next(&mut subscription).await;
+        assert_eq!(withdrawal.delivery_id, confirmed);
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(
+            transport.connections.direct_offer_count("node", generation),
+            3
+        );
+        transport.push_direct_node("node", None).await;
+        assert_eq!(
+            transport.connections.direct_offer_count("node", generation),
+            1
+        );
+        let withdrawal = next(&mut subscription).await;
+        assert_eq!(withdrawal.delivery_id, expired);
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert!(
+            transport
+                .connections
+                .direct_offer_placement("node", generation, live, "sender-window", None)
+                .unwrap()
+                .is_some()
+        );
+    }
     let mut first = connect("generation");
     observe("generation", 1, "run:b", "run:b", "recipient-window").await;
     if failures {
