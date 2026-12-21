@@ -4162,6 +4162,15 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             .into_iter()
             .find(|item| item.delivery_id == report)
     };
+    let origin = "http://127.0.0.1:54123";
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &f.storage,
+        &f.lead_binding.node_id,
+        origin,
+        &[6; 32],
+    )
+    .await
+    .unwrap();
     let window = "lead-window";
     f.storage
         .remember_direct_window(
@@ -4186,6 +4195,22 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         .unwrap()
         .unwrap();
     assert!(lookup(&f.lead_binding).await.is_some());
+
+    assert!(
+        f.storage
+            .record_direct_message_outcome(
+                report,
+                &f.lead_binding.node_id,
+                (window, None),
+                (origin, &[6; 32]),
+                azami_storage::messages::DirectMessageOutcome::ReportNotSubmitted(
+                    "Refused before input"
+                ),
+            )
+            .await
+            .unwrap()
+            .0
+    );
 
     let successor = MemberId("successor".into());
     let destination = binding("successor");
@@ -4274,15 +4299,6 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             .unwrap(),
         None
     );
-    let origin = "http://127.0.0.1:54123";
-    azami_storage::test_fixtures::seed_enrolled_worker(
-        &f.storage,
-        &destination.node_id,
-        origin,
-        &[6; 32],
-    )
-    .await
-    .unwrap();
     let old_window = "successor-old-window";
     f.storage
         .remember_direct_window(
@@ -4359,37 +4375,55 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
     let waiting = lookup(&rebound).await.unwrap();
     assert_eq!(waiting.recipient.member, successor);
     assert_eq!(waiting.window_id.as_deref(), Some("successor-new-window"));
-    let moved_offer = f
-        .storage
-        .claim_direct_offer(
-            report,
-            &rebound.node_id,
-            "successor-new-window",
-            &rebound.session_id,
-            (&successor, &rebound.pane_id),
-            &old_offer.0,
-        )
-        .await
-        .unwrap()
-        .unwrap();
     assert!(
-        !moved_offer.1,
-        "the Report must be submitted to the new window"
-    );
-    assert_ne!(moved_offer.0, old_offer.0);
-    assert_eq!(
         f.storage
-            .record_direct_start(
-                &Sha256::digest(old_offer.0.as_bytes()).into(),
-                &destination.node_id,
-                &destination.session_id,
-                (origin, &[6; 32]),
-                |_| None,
+            .claim_direct_offer(
+                report,
+                &rebound.node_id,
+                "successor-new-window",
+                &rebound.session_id,
+                (&successor, &rebound.pane_id),
+                &old_offer.0,
             )
             .await
-            .unwrap(),
-        None
+            .unwrap()
+            .is_none(),
+        "an uncertain Report cannot be submitted to the new window"
     );
+    assert_eq!(
+        connection
+            .count(
+                "SELECT count(*) FROM azami_direct_deliveries d
+             JOIN azami_delivery_references r USING (delivery_id)
+             WHERE d.delivery_id = 'delivery:report:handover'
+               AND d.state = 'waiting' AND d.input_unknown = 1 AND d.reason = 'unknown'
+               AND r.direct_window = 'successor-old-window' AND r.direct_reference IS NOT NULL"
+            )
+            .await,
+        1,
+        "the original outcome and active reference must survive reseating"
+    );
+
+    let pending = NewLedgerEvent {
+        occurred_at: timestamp,
+        ..f.event(
+            "handover-pending",
+            "handover-pending",
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId("report:handover-pending".into()),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        )
+    };
+    f.storage
+        .append_bound_member_report(&pending, &f.worker_binding, "Report not yet offered")
+        .await
+        .unwrap();
 
     let next = MemberId("next-coordinator".into());
     let next_seat = binding("next-coordinator");
@@ -4429,12 +4463,17 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         )
         .await
         .unwrap();
-    assert!(lookup(&rebound).await.is_none());
-    let waiting = lookup(&next_seat)
+    assert!(lookup(&next_seat).await.is_none());
+    let waiting = f
+        .storage
+        .waiting_direct_messages(&next_seat.node_id, Some(&next_seat.pane_id))
         .await
-        .expect("Report follows the replacement Member");
+        .unwrap()
+        .into_iter()
+        .find(|item| item.delivery_id == "delivery:report:handover-pending")
+        .expect("the unclaimed Report follows the replacement Member");
     assert_eq!(waiting.recipient.member, next);
-    assert_eq!(waiting.body, "report for the coordinator");
+    assert_eq!(waiting.body, "Report not yet offered");
 
     let healthy = NewLedgerEvent {
         occurred_at: timestamp,
@@ -4457,7 +4496,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         .await
         .unwrap();
     const CORRUPT_REPORT: &str = "UPDATE azami_ledger_events SET transition = '{}'
-                                  WHERE event_id = 'handover-report'";
+                                  WHERE event_id = 'handover-pending'";
     connection.execute(CORRUPT_REPORT, CORRUPT_REPORT).await;
     let waiting = f
         .storage
@@ -4471,7 +4510,10 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             .any(|row| row.delivery_id == "delivery:report:handover-healthy")
     );
     assert_eq!(waiting.malformed.len(), 1);
-    assert_eq!(waiting.malformed[0].delivery_id, report);
+    assert_eq!(
+        waiting.malformed[0].delivery_id,
+        "delivery:report:handover-pending"
+    );
     assert!(matches!(
         waiting.malformed[0].error,
         azami_storage::messages::DirectDeliveryDecodeError::ReportEvent

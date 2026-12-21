@@ -44,6 +44,12 @@ its stored body expires.
 - **THEN** the coordinator's conversation receives the whole body without a wait command
 - **AND** a Result includes a close command on the first line
 
+#### Scenario: The coordinator changes windows while a Report is waiting
+
+- **WHEN** the coordinator's placement changes
+- **THEN** only an unclaimed Report or one with a confirmed end before submission may move to the new placement
+- **AND** a Report with a lost or uncertain input outcome retains its original reference and outcome, offers no new input, and notifies the sender that delivery is unconfirmed
+
 #### Scenario: Guide a coordinator waiting for Reports
 
 - **WHEN** the coordinator can receive Reports in their conversation

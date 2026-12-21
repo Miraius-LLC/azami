@@ -3375,6 +3375,45 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .is_err()
     );
 
+    // This response ends the old attempt and certifies that it never submitted.
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                connection_generation: "reports".into(),
+                delivery_id: offer.delivery_id.clone(),
+                window_id: offer.window_id.clone(),
+                direct_offer_reference: offer.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                reconciliation_pending: Some(false),
+                reason: "The window did not accept input.".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // The recipient reads this offer and accepts its body, but sends no
+    // Outcome back. Rebinding must treat the committed claim as unresolved.
+    let lost_command = "report-lost-input-outcome";
+    let lost_body = "Accepted in the old window before the reply was lost.";
+    submit(lost_command, lost_body)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let lost_id = format!("delivery:report:{lost_command}");
+    let lost = next_for(&mut subscription, &lost_id).await;
+    assert_eq!(lost.expected_session_id, "successor");
+    assert!(lost.message.body.contains(lost_body));
+
     let authority = azami_storage::RebindAuthority::Owner("owner");
     let member = MemberId("successor".into());
     let (_, placement) = transport
@@ -3464,6 +3503,33 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     report_stale(&stale).await;
 
     transport.push_direct_node("node", Some("successor")).await;
+    assert!(
+        transport
+            .storage
+            .claim_direct_offer(
+                &lost_id,
+                "node",
+                "window-successor",
+                next_session,
+                (&member, "successor"),
+                "01234567",
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the new conversation was able to claim a Report with a lost outcome"
+    );
+    let notices = transport
+        .storage
+        .waiting_direct_messages("node", Some("author"))
+        .await
+        .unwrap();
+    let lost_notice = notices
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{lost_id}"))
+        .and_then(|item| item.notice.as_ref())
+        .expect("the sender must be told that the Report outcome is unknown");
+    assert!(lost_notice.report && lost_notice.input_unknown && !lost_notice.delivered);
     let replacement = next_for(&mut subscription, &offer.delivery_id).await;
     assert_eq!(replacement.window_id, offer.window_id);
     assert_eq!(replacement.expected_session_id, next_session);
@@ -3517,7 +3583,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert_eq!(notice.sender_member, "author");
     assert_eq!(notice.recipient_member, "successor");
     assert_eq!(notice.excerpt, "Committed without waiting for dispatch.");
-    assert_eq!(notice.reason, reason);
+    assert_eq!(notice.reason, "The window did not accept input.");
 
     // Reaching the deadline is allowed even while a detached wake owns the
     // read side. The replacement's first observation must find the durable row.
