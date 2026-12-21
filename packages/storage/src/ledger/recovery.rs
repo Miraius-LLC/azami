@@ -184,8 +184,14 @@ pub(super) async fn other_team_capacity_waits(
             SELECT 1 FROM azami_ledger_active_events WHERE event_type = $7 AND schema_version = $8
         ) AS active) AS gate
         LEFT JOIN (
-            SELECT DISTINCT team_id FROM azami_delivery_seats
-            WHERE node_id = $1 AND team_id <> $2 AND (
+            SELECT DISTINCT seat.team_id FROM azami_delivery_seats AS seat
+            WHERE seat.node_id = $1 AND seat.team_id <> $2
+              AND EXISTS (
+                SELECT 1 FROM azami_ledger_events AS event
+                WHERE event.run_id = seat.team_id
+                  AND event.event_type IN ('delivery_capacity_deferred', 'delivery_deferred')
+              )
+              AND (
                 (window_id IS NOT NULL AND window_id = $3)
                 OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
             )
