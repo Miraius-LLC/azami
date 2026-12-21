@@ -17,9 +17,7 @@ use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Pid, getpgrp},
-    termios::{
-        LocalModes, OptionalActions, Termios, isatty, tcgetattr, tcgetpgrp, tcsetattr, tcsetpgrp,
-    },
+    termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetpgrp, tcsetattr, tcsetpgrp},
 };
 use serde::Deserialize;
 use tokio::{
@@ -168,22 +166,11 @@ impl Terminal {
         Ok(tcsetpgrp(&self.tty, group)?)
     }
 
-    pub(crate) fn suspend_foreground_job(
-        &self,
-        group: Pid,
-        pause_input: impl FnOnce(&File) -> io::Result<()>,
-        resume_input: impl FnOnce(&File) -> io::Result<()>,
-    ) -> Result<(), LaunchError> {
+    pub(crate) fn suspend_foreground_job(&self, group: Pid) -> Result<(), LaunchError> {
         use rustix::process::{Signal, getpid, kill_process, kill_process_group};
 
         let suspended = Self::capture(self.tty.try_clone()?, self.owner)?;
-        // A cooperative suspend already restored canonical input before stopping.
-        let raw = self.original.local_modes.contains(LocalModes::ICANON)
-            && !suspended.original.local_modes.contains(LocalModes::ICANON);
         self.restore()?;
-        if raw {
-            pause_input(&self.tty)?;
-        }
         loop {
             // The shell waits for Azami's job, not the separate foreground group.
             kill_process(getpid(), Signal::STOP)?;
@@ -192,9 +179,6 @@ impl Terminal {
             }
         }
         suspended.restore()?;
-        if raw {
-            resume_input(&self.tty)?;
-        }
         self.give_foreground_to(group)?;
         Ok(kill_process_group(group, Signal::CONT)?)
     }

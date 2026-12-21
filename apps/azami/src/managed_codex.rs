@@ -86,11 +86,7 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
                 WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT,
             ) {
                 Err(rustix::io::Errno::INTR) | Ok(None) => continue,
-                Ok(Some(status)) if status.stopped() => terminal.suspend_foreground_job(
-                    group,
-                    pause_tui_input_reporting,
-                    resume_tui_input_reporting,
-                )?,
+                Ok(Some(status)) if status.stopped() => terminal.suspend_foreground_job(group)?,
                 result => {
                     result?;
                     break;
@@ -242,24 +238,10 @@ async fn guard(
     result
 }
 
-fn disable_tui_input_reporting(mut tty: &File) -> io::Result<()> {
-    tty.write_all(b"\x1b[?2004l\x1b[?1004l")
-}
-
-fn pause_tui_input_reporting(mut tty: &File) -> io::Result<()> {
-    disable_tui_input_reporting(tty)?;
-    // Use a temporary keyboard mode so resume preserves the TUI's exact flags.
-    tty.write_all(b"\x1b[>0u")
-}
-
-fn resume_tui_input_reporting(mut tty: &File) -> io::Result<()> {
-    tty.write_all(b"\x1b[?2004h\x1b[?1004h\x1b[<u")
-}
-
 fn restore_tui_modes() {
+    // An abruptly stopped TUI cannot turn off its input reporting modes.
     if let Ok(mut tty) = File::options().write(true).open("/dev/tty") {
-        let _ = disable_tui_input_reporting(&tty);
-        let _ = tty.write_all(b"\x1b[<u\x1b[?1049l\x1b[?25h");
+        let _ = tty.write_all(b"\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[?1049l\x1b[?25h");
     }
 }
 

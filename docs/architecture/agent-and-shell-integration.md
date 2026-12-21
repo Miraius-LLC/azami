@@ -362,6 +362,8 @@ in any foreground terminal.
 Azami starts a private listener and closes it with the terminal session.
 Herdr is optional for launch. Azami currently uses Herdr observation to
 route Messages to this listener, including while a Codex turn is active.
+If an external `SIGSTOP` leaves Codex's display or input modes active, run
+`reset` when you return to the shell.
 
 ## Start a fresh Claude Code conversation in the same terminal
 

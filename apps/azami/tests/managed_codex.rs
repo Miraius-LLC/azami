@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Read as _, Write as _},
+    io::{self, Read as _},
     os::unix::{fs::PermissionsExt as _, net::UnixListener, process::CommandExt as _},
     path::Path,
     process::{Child, Command, Stdio},
@@ -23,14 +23,8 @@ use rustix::{
 #[allow(dead_code)]
 mod pairing_terminal;
 
-const DISABLE_REPORTS: &str = "\x1b[?2004l\x1b[?1004l";
-const ENABLE_REPORTS: &str = "\x1b[?2004h\x1b[?1004h";
-const MASK_KEYS: &str = "\x1b[>0u";
-const PUSH_KEYS: &str = "\x1b[>5u";
-const POP_KEYS: &str = "\x1b[<u";
-
 #[test]
-fn dedicated_codex_yields_and_restores_input_reporting() {
+fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for cooperative in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let fake = directory.path().join("codex");
@@ -60,16 +54,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
             .stderr(Stdio::from(terminal.slave.try_clone().unwrap()))
             .spawn()
             .unwrap();
-        let stopped = terminal.wait_output(&mut supervisor, "Fixture shell has the terminal");
-        let handoff = stopped.split_once("Fixture Codex ready").unwrap().1;
-
-        // Drain the suspend output before giving the terminal back to the job.
-        fs::write(directory.path().join("continue"), b"").unwrap();
-        let resumed = terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
-        let mut resume = resumed;
-        if cooperative && !resume.contains("Fixture Codex restored") {
-            resume.push_str(&terminal.wait_output(&mut supervisor, "Fixture Codex restored"));
-        }
+        terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
         terminal.send(b"x");
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
         assert!(
@@ -78,28 +63,6 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
             })
             .status
             .success()
-        );
-        assert_eq!(handoff.matches(DISABLE_REPORTS).count(), 1, "{handoff:?}");
-        assert_eq!(
-            handoff.matches(MASK_KEYS).count(),
-            usize::from(!cooperative),
-            "{handoff:?}"
-        );
-        assert_eq!(
-            handoff.matches(POP_KEYS).count(),
-            usize::from(cooperative),
-            "{handoff:?}"
-        );
-        assert_eq!(resume.matches(ENABLE_REPORTS).count(), 1, "{resume:?}");
-        assert_eq!(
-            resume.matches(PUSH_KEYS).count(),
-            usize::from(cooperative),
-            "{resume:?}"
-        );
-        assert_eq!(
-            resume.matches(POP_KEYS).count(),
-            usize::from(!cooperative),
-            "{resume:?}"
         );
     }
 }
@@ -139,6 +102,8 @@ fn codex_fixture_supervisor() {
     assert_ne!(codex, shell);
     assert_ne!(codex, job.launcher);
     job.codex = Some(codex);
+    let raw = modes();
+    assert!(!raw.0.contains(LocalModes::ICANON));
     if std::env::var("FIXTURE_COOPERATIVE").as_deref() == Ok("0") {
         kill_process_group(codex, Signal::STOP).unwrap();
     } else {
@@ -148,15 +113,12 @@ fn codex_fixture_supervisor() {
     assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);
     set_foreground(job.launcher, shell);
     assert_eq!(modes(), original);
-    println!("Fixture shell has the terminal");
-
-    wait_for(|| Path::new("continue").exists().then_some(()));
     kill_process(job.launcher, Signal::CONT).unwrap();
     job.wait_stopped();
     assert_eq!(tcgetpgrp(&tty).unwrap(), shell);
     set_foreground(shell, job.launcher);
     kill_process(job.launcher, Signal::CONT).unwrap();
-    wait_for(|| (tcgetpgrp(&tty) == Ok(codex)).then_some(()));
+    wait_for(|| (tcgetpgrp(&tty) == Ok(codex) && modes() == raw).then_some(()));
     println!("Fixture launcher resumed");
 
     job.wait_exit();
@@ -180,31 +142,17 @@ fn codex_fixture_process() {
             let mut raw = original.clone();
             raw.make_raw();
             tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
-            print!("{ENABLE_REPORTS}{PUSH_KEYS}Fixture Codex ready");
-            io::stdout().flush().unwrap();
             fs::write("ready", b"").unwrap();
 
             if std::env::var("FIXTURE_COOPERATIVE").as_deref() == Ok("1") {
                 wait_for(|| Path::new("stop").exists().then_some(()));
-                print!("{DISABLE_REPORTS}{POP_KEYS}");
-                io::stdout().flush().unwrap();
                 tcsetattr(&tty, OptionalActions::Now, &original).unwrap();
                 kill_process_group(getpgrp(), Signal::TSTP).unwrap();
                 tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
-                print!("{ENABLE_REPORTS}{PUSH_KEYS}Fixture Codex restored");
-                io::stdout().flush().unwrap();
             }
-            assert!(
-                !tcgetattr(&tty)
-                    .unwrap()
-                    .local_modes
-                    .contains(LocalModes::ICANON)
-            );
             let mut key = [0];
             tty.read_exact(&mut key).unwrap();
             assert_eq!(key, *b"x");
-            print!("{DISABLE_REPORTS}{POP_KEYS}");
-            io::stdout().flush().unwrap();
             tcsetattr(&tty, OptionalActions::Now, &original).unwrap();
         }
         _ => {}
