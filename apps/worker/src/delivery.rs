@@ -8958,11 +8958,7 @@ pub mod hook_receipts {
             check_private_path(directory, uid, true)?;
             let path = directory.join("receipt.lock");
             check_private_path(&path, uid, false)?;
-            match File::open(path)?.try_lock_shared() {
-                Ok(()) => Ok(false),
-                Err(fs::TryLockError::WouldBlock) => Ok(true),
-                Err(fs::TryLockError::Error(error)) => Err(error),
-            }
+            receipt_lock_is_held(File::open(path)?)
         };
         match check() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -8974,10 +8970,8 @@ pub mod hook_receipts {
         check_private_path(directory, uid, true)?;
         let lock = directory.join("receipt.lock");
         check_private_path(&lock, uid, false)?;
-        match File::open(lock)?.try_lock_shared() {
-            Ok(()) => return Ok(None),
-            Err(fs::TryLockError::WouldBlock) => {}
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+        if !receipt_lock_is_held(File::open(lock)?)? {
+            return Ok(None);
         }
         let path = directory.join(PROVIDER_SOCKET);
         check_private_path(&path, uid, false)?;
@@ -8993,6 +8987,18 @@ pub mod hook_receipts {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Some(socket))
+    }
+
+    fn receipt_lock_is_held(file: File) -> io::Result<bool> {
+        match file.try_lock_shared() {
+            Ok(()) => {
+                // A picker subprocess can retain a copy until exec.
+                file.unlock()?;
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 
     fn acquire_receipt_lock(
@@ -9926,6 +9932,21 @@ pub mod hook_receipts {
                 );
                 assert!(std::os::unix::net::SocketAddr::from_pathname(fallback).is_ok());
             }
+        }
+
+        #[tokio::test]
+        async fn worker_endpoint_binds_while_a_copy_of_the_probe_descriptor_is_still_open() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let endpoint = directory.path().join("worker/receipt.sock");
+            drop(Listener::bind(&endpoint).unwrap());
+            let file = File::open(endpoint.with_file_name("receipt.lock")).unwrap();
+            let inherited = file.try_clone().unwrap();
+
+            assert!(!receipt_lock_is_held(file).unwrap());
+            let listener = Listener::bind(&endpoint).expect("the probe must release the lock");
+            assert!(worker_running(&endpoint).unwrap());
+            drop(inherited);
+            drop(listener);
         }
 
         #[test]
