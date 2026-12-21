@@ -107,46 +107,6 @@ fn isolated_both_provider_detection_and_localized_help() {
     assert!(String::from_utf8_lossy(&help.stdout).contains("導入"));
 }
 
-#[test]
-fn missing_codex_home_explains_how_to_restore_skill_status() {
-    let home = tempfile::tempdir().unwrap();
-    let codex_home = home.path().join("custom-codex");
-    let status = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_azami"))
-            .env_clear()
-            .env("HOME", home.path())
-            .env("CODEX_HOME", &codex_home)
-            .env("PATH", "")
-            .current_dir(home.path())
-            .args(options)
-            .args(["skills", "status"])
-            .output()
-            .unwrap()
-    };
-    let output = status(&["--json"]);
-    assert_eq!(output.status.code(), Some(2));
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["code"], "skills_layout_unsupported");
-    assert_eq!(error["retry_safe"], false);
-    assert_eq!(
-        error["next_commands"],
-        serde_json::json!(["azami skills status"])
-    );
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("existing directory")
-    );
-    let japanese = status(&["--lang", "ja"]);
-    assert_eq!(japanese.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&japanese.stderr).contains("既存のディレクトリ"));
-    assert!(!codex_home.exists());
-
-    fs::create_dir(&codex_home).unwrap();
-    assert!(status(&["--json"]).status.success());
-}
-
 #[cfg(unix)]
 #[test]
 fn linked_provider_parent_explains_preservation_and_offline_alternative() {

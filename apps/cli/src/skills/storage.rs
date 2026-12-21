@@ -136,7 +136,7 @@ impl Context {
             fs::canonicalize(value)
                 .ok()
                 .filter(|path| path.is_dir())
-                .ok_or(SkillsError::CodexHome)?
+                .ok_or_else(|| SkillsError::Layout("CODEX_HOME".into()))?
         } else {
             home.join(".codex")
         };

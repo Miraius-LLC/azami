@@ -2287,8 +2287,8 @@ fn unseated_reads_offer_only_supported_operator_forms() {
             "azami team show --help",
             Some("--operator and an explicit Team"),
         ),
-        (&["member", "show"][..], "azami help team", None),
-        (&["member", "show", "self"][..], "azami help team", None),
+        (&["member", "show"][..], "azami member show", None),
+        (&["member", "show", "self"][..], "azami member show", None),
         (
             &["member", "show", "coordinator"][..],
             "azami member show --help",
@@ -2299,7 +2299,7 @@ fn unseated_reads_offer_only_supported_operator_forms() {
             "azami member list --help",
             Some("--operator and an explicit Team"),
         ),
-        (&["task", "list"][..], "azami help team", None),
+        (&["task", "list"][..], "azami member show", None),
     ] {
         let output = fixture.azami().arg("--json").args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
@@ -2410,7 +2410,7 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             diagnostic["diagnostic"]["reason"],
             "member_pane_context_missing"
         );
-        assert_eq!(diagnostic["next_commands"][0], "azami help team");
+        assert_eq!(diagnostic["next_commands"][0], "azami member show");
         let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
         assert_eq!(status, Some(78), "{configured_pane}");
         let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();

@@ -203,9 +203,6 @@ impl Failure {
                     run_guidance(*error, action, "azami task read --help")
                 })
             }
-            Self::InvalidSeatingSelection {
-                subcommand: "start",
-            } => ("invalid_arguments", false, "azami pane list --help", 2),
             Self::InvalidSeatingSelection { subcommand } => (
                 "invalid_arguments",
                 false,

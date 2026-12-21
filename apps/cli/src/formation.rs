@@ -4827,25 +4827,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_seating_without_a_matching_pane_points_to_pane_inventory() {
-        let selection: SeatSelection = "lead=lead@Example".parse().unwrap();
-        let failure = selection
-            .resolve(&ReadPickerViewResponse::default(), "start")
-            .unwrap_err();
-        let en = failure.report();
-        let ja = failure.terminal_report(Language::Japanese);
-        for report in [&en, &ja] {
-            assert_eq!(report.code, "invalid_arguments");
-            assert_eq!(report.exit_code, 2);
-            assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, ["azami pane list --help"]);
-            assert!(report.message.contains("azami pane list --operator"));
-        }
-        assert!(en.message.contains("each initial seat"));
-        assert!(ja.message.contains("初回の配席"));
-    }
-
-    #[test]
     fn task_json_names_do_not_rewrite_old_ids_bodies_or_wire_numbers() {
         let opaque = "Assignment assignment_id assignment_not_found --assignment";
         let id = "assignment:old-id";

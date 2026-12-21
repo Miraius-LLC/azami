@@ -411,9 +411,8 @@ effective public configuration. The checkout manifest is under
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
-With the manifest linked, open a workspace and select the source pane.
-Run `herdr plugin action invoke azami.open` in that context. Use Tab, Shift+Tab, or the Left
-and Right arrow keys to switch views.
+With the manifest linked in a development Herdr session, use
+`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
@@ -438,8 +437,8 @@ to refresh activity and available seats. Opening from a seated window
 shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name
-the Team. Use Up and Down to select a window and `e` to cycle through Roles
-(`E` cycles backward). Press Enter to review the seating and C to create. The result shows
+the Team. Use Up and Down to select windows and Left and Right to assign
+Roles. Press Enter to review the seating and C to create. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
@@ -521,9 +520,6 @@ even if the provider executable is no longer present.
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
 default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
-If skill setup reports that `CODEX_HOME` cannot be used, point it to the
-existing Codex directory you want to use, or unset it to use the default.
-Check the resulting layout with `azami skills status`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.

@@ -172,10 +172,8 @@ gh attestation verify "$archive" \
 ```
 
 On Linux, set `archive=azami-x86_64-unknown-linux-gnu.tar.xz` instead.
-After the applicable checks succeed, extract the archive and keep its
-directory layout intact. Add the directory containing the extracted `azami`
-to your `PATH`, then run `azami --version`. Setup uses the bundled
-`popup/` directory next to the executable to install the Herdr plugin.
+After the applicable checks succeed, extract the archive, place `azami` in
+a directory already on your `PATH`, and run `azami --version`.
 
 See [Getting started](getting-started.md#install-azami) for installation
 options. The Homebrew tap uses the published archive and SHA-256 for the

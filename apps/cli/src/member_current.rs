@@ -251,7 +251,6 @@ pub fn write_current(
         })
         .collect::<Vec<_>>();
     let empty = seats.is_empty();
-    const SEATING_HELP: &str = "azami help team";
     let message = |language, key| {
         product_message(language, key)
             .or_else(|| product_message(Language::English, key))
@@ -264,7 +263,11 @@ pub fn write_current(
                 result: Identity {
                     seats,
                     guidance: empty.then(|| message(Language::English, "cli-member-current-empty")),
-                    next_commands: if empty { vec![SEATING_HELP] } else { vec![] },
+                    next_commands: if empty {
+                        vec!["azami member show"]
+                    } else {
+                        vec![]
+                    },
                 },
             },
         )
@@ -285,7 +288,7 @@ pub fn write_current(
         .map_err(Failure::OutputFailed)?;
     }
     if empty {
-        writeln!(output, "next: {SEATING_HELP}").map_err(Failure::OutputFailed)?;
+        writeln!(output, "next: azami member show").map_err(Failure::OutputFailed)?;
     }
     Ok(())
 }
