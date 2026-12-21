@@ -1,7 +1,6 @@
 //! Durable short-code registration using the existing Ledger writer fence.
 
 pub(super) mod db;
-#[cfg(any(test, feature = "test-fixtures"))]
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
