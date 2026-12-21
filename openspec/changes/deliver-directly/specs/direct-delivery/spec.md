@@ -190,6 +190,15 @@ told once with the reason.
 - **AND** removing a direct offer from a live subscription reports its end even if no earlier outcome was sent, preserving definite non-submission evidence when available
 - **AND** if an older Worker omits the indication, the Server preserves the existing behavior for an unknown Codex outcome
 
+#### Scenario: The recipient stays unavailable until the body expires
+
+- **WHEN** the Server sweeps the body of a waiting Report or regular direct Message
+- **THEN** it records the existing non-delivery notice for the sending Member in the same transaction as the body deletion
+- **AND** it wakes the sender's delivery after commit and keeps the notice readable without the original body
+- **AND** an existing notice for the same delivery is reused without a second delivery
+- **AND** a notice preserves uncertainty if the recipient may have started reading the original
+- **AND** the Report recording acknowledgement tells the sender that automatic delivery may still be waiting
+
 #### Scenario: An offer outlasts the input settlement window
 
 - **WHEN** a registered direct offer remains past its body deadline by more than a Worker connection lease plus one direct delivery attempt budget

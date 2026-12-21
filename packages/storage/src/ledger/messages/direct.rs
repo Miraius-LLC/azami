@@ -37,7 +37,7 @@ struct WaitingRow {
     written_ms: Option<i64>,
     original_unknown: Option<bool>,
     legacy_expiry_waiting: bool,
-    codex_body_expired: bool,
+    original_body_expired: bool,
     original_delivered: Option<bool>,
     require_loaded_codex: bool,
     waiting_for_codex_load: bool,
@@ -83,6 +83,7 @@ pub struct DirectDeliveryNotice {
 pub const NON_DELIVERY_PREFIX: &str = "non-delivery:";
 const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
+const NON_DELIVERY_EXPIRED: &str = ": ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
 const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list --sent for the latest status.";
 
@@ -184,20 +185,34 @@ impl WaitingRow {
             .as_deref()?
             .strip_prefix(kind)?
             .strip_prefix(original_id)?;
-        let reason = message.strip_prefix(NON_DELIVERY_REASON).or_else(|| {
-            message
-                .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
-                .strip_suffix(NON_DELIVERY_STATUS_HINT)
-        })?;
-        let reason = if reason == CODEX_THREAD_MISSING && self.codex_body_expired {
+        let reason = message
+            .strip_prefix(NON_DELIVERY_REASON)
+            .or_else(|| {
+                message
+                    .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
+                    .strip_suffix(NON_DELIVERY_STATUS_HINT)
+            })
+            .or_else(|| {
+                message
+                    .strip_prefix(NON_DELIVERY_EXPIRED)
+                    .filter(|text| text.starts_with(DELIVERY_BODY_EXPIRED))
+                    .map(|_| DELIVERY_BODY_EXPIRED)
+            })?;
+        let reason = if self.original_body_expired
+            && matches!(reason, CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
+        {
             CODEX_HOLD_EXPIRED
+        } else if self.original_body_expired {
+            DELIVERY_BODY_EXPIRED
         } else if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
             LEGACY_EXPIRED_WAITING
         } else {
             reason
         };
         let issue = DeliveryIssue::from_legacy_reason(reason);
-        let body = if report {
+        let body = if self.original_body_expired {
+            None
+        } else if report {
             self.report_body.as_deref()
         } else {
             self.body
@@ -986,7 +1001,15 @@ impl Storage {
                            JOIN azami_direct_deliveries original
                              ON original.delivery_id = substr(azami_direct_deliveries.delivery_id, $12)
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $7
-                             AND original.reason = $11)))
+                             AND original.kind = 'message'
+                             AND (original.reason = $11 OR (
+                                  original.offer_route IS DISTINCT FROM 'legacy'
+                                  AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                                      WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
+                         ) OR (kind = 'non_delivery' AND EXISTS (
+                           SELECT 1 FROM azami_ledger_events e
+                           WHERE e.sequence = azami_direct_deliveries.event_sequence
+                             AND e.event_type = 'assignment_reported' AND e.occurred_at > $14)))
                      RETURNING (SELECT s.placement_event_id FROM azami_delivery_seats s
                          WHERE s.team_id = azami_direct_deliveries.team_id
                            AND s.member_id = azami_direct_deliveries.member_id)",
@@ -995,7 +1018,7 @@ impl Storage {
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
                 .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
-                .bind(pane)
+                .bind(pane).bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1639,35 +1662,48 @@ async fn suppress_unoffered_notice(
 }
 
 /// Queue one fallback notice from the same bounded batch that expires the bodies.
-pub(super) async fn notice_expired_codex(
+pub(super) async fn notice_expired_messages(
     tx: &mut LedgerWriteTx,
     now: i64,
     limit: i64,
     wake: &mut Vec<MessageEndpoint>,
 ) -> Result<(), MessageError> {
+    let postgres = matches!(tx.connection(), LedgerConnection::Postgres(_));
+    let unclaimed = direct_waiting_after_legacy_expiry(postgres, "d");
     let sql = format!(
-        "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id
+        "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id, COALESCE(d.reason = $3, FALSE)
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
-         WHERE d.state = 'waiting' AND d.reason = $3",
+         WHERE d.state = 'waiting' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
+           AND (m.announcement = 0 OR d.reason = $3)
+           AND (d.offer_route = 'direct' OR ({unclaimed}))
+           AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                           WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')",
         super::MESSAGE_SWEEP_BATCH,
     );
-    let held = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+    let expired = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String, String, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(now)
             .bind(limit)
             .bind(CODEX_THREAD_MISSING)
             .fetch_all(conn)
     })?;
-    for (delivery, team, member) in held {
-        if let Some(sender) = register_non_delivery(tx, &delivery, CODEX_HOLD_EXPIRED).await? {
+    for (delivery, team, member, held_codex) in expired {
+        let reason = if held_codex {
+            CODEX_HOLD_EXPIRED
+        } else {
+            DELIVERY_BODY_EXPIRED
+        };
+        if let Some(sender) = register_non_delivery(tx, &delivery, reason).await? {
             wake.push(sender);
         }
-        // An expired head no longer blocks the following Messages.
-        wake.push(MessageEndpoint {
-            team: RunId(team),
-            member: MemberId(member),
-        });
+        if held_codex {
+            // An expired head no longer blocks the following Messages.
+            wake.push(MessageEndpoint {
+                team: RunId(team),
+                member: MemberId(member),
+            });
+        }
     }
     Ok(())
 }
@@ -1675,6 +1711,9 @@ pub(super) async fn notice_expired_codex(
 /// A held Message expired before the recipient's conversation could be verified.
 pub const CODEX_HOLD_EXPIRED: &str =
     "The Message expired before the recipient's Codex conversation could be verified.";
+/// The retained body expired while delivery was pending.
+pub const DELIVERY_BODY_EXPIRED: &str = "The body expired while delivery was pending.";
+
 const CODEX_THREAD_MISSING: &str = "The recipient's Codex conversation could not be verified.";
 
 pub(in crate::ledger) fn legacy_deferral_explanation(
@@ -1811,7 +1850,7 @@ pub(in crate::ledger) async fn register_legacy_failure(
     }))
 }
 
-async fn register_non_delivery(
+pub(in crate::ledger) async fn register_non_delivery(
     tx: &mut LedgerWriteTx,
     delivery: &str,
     reason: &str,
@@ -1830,6 +1869,11 @@ async fn register_non_delivery(
              SELECT $1, 'non_delivery', COALESCE(m.source_team, e.run_id),
                     COALESCE(m.source_member, e.actor_member_id), d.message_sequence, d.event_sequence,
                     CASE
+                      WHEN $3 = $7 THEN
+                        CASE WHEN d.kind = 'report' THEN 'Report ' ELSE 'Message ' END ||
+                        d.delivery_id || $8 || $3 ||
+                        CASE WHEN d.input_unknown = 1 OR (d.offer_route = 'direct' AND d.input_unknown = 0
+                              AND (d.kind = 'message' OR d.outcome_ms IS NULL)) THEN ' Input could not be confirmed.' ELSE '' END
                       WHEN d.kind = 'message' AND d.input_unknown = 1
                         THEN 'Message ' || d.delivery_id || $5 || $3 || $6
                       ELSE CASE WHEN d.kind = 'report' THEN 'Report ' ELSE 'Message ' END ||
@@ -1841,7 +1885,11 @@ async fn register_non_delivery(
              WHERE d.delivery_id = $2 AND d.kind IN ('message', 'report')
                    AND m.source_operator IS NULL
                    AND COALESCE(m.source_member, e.actor_member_id) IS NOT NULL
-             ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
+                   AND ($3 <> $7 OR (d.state = 'waiting' AND d.started_ms IS NULL))
+             ON CONFLICT (delivery_id) DO UPDATE SET notice_body = excluded.notice_body
+             WHERE $3 = $7 AND azami_direct_deliveries.state = 'waiting'
+               AND azami_direct_deliveries.offer_route IS NULL
+             RETURNING team_id, member_id",
         )
         .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
         .bind(delivery)
@@ -1849,6 +1897,8 @@ async fn register_non_delivery(
         .bind(NON_DELIVERY_REASON)
         .bind(NON_DELIVERY_UNCONFIRMED)
         .bind(NON_DELIVERY_STATUS_HINT)
+        .bind(DELIVERY_BODY_EXPIRED)
+        .bind(NON_DELIVERY_EXPIRED)
         .fetch_optional(conn)
     })?;
     Ok(endpoint.map(|(team, member)| MessageEndpoint {
@@ -1861,7 +1911,7 @@ fn waiting_statement(postgres: bool) -> String {
     // Look up only the original of a selected notice. Keep PostgreSQL
     // from turning the optional lookup into a scan of all delivery rows.
     let original = if postgres {
-        "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason
+        "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason, outcome_ms
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1891,19 +1941,23 @@ fn waiting_statement(postgres: bool) -> String {
                             AS sender_team_name,
                         COALESCE(m.accepted_ms, e.occurred_at) AS written_ms,
                         (original.input_unknown = 1 OR (original.input_unknown = 0
-                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
+                            AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)
+                            AND (original.kind = 'message' OR original.outcome_ms IS NULL)))
                             AS original_unknown,
                         COALESCE(original.offer_route = 'direct' OR ({direct_waiting}), FALSE)
                             AS legacy_expiry_waiting,
-                        COALESCE(original.reason = $7 AND m.expires_ms <= $3, FALSE)
-                            AS codex_body_expired,
+                        COALESCE(m.expires_ms <= $3 OR
+                            (original.kind = 'report' AND e.occurred_at <= $5), FALSE)
+                            AS original_body_expired,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        CASE WHEN d.event_sequence IS NOT NULL THEN e.occurred_at + {retention_ms}
-                             WHEN d.kind = 'non_delivery' AND original.reason = $7
+                        CASE WHEN d.kind = 'non_delivery' AND original.kind = 'report'
+                                 THEN e.occurred_at + (2 * {retention_ms})
+                             WHEN d.kind = 'non_delivery' AND original.kind = 'message'
                                  THEN m.expires_ms + {retention_ms}
+                             WHEN d.event_sequence IS NOT NULL THEN e.occurred_at + {retention_ms}
                              ELSE m.expires_ms END AS expires_ms
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
@@ -1918,7 +1972,12 @@ fn waiting_statement(postgres: bool) -> String {
                        AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
-                     OR (d.kind = 'non_delivery' AND original.reason = $7 AND m.expires_ms > $5)
+                     OR (d.kind = 'non_delivery' AND original.kind = 'message' AND m.expires_ms > $5
+                         AND (original.reason = $7 OR (original.offer_route IS DISTINCT FROM 'legacy'
+                             AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                                 WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
+                     OR (d.kind = 'non_delivery' AND original.kind = 'report'
+                         AND e.occurred_at > $5 - {retention_ms})
                      OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')

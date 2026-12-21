@@ -18,8 +18,8 @@ use super::{
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
 pub use direct::{
-    CODEX_HOLD_EXPIRED, CODEX_QUEUED, DirectMessageOutcome, NON_DELIVERY_PREFIX,
-    WindowNoticeStatus, WindowTaskNoticeRenderer,
+    CODEX_HOLD_EXPIRED, CODEX_QUEUED, DELIVERY_BODY_EXPIRED, DirectMessageOutcome,
+    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer,
 };
 
 const PREPARE_MS: i64 = 120_000;
@@ -1744,7 +1744,7 @@ impl Storage {
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             let mut senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
-            direct::notice_expired_codex(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
+            direct::notice_expired_messages(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN
