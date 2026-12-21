@@ -65,14 +65,20 @@ pub enum PostgresDatabaseError {
     Worker(#[source] std::io::Error),
     #[error("the PostgreSQL fixture worker stopped unexpectedly")]
     WorkerExited,
-    #[error("could not connect to or lock the PostgreSQL fixture")]
+    #[error("could not connect to or lock the PostgreSQL fixture: {0}")]
     Connect(#[source] sqlx::Error),
-    #[error("could not create the disposable PostgreSQL database")]
+    #[error("could not create the disposable PostgreSQL database: {0}")]
     Create(#[source] sqlx::Error),
-    #[error("could not remove the disposable PostgreSQL database")]
+    #[error("could not remove the disposable PostgreSQL database: {0}")]
     Drop(#[source] sqlx::Error),
     #[error("the PostgreSQL fixture operation {0} timed out")]
     Timeout(&'static str),
+    #[error("{create}; checking and cleaning up after CREATE also failed: {recovery}")]
+    CreateRecovery {
+        #[source]
+        create: Box<PostgresDatabaseError>,
+        recovery: Box<PostgresDatabaseError>,
+    },
 }
 
 impl PostgresDatabase {
@@ -193,33 +199,64 @@ async fn maintain_postgres_fixture(
     ready: tokio::sync::oneshot::Sender<()>,
     stopped: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), PostgresDatabaseError> {
-    use PostgresDatabaseError as Error;
-
-    let mut admin = connect_fixture_admin(url, name).await?;
-    let created = tokio::time::timeout(
-        POSTGRES_FIXTURE_TIMEOUT,
+    let admin = connect_fixture_admin(url, name).await?;
+    let mut admin = create_postgres_fixture(admin, url, name, async |admin| {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE DATABASE {name} TEMPLATE template0"
         )))
-        .execute(&mut admin),
-    )
-    .await;
-    let original_error = match created {
-        Ok(Ok(_)) => {
-            let _ = ready.send(());
-            let _ = stopped.await;
-            return drop_postgres_fixture(&mut admin, name).await;
-        }
-        Ok(Err(sqlx::Error::Database(error))) if error.code().as_deref() == Some("42P04") => {
-            return Err(Error::Create(sqlx::Error::Database(error)));
-        }
-        Ok(Err(error)) => Error::Create(error),
-        Err(_) => Error::Timeout("create"),
-    };
+        .execute(admin)
+        .await
+        .map(|_| ())
+    })
+    .await?;
+    let _ = ready.send(());
+    let _ = stopped.await;
+    drop_postgres_fixture(&mut admin, name).await
+}
+
+async fn create_postgres_fixture(
+    mut admin: PgConnection,
+    url: &str,
+    name: &str,
+    create: impl AsyncFnOnce(&mut PgConnection) -> Result<(), sqlx::Error>,
+) -> Result<PgConnection, PostgresDatabaseError> {
+    use PostgresDatabaseError as Error;
+
+    let original_error =
+        match tokio::time::timeout(POSTGRES_FIXTURE_TIMEOUT, create(&mut admin)).await {
+            Ok(Ok(())) => return Ok(admin),
+            Ok(Err(error)) if !postgres_create_outcome_unknown(&error) => {
+                return Err(Error::Create(error));
+            }
+            Ok(Err(error)) => Error::Create(error),
+            Err(_) => Error::Timeout("create"),
+        };
 
     drop(admin);
-    recover_postgres_fixture(url, name).await?;
-    Err(original_error)
+    match recover_postgres_fixture(url, name).await {
+        Ok(()) => Err(original_error),
+        Err(recovery) => Err(Error::CreateRecovery {
+            create: Box::new(original_error),
+            recovery: Box::new(recovery),
+        }),
+    }
+}
+
+fn postgres_create_outcome_unknown(error: &sqlx::Error) -> bool {
+    use sqlx::postgres::{PgDatabaseError, PgSeverity};
+
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) => true,
+        sqlx::Error::Database(error) => {
+            matches!(error.code().as_deref(), Some("08007" | "40003"))
+                || error
+                    .try_downcast_ref::<PgDatabaseError>()
+                    .is_some_and(|error| {
+                        matches!(error.severity(), PgSeverity::Fatal | PgSeverity::Panic)
+                    })
+        }
+        _ => false,
+    }
 }
 
 async fn recover_postgres_fixture(url: &str, name: &str) -> Result<(), PostgresDatabaseError> {
@@ -383,21 +420,23 @@ mod target_tests {
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL service"]
     async fn postgres_fixture_recovers_only_the_uncertain_create() {
+        use super::PostgresDatabaseError as Error;
         use sqlx::Connection as _;
 
         let peer = crate::PostgresDatabase::create().await.unwrap();
         let name = format!("{}_uncertain", peer.name);
         let url = crate::test_postgres_url(super::POSTGRES_ADMIN_URL).unwrap();
-        let mut admin = super::connect_fixture_admin(&url, &name).await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE DATABASE {name} TEMPLATE template0"
-        )))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-        admin.close().await.unwrap();
-
-        super::recover_postgres_fixture(&url, &name).await.unwrap();
+        let admin = super::connect_fixture_admin(&url, &name).await.unwrap();
+        let result = super::create_postgres_fixture(admin, &url, &name, async |admin| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE DATABASE {name} TEMPLATE template0"
+            )))
+            .execute(admin)
+            .await?;
+            Err(lost_create_reply())
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Create(sqlx::Error::Io(_)))));
         let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
         let remaining: Vec<String> = sqlx::query_scalar(
             "SELECT datname::text FROM pg_catalog.pg_database WHERE datname IN ($1, $2)",
@@ -408,6 +447,57 @@ mod target_tests {
         .await
         .unwrap();
         assert_eq!(remaining, [peer.name.as_str()]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL service"]
+    async fn postgres_fixture_returns_confirmed_create_error_without_reconnecting() {
+        use super::PostgresDatabaseError as Error;
+
+        let peer = crate::PostgresDatabase::create().await.unwrap();
+        let name = format!("{}_rejected", peer.name);
+        let url = crate::test_postgres_url(super::POSTGRES_ADMIN_URL).unwrap();
+        let admin = super::connect_fixture_admin(&url, &name).await.unwrap();
+        let result = super::create_postgres_fixture(admin, "invalid URL", &name, async |admin| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE DATABASE {name} TEMPLATE {name}"
+            )))
+            .execute(admin)
+            .await
+            .map(|_| ())
+        })
+        .await;
+        assert!(
+            matches!(result, Err(Error::Create(sqlx::Error::Database(error)))
+            if error.code().as_deref() == Some("3D000"))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL service"]
+    async fn postgres_fixture_reports_both_create_and_recovery_errors() {
+        use super::PostgresDatabaseError as Error;
+
+        let peer = crate::PostgresDatabase::create().await.unwrap();
+        let name = format!("{}_lost", peer.name);
+        let url = crate::test_postgres_url(super::POSTGRES_ADMIN_URL).unwrap();
+        let admin = super::connect_fixture_admin(&url, &name).await.unwrap();
+        let result = super::create_postgres_fixture(admin, "invalid URL", &name, async |_| {
+            Err(lost_create_reply())
+        })
+        .await;
+        let Err(Error::CreateRecovery { create, recovery }) = result else {
+            panic!("expected both CREATE and recovery errors");
+        };
+        assert!(matches!(*create, Error::Create(sqlx::Error::Io(_))));
+        assert!(matches!(
+            *recovery,
+            Error::Connect(sqlx::Error::Configuration(_))
+        ));
+    }
+
+    fn lost_create_reply() -> sqlx::Error {
+        std::io::Error::new(std::io::ErrorKind::ConnectionReset, "lost CREATE reply").into()
     }
 
     #[test]
