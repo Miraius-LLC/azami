@@ -49,7 +49,8 @@ const POSTGRES_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team
 
 // The old notice's admission is a permit, not a Receipt. Only a hook
 // using the full Delivery ID has a Receipt we can look up by Event ID.
-// Older random references remain unconfirmed.
+// The compact reference is absent from the notice row. Search a bounded
+// sequence range in its recipient Team when the exact lookup misses.
 const LEGACY_NOTICE_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team,
     source_member, source_operator FROM azami_messages WHERE command_id = n.command_id OFFSET 0) m";
 const SQLITE_LEGACY_RECEIPT: &str = "azami_ledger_events e";
@@ -57,6 +58,15 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
+const COMPACT_RECEIPT: &str = "SELECT MIN(receipt.occurred_at)
+    FROM azami_ledger_events receipt
+    WHERE receipt.run_id = m.recipient_team
+      AND receipt.sequence > m.sequence AND receipt.sequence <= m.sequence + 1024
+      AND receipt.causation_id = n.delivery_id
+      AND receipt.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
+      AND substr(receipt.event_id, 1, 35) = 'delivery-command:hook-turn-started:'
+      AND length(receipt.event_id) = 43";
+
 fn statement(undelivered: bool, postgres: bool) -> String {
     let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres, "d");
 
@@ -96,7 +106,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
         "SELECT classified.*, CAST(0 AS BIGINT) AS total FROM classified"
     };
     format!(
-        "WITH candidate AS MATERIALIZED ({candidates}), facts AS (
+        "WITH candidate AS MATERIALIZED ({candidates}), facts AS MATERIALIZED (
             SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
@@ -115,7 +125,9 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN 'suppressed' THEN 'suppressed'
                        WHEN 'admitted' THEN 'unconfirmed'
                    END AS legacy_reason,
-                   n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms
+                   n.delivery_id AS legacy_delivery_id,
+                   COALESCE(e.occurred_at, CASE WHEN n.state = 'admitted'
+                       THEN ({COMPACT_RECEIPT}) END) AS legacy_handoff_ms
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
@@ -298,9 +310,10 @@ mod tests {
             ON azami_direct_deliveries (team_id, member_id, message_sequence) WHERE state = 'waiting';
         CREATE TEMP TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
         CREATE TEMP TABLE azami_ledger_events (
-            event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
+            sequence BIGINT PRIMARY KEY, event_id TEXT UNIQUE, causation_id TEXT, run_id TEXT,
             event_type TEXT, occurred_at BIGINT
         );
+        CREATE INDEX azami_ledger_events_run_sequence ON azami_ledger_events (run_id, sequence);
         CREATE TEMP TABLE azami_delivery_seats (
             team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
         );
@@ -322,13 +335,17 @@ mod tests {
             ('expired-unoffered', 'expired', 'delivery:message:expired-unoffered'),
             ('expired-reserved', 'expired', 'delivery:message:expired-reserved');
         INSERT INTO azami_ledger_events VALUES
-            ('delivery-command:hook-turn-started:delivery:message:delivered',
+            (52, 'delivery-command:hook-turn-started:delivery:message:delivered',
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
-            ('delivery-command:hook-turn-started:delivery:message:only-admitted',
+            (53, 'delivery-command:hook-turn-started:delivery:message:only-admitted',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
-            ('delivery-command:hook-turn-started:ab12cd34',
+            (54, 'delivery-command:hook-turn-started:ab12cd34',
               'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54),
-            ('message-notice-offer:delivery:message:expired-reserved:old:1',
+            (56, 'delivery-command:hook-turn-started:ab12cd35',
+              'delivery:message:only-admitted', 'other-team', 'delivery_receipt_after_end', 56),
+            (57, 'delivery-command:hook-turn-started:ab12cd36',
+              'delivery:message:only-admitted', 'destination', 'delivery_input_admitted', 57),
+            (55, 'message-notice-offer:delivery:message:expired-reserved:old:1',
                 'delivery:message:expired-reserved', 'destination', 'delivery_fenced_offer_reserved', 55);
         INSERT INTO azami_direct_deliveries VALUES
             ('delivery:message:delivered', 'destination', 'member', 31,
@@ -399,12 +416,13 @@ mod tests {
             assert_eq!(rows.len(), LIMIT);
             let mut visible = rows.iter();
             if undelivered {
-                assert!(
-                    !rows.iter().any(|row| {
-                        matches!(row.command_id.as_str(), "delivered" | "no-delivery")
-                    })
-                );
-                assert_eq!(rows[0].total - LIMIT as i64, 6);
+                assert!(!rows.iter().any(|row| {
+                    matches!(
+                        row.command_id.as_str(),
+                        "delivered" | "no-delivery" | "compact-receipt"
+                    )
+                }));
+                assert_eq!(rows[0].total - LIMIT as i64, 5);
             } else {
                 assert_eq!(rows.last().unwrap().command_id, "older-9");
                 let delivered = visible.next().unwrap();
@@ -431,11 +449,12 @@ mod tests {
                 assert_eq!(untracked.command_id, "no-delivery");
                 assert_eq!(untracked.stage, "unknown");
                 assert_eq!(untracked.reason.as_deref(), Some("unconfirmed"));
+                let compact = visible.next().unwrap();
+                assert_eq!(compact.command_id, "compact-receipt");
+                assert_eq!(compact.stage, "handed_off");
+                assert_eq!(compact.delivery_ms, 54);
+                assert_eq!(compact.reason, None);
             }
-            let compact = visible.next().unwrap();
-            assert_eq!(compact.command_id, "compact-receipt");
-            assert_eq!(compact.stage, "unknown");
-            assert_eq!(compact.reason.as_deref(), Some("unconfirmed"));
             let confirmed_refusal = visible.next().unwrap();
             assert_eq!(confirmed_refusal.command_id, "confirmed-refusal");
             assert_eq!(confirmed_refusal.stage, "waiting");
@@ -470,6 +489,10 @@ mod tests {
             include_str!("../../../migrations/sqlite/0020_direct_delivery.sql"),
             "azami_direct_deliveries_waiting",
         );
+        let ledger_index = index_from(
+            include_str!("../../../migrations/sqlite/0002_ledger_events.sql"),
+            "azami_ledger_events_run_sequence",
+        );
         let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
             "CREATE TABLE azami_messages (
@@ -485,8 +508,8 @@ mod tests {
              );
              CREATE TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
              CREATE TABLE azami_ledger_events (
-                event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
-                event_type TEXT, occurred_at INTEGER
+                sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE, causation_id TEXT,
+                run_id TEXT, event_type TEXT, occurred_at INTEGER
              );
              CREATE TABLE azami_delivery_seats (
                 team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
@@ -496,7 +519,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "{source_index}; {waiting_index};"
+            "{source_index}; {waiting_index}; {ledger_index};"
         )))
         .execute(&mut db)
         .await
@@ -560,6 +583,12 @@ mod tests {
                 assert!(
                     details.iter().any(|line| {
                         line.contains("SEARCH e USING INDEX") && line.contains("(event_id=?)")
+                    }),
+                    "{details:?}"
+                );
+                assert!(
+                    details.iter().any(|line| {
+                        line.contains("azami_ledger_events_run_sequence (run_id=? AND sequence>? AND sequence<?)")
                     }),
                     "{details:?}"
                 );
