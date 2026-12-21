@@ -142,6 +142,222 @@ async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
     assert_eq!(next().await.message.body, "Correction");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturningWindow {
+    Unique,
+    DuplicateRemoved,
+    Different,
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
+    waiting_message_after_window_return(ReturningWindow::DuplicateRemoved).await;
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_same_window_returns() {
+    waiting_message_after_window_return(ReturningWindow::Unique).await;
+}
+
+#[tokio::test]
+async fn waiting_message_does_not_follow_an_unrelated_window() {
+    waiting_message_after_window_return(ReturningWindow::Different).await;
+}
+
+async fn waiting_message_after_window_return(returning: ReturningWindow) {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use futures_util::FutureExt as _;
+
+    let fixture = Fixture::new().await;
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let target = "run:recipient";
+    fixture.seed("a", "owner").await;
+    fixture.seed(target, "owner").await;
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut deliveries = transport
+        .connections
+        .subscribe("node", "generation")
+        .unwrap();
+
+    let report = async |sequence, report| {
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let pane = |id: &str, session: &str, window: &str| ObservedPane {
+        pane_id: id.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: session.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let snapshot = |mut recipient: Vec<ObservedPane>| {
+        recipient.push(pane("a", "a", "sender-window"));
+        report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+            panes: recipient,
+            ..Default::default()
+        }))
+    };
+    let original = || pane(target, target, "recipient-window");
+    report(1, snapshot(vec![original()])).await;
+    report(2, snapshot(vec![])).await;
+
+    let team = RunId("a".into());
+    let member = MemberId("leader".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+        window_id: None,
+    };
+    let credential = digest("directory-worker");
+    let scope = MessageScope {
+        team: &team,
+        member: &member,
+        binding: &binding,
+        credential: (&fixture.origin, &credential),
+        confirm_live: &|_| Ok(()),
+    };
+    let body = b"A waiting Message";
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::TeamCoordinator(RunId(target.into())),
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let written = storage
+        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+        .await
+        .unwrap();
+    let delivery = format!("delivery:{}", written.receipt.id);
+    transport.push_direct_to(&prepared.recipient).await;
+    let notice = next(&mut deliveries).await;
+    assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+    let lookup = async || {
+        let MessageOutcome::Recorded(message) = storage
+            .lookup_message(scope, &prepared.command_id)
+            .await
+            .unwrap()
+        else {
+            panic!("the original Message must still exist");
+        };
+        message.notice
+    };
+    let sent = storage.sent_messages(scope, true).await.unwrap();
+    assert_eq!(sent.messages.len(), 1);
+    assert_eq!(
+        sent.messages[0].reason.as_deref(),
+        Some("The recipient's seated window is no longer available.")
+    );
+
+    match returning {
+        ReturningWindow::Unique => report(3, snapshot(vec![original()])).await,
+        ReturningWindow::DuplicateRemoved => {
+            report(
+                3,
+                snapshot(vec![
+                    original(),
+                    pane("duplicate-pane", target, "recipient-window"),
+                ]),
+            )
+            .await;
+            assert!(
+                deliveries.next().now_or_never().is_none(),
+                "a duplicate window cannot receive input"
+            );
+            report(
+                4,
+                report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
+            )
+            .await;
+        }
+        ReturningWindow::Different => {
+            report(3, snapshot(vec![pane(target, target, "different-window")])).await;
+            assert!(
+                deliveries.next().now_or_never().is_none(),
+                "reusing the pane does not authorize delivery"
+            );
+            assert!(matches!(
+                lookup().await,
+                MessageNotice::Direct {
+                    stage: "waiting",
+                    ..
+                }
+            ));
+            return;
+        }
+    }
+
+    let offered = next_for(&mut deliveries, &delivery).await;
+    assert_eq!(offered.pane_id, target);
+    assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+    assert_eq!(
+        offered.action.as_known(),
+        Some(DeliveryAction::DirectHandOff)
+    );
+    assert!(!offered.retransmission);
+    assert_eq!(offered.message.body.as_bytes(), body);
+    assert!(deliveries.next().now_or_never().is_none());
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: delivery,
+                connection_generation: "generation".into(),
+                window_id: offered.window_id.clone(),
+                direct_offer_reference: offered.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(matches!(
+        lookup().await,
+        MessageNotice::Direct {
+            stage: "handed_off",
+            ..
+        }
+    ));
+}
+
 #[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
     direct_delivery("sqlite://:memory:", false, false).await;

@@ -13,6 +13,7 @@ pub use registry::WorkerConnections;
 pub(crate) use registry::{SeatingBindingRejection, TaskOfferDispatch};
 
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
@@ -1371,16 +1372,24 @@ impl WorkerService for WorkerTransport {
                 response
             });
         if let Some(after) = &after {
+            let mut lost_windows = HashSet::new();
             for pane in after.keys().chain(
                 before
                     .iter()
                     .flat_map(|panes| panes.keys())
                     .filter(|pane| !after.contains_key(*pane)),
             ) {
-                if before.as_ref().and_then(|panes| panes.get(pane)) == after.get(pane) {
+                let previous = before.as_ref().and_then(|panes| panes.get(pane));
+                let current = after.get(pane);
+                if previous == current {
                     continue;
                 }
-                if let Some(window) = after.get(pane) {
+                if let Some(window_id) = previous.and_then(|window| window.window_id.as_deref())
+                    && current.and_then(|window| window.window_id.as_deref()) != Some(window_id)
+                {
+                    lost_windows.insert(window_id);
+                }
+                if let Some(window) = current {
                     self.complete_observed_window(
                         &node,
                         &generation,
@@ -1389,7 +1398,6 @@ impl WorkerService for WorkerTransport {
                         (origin, &digest),
                     )
                     .await;
-                    let previous = before.as_ref().and_then(|windows| windows.get(pane));
                     if let Some(session) = &window.session
                         && previous.is_none_or(|prior| {
                             prior.session != window.session || prior.window_id != window.window_id
@@ -1408,6 +1416,21 @@ impl WorkerService for WorkerTransport {
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
                 if before.is_some() {
+                    self.push_direct_node(&node, Some(pane)).await;
+                }
+            }
+            // Removing a duplicate can restore a unique match at an unchanged pane.
+            for window_id in lost_windows {
+                let mut matches = after
+                    .iter()
+                    .filter(|(_, window)| window.window_id.as_deref() == Some(window_id));
+                if let Some((pane, window)) = matches.next()
+                    && matches.next().is_none()
+                    && window.session.is_some()
+                    && before.as_ref().and_then(|panes| panes.get(pane)) == Some(window)
+                {
+                    self.connections
+                        .retry_direct_window(&node, &generation, pane);
                     self.push_direct_node(&node, Some(pane)).await;
                 }
             }
