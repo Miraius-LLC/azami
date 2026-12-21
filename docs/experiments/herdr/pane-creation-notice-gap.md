@@ -1,0 +1,131 @@
++++
+date = "2026-12-21"
+topic = "herdr"
+trial_kind = "latency"
+title = "Measure missing Herdr pane observation signals"
+status = "On hold"
+reason = "Herdr reports pane creation promptly and publishes no event for the tested session identity updates."
+revisit_when = "Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change."
++++
+
+# Herdr pane creation and observation signals
+
+## Preregistration
+
+Measure ten new panes in an isolated headless Herdr 0.9.5 session on
+macOS. Establish the current Azami subscription and take its initial
+snapshot before creating panes. Collect four workspaces, three tabs and
+three splits. Compare the current subscription and a diagnostic subscription
+covering workspace, tab and agent events on the same server and operations.
+Use a separate late subscription to verify whether the initial snapshot
+contains panes created ahead of the subscription acknowledgment.
+
+Start timing immediately before each creation request and record its
+response, event names, and whether the subsequent snapshot contains
+the pane. Separately submit a synthetic agent session identity and
+check whether the event carries a usable signal for an existing pane.
+Use no real agent or model. A notice is timely within 250 ms of the
+request response. Keep watching the diagnostic stream through the end
+of the trial for late events. Keep the stable snapshot and five-second
+reconciliation as invariants. If the supported schema and evidence show
+a missing subscription, add only the events necessary to observe the
+change and repeat the same fixture.
+
+After the identity-only cohort, run a combined idle-state and changed-ID
+report on the same ten panes. A separate pane-scoped subscription captures
+`pane.agent_status_changed` for both cohorts. This follow-up distinguishes
+a silent identity mutation from a status signal that the plugin can already
+use or could subscribe to.
+
+The first raw cohort showed a pane event for every creation and no
+subscribed event for identity-only updates. For five sequential
+identity-only samples, additionally run the baseline Rust
+`observation::observe` implementation against the same real Herdr
+socket. Wait for its initial snapshot before each report, then time the
+actual published `PaneUpdated` carrying the new identity. The probe only
+emits milestone timestamps and leaves the production wait unchanged.
+
+## Conditions
+
+- Baseline Azami revision `6a711055fb1b771f015abb192b711d498bcd5058`,
+  `plugins/herdr/src/observation.rs:34`, `:68`, `:280`, `:323` and
+  `:346`. No Azami candidate. Both raw subscriptions observed the same
+  operations concurrently. The five sequential plugin samples used five
+  additional fresh panes and the unmodified observation implementation.
+- Physical macOS 27.3 (26C62), Apple M1 Max, 10 logical CPUs. Recorded load
+  averages were 12.35, 14.85 and 18.52. Background activity was uncontrolled.
+  Machine dependence of publication latency is undetermined.
+- Herdr 0.9.5 (source tag revision `2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01`),
+  binary SHA-256
+  `b077adc578c6792dee34731cb5159a9cb64aa1afa32f8ffc4de7c79929a3b6b0`.
+  Bun 1.5.0, Rust 1.100.1, debug test probe SHA-256
+  `6f1df90970d0e78831f5fe0d9a104f3f8f7ce11255a6db20a34a4be660a0609a`.
+  One isolated headless session with synthetic UUIDs in shell panes. Model
+  calls and agent launches were zero. Native provider readiness was
+  outside the fixture.
+
+From a clean baseline checkout, copy the fixture directory outside the
+checkout. Apply its instrumentation patch and build the test executable:
+
+```sh
+git apply --unidiff-zero <fixture-dir>/plugin-probe.patch
+cargo test --locked -p azami-plugin-herdr --lib --no-run --message-format=json
+bun <fixture-dir>/run.ts <herdr-binary> before <azami-plugin-herdr-test-binary>
+```
+
+Use the executable path in the test profile's `compiler-artifact`
+message. Omit the last argument to collect only the Herdr wire events.
+Raw JSON lines and inputs are adjacent to this record.
+
+| Original | SHA-256 |
+| --- | --- |
+| [Wire samples and probe timestamps](fixtures/notice-gap/samples.jsonl) | `9311fea540254b8a7ebab115ccf232d52040f1fec9cb42469e2a330aa40ff832` |
+| [Bun fixture](fixtures/notice-gap/run.ts) | `5856f6dcb6a50f7bed02b0bc42cab3b7d19be5114378eb89b298b9ac25ac6134` |
+| [Rust probe patch](fixtures/notice-gap/plugin-probe.patch) | `f317be88d5817e820af92ac9f3ce848bfad23815a4d158cdde63bad8b34161c5` |
+
+## Results
+
+| Operation | Samples | Result |
+| --- | ---: | --- |
+| Create workspace, tab or split after subscription acknowledgment | 10 | `pane_created` in 10/10, 19.389–108.657 ms from request start, median 67.187 ms. The broader stream also saw workspace, tab or layout events according to the operation. |
+| Subscribe after the panes already exist | 1 | No creation replay. The immediate snapshot contained 10/10 panes. |
+| First `pane.report_agent_session` on the created shell panes | 10 | Snapshot confirmed 10/10 UUIDs. Zero matching events in either global stream or in the pane-scoped agent-status stream. Zero late events in the final five-second observation window. |
+| Combined idle state and replacement UUID on the same panes | 10 | Snapshot confirmed 0/10 replacement UUIDs and the streams stayed quiet. This cohort cannot establish how accepted combined reports behave. |
+| First identity on a fresh pane after the real plugin's stable snapshot | 5 | All five updates arrived 5,006.442–5,011.244 ms after starting the report, median 5,006.891 ms. The raw snapshot confirmed each UUID immediately after reporting. |
+
+These samples identify a reproducible missing notification for a controlled
+identity update. The production occurrence rate across real agent launches
+is unmeasured. A formal A/A run and a product A/B are unmeasured. Early fixture
+attempts hit an unsupported event filter, an omitted split direction, and an
+empty CLI output for a successful report. The first Rust probe reused a pane
+with a previous identity and timed out without confirming the replacement.
+The measured probe uses a fresh pane and requires immediate snapshot
+confirmation before timing publication.
+
+## Decision
+
+Keep the existing subscription-first snapshot and five-second fallback.
+Herdr's [report handler](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api/panes.rs#L1599-L1642)
+applies the reported identity via an internal event. That
+[internal event handler](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api.rs#L85-L92)
+discards the returned pane updates. The
+[state handler](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/actions.rs#L1728-L1753)
+marks a session-reference change dirty and can return without a pane state
+update when the effective state stays the same. In the fixture the
+resulting snapshot is current and the subscribed stream stays quiet.
+
+The smallest change is for Herdr to emit the existing `pane.updated`
+event after an actual change to the identity visible in its snapshot.
+The plugin already treats that event as an invalidation and reads a
+stable snapshot. Keep the provider-specific interpretation in the Herdr
+plugin. No production delta was tested.
+
+## Revisit conditions
+
+On a Herdr build that emits this signal, repeat the same ten creations,
+ten identity-only changes and five plugin probes. Require 10/10 creation
+events, 10/10 identity-change events within 250 ms of the report response,
+and 5/5 matching plugin updates before the fallback. Repeat the
+notification-withheld case once to verify that quiet reconciliation still
+publishes the correct identity. A native readiness signal may also be
+measured independently for the provider route that owns it.

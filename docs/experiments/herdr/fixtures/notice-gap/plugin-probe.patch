@@ -1,0 +1,45 @@
+diff --git a/plugins/herdr/src/observation.rs b/plugins/herdr/src/observation.rs
+index 1bf41361c..6809a4b57 100644
+--- a/plugins/herdr/src/observation.rs
++++ b/plugins/herdr/src/observation.rs
+@@ -1235,0 +1236,40 @@ mod tests {
++
++#[cfg(test)]
++#[tokio::test]
++async fn measure_real_herdr_identity_gap() {
++    let Some(socket) = std::env::var_os("AZAMI_HERDR_GAP_SOCKET") else {
++        return;
++    };
++    use std::io::Write as _;
++    let pane = std::env::var("AZAMI_HERDR_GAP_PANE").unwrap();
++    let expected = std::env::var("AZAMI_HERDR_GAP_EXPECTED").unwrap();
++    let mut observation = observe(Arc::new(PathBuf::from(socket))).await.unwrap();
++    let target = TargetId(pane);
++    assert!(
++        observation
++            .initial
++            .panes
++            .iter()
++            .any(|pane| pane.target == target)
++    );
++    println!("GAP_READY");
++    std::io::stdout().flush().unwrap();
++    tokio::time::timeout(Duration::from_secs(8), async {
++        loop {
++            let change = observation.updates.next().await.unwrap();
++            if let ObservationChange::PaneUpdated(pane) = change
++                && pane.target == target
++                && pane.session.is_some_and(|reported| {
++                    serde_json::from_str::<[String; 3]>(&reported.id.0)
++                        .is_ok_and(|[_, _, session]| session == expected)
++                })
++            {
++                println!("GAP_OBSERVED");
++                std::io::stdout().flush().unwrap();
++                return;
++            }
++        }
++    })
++    .await
++    .unwrap();
++}
