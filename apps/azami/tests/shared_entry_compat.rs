@@ -383,7 +383,10 @@ fn serve_fixture_with_bound_listeners() {
     let config = server_copy::configure_server(
         azami_server::Config::load(Some(Path::new("server.toml")), None, None).unwrap(),
     );
+    #[cfg(feature = "bundled-herdr")]
     let mut hooks = azami_core::Hooks::with_plugins(&[&azami_plugin_herdr::HerdrPlugin]);
+    #[cfg(not(feature = "bundled-herdr"))]
+    let mut hooks = azami_core::Hooks::with_plugins(&[]);
     hooks.server_started.add(
         0,
         Box::new(move |_| {
