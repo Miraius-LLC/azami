@@ -760,6 +760,44 @@ fn classify(
     }
 }
 
+#[cfg(all(test, unix))]
+mod socket_fixture {
+    use std::{
+        io::{ErrorKind, Read as _},
+        os::fd::{AsRawFd as _, OwnedFd},
+        path::Path,
+    };
+
+    pub(super) fn bind_without_listening(path: &Path) -> OwnedFd {
+        use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, bind, socket};
+
+        // Leave a socket inode that refuses connections even if a child
+        // inherits the descriptor. Dropping a listening socket cannot do that.
+        let socket = socket(
+            AddressFamily::Unix,
+            SockType::Stream,
+            SockFlag::empty(),
+            None,
+        )
+        .unwrap();
+        bind(socket.as_raw_fd(), &UnixAddr::new(path).unwrap()).unwrap();
+        socket
+    }
+
+    pub(super) fn buffered_input(mut peer: std::os::unix::net::UnixStream) -> Vec<u8> {
+        // Once the sender has finished, inspect all queued bytes even if an
+        // inherited descriptor keeps the stream open.
+        peer.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        match peer.read_to_end(&mut bytes) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => panic!("could not read fixture input: {error}"),
+        }
+        bytes
+    }
+}
+
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
@@ -3655,26 +3693,11 @@ pub mod native_input {
     }
     #[cfg(all(test, target_os = "macos"))]
     mod macos_socket_fixture {
-        use std::{
-            io::{ErrorKind, Read as _},
-            num::NonZeroU64,
-        };
-        use tokio::net::{UnixListener, UnixStream};
+        use std::num::NonZeroU64;
 
         use super::*;
-
-        fn buffered_input(peer: UnixStream) -> Vec<u8> {
-            // The sender has finished. Read the bytes it queued without waiting
-            // for EOF, which also depends on any inherited sender descriptors.
-            let mut peer = peer.into_std().unwrap();
-            let mut bytes = Vec::new();
-            match peer.read_to_end(&mut bytes) {
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                Err(error) => panic!("could not read fixture input: {error}"),
-            }
-            bytes
-        }
+        use crate::delivery::socket_fixture::buffered_input;
+        use tokio::net::{UnixListener, UnixStream};
 
         #[tokio::test]
         async fn macos_switch_during_final_input_check_sends_zero_bytes() {
@@ -3744,7 +3767,7 @@ pub mod native_input {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
             );
             let (peer, _) = accepted.unwrap();
-            assert!(buffered_input(peer).is_empty());
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
         }
 
         #[tokio::test(start_paused = true)]
@@ -3818,7 +3841,7 @@ pub mod native_input {
                     ),
                 )
                 .await;
-                let received = buffered_input(peer);
+                let received = buffered_input(peer.into_std().unwrap());
                 drop(connected);
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
@@ -3856,6 +3879,8 @@ pub mod native_input {
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
 
         use super::*;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use crate::delivery::socket_fixture::buffered_input;
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_delayed_fixture_worker,
             connect_fixture_worker, connect_fixture_worker_with_capabilities,
@@ -4070,7 +4095,7 @@ pub mod native_input {
         #[tokio::test(start_paused = true)]
         async fn macos_final_observation_timeout_reports_admitted_deadline_without_input() {
             use std::num::NonZeroU64;
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = NativeSocket {
@@ -4102,31 +4127,22 @@ pub mod native_input {
             let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
             let offer = Delivery::default();
             let mut stage = DeadlineStage::Connect;
-            let (outcome, received) = tokio::join!(
-                submit_macos_claude(
-                    &offer,
-                    &host,
-                    &socket,
-                    Submission {
-                        target: &socket.identity.target,
-                        expected_session: &socket.identity.binding,
-                        text: "fixture input",
-                        deadline,
-                    },
-                    || false,
-                    &mut stage,
-                ),
-                async {
-                    let (mut peer, _) =
-                        tokio::time::timeout(Duration::from_secs(2), listener.accept())
-                            .await
-                            .unwrap()
-                            .unwrap();
-                    let mut received = Vec::new();
-                    peer.read_to_end(&mut received).await.unwrap();
-                    received
+            let outcome = submit_macos_claude(
+                &offer,
+                &host,
+                &socket,
+                Submission {
+                    target: &socket.identity.target,
+                    expected_session: &socket.identity.binding,
+                    text: "fixture input",
+                    deadline,
                 },
-            );
+                || false,
+                &mut stage,
+            )
+            .await;
+            let (peer, _) = listener.into_std().unwrap().accept().unwrap();
+            let received = buffered_input(peer);
             assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
             assert!(received.is_empty());
             assert_eq!(
@@ -5269,7 +5285,7 @@ done
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn direct_claude_checks_the_session_after_connecting_before_writing() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("claude.sock");
@@ -5295,7 +5311,7 @@ done
                 lookup_delay: Duration::ZERO,
             };
             let (accepted, connected) = tokio::sync::oneshot::channel();
-            let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (outcome, peer) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     submit_direct_claude(
                         &host,
@@ -5312,11 +5328,9 @@ done
                         ),
                     ),
                     async {
-                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let (stream, _) = listener.accept().await.unwrap();
                         accepted.send(()).unwrap();
-                        let mut bytes = Vec::new();
-                        stream.read_to_end(&mut bytes).await.unwrap();
-                        bytes
+                        stream
                     },
                 )
             })
@@ -5326,13 +5340,13 @@ done
                 outcome.unwrap(),
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
             );
-            assert!(bytes.is_empty());
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = directory.path().join("claude.sock");
@@ -5365,14 +5379,8 @@ done
                 ..Default::default()
             };
             let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
-            let read = async {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                stream.read_to_end(&mut bytes).await.unwrap();
-                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
-            };
             let history_scans = AtomicU8::default();
-            let (outcome, payload) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (outcome, accepted) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     try_direct_input(
                         &host,
@@ -5395,7 +5403,7 @@ done
                             || std::future::ready(Ok(())),
                         ),
                     ),
-                    read,
+                    listener.accept(),
                 )
             })
             .await
@@ -5407,6 +5415,9 @@ done
                     SubmissionOutcome::ConfirmedHandoff(_)
                 )
             ));
+            let (peer, _) = accepted.unwrap();
+            let bytes = buffered_input(peer.into_std().unwrap());
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(payload["session_id"], SESSION);
             assert_eq!(
                 payload["message"]["content"],
@@ -5443,7 +5454,7 @@ done
             offer.action = azami_client::DeliveryAction::DirectHandOff.into();
 
             offer.window_id = Some("closed-window".into());
-            let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (outcome, peer) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     try_direct_input(
                         &host,
@@ -5460,10 +5471,8 @@ done
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
                     ),
                     async {
-                        let (mut stream, _) = listener.accept().await.unwrap();
-                        let mut bytes = Vec::new();
-                        stream.read_to_end(&mut bytes).await.unwrap();
-                        bytes
+                        let (stream, _) = listener.accept().await.unwrap();
+                        stream
                     },
                 )
             })
@@ -5473,7 +5482,7 @@ done
                 outcome,
                 DirectInput::Window(DirectWindowError::Changed)
             ));
-            assert!(bytes.is_empty());
+            assert!(buffered_input(peer.into_std().unwrap()).is_empty());
         }
 
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
@@ -6875,11 +6884,10 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         }
 
         #[tokio::test]
-        async fn codex_uses_stdio_if_a_valid_socket_stopped_before_connecting() {
+        async fn codex_uses_stdio_when_a_bound_socket_refuses_connections() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("codex.sock");
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            drop(listener);
+            let _bound = crate::delivery::socket_fixture::bind_without_listening(&path);
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: Some(path),
@@ -7096,7 +7104,10 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_receives_the_whole_private_body() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::{
+                io::{AsyncBufReadExt as _, BufReader},
+                net::UnixListener,
+            };
 
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("peer.sock");
@@ -7143,10 +7154,12 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 }),
             };
             let received = tokio::spawn(async move {
-                let (mut peer, _) = listener.accept().await.unwrap();
+                let (peer, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(peer);
                 let mut bytes = Vec::new();
-                peer.read_to_end(&mut bytes).await.unwrap();
-                bytes
+                // Drain the frame concurrently so a full-size body can finish writing.
+                reader.read_until(b'\n', &mut bytes).await.unwrap();
+                (reader, bytes)
             });
             handle_offer_with(
                 &host,
@@ -7161,7 +7174,9 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             .unwrap();
             let requests = server.await.unwrap();
             assert_eq!(requests[1], begin_input_request(true));
-            let bytes = received.await.unwrap();
+            let (reader, mut bytes) = received.await.unwrap();
+            bytes.extend_from_slice(reader.buffer());
+            bytes.extend(buffered_input(reader.into_inner().into_std().unwrap()));
             let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(wire["session_id"], SESSION);
             let text = wire["message"]["content"]
@@ -7189,7 +7204,7 @@ azami message write member --member-id='{sender}' --team='{team}'
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_notice_records_observation_timeout_after_admission() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let mut offer = offer();
             offer.assignment_id.clear();
@@ -7282,14 +7297,12 @@ azami message write member --member-id='{sender}' --team='{team}'
                             std::io::ErrorKind::WouldBlock
                         );
                     } else {
-                        let (mut peer, _) =
+                        let (peer, _) =
                             tokio::time::timeout(Duration::from_secs(1), listener.accept())
                                 .await
                                 .unwrap()
                                 .unwrap();
-                        let mut bytes = Vec::new();
-                        peer.read_to_end(&mut bytes).await.unwrap();
-                        assert!(bytes.is_empty());
+                        assert!(buffered_input(peer.into_std().unwrap()).is_empty());
                     }
                     assert_eq!(
                         disposition.persist_deferral(&worker).await,
@@ -7462,7 +7475,7 @@ azami message write member --member-id='{sender}' --team='{team}'
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
-            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+            use tokio::net::UnixListener;
 
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("peer.sock");
@@ -7511,12 +7524,11 @@ azami message write member --member-id='{sender}' --team='{team}'
                 .await
                 .unwrap();
             }
-            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
                 .unwrap()
                 .unwrap();
-            let mut bytes = Vec::new();
-            socket.read_to_end(&mut bytes).await.unwrap();
+            let bytes = buffered_input(socket.into_std().unwrap());
             let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(wire["session_id"], SESSION);
             let body = wire["message"]["content"]
@@ -10316,14 +10328,11 @@ pub mod hook_receipts {
             assert_eq!(classify_hook_prompt("ordinary input"), HookPrompt::Unmarked);
         }
 
-        // The refusal orders the socket replacement. Pause the clock so delays
-        // in the test runner cannot consume the hook's budget.
-        #[tokio::test(start_paused = true)]
+        #[tokio::test]
         async fn hook_receipt_reconnects_when_a_stale_socket_is_replaced() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("receipt.sock");
-            let stale = UnixListener::bind(&path).unwrap();
-            drop(stale);
+            let _bound = crate::delivery::socket_fixture::bind_without_listening(&path);
             let replacement_path = directory.path().join("next.sock");
             let replacement = UnixListener::bind(&replacement_path).unwrap();
             let prompt = DeliveryFrame::new("delivery:42", TOKEN)

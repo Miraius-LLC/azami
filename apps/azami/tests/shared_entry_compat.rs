@@ -8353,7 +8353,7 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         .spawn()
         .unwrap();
     timeout(Duration::from_secs(10), async {
-        while !receipt.exists() {
+        while tokio::net::UnixStream::connect(&receipt).await.is_err() {
             assert!(
                 worker.try_wait().unwrap().is_none(),
                 "fixture Worker exited"
@@ -11207,7 +11207,9 @@ async fn stock_claude_round_trip(mode: &str) {
     if matches!(mode, "herdr" | "mixed" | "alias-restart") {
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
-            while !socket.exists() {
+            // This external fixture has no readiness pipe. A connection proves
+            // the Herdr listener is ready before starting the Worker.
+            while tokio::net::UnixStream::connect(&socket).await.is_err() {
                 assert!(
                     terminals.try_wait().unwrap().is_none(),
                     "terminal fixture exited"
