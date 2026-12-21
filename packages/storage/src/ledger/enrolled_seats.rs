@@ -438,6 +438,31 @@ pub(super) async fn current_seats_at(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn seats_before_window_change(
+    tx: &mut LedgerTransaction,
+    destination: &SeatBinding,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats!(
+        "seat.node_id = $1 AND seat.pane_id = $2
+        AND seat.session_id <> $3 AND seat.session_id <> '' ORDER BY seat.team_id, seat.member_id"
+    );
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as(SQL)
+                .bind(&destination.node_id)
+                .bind(&destination.pane_id)
+                .bind(&destination.session_id)
+                .fetch_all($conn)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
 pub(super) async fn current_member_seat(
     tx: &mut LedgerTransaction,
     team: &RunId,
@@ -544,12 +569,12 @@ impl crate::Storage {
     ///
     /// # Errors
     /// Returns an error if the seat projection cannot be read.
-    pub async fn pending_window_sessions(
+    pub async fn observed_window_seats(
         &self,
         node: &str,
-    ) -> Result<Vec<(String, String)>, LedgerError> {
-        const SQL: &str = "SELECT pane_id, window_id FROM azami_delivery_seats
-            WHERE node_id = $1 AND session_id = '' AND window_id IS NOT NULL";
+    ) -> Result<Vec<(String, String, String)>, LedgerError> {
+        const SQL: &str = "SELECT DISTINCT pane_id, window_id, session_id FROM azami_delivery_seats
+            WHERE node_id = $1 AND window_id IS NOT NULL";
         let mut tx = self.begin_ledger_read().await?;
         let pending = match tx.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(node).fetch_all(conn).await,

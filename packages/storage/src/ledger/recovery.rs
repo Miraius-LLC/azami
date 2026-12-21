@@ -266,6 +266,7 @@ impl Storage {
                     &mut tx,
                     &projection,
                     &candidate.delivery,
+                    false,
                 )
                 .await?;
                 return Ok((None, notice));

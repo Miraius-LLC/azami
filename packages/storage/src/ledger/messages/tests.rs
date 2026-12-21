@@ -794,7 +794,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             node,
             window,
             &recipient.binding.session_id,
-            member,
+            (member, &recipient.binding.pane_id),
             "abcdef12",
         )
         .await
@@ -918,7 +918,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
                     node,
                     window,
                     &seat.binding.session_id,
-                    &seat.placement.seat.member,
+                    (&seat.placement.seat.member, &seat.binding.pane_id),
                     reference,
                 )
                 .await
@@ -1013,7 +1013,11 @@ async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_expired_legacy_fallback_queues_one_sender_notice() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let url = crate::test_fixtures::direct_delivery_fixture_url(
+        "azami_expired_legacy_fallback",
+        "CREATE SCHEMA azami_expired_legacy_fallback",
+    )
+    .await;
     let storage = Storage::connect(&url).await.unwrap();
     expired_legacy_fallback_queues_one_sender_notice(storage).await;
 }
@@ -1116,7 +1120,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                 node,
                 window,
                 &recipient.binding.session_id,
-                &recipient.placement.seat.member,
+                (&recipient.placement.seat.member, &recipient.binding.pane_id),
                 "ff445566",
             )
             .await
@@ -5093,7 +5097,7 @@ async fn continuation_contract(storage: Storage) {
                 "node",
                 original_window,
                 &a.session_id,
-                &lead.placement.seat.member,
+                (&lead.placement.seat.member, &a.pane_id),
                 "aabbccdd"
             )
             .await

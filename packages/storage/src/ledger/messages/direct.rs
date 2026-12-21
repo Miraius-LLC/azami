@@ -342,8 +342,14 @@ pub(in crate::ledger) async fn register_task_failure(
     tx: &mut LedgerWriteTx,
     run: &Run,
     delivery: &DeliveryId,
+    blocked_window: bool,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    if run.task_delivery_failure(delivery).is_none() {
+    let eligible = if blocked_window {
+        run.window_rebind_input_unconfirmed(delivery).is_some()
+    } else {
+        run.task_delivery_failure(delivery).is_some()
+    };
+    if !eligible {
         return Ok(None);
     }
     let Some((task, _)) = run.delivery_binding(delivery) else {
@@ -352,11 +358,16 @@ pub(in crate::ledger) async fn register_task_failure(
     let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
         return Ok(None);
     };
+    let blocked_offer = if blocked_window {
+        delivery.0.as_str()
+    } else {
+        ""
+    };
     let inserted = query!(tx, |conn| {
         sqlx::query_scalar::<_, String>(
             "INSERT INTO azami_direct_deliveries
                 (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
-             SELECT $1, 'non_delivery', run_id, $4, sequence, ''
+             SELECT $1, 'non_delivery', run_id, $4, sequence, $5
              FROM azami_ledger_events
              WHERE run_id = $2 AND assignment_id = $3 AND event_type = 'assignment_issued'
                AND NOT EXISTS (SELECT 1 FROM azami_delivery_references WHERE delivery_id = $1)
@@ -366,6 +377,7 @@ pub(in crate::ledger) async fn register_task_failure(
         .bind(&run.id().0)
         .bind(&task.0)
         .bind(&coordinator.0)
+        .bind(blocked_offer)
         .fetch_optional(conn)
     })
     .map_err(|_| LedgerError::Write)?;
@@ -483,6 +495,25 @@ pub(super) async fn window(
         .bind(&recipient.member.0)
         .fetch_optional(conn)
     })
+}
+
+pub(in crate::ledger) async fn has_waiting_message(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    now: i64,
+) -> Result<bool, LedgerError> {
+    query!(tx, |conn| sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.team_id = $1 AND d.member_id = $2 AND d.kind = 'message'
+           AND d.state = 'waiting' AND m.expires_ms > $3 AND m.body_swept = 0)"
+    )
+    .bind(&team.0)
+    .bind(&member.0)
+    .bind(now)
+    .fetch_one(conn))
+    .map_err(|_| LedgerError::Read)
 }
 
 pub const CODEX_QUEUED: &str = "codex_queued";
@@ -845,7 +876,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        member: &MemberId,
+        recipient: (&MemberId, &str),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool)>, MessageError> {
         self.claim_direct_offer_with_body(
@@ -853,7 +884,7 @@ impl Storage {
             node,
             window,
             session,
-            member,
+            recipient,
             preferred_reference,
         )
         .await
@@ -871,25 +902,26 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        member: &MemberId,
+        (member, pane): (&MemberId, &str),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         // Replay against one committed reader snapshot before taking the writer.
         let task_notice = if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
             let mut read = self.begin_ledger_read().await?;
-            let team = query!(&mut read, |conn| {
-                sqlx::query_scalar::<_, String>(
-                    "SELECT team_id FROM azami_direct_deliveries
+            let notice = query!(&mut read, |conn| {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT team_id, notice_body FROM azami_direct_deliveries
                      WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $2",
                 )
                 .bind(delivery)
                 .bind(&member.0)
                 .fetch_optional(conn)
             })?;
-            let Some(team) = team.map(RunId) else {
+            let Some((team, blocked_offer)) = notice else {
                 read.finish(Ok(())).await?;
                 return Ok(None);
             };
+            let team = RunId(team);
             let history = read_run_events_through(read.0.connection(), &team, i64::MAX).await?;
             read.finish(Ok(())).await?;
             let sequence = history.last().ok_or(MessageError::Storage)?.sequence;
@@ -902,10 +934,23 @@ impl Storage {
                 return Ok(None);
             }
             let task = azami_formation::TaskId(task.into());
-            let body = run
-                .task(&task)
-                .zip(run.task_delivery_failure_reason(&task))
-                .map(|(task, reason)| task_failure_body(&team, task.task(), reason));
+            let body = run.task(&task).filter(|task| !task.is_closed()).and_then(|state| {
+                if !blocked_offer.is_empty()
+                    && let Some(unconfirmed) =
+                        run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
+                {
+                    return Some(if unconfirmed {
+                        format!(
+                            "Task {task}: delivery could not be confirmed. Check azami task list for the latest status.\nTask {task} の配送を確認できませんでした。最新の状態は azami task list で確認してください。",
+                            task = task.0,
+                        )
+                    } else {
+                        task_failure_body(&team, state.task(), azami_formation::DeliveryRecoveryOutcome::BindingChanged)
+                    });
+                }
+                run.task_delivery_failure_reason(&task)
+                    .map(|reason| task_failure_body(&team, state.task(), reason))
+            });
             Some((team, sequence, body))
         } else {
             None
@@ -970,7 +1015,8 @@ impl Storage {
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = azami_direct_deliveries.team_id AND s.member_id = azami_direct_deliveries.member_id
                              AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> ''
-                             AND (NOT $10 OR s.session_id = $9))
+                             AND (NOT $10 OR s.session_id = $9)
+                             AND (azami_direct_deliveries.kind <> 'message' OR s.pane_id <> $13 OR s.session_id = $9))
                        AND ((kind <> 'message' AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
                          OR input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
@@ -999,6 +1045,7 @@ impl Storage {
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
                 .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
+                .bind(pane)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {

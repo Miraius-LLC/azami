@@ -183,6 +183,38 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
     }
+    let rebind = async |pane: &str, session: &str, window: &str, command: &str| {
+        let storage = &fixture.transport.storage;
+        let team = RunId(pane.into());
+        let member = MemberId("leader".into());
+        let authority = azami_storage::RebindAuthority::Owner("owner");
+        let (_, previous) = storage
+            .read_rebind_placement(&team, &authority, &member)
+            .await
+            .unwrap();
+        storage
+            .rebind_member_with_reference(
+                azami_storage::MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &previous,
+                    destination: &SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: pane.into(),
+                        session_id: session.into(),
+                        window_id: None,
+                    },
+                    binding_revision: command,
+                    command_id: command,
+                    occurred_at: 2,
+                },
+                authority,
+                None,
+                async |_| Ok(((), Ok(Some(window.into())))),
+            )
+            .await
+            .unwrap();
+    };
     let connect = |generation: &str| {
         let mut capabilities = vec![
             WORKER_OBSERVATIONS_CAPABILITY.into(),
@@ -857,6 +889,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
+    rebind("run:b", "new-conversation", "recipient-window", "rebind-b").await;
     fixture
         .transport
         .fail_next_direct_claim
@@ -2047,6 +2080,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(next_conversation.expected_session_id, "next-conversation");
     assert!(!next_conversation.retransmission);
 
+    rebind(
+        "run:c",
+        "cleared-independent",
+        "independent-window",
+        "rebind-c",
+    )
+    .await;
     let definitively_unsent = send("run:c", "Local retry also refused").await;
     let unsent_offer = next_for(&mut restarted, &format!("delivery:{definitively_unsent}")).await;
     report(

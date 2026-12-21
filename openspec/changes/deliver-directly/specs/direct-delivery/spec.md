@@ -108,12 +108,29 @@ told once with the reason.
 - **THEN** the coordinator SHALL receive at most one notice naming the Task, the current reason, and the next action
 - **AND** the Server SHALL skip the notice if the Task is closed or delivery recovers before the claim
 - **AND** temporary capacity, observation, and connection gaps SHALL remain waiting without a failure notice
+- **AND** Task creation and the open Task list SHALL distinguish the saved Task from its delivery
 
 #### Scenario: Reseating after a Task was deferred before input
 
 - **WHEN** a placement changes and the Ledger proves that a waiting Task was deferred before input admission
 - **THEN** the existing recovery check SHALL verify the new placement before the successor is offered
 - **AND** an uncertain previous input SHALL remain ineligible for automatic resubmission
+
+#### Scenario: A verified window opens another conversation
+
+- **WHEN** the authenticated Worker observes a new conversation at the same Node, pane, and recorded window
+- **THEN** the Server SHALL record a rebind for the same Member when the Team is open and the destination is vacant
+- **AND** the Member SHALL be able to read and report from the new placement using a fresh credential
+- **AND** the previous placement credential SHALL remain invalid if the window returns to its earlier conversation
+- **AND** an unoffered Message or a Message with a final non-submission outcome SHALL be eligible at the new placement
+- **AND** an unresolved Message attempt SHALL stay with its original conversation for reconciliation
+- **AND** the coordinator SHALL receive one continuation notice when the moving Member has an open Task or a waiting Message
+
+#### Scenario: The observed conversation cannot take the previous seat
+
+- **WHEN** the window identity is missing or different, the Team has ended, or the destination is occupied
+- **THEN** the Server SHALL leave the existing placement unchanged
+- **AND** outstanding Tasks in an open Team SHALL use the existing coordinator notice when the conversation changes and the seat cannot move
 
 #### Scenario: The window cannot receive input
 
@@ -160,6 +177,20 @@ told once with the reason.
 - **THEN** the seat change SHALL move the waiting notice and invalidate its former offer
 - **AND** dispatch SHALL suppress the notice if the Task is closed or the failure has been superseded
 - **AND** when the Worker changes and the same notice may already have been submitted, the replacement SHALL check for evidence without submitting it again
+#### Scenario: A registered window opens another conversation
+
+- **WHEN** an enrolled Worker verifies a new conversation of the same agent kind and OS user in the original terminal
+- **AND** the foreground process itself owns the observed conversation
+- **AND** the terminal has no stopped process from the old conversation
+- **THEN** the Server SHALL apply the existing seat rebind without requiring conversation lineage
+- **AND** a later heartbeat SHALL retry a transient Ledger failure while the placement still differs
+- **AND** only a Task known to be unsent SHALL receive a replacement input offer
+
+#### Scenario: A conversation change cannot carry the seat
+
+- **WHEN** an agent kind changes, a child reports another conversation, or the original terminal or foreground conversation cannot be verified
+- **THEN** the Server SHALL keep the existing seat
+- **AND** a Task notice SHALL distinguish a definitive failure before input from an unconfirmed outcome
 
 #### Scenario: A saved start Receipt is pending when an offer returns
 

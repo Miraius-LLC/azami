@@ -59,17 +59,37 @@ impl Run {
 
     pub fn delivery_recovery_proof(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryProof> {
         let state = self.deliveries.get(delivery)?;
-        if state.input_abandoned || !state.receipts.is_empty() || state.deferred.is_none() {
+        if state.input_abandoned || !state.receipts.is_empty() {
             return None;
         }
         if state.input.is_none() {
-            return Some(DeliveryRecoveryProof::BeforeAdmission);
+            return (state.deferred.is_some()
+                || self.rebound_delivery_awaits_first_offer(delivery)
+                || (state.task.is_some()
+                    && state
+                        .offered_generation
+                        .as_ref()
+                        .is_some_and(|generation| state.fenced_generations.contains(generation))))
+            .then_some(DeliveryRecoveryProof::BeforeAdmission);
         }
+        state.deferred?;
         let (admission, details) = state.non_submission.as_ref()?;
         if admission.is_empty() || details.reason == DeliveryNonSubmissionReason::SessionMismatch {
             return None;
         }
         Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+    }
+
+    /// Return the generation to defer before recording a rebound predecessor.
+    pub fn rebind_predecessor_without_deferral(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<Option<String>> {
+        let state = self.deliveries.get(delivery)?;
+        (state.deferred.is_none()
+            && self.delivery_recovery_proof(delivery)
+                == Some(DeliveryRecoveryProof::BeforeAdmission))
+        .then(|| state.offered_generation.clone())
     }
 
     fn recovery_intent_eligible(&self, delivery: &DeliveryId) -> bool {
@@ -347,6 +367,20 @@ impl Run {
         }
     }
 
+    /// Classify a failed window move without guessing that an unresolved input was absent.
+    pub fn window_rebind_input_unconfirmed(&self, delivery: &DeliveryId) -> Option<bool> {
+        let (state, _) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || state.retired
+            || !state.receipts.is_empty()
+            || state.recovery_outcome == Some(DeliveryRecoveryOutcome::Ready)
+            || self.is_cancellation_delivery(delivery)
+        {
+            return None;
+        }
+        Some(self.delivery_recovery_proof(delivery).is_none())
+    }
+
     pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<DeliveryRecoveryOutcome> {
         self.deliveries.iter().find_map(|(delivery, state)| {
             (state.task.as_ref() == Some(task))
@@ -422,13 +456,18 @@ impl Run {
                 waiting_detail = current.deferred.filter(|reason| {
                     reason.has_detail() && *reason != DeliveryDeferralReason::WorkerQueueFull
                 });
-                let base = current.deferred.map(|reason| match reason {
-                    DeliveryDeferralReason::WorkerQueueFull => {
-                        DeliveryDeferralReason::WorkerAtCapacity
-                    }
-                    other => other.without_detail(),
-                });
+                let base = self
+                    .delivery_deferral_reason(head)
+                    .map(|reason| match reason {
+                        DeliveryDeferralReason::WorkerQueueFull => {
+                            DeliveryDeferralReason::WorkerAtCapacity
+                        }
+                        other => other.without_detail(),
+                    });
                 match base {
+                    Some(DeliveryDeferralReason::AwaitingFirstTurn) => {
+                        ("waiting", "awaiting_first_turn")
+                    }
                     Some(DeliveryDeferralReason::WorkerUnavailable) => {
                         ("waiting", "worker_unavailable")
                     }
@@ -652,6 +691,10 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&original)
+        );
         apply(
             &mut run,
             RunTransition::MemberRebound {
@@ -694,6 +737,18 @@ mod tests {
         )
         .unwrap();
         apply(&mut run, reserve()).unwrap();
+    }
+
+    #[test]
+    fn a_pending_fenced_offer_is_eligible_for_rebind_only_before_admission() {
+        let (mut run, delivery) = fixture();
+        let member = MemberId("lead".into());
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&delivery)
+        );
+        admit(&mut run, &delivery);
+        assert!(run.rebind_delivery_heads(&member).is_empty());
     }
 
     #[test]
@@ -916,7 +971,7 @@ mod tests {
             (DeliveryDeferralReason::PayloadTooLarge, false),
         ] {
             let (mut run, delivery) = fixture();
-            assert_eq!(run.delivery_recovery_proof(&delivery), None);
+            assert!(run.delivery_recovery_target(&delivery).is_none());
             apply(
                 &mut run,
                 RunTransition::DeferDelivery {
