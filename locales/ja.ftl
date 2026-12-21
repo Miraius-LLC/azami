@@ -418,7 +418,9 @@ cli-service-verified = Herdr の応答を確認しました。この socket を�
 
 cli-service-selected = 選択中の版
 
-cli-service-running = 稼働中の版
+cli-service-running = 配送中の Worker の版
+
+cli-service-supervisor-build = 親の常駐プロセスの版（サービスを再起動するまで継続）
 
 cli-service-status = Worker の状態
 

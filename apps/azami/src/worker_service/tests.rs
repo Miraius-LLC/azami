@@ -1267,3 +1267,85 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
     assert!(observed.log_commands[0].starts_with("tail -n 100"));
     assert!(!runtime.exists());
 }
+
+#[test]
+fn delivery_executable_uses_the_supervisors_pinned_child() {
+    let (_temp, paths, _) = fixture();
+    directory(&paths.state, paths.uid, true).unwrap();
+    let image = tempfile::tempdir_in(&paths.state).unwrap();
+    let executable = image.path().join("azami");
+    fs::copy("/bin/sleep", &executable).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut child = Command::new(&executable).arg("10").spawn().unwrap();
+    let parent = std::process::id();
+    let actual = delivery_executable(&paths, parent, child.id());
+    let unrelated_parent = delivery_executable(&paths, child.id(), child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(actual.as_deref(), Some(executable.as_path()));
+    assert_eq!(unrelated_parent, None);
+    assert_eq!(delivery_executable(&paths, parent, child.id()), None);
+}
+
+#[tokio::test]
+async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
+    let (_temp, paths, _) = fixture();
+    let mut status = describe_registration(&paths, &FakeManager::default(), false)
+        .await
+        .unwrap();
+    status.running_build = Some(Build {
+        version: "0.0.3-dev".into(),
+        commit: "older".into(),
+        source_state: "clean".into(),
+    });
+    status.delivery_build = Some("azami 0.0.3-dev (commit newer; source clean)".into());
+
+    let render = |status: &Status, language| {
+        let mut output = Vec::new();
+        render_status(&mut output, status, false, language).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    for (language, delivery, supervisor) in [
+        (
+            Language::English,
+            "Running delivery Worker build",
+            "Supervisor build (retained until service restart)",
+        ),
+        (
+            Language::Japanese,
+            "配送中の Worker の版",
+            "親の常駐プロセスの版（サービスを再起動するまで継続）",
+        ),
+    ] {
+        let output = render(&status, language);
+        assert!(output.contains(&format!(
+            "{delivery}: azami 0.0.3-dev (commit newer; source clean)"
+        )));
+        assert!(output.contains(&format!("{supervisor}: 0.0.3-dev (older clean)")));
+    }
+
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["running_build"]["commit"], "older");
+    assert_eq!(
+        json["delivery_build"],
+        status.delivery_build.as_deref().unwrap()
+    );
+
+    status.delivery_build = Some("azami 0.0.3-dev (commit older; source clean)".into());
+    assert!(!render(&status, Language::English).contains("Supervisor build"));
+
+    status.delivery_build = None;
+    let output = render(&status, Language::English);
+    assert!(output.contains("Running delivery Worker build: unknown"));
+    assert!(
+        output
+            .contains("Supervisor build (retained until service restart): 0.0.3-dev (older clean)")
+    );
+    assert!(
+        serde_json::to_value(&status)
+            .unwrap()
+            .get("delivery_build")
+            .is_none()
+    );
+}

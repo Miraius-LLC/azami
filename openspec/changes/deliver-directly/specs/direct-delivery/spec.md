@@ -230,6 +230,12 @@ told once with the reason.
 - **AND** a later heartbeat SHALL retry a transient Ledger failure while the placement still differs
 - **AND** only a Task known to be unsent SHALL receive a replacement input offer
 
+#### Scenario: Herdr has not reported the current Codex conversation
+
+- **WHEN** the Herdr pane has a stable window and gives no conversation ID
+- **THEN** the Worker may identify a single foreground Codex conversation using the same OS user, PID and process generation, current terminal, and one open append-only rollout
+- **AND** the input route verifies that conversation again before input
+
 #### Scenario: A conversation change cannot carry the seat
 
 - **WHEN** an agent kind changes, a child reports another conversation, or the original terminal or foreground conversation cannot be verified

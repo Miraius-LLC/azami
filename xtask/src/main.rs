@@ -362,6 +362,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "stock_claude_round_trip_after_worker_restart",
     ),
     (
+        "azami::shared_entry_compat",
+        "stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacement",
+    ),
+    (
         "azami-worker",
         "claude::terminal::tests::live_terminal_identity_survives_foreground_process_replacement",
     ),

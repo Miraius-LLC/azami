@@ -98,6 +98,7 @@ struct LedgerTransaction {
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
     committed_histories: writer_history::WriterHistories,
+    replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl LedgerTransaction {
@@ -114,6 +115,7 @@ impl LedgerTransaction {
             writer,
             writer_history,
             committed_histories: _,
+            replay_slot: _replay_slot,
         } = self;
         let finish = async move {
             match (database, commit) {
@@ -182,6 +184,20 @@ impl LedgerWriteTx {
 
 impl Storage {
     pub(crate) async fn begin_ledger_read(&self) -> Result<LedgerReadTx, LedgerError> {
+        self.begin_ledger_read_with_slot(None).await
+    }
+
+    async fn begin_ledger_history_read(&self) -> Result<LedgerReadTx, LedgerError> {
+        // A snapshot can need replay even when a committed prefix is cached.
+        // Reserve its slot before borrowing a connection from the shared pool.
+        let slot = self.writer_histories.acquire_replay_slot().await?;
+        self.begin_ledger_read_with_slot(Some(slot)).await
+    }
+
+    async fn begin_ledger_read_with_slot(
+        &self,
+        replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<LedgerReadTx, LedgerError> {
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
                 DatabaseTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
@@ -197,6 +213,7 @@ impl Storage {
             writer: None,
             writer_history: None,
             committed_histories: self.writer_histories.clone(),
+            replay_slot,
         }))
     }
 
@@ -266,6 +283,7 @@ impl Storage {
             database,
             writer: Some(writer),
             committed_histories: self.writer_histories.clone(),
+            replay_slot: None,
             writer_history: Some(writer_history::WriterHistory::new(
                 self.writer_histories.clone(),
             )),
@@ -1752,7 +1770,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             let mut teams = Vec::new();
             let placements = member_entry::read_directory_placements(
@@ -5709,6 +5727,10 @@ async fn fetch_history_rows(
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_rows(rows.len());
+    decode_history_rows(rows)
+}
+
+fn decode_history_rows(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
         events.push(row.decode()?);

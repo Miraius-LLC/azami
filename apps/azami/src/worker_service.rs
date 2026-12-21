@@ -1669,6 +1669,8 @@ pub(super) struct Status {
     selected_build: Option<String>,
     running_build: Option<Build>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     managed: Option<crate::managed_worker::Status>,
     startup_mode: &'static str,
     boot_start: Option<bool>,
@@ -1831,6 +1833,11 @@ async fn describe_registration(
             .as_ref()
             .and_then(|job| job.pid)
             .and_then(|pid| running_build(paths, pid)),
+        delivery_build: job
+            .as_ref()
+            .and_then(|job| job.pid)
+            .zip(managed.as_ref())
+            .and_then(|(parent, managed)| delivery_build(paths, parent, managed)),
         managed,
         startup_mode: "login",
         boot_start: if paths.platform == Platform::Linux {
@@ -1919,18 +1926,57 @@ fn identity_text(value: &str) -> bool {
 }
 
 fn selected_build(plan: &Plan) -> Option<String> {
+    executable_build(
+        &plan.executable,
+        plan.environment.get("PATH").map_or("", String::as_str),
+    )
+}
+
+fn delivery_build(
+    paths: &Paths,
+    parent: u32,
+    managed: &crate::managed_worker::Status,
+) -> Option<String> {
+    if !managed.delivery_ready {
+        return None;
+    }
+    let executable = delivery_executable(paths, parent, managed.delivery_pid?)?;
+    executable_build(&executable, "")
+}
+
+fn delivery_executable(paths: &Paths, parent: u32, child: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let child = Pid::from_u32(child);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[child]),
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let process = system.process(child)?;
+    let executable = process.exe()?;
+    let directory = executable.parent()?;
+    // The host pins a private copy for each child, even while the selected
+    // executable is replaced. Probe only the running child in that directory.
+    if process.parent() != Some(Pid::from_u32(parent))
+        || executable.file_name()? != "azami"
+        || directory.parent()? != paths.state.canonicalize().ok()?
+        || !safe_path(directory, paths.uid, true, false).ok()?
+        || !safe_path(executable, paths.uid, false, true).ok()?
+    {
+        return None;
+    }
+    Some(executable.to_owned())
+}
+
+fn executable_build(executable: &Path, path: &str) -> Option<String> {
     // --version is a parser-only operation. Do not pass enrollment or shell inputs.
     let output = tempfile::tempfile().ok()?;
-    let mut child = Command::new(&plan.executable)
+    let mut child = Command::new(executable)
         .arg("--version")
         .env_clear()
-        .env(
-            "PATH",
-            plan.environment
-                .get("PATH")
-                .map(String::as_str)
-                .unwrap_or(""),
-        )
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(output.try_clone().ok()?)
         .stderr(Stdio::null())
@@ -2516,14 +2562,31 @@ fn render_status(
             .as_deref()
             .unwrap_or(&message("unknown")),
         message("running"),
-        result.running_build.as_ref().map_or_else(
-            || message("unknown"),
-            |build| format!(
-                "{} ({} {})",
+        result
+            .delivery_build
+            .as_deref()
+            .unwrap_or(&message("unknown"))
+    )?;
+    if let Some(build) = &result.running_build {
+        let display = if build.version.contains('-') {
+            format!(
+                "azami {} (commit {}; source {})",
                 build.version, build.commit, build.source_state
             )
-        )
-    )?;
+        } else {
+            format!("azami {}", build.version)
+        };
+        if result.delivery_build.as_deref() != Some(display.as_str()) {
+            writeln!(
+                output,
+                "{}: {} ({} {})",
+                message("supervisor-build"),
+                build.version,
+                build.commit,
+                build.source_state,
+            )?;
+        }
+    }
     if let Some(plan) = &result.plan {
         writeln!(
             output,
