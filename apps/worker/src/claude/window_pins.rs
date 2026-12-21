@@ -30,7 +30,8 @@ pub(super) struct Alias {
     pub(super) window: String,
     pub(super) binding: String,
     pub(super) process: Process,
-    pub(super) conversation: String,
+    // Earlier pins did not require agreement between both sources.
+    pub(super) verified_conversation: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
