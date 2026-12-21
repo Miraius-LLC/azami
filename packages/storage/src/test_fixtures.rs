@@ -570,7 +570,7 @@ pub async fn reject_window_session_attachment(
 /// # Panics
 /// Panics if the fixture is not SQLite or the projection cannot be renamed.
 pub async fn hide_fixture_seated_windows(storage: &Storage, hide: bool) {
-    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let mut tx = crate::ledger::ledger_write!(storage).await.unwrap();
     let LedgerConnection::Sqlite(connection) = tx.connection() else {
         panic!("expected SQLite seating fixture");
     };
