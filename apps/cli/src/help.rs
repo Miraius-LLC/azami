@@ -33,7 +33,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
     ),
-    ("message", &["write", "read"]),
+    ("message", &["write", "read", "list"]),
     ("pane", &["list"]),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     ("agent", &["run"]),
