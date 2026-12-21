@@ -242,12 +242,10 @@ pub enum ManagedAgentRuntime {
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
-    /// Save the token from standard input, with hidden terminal input.
-    Save,
+    /// Remove the saved Operator credential for the configured server.
+    Forget,
     /// Revoke the enrolled credential selected for this invocation.
     RevokeSelf,
-    /// Remove the saved token for the configured server.
-    Forget,
 }
 
 #[derive(Subcommand)]
@@ -391,9 +389,7 @@ pub enum WorkerCommand {
     Recover { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
-    Pairing { server: String },
-    /// Revoke a Worker as an Operator, authenticated via standard input.
+    /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
     Revoke { server: String, node: String },
 }
 

@@ -3491,10 +3491,6 @@ mod worker_connection {
     // Synthetic credentials and their SHA-256 digests for this server fixture.
     const OPERATOR: &str = "local-operator";
     const LEGACY_WORKER: &str = "legacy-worker";
-    const OPERATOR_DIGEST: &str =
-        "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
-    const LEGACY_WORKER_DIGEST: &str =
-        "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f";
 
     struct ServerFixture {
         sqlite_fixture: Option<PathBuf>,
@@ -3555,7 +3551,7 @@ mod worker_connection {
             use std::io::Write as _;
             write!(
                 options.open(&config).unwrap(),
-                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\nworker_token_sha256 = '{LEGACY_WORKER_DIGEST}'\nworker_lease_timeout_ms = 20000\n",
+                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nworker_lease_timeout_ms = 20000\n",
             )
             .unwrap();
             Self {
@@ -3600,12 +3596,18 @@ mod worker_connection {
                     .unwrap();
                 super::support::migrate_fixture_ledger(&self.database_url).await;
             }
+            super::fixture_operator::FixtureOperator::register(
+                &self.database_url,
+                &self.origin,
+                OPERATOR,
+            )
+            .await;
             self.listeners.start(&self.config).await
         }
     }
 
     #[tokio::test]
-    async fn operator_cli_and_pairing_rpc_reopen_a_ledger_at_a_native_path() {
+    async fn operator_cli_and_worker_rpc_reopen_a_ledger_at_a_native_path() {
         use std::process::Stdio;
 
         use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -3620,11 +3622,7 @@ mod worker_connection {
         assert!(config.is_absolute(), "{config:?}");
         let database_url = format!("sqlite://{}?mode=rwc", database.display());
 
-        std::fs::write(
-            &config,
-            format!("database_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n"),
-        )
-        .unwrap();
+        std::fs::write(&config, format!("database_url = {database_url:?}\n")).unwrap();
 
         let server_command = |action: &str| {
             let mut process = tokio::process::Command::from(cli.azami());
@@ -3677,8 +3675,8 @@ mod worker_connection {
             None
         };
 
-        // The CLI requires nonzero ports and a pairing is bound to its origin.
-        // A bind collision on either start gets a fresh address and pairing.
+        // A registered Worker is bound to its origin. A port collision on
+        // either start gets a fresh address and registration.
         let mut restarted = None;
         for _ in 0..3 {
             let listeners = ServerListeners::reserve();
@@ -3690,40 +3688,41 @@ mod worker_connection {
             else {
                 continue;
             };
-            let operator =
-                Client::new(&origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-            let pairing = operator.grant_worker_pairing().await.unwrap();
+            let enrolled =
+                super::enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
             server.kill().await.unwrap();
             if let Some((server, stdout)) = start(listen, health_port).await {
-                restarted = Some((server, stdout, origin, pairing));
+                restarted = Some((server, stdout, origin, enrolled));
                 break;
             }
         }
-        let (mut server, _stdout, origin, pairing) =
+        let (mut server, _stdout, origin, enrolled) =
             restarted.expect("Server ports were taken in all three startup attempts");
 
-        // The original pairing can only be redeemed if the reopened Ledger
-        // still contains the record written before restarting the Server.
-        let enrolled = Client::enroll_worker(&origin, 4_000, pairing.pairing_input)
+        let worker = Client::new(&origin, 4_000, Credential::Worker(enrolled.credential))
+            .unwrap()
+            .connect_worker(report())
             .await
             .unwrap();
-        assert_eq!(enrolled.node_id, pairing.node_id);
-        let list = |token: &str| {
+        assert_eq!(worker.node_id(), enrolled.node_id);
+        super::fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
+        let saved = super::fixture_operator::FixtureOperator::save(&cli.0, &origin, OPERATOR);
+        let list = || {
             let mut process = tokio::process::Command::from(cli.azami());
             process
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", token)
                 .args(["--json", "team", "list", "--operator"])
                 .kill_on_drop(true);
             process
         };
-        let allowed = list(OPERATOR).output().await.unwrap();
+        let allowed = list().output().await.unwrap();
         assert!(allowed.status.success(), "{allowed:?}");
         assert!(
             serde_json::from_slice::<serde_json::Value>(&allowed.stdout).unwrap()["result"]
                 .is_object()
         );
-        let refused = list("unknown-fixture-token").output().await.unwrap();
+        saved.replace("unknown-fixture-token");
+        let refused = list().output().await.unwrap();
         assert_eq!(refused.status.code(), Some(12), "{refused:?}");
         assert!(refused.stdout.is_empty());
         let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
@@ -4840,16 +4839,7 @@ mod worker_connection {
 
         let fixture = ServerFixture::new("worker-observations");
         let server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         let client = Client::new(
             &fixture.origin,
             1_000,
@@ -4963,10 +4953,7 @@ mod worker_connection {
         let server = fixture.start().await;
         let operator =
             Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrolled = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrolled = super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -5488,10 +5475,7 @@ mod worker_connection {
             Credential::Client(SecretString::from(OPERATOR)),
         )
         .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         #[cfg(unix)]
         {
             let store = azami_config::CredentialStore::new(
@@ -12554,16 +12538,7 @@ mod worker_connection {
 
         let fixture = ServerFixture::new("worker-herdr");
         let mut server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,

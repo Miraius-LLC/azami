@@ -353,7 +353,6 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         &mut child,
         &activation,
     );
-    let stage = std::cell::Cell::new("starting inspection");
     let inspect = async {
         send(
             &mut peer,

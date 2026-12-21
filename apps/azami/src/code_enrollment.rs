@@ -205,13 +205,15 @@ pub(crate) async fn register(
         };
         let _worker_lock = if scopes.worker() {
             Some(
-                crate::worker_pairing::lock_enrollment(paths.worker()?).map_err(|failure| {
-                    if matches!(failure, Failure::WorkerEnrollmentBusy) {
-                        LocalError::Busy
-                    } else {
-                        LocalError::Store
-                    }
-                })?,
+                crate::worker_registration::lock_enrollment(paths.worker()?).map_err(
+                    |failure| {
+                        if matches!(failure, Failure::WorkerEnrollmentBusy) {
+                            LocalError::Busy
+                        } else {
+                            LocalError::Store
+                        }
+                    },
+                )?,
             )
         } else {
             None

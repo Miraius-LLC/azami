@@ -12,6 +12,29 @@ pub struct EnrolledWorker {
     pub credential: SecretString,
 }
 
+#[allow(dead_code)]
+pub async fn seed(database_url: &str, origin: &str) -> EnrolledWorker {
+    use sha2::{Digest as _, Sha256};
+
+    let storage =
+        azami_storage::Storage::open_ledger(database_url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random).unwrap();
+    let bearer = hex::encode(random);
+    let digest = Sha256::digest(bearer.as_bytes()).into();
+    let node_id = format!("node:{}", hex::encode(digest));
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, &node_id, origin, &digest)
+        .await
+        .unwrap();
+    EnrolledWorker {
+        node_id,
+        credential: bearer.into(),
+    }
+}
+
+#[allow(dead_code)]
 pub async fn register(database_url: &str, origin: &str, bootstrap: &str) -> EnrolledWorker {
     let storage = Storage::open_ledger(database_url, MigrationMode::Explicit)
         .await

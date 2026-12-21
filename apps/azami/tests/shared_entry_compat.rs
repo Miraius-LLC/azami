@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
+
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -121,7 +124,7 @@ impl Fixture {
         std::fs::create_dir_all(path.join("runtime")).unwrap();
         let configuration = path.join("server.toml");
         let database = path.join("fixture.sqlite");
-        let initialize_sqlite = database_url.is_none() && binary == Path::new(CURRENT);
+        let current = binary == Path::new(CURRENT);
         let database_url = database_url.map_or_else(
             || format!("sqlite://{}?mode=rwc", database.display()),
             str::to_owned,
@@ -129,10 +132,15 @@ impl Fixture {
         let credential_lifetime = reader_lifetime_ms.map_or_else(String::new, |ms| {
             format!("member_credential_ttl_ms = {ms}\n")
         });
+        let authentication = if current {
+            String::new()
+        } else {
+            format!("client_token_sha256 = '{OPERATOR_DIGEST}'\n")
+        };
         std::fs::write(
             &configuration,
             format!(
-                "listen = '{address}'\nhealth_port = {}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n{credential_lifetime}",
+                "listen = '{address}'\nhealth_port = {}\ndatabase_url = {database_url:?}\n{authentication}{credential_lifetime}",
                 health_address.port(),
             ),
         )
@@ -152,15 +160,8 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
-        if initialize_sqlite {
-            // These compatibility tests exercise command routing and restart,
-            // so prepare the empty Ledger before the Server's startup budget starts.
-            azami_storage::Storage::open_ledger(
-                &database_url,
-                azami_storage::MigrationMode::Explicit,
-            )
-            .await
-            .expect("fixture Ledger migration");
+        if current {
+            fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
         }
         // Older commands cannot receive bound listeners and require explicit ports.
         let listeners = (binary == Path::new(CURRENT)).then_some([api, health]);
@@ -535,10 +536,7 @@ async fn compare_real_processes(
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let credential = Credential::Worker(enrollment.credential.clone());
     let worker_client = Client::new(
         &fixture.origin,
@@ -1536,11 +1534,8 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     herdr.abort();
 }
 
-async fn register_worker(fixture: &Fixture, operator: &Client) {
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-        .await
-        .unwrap();
+async fn register_worker(fixture: &Fixture, _operator: &Client) {
+    let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();
@@ -9278,10 +9273,7 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let sender = Client::new(
         &fixture.origin,
         4_000,
