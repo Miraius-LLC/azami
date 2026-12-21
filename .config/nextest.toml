@@ -1,3 +1,10 @@
+[test-groups]
+postgres = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'test(/(^|::)postgres_[^:]*$/)'
+test-group = 'postgres'
+
 [profile.ci]
 fail-fast = false
 retries = 0

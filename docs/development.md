@@ -217,6 +217,9 @@ with `#[ignore]` so the local workspace check can run without a database.
 After the database target preflight, the PostgreSQL CI step selects those
 tests across all workspace test binaries. Before running them, it compares
 the selection with Nextest's inventory of ignored tests to catch omissions.
+Nextest runs up to four PostgreSQL tests at once so their pools and child
+processes share the disposable service's 100 connection slots. Nextest
+keeps its default parallelism for the rest of the suite.
 Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).

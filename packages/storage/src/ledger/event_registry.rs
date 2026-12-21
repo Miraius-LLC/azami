@@ -1102,20 +1102,22 @@ mod tests {
         run: impl FnOnce(Storage, sqlx::postgres::PgConnectOptions) -> Fut + Send + 'static,
     ) {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use sqlx::{Connection as _, PgConnection};
 
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL reader tests need a validated disposable database URL.");
-        let admin = crate::postgres::connect(&url).await.unwrap();
-        let database = postgres_fixture_name(&admin).await;
+        let options = url.parse::<PgConnectOptions>().unwrap();
+        let mut admin = PgConnection::connect_with(&options).await.unwrap();
+        let database = postgres_fixture_name(&mut admin).await;
         // The writer lock is scoped to a database, including across schemas.
         // Keep the deliberately blocked writer away from other test binaries.
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-            .execute(&admin)
+            .execute(&mut admin)
             .await
             .unwrap();
 
         let run = tokio::spawn({
-            let options = url.parse::<PgConnectOptions>().unwrap().database(&database);
+            let options = options.database(&database);
             async move {
                 #[expect(
                     clippy::disallowed_methods,
@@ -1136,7 +1138,7 @@ mod tests {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE {database} WITH (FORCE)"
         )))
-        .execute(&admin)
+        .execute(&mut admin)
         .await
         .unwrap();
         if let Err(error) = run {
@@ -1544,7 +1546,7 @@ mod tests {
             .unwrap();
     }
 
-    async fn postgres_fixture_name(admin: &sqlx::PgPool) -> String {
+    async fn postgres_fixture_name<'e>(admin: impl sqlx::postgres::PgExecutor<'e>) -> String {
         let name: String =
             sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
                 .fetch_one(admin)

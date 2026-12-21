@@ -257,8 +257,8 @@ fn check_postgres_test_targets() -> bool {
     ])
 }
 
-// PostgreSQL integration tests use the postgres_ prefix, regardless of binary.
-const POSTGRES_TEST_FILTER: &str = r"test(/(^|::)postgres_[^:]*$/)";
+// Select the tests that share the disposable PostgreSQL connection budget.
+const POSTGRES_TEST_FILTER: &str = "group(postgres)";
 const POSTGRES_TEST_ARGS: &[&str] = &[
     "--workspace",
     "--locked",
