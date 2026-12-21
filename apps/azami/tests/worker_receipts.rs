@@ -52,9 +52,9 @@ const RPC_DEADLINE_MS: u64 = 10_000;
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn foreground_worker_exposes_owned_delivery_until_its_relay_stops() {
+async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     use secrecy::ExposeSecret as _;
-    use std::process::Stdio;
+    use std::{fs, io::Write as _, os::unix::fs::symlink, process::Stdio};
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
         net::UnixStream,
@@ -144,9 +144,176 @@ async fn foreground_worker_exposes_owned_delivery_until_its_relay_stops() {
         "{}",
         std::fs::read_to_string(root.join("worker.log")).unwrap()
     );
-    std::fs::remove_file(&relay).unwrap();
-    assert!(probe().await.is_none());
+
+    // The native image is the shell itself. Its app-server script starts the
+    // real MCP peer and invokes the CLI as descendants of the same provider.
+    symlink("/bin/sh", root.join("codex")).unwrap();
+    fs::write(root.join("app-server"), r#"
+cd "$FIXTURE_ROOT" || exit 1
+exec 3<>operations 4<>mcp-input
+"$FIXTURE_AZAMI" --azami-owned-mcp <&4 >mcp-output 2>mcp-error &
+tool=$!
+(
+    while IFS= read -r operation <&3; do
+        case "$operation" in
+            targets) set -- target list ;;
+            create)
+                IFS= read -r target < target
+                set -- team create relay-fixture --formation formation.toml --seat "lead=leader@$target"
+                ;;
+            before-loss|after-loss)
+                IFS= read -r team < team
+                set -- team rename --team "$team" --name "$operation" --command-id "$operation"
+                ;;
+            *) exit 1 ;;
+        esac
+        "$FIXTURE_AZAMI" --lang en --json "$@" >"$operation.out" 2>"$operation.err"
+        printf '%s\n' "$?" >"$operation.done"
+    done
+) &
+commands=$!
+trap 'kill "$tool" "$commands" 2>/dev/null || :' EXIT
+while IFS= read -r request; do
+    case "$request" in
+        *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+        *'"method":"initialized"'*) ;;
+        *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"relay-fixture-thread"}}}' ;;
+        *'"method":"mcpServerStatus/list"'*)
+            printf '%s\n' '{"id":3,"result":{"data":[{"name":"azami_member","tools":{"task_list":{},"task_result":{}}}]}}'
+            ;;
+        *) exit 1 ;;
+    esac
+done
+"#).unwrap();
+    fs::write(
+        root.join("formation.toml"),
+        "version=1\nid='relay-fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .current_dir(root)
+            .args(["operations", "mcp-input"])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let mut operations = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("operations"))
+        .unwrap();
+    let log = fs::File::create(root.join("owner.log")).unwrap();
+    let mut owner = Command::new("/usr/bin/script")
+        .args([
+            "-q",
+            "-e",
+            "-c",
+            r#"exec "$FIXTURE_AZAMI" --lang en agent run codex"#,
+            "/dev/null",
+        ])
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("XDG_RUNTIME_DIR", root)
+        .env(
+            "PATH",
+            std::env::join_paths([root, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm")
+        .env("FIXTURE_ROOT", root)
+        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let log = || fs::read_to_string(root.join("owner.log")).unwrap_or_default();
+    timeout(Duration::from_secs(15), async {
+        while !log().contains("Codex conversation ready.") {
+            assert!(owner.try_wait().unwrap().is_none(), "{}", log());
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{}", log()));
+    let mut invoke = async |operation: &str| {
+        writeln!(operations, "{operation}").unwrap();
+        let exit = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(done) = fs::read_to_string(root.join(format!("{operation}.done")))
+                    && let Ok(exit) = done.trim().parse::<u8>()
+                {
+                    break exit;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{operation}: {}", log()));
+        let suffix = if exit == 0 { "out" } else { "err" };
+        let bytes = fs::read(root.join(format!("{operation}.{suffix}"))).unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!("{operation}: {error}: {}", String::from_utf8_lossy(&bytes))
+        });
+        (exit, response)
+    };
+    let (exit, targets) = invoke("targets").await;
+    assert_eq!(exit, 0, "{targets}");
+    let [target] = targets["result"]["targets"].as_array().unwrap().as_slice() else {
+        panic!("Expected one owned target: {targets}");
+    };
+    assert_eq!(target["is_self"], true);
+    fs::write(
+        root.join("target"),
+        format!("{}\n", target["target_id"].as_str().unwrap()),
+    )
+    .unwrap();
+    let (exit, team) = invoke("create").await;
+    assert_eq!(exit, 0, "{team}");
+    fs::write(
+        root.join("team"),
+        format!("{}\n", team["result"]["team_id"].as_str().unwrap()),
+    )
+    .unwrap();
+    let (exit, renamed) = invoke("before-loss").await;
+    assert_eq!(exit, 0, "{renamed}");
+    let storage = Storage::connect(&database_url).await.unwrap();
+    let before = azami_storage::test_fixtures::fixture_ledger_write_counts(&storage)
+        .await
+        .unwrap();
+
+    fs::remove_file(&relay).unwrap();
+    let (exit, refusal) = invoke("after-loss").await;
+    assert_ne!(exit, 0, "{refusal}");
+    assert!(refusal.get("code").is_some(), "{refusal}");
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_ledger_write_counts(&storage)
+            .await
+            .unwrap(),
+        before
+    );
     assert!(worker.try_wait().unwrap().is_none());
+    assert!(owner.try_wait().unwrap().is_none());
+    owner
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/exit\r")
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(10), owner.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success(),
+        "{}",
+        log()
+    );
     worker.kill().await.unwrap();
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
