@@ -34,8 +34,9 @@ date = "2026-12-21"
 topic = "server"
 trial_kind = "latency"
 title = "Wake eligible recovery and Message offers between scans"
-status = "Adopted"
-reason = "Matched SQLite medians fell from 2007.006 to 1004.283 ms for the first check, from 996.029 ms to an offer available by Ready response, and from 1002.438 to 1.816 ms for the second notice."
+status = "On hold"
+reason = "The Ready result wake is retained. Review found a Worker capacity issue in accelerated notices and required one bounded, registration-ordered recovery scan."
+revisit_when = "Recheck the recovery timings after preserving scan order and retest notices after adding Worker capacity accounting."
 anchor = "linux-wake-comparison"
 
 [[trials]]
@@ -43,8 +44,9 @@ date = "2026-12-21"
 topic = "server"
 trial_kind = "latency"
 title = "Wake a committed first Message notice through the Worker"
-status = "Adopted"
-reason = "Median write to provider input fell from 929.5 to 51.5 ms. Registration to reservation fell from 887.5 to 4.5 ms."
+status = "On hold"
+reason = "Median write to provider input fell from 929.5 to 51.5 ms. The pacing change waits for Worker capacity accounting."
+revisit_when = "Repeat the fixture after constraining notice offers to available Worker slots and confirm at least four pending notices do not cause capacity retries."
 anchor = "first-message-through-the-worker"
 
 [[trials]]
@@ -398,3 +400,28 @@ binding, attempt and notice deadline. An absent subscription, lost wake
 or uncertain commit still has durable periodic discovery. On the retained
 Ledger branch the wake is attached to the legacy pending notice on the
 success path. The direct-delivery path already pushes after the write.
+
+## Review disposition
+
+The recovery candidate now uses the first-check deadline to wake normal
+discovery. The scanner selects both initial checks and retries through
+the same registration-ordered pages. When the cursor is already at an
+empty tail, a due first check can wrap to one page at the start. A page
+still examines at most 32 registrations and replays each Team once.
+The previous per-Delivery recheck has been removed.
+
+The Message timings above remain evidence for that measured revision.
+The candidate restores the earlier Message scan interval, including
+the first Message after commit. The current Worker queue has three
+pending notice slots. Sending all discovered notices on consecutive
+stream pulls can exceed those slots while a Task input occupies the
+Worker, causing a capacity deferral and retry delay. Shortening the
+interval requires accounting for actual Worker slots and returning
+them when the existing receipt or verified non-input outcome allows
+another notice. A full Worker, including at least four pending notices
+during Task input, is a separate acceptance fixture for that change.
+
+The Ready-only candidate on the retained Ledger base is `295f0da3b`.
+It signals a committed successor on the original generation's watch.
+The other recovery changes are separate. The measurements in the
+previous sections belong to their recorded commits.

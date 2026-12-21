@@ -4,6 +4,92 @@ use super::{
 };
 
 #[tokio::test]
+async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let team = "team";
+    seed(&storage, team, &binding, false).await;
+    let member = MemberId("member".into());
+    for index in 0..=32 {
+        let task = TaskId(format!("task:{index}"));
+        let delivery = DeliveryId(format!("delivery:{index}"));
+        append_events(
+            &storage,
+            team,
+            &binding,
+            [
+                (
+                    format!("issue-{index}"),
+                    RunTransition::IssueTask {
+                        by: member.clone(),
+                        task: Task {
+                            id: task.clone(),
+                            member: member.clone(),
+                            summary: "Check once".into(),
+                            touching: vec![],
+                            acceptance: vec!["One result".into()],
+                        },
+                    },
+                ),
+                (
+                    delivery.0.clone(),
+                    RunTransition::RegisterDelivery {
+                        delivery: delivery.clone(),
+                        task: task.clone(),
+                        destination: binding.clone(),
+                    },
+                ),
+                (
+                    format!("defer-{index}"),
+                    RunTransition::DeferDelivery {
+                        delivery,
+                        generation: None,
+                        reason: DeliveryDeferralReason::WorkerUnavailable,
+                    },
+                ),
+            ],
+        )
+        .await;
+        if index < 32 {
+            append_events(
+                &storage,
+                team,
+                &binding,
+                [(
+                    format!("cancel-{index}"),
+                    RunTransition::CancelTask {
+                        task,
+                        reason: "Cancelled before its check".into(),
+                    },
+                )],
+            )
+            .await;
+        }
+    }
+    let mut skipped = HashSet::new();
+    let (page, restores) =
+        counted(storage.deferred_delivery_candidates(&binding.node_id, 0, &mut skipped)).await;
+    let (cursor, page) = page.unwrap();
+    assert_eq!(restores, 1);
+    assert!(page.is_empty());
+    assert!(cursor > 0);
+    let (page, restores) =
+        counted(storage.deferred_delivery_candidates(&binding.node_id, cursor, &mut skipped)).await;
+    let (_, page) = page.unwrap();
+    assert_eq!(restores, 1);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].delivery.0, "delivery:32");
+}
+
+#[tokio::test]
 async fn candidate_pages_restore_each_team_once_in_registration_order() {
     let storage = Storage::connect("sqlite://:memory:").await.unwrap();
     storage

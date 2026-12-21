@@ -21,18 +21,12 @@ pub(super) struct DeferredRecovery {
     cursor: i64,
     checks: u64,
     due: HashMap<DeliveryId, (Instant, u32)>,
-    first_checks: VecDeque<FirstRecoveryCheck>,
-}
-
-struct FirstRecoveryCheck {
-    due: Instant,
-    run: RunId,
-    delivery: DeliveryId,
+    next_first_check: Option<Instant>,
 }
 
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
-        self.first_checks.iter().map(|check| check.due).min()
+        self.next_first_check
     }
 }
 
@@ -175,22 +169,23 @@ impl WorkerConnections {
                 owned_offer_revision(&check.candidate.destination, &check.revision);
             offer
         });
-        let published = {
+        let ready = {
             let mut checks = self.recovery_checks.lock().unwrap();
             if let Some(current) = checks.get_mut(node)
                 && current.id == id
                 && current.generation == generation
                 && (offer.is_some() || current.result.is_none())
             {
+                let ready = offer.is_some();
                 current.result = Some(offer);
                 current.processing = false;
-                true
+                ready
             } else {
                 false
             }
         };
-        if published && let Ok(connection) = current(&mut self.nodes(), node, generation) {
-            connection.observations_changed.send_modify(|_| {});
+        if ready && let Ok(connection) = current(&mut self.nodes(), node, generation) {
+            connection.observations_changed.send_replace(());
         }
         DropGuard::dismiss(completion);
         Ok(())
@@ -257,48 +252,26 @@ impl DeliveryRecovery {
             });
             return Ok(Some(offer));
         }
-        // The regular cursor may have advanced past this page. Re-read only
-        // the scheduled Delivery before publishing its first check.
-        // When several deadlines have passed, retain the scan's discovery
-        // order even if an older Delivery had a longer reconstructed delay.
-        while let Some(index) = self
+        let first_check_due = self
             .deferred
-            .first_checks
-            .iter()
-            .position(|check| check.due <= now)
-        {
-            let check = self
-                .deferred
-                .first_checks
-                .remove(index)
-                .expect("due first check");
-            if self
-                .deferred
-                .due
-                .get(&check.delivery)
-                .is_none_or(|(_, checks)| *checks != 0)
-            {
-                continue;
-            }
-            if let Some(candidate) = self
-                .storage
-                .deferred_delivery_candidate(check.run, check.delivery, &mut self.unreadable_teams)
-                .await
-                .map_err(recovery_error)?
-                && let Some(offer) = self.check_deferred_candidate(candidate, now).await?
-            {
-                return Ok(Some(offer));
-            }
-        }
-        let (cursor, candidates) = self
+            .next_first_check
+            .take_if(|deadline| *deadline <= now)
+            .is_some();
+        let start = self.deferred.cursor;
+        let (mut cursor, mut candidates) = self
             .storage
-            .deferred_delivery_candidates(
-                &self.node,
-                self.deferred.cursor,
-                &mut self.unreadable_teams,
-            )
+            .deferred_delivery_candidates(&self.node, start, &mut self.unreadable_teams)
             .await
             .map_err(recovery_error)?;
+        // An empty tail page has no Teams to replay. Wrap once when a first
+        // check is due, then use the same bounded scan and selection order.
+        if first_check_due && cursor == 0 && start != 0 {
+            (cursor, candidates) = self
+                .storage
+                .deferred_delivery_candidates(&self.node, 0, &mut self.unreadable_teams)
+                .await
+                .map_err(recovery_error)?;
+        }
         self.deferred.cursor = cursor;
         for candidate in candidates {
             if let Some(offer) = self.check_deferred_candidate(candidate, now).await? {
@@ -324,11 +297,6 @@ impl DeliveryRecovery {
                     } else {
                         1
                     });
-                self.deferred.first_checks.push_back(FirstRecoveryCheck {
-                    due,
-                    run: candidate.run.clone(),
-                    delivery: candidate.delivery.clone(),
-                });
                 (due, 0)
             });
         self.connections.recovery_schedule.lock().unwrap().insert(
@@ -338,6 +306,10 @@ impl DeliveryRecovery {
                     .unwrap_or(i64::MAX),
         );
         if now < due.0 {
+            if due.1 == 0 && candidate.last_outcome.is_none() {
+                let wake = self.deferred.next_first_check;
+                self.deferred.next_first_check = Some(wake.map_or(due.0, |wake| wake.min(due.0)));
+            }
             return Ok(None);
         }
         let Some(revision) = self

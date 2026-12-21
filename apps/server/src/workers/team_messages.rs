@@ -114,13 +114,12 @@ impl WorkerTransport {
                             consume,
                         )
                         .await
-                        .map(|receipt| self.committed_announcement(receipt))
+                        .map(|receipt| self.wire_announcement(receipt))
                 } else {
                     self.storage
                         .submit_entry_message(scope, &request.command_id, &request.body, consume)
                         .await
                         .map(|receipt| {
-                            self.wake_pending_notice(&receipt.notice);
                             WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
                         })
                 };
@@ -171,7 +170,7 @@ impl WorkerTransport {
                         .then_some(())
                         .ok_or_else(invalid_input)
                 })?;
-                self.committed_announcement(
+                self.wire_announcement(
                     self.storage
                         .submit_announcement(
                             AnnouncementScope::Operator(&proof.operator),
@@ -272,19 +271,6 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
-    fn wake_pending_notice(&self, notice: &MessageNotice) {
-        if let MessageNotice::Pending { destination, .. } = notice {
-            self.connections.message_committed(&destination.node_id);
-        }
-    }
-
-    fn committed_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
-        for recipient in &receipt.recipients {
-            self.wake_pending_notice(&recipient.notice);
-        }
-        self.wire_announcement(receipt)
-    }
-
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
