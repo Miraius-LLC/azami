@@ -1490,33 +1490,7 @@ impl Storage {
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice)) = row else {
-                let withdraw_notice = if state == "handed_off"
-                    && let Some(placement) = placement
-                {
-                    // The prior commit may have succeeded without an acknowledgement.
-                    // Retry the withdrawal without rewriting the confirmed outcome.
-                    query!(&mut tx, |conn| {
-                        sqlx::query_scalar::<_, bool>(
-                            "SELECT EXISTS (
-                                 SELECT 1 FROM azami_direct_deliveries original
-                                 JOIN azami_delivery_seats s USING (team_id, member_id)
-                                 JOIN azami_direct_deliveries notice ON notice.delivery_id = $2
-                                 WHERE original.delivery_id = $1 AND original.kind = 'message'
-                                   AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
-                                   AND s.node_id = $3 AND s.window_id = $4 AND s.placement_event_id = $5
-                                   AND notice.state = 'waiting' AND notice.offer_route = 'direct')",
-                        )
-                        .bind(delivery)
-                        .bind(&notice)
-                        .bind(node)
-                        .bind(window)
-                        .bind(placement)
-                        .fetch_one(conn)
-                    })?
-                } else {
-                    false
-                };
-                return Ok((false, None, withdraw_notice));
+                return Ok((false, None, false));
             };
             if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
                 && let Some(reason) = failure
@@ -1544,6 +1518,42 @@ impl Storage {
             return Err(MessageError::CommitUnknown);
         }
         Ok(outcome)
+    }
+
+    /// Verify that an authenticated direct offer is already confirmed.
+    /// The result includes whether its outstanding failure notice needs withdrawal.
+    /// # Errors
+    /// Returns a storage error if the committed outcome cannot be read.
+    pub async fn confirmed_direct_message_offer(
+        &self,
+        delivery: &str,
+        node: &str,
+        window: &str,
+        placement: &str,
+    ) -> Result<Option<bool>, MessageError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = query!(&mut tx.0, |conn| {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                     SELECT 1 FROM azami_direct_deliveries notice
+                     WHERE notice.delivery_id = $2 AND notice.state = 'waiting'
+                       AND notice.offer_route = 'direct')
+                 FROM azami_direct_deliveries original
+                 JOIN azami_delivery_seats s USING (team_id, member_id)
+                 WHERE original.delivery_id = $1 AND original.kind = 'message'
+                   AND original.offer_route = 'direct'
+                   AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
+                   AND s.node_id = $3 AND s.window_id = $4 AND s.placement_event_id = $5",
+            )
+            .bind(delivery)
+            .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
+            .bind(node)
+            .bind(window)
+            .bind(placement)
+            .fetch_optional(conn)
+        });
+        tx.finish(Ok(())).await?;
+        result
     }
 }
 

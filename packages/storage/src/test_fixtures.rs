@@ -421,6 +421,29 @@ pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64),
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
+/// Place the direct notice sender on the second Node in the delivery fixture.
+/// # Errors
+/// Returns a Ledger error if the fixture projection cannot be updated.
+pub async fn place_direct_notice_sender_on_test_node(storage: &Storage) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let sql = "UPDATE azami_delivery_seats
+               SET node_id = 'sender-node', pane_id = 'sender-pane',
+                   session_id = 'sender-session', window_id = 'other-sender-window'
+               WHERE team_id = 'a' AND member_id = 'leader'";
+    let changed = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql)
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+    };
+    assert_eq!(changed.map_err(|_| LedgerError::Write)?, 1);
+    tx.finish(Ok(())).await
+}
+
 /// Replace the first Event's schema version in a disposable Team and return its prior value.
 ///
 /// # Errors

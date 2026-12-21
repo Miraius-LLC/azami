@@ -1185,7 +1185,7 @@ impl DirectDeliveryService for WorkerTransport {
         else {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         };
-        let (recorded, pending, withdraw_notice) = self
+        let outcome = self
             .storage
             .record_direct_message_outcome(
                 delivery,
@@ -1194,8 +1194,26 @@ impl DirectDeliveryService for WorkerTransport {
                 (origin, &digest),
                 outcome,
             )
-            .await
-            .map_err(team_messages::message_error)?;
+            .await;
+        let (recorded, pending, withdraw_notice) = match outcome {
+            Ok((false, None, false))
+            | Err(azami_storage::messages::MessageError::CommitUnknown)
+                if message && !failed =>
+            {
+                // The Worker may leave after an unknown commit. Check while
+                // the original offer is still under this dispatch gate.
+                if let Ok(Some(withdraw_notice)) = self
+                    .storage
+                    .confirmed_direct_message_offer(delivery, &node, window, &placement)
+                    .await
+                {
+                    (true, None, withdraw_notice)
+                } else {
+                    outcome.map_err(team_messages::message_error)?
+                }
+            }
+            outcome => outcome.map_err(team_messages::message_error)?,
+        };
         if queued {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         }

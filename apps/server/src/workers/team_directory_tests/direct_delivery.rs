@@ -1599,15 +1599,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         )
         .await
     };
-    storage.lose_next_prepared_commit_acknowledgement();
-    let lost = settle(started.direct_offer_reference.as_deref()).await;
-    let diagnostic: serde_json::Value =
-        serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
-    assert_eq!(diagnostic["message"], "message_commit_unknown");
-    assert_eq!(
-        lookup(&independent_message).await.delivery_stage.as_deref(),
-        Some("handed_off"),
-    );
     settle(Some("not-the-current-offer"))
         .await
         .error_for_status()
@@ -2248,6 +2239,155 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     .await
     .error_for_status()
     .unwrap();
+
+    let message = send("run:b", "History confirms input without a start hook").await;
+    let original = next_for(&mut final_worker, &format!("delivery:{message}")).await;
+
+    let mut sender = Box::pin(sender_node_for_notice(&fixture)).await;
+    report_with_reference(
+        "final-worker",
+        &original.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::InputUnknown,
+        "The queue accepted the input but its pickup is unknown.",
+        original.direct_offer_reference.as_deref(),
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let notice = next_for(
+        &mut sender,
+        &format!("non-delivery:{}", original.delivery_id),
+    )
+    .await;
+    assert_eq!(notice.pane_id, "sender-pane");
+    drop(final_worker);
+    let mut recipient = connect("history-worker");
+    observe(
+        "history-worker",
+        1,
+        &original.pane_id,
+        &original.expected_session_id,
+        "recipient-window",
+    )
+    .await;
+    let history = next_for(&mut recipient, &original.delivery_id).await;
+    assert!(history.retransmission);
+    let counts = azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+        .await
+        .unwrap();
+
+    storage.lose_next_prepared_commit_acknowledgement();
+    // The Worker sends a single successful history outcome. There is no hook
+    // and no retry of this RPC, even when the commit acknowledgement is lost.
+    report_with_reference(
+        "history-worker",
+        &history.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+        history.direct_offer_reference.as_deref(),
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let withdrawal = next_for(&mut sender, &notice.delivery_id).await;
+    assert_eq!(
+        withdrawal.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+            .await
+            .unwrap(),
+        counts,
+    );
+    transport
+        .push_direct_node("sender-node", Some("sender-pane"))
+        .await;
+    transport
+        .push_direct_node("node", Some(&original.pane_id))
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), sender.next())
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), async {
+            while let Some(Ok(offer)) = recipient.next().await {
+                assert_ne!(offer.delivery_id, original.delivery_id);
+            }
+        })
+        .await
+        .is_err()
+    );
+}
+
+async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    storage
+        .create_worker_pairing(
+            "sender-node",
+            &fixture.origin,
+            &[19; 32],
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(&fixture.origin, &[19; 32], &super::digest("sender-worker"))
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "sender-node",
+        "sender-generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let sender = transport
+        .connections
+        .subscribe("sender-node", "sender-generation")
+        .unwrap();
+    azami_storage::test_fixtures::place_direct_notice_sender_on_test_node(storage)
+        .await
+        .unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "sender-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: "sender-generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "sender-pane".into(),
+                            window_id: Some("other-sender-window".into()),
+                            session: ObservedSession {
+                                session_id: "sender-session".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    sender
 }
 
 async fn next_for(stream: &mut ServiceStream<Delivery>, delivery_id: &str) -> Delivery {
