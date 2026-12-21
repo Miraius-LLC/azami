@@ -1665,18 +1665,24 @@ async fn run_command(
                 },
         } => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !json && team.is_none() {
+            let terminal = {
                 #[cfg(feature = "bundled-herdr")]
-                let pane = azami_plugin_herdr::current_unix_pane().await;
+                let pane = if json {
+                    None
+                } else {
+                    azami_plugin_herdr::current_unix_pane().await
+                };
                 #[cfg(not(feature = "bundled-herdr"))]
                 let pane = None;
-                if !arguments.is_empty() || pane.is_some() {
-                    return managed_codex::run(arguments, pane).await.map_err(|error| {
-                        Failure::AgentLaunch {
-                            diagnostic: error.to_string(),
-                        }
+                pane
+            };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if !json && team.is_none() && (!arguments.is_empty() || terminal.is_some()) {
+                return managed_codex::run(arguments, terminal)
+                    .await
+                    .map_err(|error| Failure::AgentLaunch {
+                        diagnostic: error.to_string(),
                     });
-                }
             }
             if !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
@@ -1689,7 +1695,15 @@ async fn run_command(
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            owned_codex::run(json, language, selection)
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let target = terminal.map(|(_, target)| target);
+            #[cfg(windows)]
+            let target = cfg!(feature = "bundled-herdr")
+                .then(|| std::env::var("HERDR_PANE_ID").ok())
+                .flatten()
+                .filter(|id| !id.is_empty())
+                .map(TargetId);
+            owned_codex::run(json, language, selection, target)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),

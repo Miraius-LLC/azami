@@ -712,36 +712,28 @@ pub(crate) struct Launch {
 impl Launch {
     pub(crate) async fn from_environment(
         selection: FormationEntryActor,
+        target: Option<azami_plugin::TargetId>,
     ) -> std::io::Result<Option<Self>> {
         let require_seat = !selection.team_id.is_empty();
-        let resolved = Self::for_supported_worker(selection).await?;
+        let resolved = Self::for_supported_worker(selection, target).await?;
         if require_seat && resolved.is_none() {
             return Err(std::io::ErrorKind::NotConnected.into());
         }
         Ok(resolved)
     }
 
-    async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
+    async fn for_supported_worker(
+        selection: FormationEntryActor,
+        target: Option<azami_plugin::TargetId>,
+    ) -> std::io::Result<Option<Self>> {
         use std::io;
-        #[cfg(windows)]
-        let pane = cfg!(feature = "bundled-herdr")
-            .then(|| std::env::var("HERDR_PANE_ID").ok())
-            .flatten()
-            .filter(|pane| !pane.is_empty());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let pane = {
-            #[cfg(feature = "bundled-herdr")]
-            let pane = azami_plugin_herdr::current_unix_pane()
-                .await
-                .map(|(_, target)| target.0);
-            #[cfg(not(feature = "bundled-herdr"))]
-            let pane: Option<String> = None;
-            pane.or_else(|| {
-                azami_worker::claude::native_foreground(std::process::id())
-                    .map(|(target, _)| target.0)
-            })
+        let target = target.or_else(|| {
+            azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target)
+        });
+        let Some(pane) = target.map(|target| target.0) else {
+            return Ok(None);
         };
-        let Some(pane) = pane else { return Ok(None) };
         #[cfg(unix)]
         let (endpoint, program) = {
             let Ok(receipt) =
