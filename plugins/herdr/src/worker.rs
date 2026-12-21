@@ -737,6 +737,7 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
         default_socket: None,
         refresh: Arc::default(),
         owned: Default::default(),
+        codex_thread: None,
     };
     let identity = NativeSessionIdentity {
         target: azami_plugin::TargetId("pane".into()),

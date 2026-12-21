@@ -2427,6 +2427,7 @@ mod tests {
         let mut pane = PaneObservation {
             target: TargetId("pane".into()),
             window_id: Some(window),
+            workspace_id: None,
             label: None,
             session: Some(SessionObservation {
                 window_rebind_verified: false,
