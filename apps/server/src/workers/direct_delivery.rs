@@ -465,15 +465,43 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
-        if let Some(render) = self.window_task_notice_renderer
-            && let Err(error) = self
-                .storage
-                .address_pending_window_notices(node, pane, render)
-                .await
-        {
-            tracing::warn!(%error, "Could not address pending window loss notices");
+        let dispatcher = self.direct_dispatcher();
+        dispatcher.push_node(node, pane, None).await;
+        if let Some(render) = self.window_task_notice_renderer {
+            let node = node.to_owned();
+            let pane = pane.map(str::to_owned);
+            tokio::spawn(async move {
+                #[cfg(test)]
+                {
+                    let gate = dispatcher
+                        .state
+                        .before_pending_window_notice
+                        .lock()
+                        .unwrap()
+                        .take();
+                    if let Some(gate) = gate {
+                        let (release, wait) = tokio::sync::oneshot::channel();
+                        if gate.send(release).is_ok() {
+                            let _ = wait.await;
+                        }
+                    }
+                }
+                match dispatcher
+                    .storage
+                    .address_pending_window_notices(&node, pane.as_deref(), render)
+                    .await
+                {
+                    Ok(recipients) => {
+                        for recipient in recipients {
+                            dispatcher.push_to(&recipient, None).await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not address pending window loss notices");
+                    }
+                }
+            });
         }
-        self.direct_dispatcher().push_node(node, pane, None).await;
     }
 
     fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -505,6 +533,9 @@ pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
         Mutex<HashMap<(RunId, MemberId), Option<crate::AdmittedRequest>>>,
     pub(super) logged_malformed: Mutex<HashSet<String>>,
+    #[cfg(test)]
+    pub(super) before_pending_window_notice:
+        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]

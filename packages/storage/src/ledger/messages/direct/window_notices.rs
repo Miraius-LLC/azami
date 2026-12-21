@@ -248,7 +248,7 @@ impl Storage {
         node: &str,
         pane: Option<&str>,
         render: WindowTaskNoticeRenderer,
-    ) -> Result<(), MessageError> {
+    ) -> Result<Vec<MessageEndpoint>, MessageError> {
         let cutoff =
             crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
         let mut read = self.begin_ledger_read().await?;
@@ -265,26 +265,37 @@ impl Storage {
             .fetch_all(conn)
         });
         let teams = read.finish(teams.map_err(|_| LedgerError::Read)).await?;
-        if teams.is_empty() {
-            return Ok(());
+        // Warm only the committed histories for potential recipients before taking
+        // the writer. Ordinary Member seats on this Node do not prove eligibility.
+        let mut ready = Vec::new();
+        for team in teams.into_iter().map(RunId) {
+            if self
+                .with_run_history(&team, |run, _| coordinator_at(run, node, pane).is_some())
+                .await?
+                == Some(true)
+            {
+                ready.push(team);
+            }
+        }
+        if ready.is_empty() {
+            return Ok(Vec::new());
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
-            for team in teams.into_iter().map(RunId) {
-                let Some((run, _)) = load_team(&mut tx.0, &team).await? else {
+            let mut recipients = Vec::new();
+            for team in ready {
+                let Some(history) = self
+                    .writer_histories
+                    .snapshot(&mut tx.0, &team, None)
+                    .await?
+                else {
                     continue;
                 };
-                let Some(coordinator) = seated_coordinator(&run) else {
+                let run = history.projection()?;
+                let Some(coordinator) = coordinator_at(run, node, pane) else {
                     continue;
                 };
-                let binding = run.seat_binding(coordinator).expect("seated coordinator");
-                if run.is_ended()
-                    || binding.node_id != node
-                    || pane.is_some_and(|pane| pane != binding.pane_id)
-                {
-                    continue;
-                }
                 let pending = query!(&mut tx, |conn| {
                     sqlx::query_as::<_, PendingNotice>(
                         "SELECT command_id, member_id, observed_ms, task_count, task_ids
@@ -295,11 +306,12 @@ impl Storage {
                     .bind(now - BODY_MS)
                     .fetch_all(conn)
                 })?;
+                let mut addressed = None;
                 for notice in pending {
-                    if address(&mut tx, &run, coordinator, &notice, now, render)
-                        .await?
-                        .is_some()
+                    if let Some(recipient) =
+                        address(&mut tx, run, coordinator, &notice, now, render).await?
                     {
+                        addressed = Some(recipient);
                         execute!(&mut tx, |conn| {
                             sqlx::query(
                                 "DELETE FROM azami_pending_window_notices WHERE command_id = $1",
@@ -309,12 +321,20 @@ impl Storage {
                         })?;
                     }
                 }
+                recipients.extend(addressed);
             }
-            Ok(())
+            Ok(recipients)
         }
         .await;
         finish(tx, result, true).await
     }
+}
+
+fn coordinator_at<'a>(run: &'a Run, node: &str, pane: Option<&str>) -> Option<&'a MemberId> {
+    let coordinator = seated_coordinator(run)?;
+    let binding = run.seat_binding(coordinator)?;
+    (!run.is_ended() && binding.node_id == node && pane.is_none_or(|pane| pane == binding.pane_id))
+        .then_some(coordinator)
 }
 
 fn seated_coordinator(run: &Run) -> Option<&MemberId> {
