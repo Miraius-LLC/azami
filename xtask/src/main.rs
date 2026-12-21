@@ -269,6 +269,45 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The compatibility test launches this server in a child test process.
+    (
+        "azami::shared_entry_compat",
+        "serve_fixture_with_bound_listeners",
+    ),
+    // The burst trial is a manual measurement, separate from its normal assertions.
+    (
+        "azami-server",
+        "workers::tests::capacity::twelve_task_capacity_burst_trial",
+    ),
+    // These native terminal cases require external PTY fixtures.
+    (
+        "azami-worker",
+        "claude::terminal::tests::native_terminal_observer_requires_pty_master_hangup",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_cannot_receive_direct_delivery",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::an_unreadable_pin_delivers_once_to_the_current_conversation",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::unavailable_pin_storage_does_not_stop_delivery",
+    ),
     // These process matrices require pinned binaries outside the CI checkout.
     (
         "azami::shared_entry_compat",

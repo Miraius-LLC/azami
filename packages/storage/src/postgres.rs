@@ -680,7 +680,14 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_pending_window_notices")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0,
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_ledger_events")
                 .fetch_one(&pool)
@@ -866,7 +873,7 @@ mod tests {
             migrate(&pool, None).await.unwrap();
             let latest = history().await.unwrap();
             assert_eq!(&latest[..applied.len()], applied);
-            assert_eq!(latest.last().unwrap().0, 19);
+            assert_eq!(latest.last().unwrap().0, 20);
             assert_eq!(events().await.unwrap(), original);
             migrate(&pool, startup()).await.unwrap();
         }
