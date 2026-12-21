@@ -2498,6 +2498,22 @@ mod tests {
     async fn stale_seating_notices_coalesce_into_one_immediate_observation() {
         use azami_plugin::{SubmissionOutcome, WorkerHost};
 
+        async fn serve_observation(listener: &UnixListener, pane: Value) {
+            serve_snapshot(listener, pane.clone()).await;
+            serve_snapshot(listener, pane).await;
+            let mut wire = accept(listener).await;
+            let request = wire.frame().await.unwrap();
+            assert_eq!(request["method"], "pane.process_info");
+            send(
+                &mut wire,
+                json!({"id": request["id"], "result": {
+                    "type": "pane_process_info", "process_info": {"pane_id": "pane",
+                    "foreground_processes": []}
+                }}),
+            )
+            .await;
+        }
+
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -2507,7 +2523,7 @@ mod tests {
         let initial = json!({"pane_id":"pane", "terminal_id":"terminal"});
         let fixture = async {
             let subscription = accept_subscription(&listener).await;
-            serve_snapshot(&listener, initial.clone()).await;
+            serve_observation(&listener, initial).await;
             subscription
         };
         let (observation, _subscription) = tokio::join!(host.observe(), fixture);
@@ -2535,7 +2551,7 @@ mod tests {
                     let (mut wire, request) = accept_snapshot(&listener).await;
                     reply_snapshot(&mut wire, &request, vec![after.clone()]).await;
                 }
-                serve_snapshot(&listener, after).await;
+                serve_observation(&listener, after).await;
             };
             let worker = async {
                 for _ in 0..3 {
