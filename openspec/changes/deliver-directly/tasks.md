@@ -10,6 +10,7 @@
 - [ ] 1.6 Tell the sender about non-delivery
 - [ ] 1.7 Retry in the same window, and send again when it closes before the turn starts
 - [ ] 1.8 Accept reads, Messages, and Reports while observations refresh
+- [ ] 1.9 Verify that removing a duplicate observation wakes a waiting Message once, including controls for an ordinary return and a different window at the same pane address
 
 ## 2. Tasks and Reports
 

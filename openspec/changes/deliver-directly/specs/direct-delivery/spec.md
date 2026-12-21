@@ -68,6 +68,14 @@ told once with the reason.
 - **THEN** the write receipt says that the item is waiting
 - **AND** the item is sent when the window returns
 
+#### Scenario: A duplicate observation disappears
+
+- **WHEN** two panes temporarily report the same window ID for a waiting item
+- **THEN** the item stays waiting while the window match is ambiguous
+- **AND** removing the duplicate wakes the original item when the surviving pane is unchanged
+- **AND** the item is offered once to the surviving window without a resend or reconnection
+- **AND** reusing the pane address with a different window ID does not wake that item
+
 #### Scenario: A temporary failure ends in the same window
 
 - **WHEN** both routes fail and the window later accepts input without changing

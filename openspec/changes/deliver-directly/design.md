@@ -21,8 +21,10 @@ stored body, a state, and the time and reason of the last outcome. The state is
 when it sends, so reseating a Member redirects waiting items.
 
 When a Worker connects, or a Member's window appears or changes, the Server
-sends the waiting rows for that window, oldest first. The Worker submits one
-item at a time per window, and different windows proceed independently. While
+sends the waiting rows for that window, oldest first. If several panes report the
+same window, the change that restores a unique match wakes its waiting rows,
+even when the surviving pane's observation is unchanged. The Worker submits
+one item at a time per window, and different windows proceed independently. While
 the window exists, the Worker keeps retrying an item that failed, with a short
 growing delay. The failure does not hold back later items for that window.
 
