@@ -5898,6 +5898,8 @@ fn connect_commit_recovery_fixture(
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.into(),
         ],
     );
     let deliveries = transport

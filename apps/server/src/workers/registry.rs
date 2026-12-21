@@ -1037,6 +1037,9 @@ impl WorkerConnections {
                             TaskOfferDispatch::Queued
                         };
                     }
+                    Ok(_) if ExternalSession::classify(&destination.session_id).is_native() => {
+                        DeliveryDeferralReason::ObservationUnavailable
+                    }
                     Ok(_) => DeliveryDeferralReason::BindingChanged,
                     Err(reason) => reason,
                 }

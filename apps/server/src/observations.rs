@@ -307,10 +307,9 @@ impl ObservationProjection {
     }
 
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
-        !self.current
-            || matches!(self.pane(pane_id), PaneView::Current(pane)
-            if pane.observation.owned_launch.is_none()
-                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only || (self.stock_codex_retired && session.is_stock_codex())))
+        !matches!(self.pane(pane_id), PaneView::Current(pane)
+            if pane.observation.owned_launch.is_some()
+                || pane.observation.can_seat_or_deliver(self.stock_codex_retired))
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
