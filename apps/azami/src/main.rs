@@ -3794,10 +3794,7 @@ async fn run_worker(
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             let notices = worker_notices::WorkerNotices::new(json, language);
             build_identity::log("worker");
-            #[cfg(all(
-                feature = "bundled-herdr",
-                any(target_os = "macos", target_os = "linux")
-            ))]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let client = client.with_owned_task_delivery(_owned_relay.is_some());
             let result = worker_output
                 .run(&notices, async {

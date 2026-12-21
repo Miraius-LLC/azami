@@ -58,6 +58,16 @@ env = {
 steps = {}
 issued = set()
 lock = threading.Lock()
+first_task_summary = "Fresh terminal fixture: return the sum of 2 and 2"
+first_task_command = "native-owned-fixture-task"
+first_task_id = f"task:{first_task_command}"
+first_task_prompt = f"Read your assigned Task {first_task_id} "
+automatic_task_marker = "FIRST-TASK"
+inbox_path = root / "first-task-inbox.json"
+steps[automatic_task_marker] = (
+    shlex.join([str(azami), "--json", "task", "list", "--team", "fixture"])
+    + f" > {shlex.quote(str(inbox_path))}"
+)
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -74,7 +84,11 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        markers = re.findall(r"FIXTURE-STEP-[A-Z-]+", json.dumps(body.get("input", [])))
+        inputs = body.get("input", [])
+        markers = re.findall(r"FIXTURE-STEP-[A-Z-]+", json.dumps(inputs))
+        if any(isinstance(item, dict) and item.get("role") == "user"
+               and first_task_prompt in json.dumps(item) for item in inputs):
+            markers.append(automatic_task_marker)
         with lock:
             marker = next((key for key in reversed(markers) if key in steps and key not in issued), None)
             if marker is not None:
@@ -246,9 +260,9 @@ try:
     for name in ("lead", "reviewer"):
         until(lambda: "Codex conversation ready." in (root / f"{name}.log").read_text(errors="replace"), f"{name} launch")
     first = step(lead, "LEAD-TARGET", "target", "list")
-    second = step(reviewer, "REVIEWER-TARGET", "target", "list")
-    own = lambda result: [row["target_id"] for row in result["result"]["targets"] if row["is_self"]]
-    [lead_target], [reviewer_target] = own(first), own(second)
+    targets = first["result"]["targets"]
+    [lead_target] = [row["target_id"] for row in targets if row["is_self"]]
+    [reviewer_target] = [row["target_id"] for row in targets if not row["is_self"]]
     assert lead_target != reviewer_target
     formation = project / "formation.toml"
     formation.write_text("version=1\nid='fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n[[roles]]\nid='reviewer'\n")
@@ -268,20 +282,45 @@ try:
     assert cli(*create, check=False).returncode != 0, "a caller outside Codex created a Team"
     assert ledger_counts() == before, "refused creation changed the Ledger"
     step(lead, "TEAM", *create)
-    for fd, role, target in ((lead, "lead", lead_target), (reviewer, "reviewer", reviewer_target)):
+    def check_seat(fd, role, target):
         seat = step(fd, f"{role.upper()}-SEAT", "member", "show", "--team", "fixture")
         [context] = seat["result"]["contexts"]
         assert context["actor"]["member_id"] == role
         member = next(row for row in context["result"]["member_overview"]["members"] if row["member_id"] == role)
         assert member["seat"]["pane_id"] == target
         assert member["observation"]["availability"] == "available", member
+    check_seat(lead, "lead", lead_target)
     task = step(lead, "TASK", "task", "create", "--team", "fixture", "--member", "reviewer",
-                "--summary", "Return the sum of 2 and 2", "--acceptance", "Give the sum",
-                "--command-id", "native-owned-fixture-task")
+                "--summary", first_task_summary, "--acceptance", "Give the sum",
+                "--command-id", first_task_command)
     task_id = task["result"]["task_id"]
-    assert task_id == "task:native-owned-fixture-task"
-    inbox = step(reviewer, "TASK-LIST", "task", "list", "--team", "fixture")
-    assert task_id in json.dumps(inbox)
+    assert task_id == first_task_id
+    assert task["result"]["delivery"]["status"] != "deferred", task["result"]["delivery"]
+    def automatic_inbox():
+        if not inbox_path.exists() or not inbox_path.stat().st_size:
+            return None
+        return json.loads(inbox_path.read_text())
+
+    inbox = until(automatic_inbox, "first Task arrived without input in the recipient terminal", 20)
+    assert task_id in json.dumps(inbox) and first_task_summary in json.dumps(inbox), inbox
+
+    def task_receipts():
+        connection = sqlite3.connect(f"file:{root}/ledger.db?mode=ro", uri=True)
+        try:
+            return connection.execute(
+                "SELECT transition FROM azami_ledger_events WHERE event_type = 'delivery_receipt_recorded'"
+            ).fetchall()
+        finally:
+            connection.close()
+
+    [row] = until(task_receipts, "first Task Receipt", 12)
+    receipt = json.loads(row[0])["delivery_receipt_recorded"]
+    assert receipt["delivery_id"] == f"delivery:{first_task_command}", receipt
+    assert receipt["stage"] == "turn_started" and receipt["source"] == "owned_provider", receipt
+    until(lambda: "Ctrl+D" in (root / "reviewer.log").read_text(errors="replace"),
+          "recipient finished its automatic turn", 10)
+    print("FIRST-TASK-NATIVE", flush=True)
+    check_seat(reviewer, "reviewer", reviewer_target)
     step(reviewer, "REPORT", "task", "write", "--team", "fixture", "--task", task_id,
          "--kind", "result", data="The sum is 4.")
     report = step(lead, "REPORT-READ", "task", "read", task_id, "--team", "fixture")
@@ -290,6 +329,16 @@ try:
     step(reviewer, "MESSAGE", "message", "write", "member", "lead", "--team", "fixture",
          data="Native owned Codex checked the result.")
     messages = step(lead, "MESSAGE-READ", "message", "read", "--team", "fixture")
+    assert task_receipts() == [row], "the first Task received a second Receipt"
+    turns = []
+    for rollout in (profile / "sessions").rglob("*.jsonl"):
+        for line in rollout.read_text().splitlines():
+            entry = json.loads(line)
+            payload = entry.get("payload", {})
+            if entry["type"] == "response_item" and payload.get("role") == "user":
+                if any(first_task_prompt in part.get("text", "") for part in payload.get("content", [])):
+                    turns.append(entry)
+    assert len(turns) == 1, turns
     assert "Native owned Codex checked the result." in json.dumps(messages)
 finally:
     for pid, fd in terminals:
