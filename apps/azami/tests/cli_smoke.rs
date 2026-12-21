@@ -6251,6 +6251,7 @@ mod worker_connection {
     struct SqlPhaseCounts {
         statements: usize,
         nonempty_history_ranges: usize,
+        single_event_history_ranges: usize,
         commits: usize,
         rollbacks: usize,
     }
@@ -6294,8 +6295,8 @@ mod worker_connection {
                 ("task wait", 12, 5),
             ];
             if keep_active {
-                // The three active Teams add six fixed statements and two transactions.
-                budgets[4] = ("member show", 13, 5);
+                // This is the budget when delivery recovery has warmed the history suffix.
+                budgets[4] = ("member show", 12, 5);
                 budgets.push(("task wait with continuation", 14, 6));
                 budgets.extend([
                     ("wait one empty", 7, 3),
@@ -6329,11 +6330,17 @@ mod worker_connection {
                     "member show" | "team show" | "team show --operator"
                 ));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
-                // Execute can see a committed Event that was not visible in Prepare.
-                // Allow only one nonempty history range for the three-Team view.
                 let history_refreshes = if keep_active && command == "member show" {
+                    // If recovery has not read the one-Event suffix, Prepare reads it.
+                    // Execute can also see an Event committed after Prepare's snapshot.
+                    assert!(count.entry.single_event_history_ranges <= 1, "{command}");
+                    assert_eq!(
+                        count.entry.nonempty_history_ranges,
+                        1 + count.entry.single_event_history_ranges,
+                        "{command}"
+                    );
                     assert!(count.body.nonempty_history_ranges <= 1, "{command}");
-                    count.body.nonempty_history_ranges
+                    count.entry.single_event_history_ranges + count.body.nonempty_history_ranges
                 } else {
                     0
                 };
@@ -6416,6 +6423,9 @@ mod worker_connection {
                 };
                 if fields.history_range && fields.rows > 0 {
                     counts.nonempty_history_ranges += 1;
+                    if fields.rows == 1 {
+                        counts.single_event_history_ranges += 1;
+                    }
                 }
                 match kind {
                     Statement::Commit => counts.commits += 1,
