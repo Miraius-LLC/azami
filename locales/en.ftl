@@ -408,7 +408,9 @@ cli-service-verified = Herdr verified. This socket will be saved.
 
 cli-service-selected = Selected build
 
-cli-service-running = Running build
+cli-service-running = Running delivery Worker build
+
+cli-service-supervisor-build = Supervisor build (retained until service restart)
 
 cli-service-status = Worker status
 

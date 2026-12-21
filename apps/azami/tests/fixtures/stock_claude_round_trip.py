@@ -24,7 +24,7 @@ root = Path(sys.argv[1]).resolve()
 azami = Path(sys.argv[2]).resolve()
 claude = Path(os.environ["AZAMI_TEST_STOCK_CLAUDE_BINARY"]).resolve()
 mode = sys.argv[3]
-with_plugin = mode in ("herdr", "mixed")
+with_plugin = mode in ("herdr", "mixed", "alias-restart")
 project = root / "project"
 project.mkdir()
 config = root / "home/.claude"
@@ -99,6 +99,8 @@ class Model(http.server.BaseHTTPRequestHandler):
                         "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 0}}
         })]
         if mark:
+            if mode == "alias-restart" and mark == "fixture-message-two":
+                (root / "alias-provider-restored").touch()
             _, marker, _ = marks[mark]
             command = commands[marker]
             events.extend([
@@ -181,6 +183,10 @@ screens = {}
 
 
 def in_plugin(role):
+    if mode == "alias-restart":
+        if (root / "alias-provider-restored").exists():
+            return True
+        return role == ("leader" if (root / "restart-worker").exists() else "reviewer")
     return mode == "herdr" or (mode == "mixed" and role == "reviewer")
 
 
@@ -351,11 +357,14 @@ try:
     wait_for(lambda: (root / "seated").exists(), seconds=25)
     original = registration(reviewer)["sessionId"]
     lead = registration(leader)["sessionId"]
-    for turn in (("one",) if with_plugin else ("one", "two")):
-        if turn == "two" and mode == "restart":
+    for turn in (("one",) if mode in ("herdr", "mixed") else ("one", "two")):
+        if turn == "two" and mode in ("restart", "alias-restart"):
             (root / "restart-worker").touch()
             wait_for(lambda: (root / "worker-restarted").exists(), seconds=18)
-        if turn == "two" and mode != "restart":
+            if mode == "alias-restart":
+                wait_for(lambda: matches("leader", "fixture-alias-recovered", lead))
+                assert len(matches("leader", "fixture-alias-recovered", lead)) == 1
+        if turn == "two" and mode not in ("restart", "alias-restart"):
             os.write(children["reviewer"][1], b"\x03")
             time.sleep(0.3)
             os.write(children["reviewer"][1], b"/clear")
@@ -370,11 +379,11 @@ try:
         for role, marker, session in [("reviewer", incoming, current), ("leader", reply, lead)]:
             entries = matches(role, marker, session)
             assert len(entries) == 1 and bodies[marker] in entries[0][4], (role, marker, len(entries))
-        if turn == "two" and mode != "restart":
+        if turn == "two" and mode not in ("restart", "alias-restart"):
             assert not matches("reviewer", incoming, original)
-        if turn == "two" and mode == "restart":
+        if turn == "two" and mode in ("restart", "alias-restart"):
             assert current == original
-            print("restart: separate Claude profile recovered before another hook", flush=True)
+            print("restart: same Claude conversation recovered before another hook", flush=True)
         print(f"{turn}: full input 1, turn hook 1, full reply 1, ledger handoffs 2", flush=True)
     if mode == "mixed":
         stop_plugin(plugin)

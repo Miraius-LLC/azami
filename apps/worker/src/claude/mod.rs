@@ -3,8 +3,9 @@
 mod mixed;
 mod plain;
 mod terminal;
+mod window_pins;
 
-use std::{sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
@@ -30,6 +31,13 @@ impl ClaudeHost {
             terminal,
             windows: mixed::Windows::default(),
         }
+    }
+
+    /// Restore the address published by the previous delivery Worker.
+    #[must_use]
+    pub fn with_window_pins(mut self, directory: PathBuf, publishes_observations: bool) -> Self {
+        self.windows = mixed::Windows::persistent(directory, publishes_observations);
+        self
     }
 
     /// Resolve a CLI caller using its own verified process ancestry.
@@ -76,19 +84,19 @@ impl ClaudeHost {
         if target == native {
             return Ok((socket, identity));
         }
-        let (current, observation) = self
+        let (current, proof) = self
             .windows
             .alias(target)
             .ok_or(NativeRouteRejection::ForegroundChanged)?;
-        if &current != native {
+        if &current != native
+            || proof.verified_conversation.as_deref() != Some(identity.id.as_str())
+            || proof.process != (socket.process_id, socket.process_generation)
+        {
             return Err(NativeRouteRejection::ForegroundChanged);
         }
         let identity = NativeSessionIdentity {
             target: target.clone(),
-            binding: observation
-                .session
-                .ok_or(NativeRouteRejection::AgentSessionMissing)?
-                .id,
+            binding: SessionId(proof.binding),
             ..identity
         };
         #[cfg(target_os = "macos")]
@@ -129,10 +137,7 @@ impl WorkerHost for ClaudeHost {
                 if &native == target {
                     return Ok(Some(target.0.clone()));
                 }
-                return Ok(self
-                    .windows
-                    .alias(target)
-                    .and_then(|(_, observation)| observation.window_id));
+                return Ok(self.windows.alias(target).map(|(_, proof)| proof.window));
             }
             match self.plugin_target(target) {
                 Some(terminal) => terminal.window_id_at(target).await,
