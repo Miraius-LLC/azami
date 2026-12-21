@@ -147,6 +147,8 @@ enum ReturningWindow {
     Unique,
     DuplicateRemoved,
     Different,
+    ReconnectAfterMissing,
+    ReconnectBeforeSend,
 }
 
 #[tokio::test]
@@ -164,6 +166,16 @@ async fn waiting_message_does_not_follow_an_unrelated_window() {
     waiting_message_after_window_return(ReturningWindow::Different).await;
 }
 
+#[tokio::test]
+async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectAfterMissing).await;
+}
+
+#[tokio::test]
+async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
+}
+
 async fn waiting_message_after_window_return(returning: ReturningWindow) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
@@ -175,27 +187,28 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     let target = "run:recipient";
     fixture.seed("a", "owner").await;
     fixture.seed(target, "owner").await;
-    transport.connections.connect(
-        "node",
-        "generation",
-        WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-        ],
-    );
-    let mut deliveries = transport
-        .connections
-        .subscribe("node", "generation")
-        .unwrap();
+    let connect = |generation| {
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        transport.connections.subscribe("node", generation).unwrap()
+    };
+    let mut generation = "generation";
+    let mut deliveries = connect(generation);
 
-    let report = async |sequence, report| {
+    let report = async |generation: &str, sequence, report| {
         fixture
             .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
-                    connection_generation: "generation".into(),
+                    connection_generation: generation.into(),
                     sequence,
                     report: Some(report),
                     ..Default::default()
@@ -226,8 +239,13 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         }))
     };
     let original = || pane(target, target, "recipient-window");
-    report(1, snapshot(vec![original()])).await;
-    report(2, snapshot(vec![])).await;
+    report(generation, 1, snapshot(vec![original()])).await;
+    if returning == ReturningWindow::ReconnectBeforeSend {
+        generation = "replacement";
+        deliveries = connect(generation);
+    } else {
+        report(generation, 2, snapshot(vec![])).await;
+    }
 
     let team = RunId("a".into());
     let member = MemberId("leader".into());
@@ -260,8 +278,6 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         .unwrap();
     let delivery = format!("delivery:{}", written.receipt.id);
     transport.push_direct_to(&prepared.recipient).await;
-    let notice = next(&mut deliveries).await;
-    assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
     let lookup = async || {
         let MessageOutcome::Recorded(message) = storage
             .lookup_message(scope, &prepared.command_id)
@@ -274,15 +290,29 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     };
     let sent = storage.sent_messages(scope, true).await.unwrap();
     assert_eq!(sent.messages.len(), 1);
-    assert_eq!(
-        sent.messages[0].reason.as_deref(),
-        Some("The recipient's seated window is no longer available.")
-    );
+    let missing = Some("The recipient's seated window is no longer available.");
+    if returning == ReturningWindow::ReconnectBeforeSend {
+        assert_ne!(sent.messages[0].reason.as_deref(), missing);
+        assert!(deliveries.next().now_or_never().is_none());
+    } else {
+        assert_eq!(sent.messages[0].reason.as_deref(), missing);
+        let notice = next(&mut deliveries).await;
+        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+    }
 
     match returning {
-        ReturningWindow::Unique => report(3, snapshot(vec![original()])).await,
+        ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+        ReturningWindow::ReconnectAfterMissing => {
+            generation = "replacement";
+            deliveries = connect(generation);
+            report(generation, 1, snapshot(vec![original()])).await;
+        }
+        ReturningWindow::ReconnectBeforeSend => {
+            report(generation, 1, snapshot(vec![original()])).await;
+        }
         ReturningWindow::DuplicateRemoved => {
             report(
+                generation,
                 3,
                 snapshot(vec![
                     original(),
@@ -295,13 +325,19 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                 "a duplicate window cannot receive input"
             );
             report(
+                generation,
                 4,
                 report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
             )
             .await;
         }
         ReturningWindow::Different => {
-            report(3, snapshot(vec![pane(target, target, "different-window")])).await;
+            report(
+                generation,
+                3,
+                snapshot(vec![pane(target, target, "different-window")]),
+            )
+            .await;
             assert!(
                 deliveries.next().now_or_never().is_none(),
                 "reusing the pane does not authorize delivery"
@@ -335,7 +371,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         .body(
             encode_proto(&ReportDirectDeliveryOutcomeRequest {
                 delivery_id: delivery,
-                connection_generation: "generation".into(),
+                connection_generation: generation.into(),
                 window_id: offered.window_id.clone(),
                 direct_offer_reference: offered.direct_offer_reference.clone(),
                 outcome: DirectDeliveryOutcome::HandedOff.into(),
