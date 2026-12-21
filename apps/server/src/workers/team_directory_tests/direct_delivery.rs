@@ -2981,6 +2981,9 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
     let router = replacement.router(false);
     fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // The origin stays the same for the enrolled credential. The replacement
+    // Worker must still open a fresh connection to the new listener.
+    fixture.http = Fixture::http_client();
     fixture
         .rpc("WorkerService/ReportObservations", "directory-worker")
         .body(

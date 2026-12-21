@@ -92,15 +92,19 @@ impl Fixture {
         Self {
             transport,
             origin,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
+            http: Self::http_client(),
             server,
             phase,
             active,
         }
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
     }
 
     fn rpc(&self, method: &str, bearer: &str) -> reqwest::RequestBuilder {
