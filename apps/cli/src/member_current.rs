@@ -34,7 +34,7 @@ pub enum MemberCommand {
 
 #[derive(Args)]
 pub struct RebindArgs {
-    /// Member whose seat should be restored.
+    /// Exact Member or occupied Role ID. Use the original Member ID to reconcile.
     pub member: String,
     /// Exact reference from the preview. Omit it to show candidate replacements.
     pub target: Option<String>,
@@ -293,6 +293,24 @@ pub fn write_current(
 #[cfg(test)]
 mod tests;
 
+/// Resolve an exact Member ID or seated Role ID from already authorized rows.
+pub fn select_overview_member<'a>(
+    rows: impl Iterator<Item = &'a azami_client::RunMemberStatus>,
+    target: &str,
+) -> Option<&'a str> {
+    azami_formation::select_member(
+        target,
+        rows.map(|row| {
+            let role = if row.seat.is_set() {
+                row.role_id.as_str()
+            } else {
+                ""
+            };
+            (row.member_id.as_str(), role, row.member_id.as_str())
+        }),
+    )
+}
+
 /// Filter only the server-authorized rows; a target cannot expand visibility.
 pub fn select_overview(
     status: &azami_client::ReadRunStatusResponse,
@@ -328,18 +346,8 @@ pub fn select_overview(
             } else {
                 target
             };
-            let selected = azami_formation::select_member(
-                target,
-                overview.members.iter().map(|row| {
-                    let role = if row.seat.is_set() {
-                        row.role_id.as_str()
-                    } else {
-                        ""
-                    };
-                    (row.member_id.as_str(), role, row.member_id.as_str())
-                }),
-            )
-            .map(str::to_owned);
+            let selected =
+                select_overview_member(overview.members.iter(), target).map(str::to_owned);
             overview
                 .members
                 .retain(|row| selected.as_deref() == Some(row.member_id.as_str()));

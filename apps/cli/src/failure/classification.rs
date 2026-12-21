@@ -95,6 +95,9 @@ impl Failure {
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
+            Self::RebindMemberNotFound { inspect } => {
+                ("member_rebind_target_not_found", false, inspect.as_str(), 2)
+            }
             Self::TaskWaitContext { .. }
             | Self::CoordinatorRecoveryNeedsOwner(_)
             | Self::SelectedActor { .. }

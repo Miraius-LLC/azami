@@ -811,6 +811,7 @@ struct RpcTrace {
 
 type RequestPause = (
     &'static str,
+    usize,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
@@ -900,13 +901,16 @@ impl RpcTrace {
                                     observations.lock().unwrap().push(*path);
                                     let paused = {
                                         let mut pause = pause.lock().unwrap();
-                                        if pause.as_ref().is_some_and(|(route, ..)| route == path) {
-                                            pause.take()
-                                        } else {
-                                            None
+                                        match pause.as_mut() {
+                                            Some((route, 0, ..)) if route == path => pause.take(),
+                                            Some((route, skip, ..)) if route == path => {
+                                                *skip -= 1;
+                                                None
+                                            }
+                                            _ => None,
                                         }
                                     };
-                                    if let Some((_, arrived, resume)) = paused {
+                                    if let Some((_, _, arrived, resume)) = paused {
                                         let _ = arrived.send(());
                                         let _ = resume.await;
                                     }
@@ -1106,9 +1110,20 @@ impl RpcTrace {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
+        self.pause_request_after(route, 0)
+    }
+
+    fn pause_request_after(
+        &self,
+        route: &'static str,
+        skip: usize,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let (arrived, wait) = tokio::sync::oneshot::channel();
         let (resume, proceed) = tokio::sync::oneshot::channel();
-        *self.request_pause.lock().unwrap() = Some((route, arrived, proceed));
+        *self.request_pause.lock().unwrap() = Some((route, skip, arrived, proceed));
         (wait, resume)
     }
 
@@ -4816,7 +4831,8 @@ async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
     ] {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        let (arrived, resume) = trace.pause_execute();
+        let before = usize::from(args.starts_with(&["member", "rebind"]));
+        let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, before);
         let output = wait_for_paused_seated_command(&fixture, REVIEW_PANE, args, arrived).await;
         stop(&mut worker).await;
         wait_for_worker_observation_gap(&operator, REVIEW_PANE).await;
@@ -4829,7 +4845,11 @@ async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
         let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(failure["code"], expected_code, "{args:?}: {failure}");
         assert_eq!(failure["retry_safe"], false, "{args:?}: {failure}");
-        assert_eq!(trace.take(), vec![PREPARE_ENTRY, EXECUTE_ENTRY], "{args:?}");
+        assert_eq!(
+            trace.take(),
+            [PREPARE_ENTRY, EXECUTE_ENTRY].repeat(1 + before),
+            "{args:?}"
+        );
         (worker, _) = start_worker(&fixture, binary, &operator).await;
     }
     stop(&mut worker).await;
@@ -4982,7 +5002,7 @@ async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let trace = fixture.trace.as_ref().unwrap();
-    let (arrived, resume) = trace.pause_execute();
+    let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, 1);
     let preview = ["member", "rebind", "reviewer", "--team", TEAM];
     let output = wait_for_paused_seated_command(&fixture, PANE, &preview, arrived).await;
     successful_member(
@@ -5005,12 +5025,17 @@ async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
     assert_eq!(failure["code"], "target_session_ineligible", "{failure}");
     assert_eq!(failure["retry_safe"], false, "{failure}");
 
+    (worker, _) = start_worker(&fixture, binary, &operator).await;
     let (status, failure) = fixture
         .invoke_from(binary, PANE, &preview, None, false)
         .await;
     assert!(!status.success(), "{failure}");
-    assert_eq!(failure["code"], "target_session_ineligible", "{failure}");
+    assert_eq!(
+        failure["code"], "member_rebind_target_not_found",
+        "{failure}"
+    );
     assert_eq!(failure["retry_safe"], false, "{failure}");
+    stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
 }
@@ -7051,10 +7076,11 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let preview = ["member", "rebind", "leader", "--team", TEAM, "--operator"];
+    let preview = ["member", "rebind", "lead", "--team", TEAM, "--operator"];
     let send = ["message", "write", "coordinator", "--team", TEAM];
     let (success, initial) = fixture.invoke(binary, &preview).await;
     assert!(success, "{initial}");
+    assert_eq!(initial["result"]["previous"]["member_id"], "leader");
     assert_eq!(initial["result"]["candidates"], serde_json::json!([]));
 
     successful_member(&fixture, binary, PANE, CREATE, None).await;
@@ -7124,6 +7150,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let (success, candidate) = fixture.invoke(binary, &preview).await;
     assert!(success, "{candidate}");
     assert_eq!(candidate["actor"]["mode"], "operator");
+    assert!(
+        candidate["result"]["candidates"][0]["next_command"]
+            .as_str()
+            .unwrap()
+            .contains("member rebind 'leader'")
+    );
     assert_eq!(
         candidate["result"]["candidates"].as_array().unwrap().len(),
         1
@@ -7508,9 +7540,27 @@ async fn check_member_rebind(database: Option<&str>) {
             .to_string()
             .contains(MESSAGE_BODY)
     );
-    let preview = ["member", "rebind", "reviewer", "--team", TEAM];
+    let preview = ["member", "rebind", "review", "--team", TEAM];
     let live = successful_member(&fixture, binary, PANE, &preview, None).await;
+    assert_eq!(live["result"]["previous"]["member_id"], "reviewer");
     assert_eq!(live["result"]["candidates"], serde_json::json!([]));
+    let (_, missing) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "rebind", "missing-member", "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(missing["code"], "member_rebind_target_not_found");
+    assert_eq!(missing["retry_safe"], false);
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("No seated Member")
+    );
     let denied = fixture
         .invoke_from(binary, REVIEW_PANE, &preview, None, false)
         .await;
@@ -7573,6 +7623,12 @@ async fn check_member_rebind(database: Option<&str>) {
     let before = successful_member(&fixture, binary, PANE, &preview, None).await;
     assert!(!before.to_string().contains(MESSAGE_BODY));
     let candidates = before["result"]["candidates"].as_array().unwrap();
+    assert!(
+        candidates[0]["next_command"]
+            .as_str()
+            .unwrap()
+            .contains("member rebind 'reviewer'")
+    );
     assert_eq!(
         candidates
             .iter()
@@ -7674,7 +7730,7 @@ async fn check_member_rebind(database: Option<&str>) {
     let mut apply = [
         "member",
         "rebind",
-        "reviewer",
+        "review",
         target,
         "--team",
         TEAM,
@@ -7692,6 +7748,7 @@ async fn check_member_rebind(database: Option<&str>) {
             .any(|row| { row.entry.command_id.as_deref() == Some("fixture-rebind") })
     );
     let mut rolled_back = apply.to_vec();
+    rolled_back[2] = "reviewer";
     rolled_back.push("--reconcile");
     assert!(
         !fixture
@@ -7731,9 +7788,10 @@ async fn check_member_rebind(database: Option<&str>) {
             .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
     );
     let mut inspect = apply.to_vec();
+    inspect[2] = "reviewer";
     inspect.push("--reconcile");
     let trace = fixture.trace.as_ref().unwrap();
-    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
     let failed = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!failed.0.success(), "{}", failed.1);
     let absent = fixture
@@ -7747,12 +7805,15 @@ async fn check_member_rebind(database: Option<&str>) {
             .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
     );
 
-    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 1);
     let lost = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!lost.0.success(), "{}", lost.1);
     assert_eq!(lost.1["retry_safe"], false);
     assert!(
-        lost.1["next_commands"].to_string().contains("--reconcile"),
+        lost.1["next_commands"].to_string().contains("--reconcile")
+            && lost.1["next_commands"]
+                .to_string()
+                .contains("member rebind 'reviewer'"),
         "{}",
         lost.1
     );

@@ -5,6 +5,20 @@ Member, open work, and evidence of earlier Delivery attempts.
 
 ## ADDED Requirements
 
+### Requirement: Resolve the rebind Member selector within the selected Team
+
+For a fresh preview or confirmation, the CLI SHALL select an exact seated
+Member ID before trying an exact occupied Role ID in the authorized Team.
+It SHALL report an unresolved target separately from a preview with no
+eligible replacement. Preview and recovery commands SHALL show the resolved
+Member ID. Read-only reconciliation SHALL use the original Member ID.
+
+#### Scenario: A Role differs from the Member ID
+
+- **WHEN** a coordinator previews a rebind using an occupied Role ID
+- **THEN** the preview identifies the Member holding that Role and uses its exact Member ID in the confirmation command
+- **AND** a confirmation reference cannot retarget the placement if the Role occupant changes
+
 ### Requirement: Explicitly confirm one replacement placement
 
 An authenticated coordinator of an active Team SHALL confirm an exact

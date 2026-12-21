@@ -170,6 +170,10 @@ pub enum Failure {
     ExplicitTeamSeatUnavailable {
         inspect: String,
     },
+    #[error("No seated Member matches that Member or Role ID in this Team.")]
+    RebindMemberNotFound {
+        inspect: String,
+    },
     MemberSelection(#[from] crate::member_selection::SelectionError),
     Trust(#[from] TrustFailure),
     #[error("This terminal has no verified Member seat for the read.")]
