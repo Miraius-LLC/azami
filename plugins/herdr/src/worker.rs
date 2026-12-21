@@ -777,11 +777,6 @@ pub(crate) struct ClaudeObservation {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ClaudeObservation {
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> (u32, std::num::NonZeroU64) {
-        (self.foreground.pid, self.foreground.generation)
-    }
-
     fn socket(self) -> Result<NativeSocket, NativeRouteRejection> {
         if self.continuity_only {
             return Err(NativeRouteRejection::SocketMissing);
@@ -1513,7 +1508,7 @@ mod tests {
                         let config = directory.path().to_path_buf();
                         let observed = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?;
                         assert_eq!(observed.identity, selected.identity);
-                        assert_eq!(observed.generation().1, selected.process_generation);
+                        assert_eq!(observed.foreground.generation, selected.process_generation);
                         assert!(observed.continuity_only);
                         assert_eq!(observed.socket(), Err(NativeRouteRejection::SocketMissing));
                     }
