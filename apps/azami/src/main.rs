@@ -3314,15 +3314,20 @@ async fn run_worker(
                 feature = "bundled-herdr",
                 any(target_os = "linux", target_os = "macos")
             ))]
-            let local_host = std::sync::Arc::new(match native_host.clone() {
+            let local_host = match native_host.clone() {
                 Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(terminal),
                 None => azami_worker::claude::ClaudeHost::new(None),
-            });
+            };
             #[cfg(all(
                 not(feature = "bundled-herdr"),
                 any(target_os = "linux", target_os = "macos")
             ))]
-            let local_host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
+            let local_host = azami_worker::claude::ClaudeHost::new(None);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_host = std::sync::Arc::new(local_host.with_window_pins(
+                receipt_socket.with_file_name("claude-windows"),
+                managed_plan.is_none() || std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
+            ));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
             #[cfg(all(

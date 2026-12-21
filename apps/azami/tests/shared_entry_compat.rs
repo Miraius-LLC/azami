@@ -10793,12 +10793,20 @@ async fn stock_claude_round_trip_after_worker_restart() {
 }
 
 #[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated real Claude Code fixture"]
+async fn stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacement() {
+    stock_claude_round_trip("alias-restart").await;
+}
+
+#[cfg(target_os = "macos")]
 async fn stock_claude_round_trip(mode: &str) {
     let script = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_FIXTURE")
         .expect("set AZAMI_TEST_STOCK_CLAUDE_FIXTURE to the isolated terminal fixture");
     let binary = Path::new(CURRENT);
-    let fixture = Fixture::start(binary, false).await;
-    let path = fixture.directory.path();
+    let mut fixture = Fixture::start(binary, false).await;
+    let directory = fixture.directory.path().to_owned();
+    let path = directory.as_path();
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let python = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_PYTHON")
@@ -10818,7 +10826,7 @@ async fn stock_claude_round_trip(mode: &str) {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    if matches!(mode, "herdr" | "mixed") {
+    if matches!(mode, "herdr" | "mixed" | "alias-restart") {
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
             while !socket.exists() {
@@ -10927,7 +10935,17 @@ async fn stock_claude_round_trip(mode: &str) {
         .await
         .unwrap();
     std::fs::write(path.join("seated"), "").unwrap();
-    if mode == "restart" {
+    if mode == "alias-restart" {
+        assert!(windows.contains_key("reviewer"));
+        assert_eq!(
+            windows
+                .keys()
+                .filter(|target| target.starts_with("tty:"))
+                .count(),
+            1
+        );
+    }
+    if matches!(mode, "restart" | "alias-restart") {
         timeout(Duration::from_secs(15), async {
             while !path.join("restart-worker").exists() {
                 assert!(terminals.try_wait().unwrap().is_none());
@@ -10943,6 +10961,11 @@ async fn stock_claude_round_trip(mode: &str) {
             .map(|pane| pane.binding_revision.clone())
             .collect();
         stop(&mut worker).await;
+        if mode == "alias-restart" {
+            fixture.restart(binary).await;
+        }
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
         worker = start_worker();
         timeout(Duration::from_secs(12), async {
             loop {
@@ -10969,6 +10992,18 @@ async fn stock_claude_round_trip(mode: &str) {
         })
         .await
         .expect("the same windows were discovered by the new Worker before any input");
+        if mode == "alias-restart" {
+            let (status, response) = fixture
+                .invoke_from(
+                    binary,
+                    "operator",
+                    &["message", "write", "--all", "--operator"],
+                    Some("fixture-alias-recovered"),
+                    true,
+                )
+                .await;
+            assert!(status.success(), "{response}");
+        }
         std::fs::write(path.join("worker-restarted"), "").unwrap();
     }
     if mode == "mixed" {

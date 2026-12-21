@@ -37,6 +37,7 @@ pub(super) struct PlainClaude {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Route {
+    window: TerminalWindow,
     identity: NativeSessionIdentity,
     config: PathBuf,
     path: PathBuf,
@@ -81,7 +82,8 @@ impl Route {
 
 fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let start = process_stamp(pid, uid)?.0;
-    let target = TargetId(TerminalWindow::foreground(pid, uid)?.id());
+    let window = TerminalWindow::foreground(pid, uid)?;
+    let target = TargetId(window.id());
     let (registration, modified) = read_claude_registration(config, pid, uid).ok()?;
     let path = registration.messaging_socket_path.as_ref()?;
     let socket_file = verify_registered_socket(&registration, modified, path, uid).ok()?;
@@ -90,6 +92,7 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     }
 
     Some(Route {
+        window,
         identity: NativeSessionIdentity {
             binding: SessionId(target.0.clone()),
             agent_label: "claude".into(),
@@ -295,6 +298,15 @@ impl PlainClaude {
                 }),
             })
         })
+    }
+
+    pub(super) fn window_evidence(
+        &self,
+        target: &TargetId,
+    ) -> Option<(super::window_pins::Leader, ProcessConversation)> {
+        let routes = self.current.lock().expect("Claude routes");
+        let route = routes.get(target)?;
+        Some((route.window.leader(), route.conversation.clone()))
     }
 
     pub(super) fn identities(&self) -> Vec<NativeSessionIdentity> {

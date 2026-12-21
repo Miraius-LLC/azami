@@ -45,6 +45,10 @@ impl TerminalWindow {
         })
     }
 
+    pub(super) fn leader(self) -> super::window_pins::Leader {
+        super::window_pins::Leader(self.leader, self.leader_start)
+    }
+
     /// Stable across foreground child and conversation changes.
     pub(super) fn id(self) -> String {
         #[cfg(target_os = "linux")]
