@@ -1,6 +1,7 @@
 //! Ordinary Claude terminals and their union with optional plugin observations.
 
 mod mixed;
+mod native_codex;
 mod plain;
 mod qualified;
 mod terminal;
@@ -19,6 +20,54 @@ use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePr
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
 };
+
+/// Private directory used by ordinary-terminal Codex launches.
+pub fn native_codex_directory() -> std::io::Result<std::path::PathBuf> {
+    native_codex::prepare()
+}
+
+/// Return the local launch directory root, without creating it.
+pub fn native_codex_root() -> std::path::PathBuf {
+    native_codex::root()
+}
+
+/// Publish the two children of this Codex launch after the listener is ready.
+pub fn publish_native_codex(
+    directory: &std::path::Path,
+    server: u32,
+    tui: u32,
+) -> std::io::Result<()> {
+    native_codex::publish(directory, server, tui)
+}
+
+/// Withdraw the local record owned by this launch.
+pub fn withdraw_native_codex(directory: &std::path::Path) {
+    native_codex::clean(directory);
+}
+
+/// Locate the controlling terminal for a CLI invoked by a native Codex launch.
+pub fn native_codex_caller_target() -> Option<TargetId> {
+    Some(native_codex::caller(std::process::id())?.identity.target)
+}
+
+/// Verify a CLI caller's native Codex conversation before using a Member seat.
+pub async fn native_codex_caller_session(target: &TargetId) -> Option<SessionId> {
+    let route = tokio::task::spawn_blocking(|| native_codex::caller(std::process::id()))
+        .await
+        .ok()??;
+    (&route.identity.target == target
+        && crate::native_input::codex_only_loaded(&route.socket, &route.identity.id).await)
+        .then_some(route.identity.binding)
+}
+
+pub(crate) async fn native_codex_receipt(peer: u32, session: &str) -> bool {
+    let Ok(Some(route)) = tokio::task::spawn_blocking(move || native_codex::caller(peer)).await
+    else {
+        return false;
+    };
+    route.identity.id == session
+        && crate::native_input::codex_only_loaded(&route.socket, session).await
+}
 
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
@@ -338,6 +387,16 @@ impl WorkerHost for ClaudeHost {
         window_id: &'a str,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
         Box::pin(async move {
+            if let Some(native) = self.native_target(&identity.target) {
+                let (socket, current) = self.local_socket(&identity.target, &native).await?;
+                if current != *identity || current.agent_label != "codex" || window_id != native.0 {
+                    return Err(NativeRouteRejection::ForegroundMismatch);
+                }
+                if !crate::native_input::codex_only_loaded(&socket, &current.id).await {
+                    return Err(NativeRouteRejection::CodexThreadMissing);
+                }
+                return Ok(Some(socket));
+            }
             match self.plugin_target(&identity.target) {
                 Some(terminal) => terminal.native_socket_for_window(identity, window_id).await,
                 None => Ok(None),

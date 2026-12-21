@@ -2569,6 +2569,7 @@ impl MemberConfiguration {
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str)
                 .and_then(azami_worker::claude::ClaudeHost::local_caller_target)
+                .or_else(azami_worker::claude::native_codex_caller_target)
         });
         let pane = pane.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::NoPaneContext,
@@ -2768,12 +2769,13 @@ async fn observe_member_connection(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if local {
-                return match caller {
-                    Some(caller) => {
-                        azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await
-                    }
-                    None => Ok(None),
-                };
+                if let Some(caller) = caller
+                    && let Some(session) =
+                        azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await?
+                {
+                    return Ok(Some(session));
+                }
+                return Ok(azami_worker::claude::native_codex_caller_session(pane).await);
             }
             #[cfg(feature = "bundled-herdr")]
             return host.member_binding_at(pane, expected.as_ref()).await;

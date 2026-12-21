@@ -37,11 +37,12 @@ pub(super) struct PlainClaude {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Route {
-    window: TerminalWindow,
+    claude: Option<(TerminalWindow, ProcessConversation)>,
     identity: NativeSessionIdentity,
     config: PathBuf,
     path: PathBuf,
-    conversation: ProcessConversation,
+    pid: u32,
+    start: NonZeroU64,
     socket_file: (u64, u64),
 }
 
@@ -50,7 +51,11 @@ impl Route {
         PaneObservation {
             target: self.identity.target.clone(),
             window_id: Some(self.identity.target.0.clone()),
-            label: Some(format!("Claude Code ({})", self.conversation.pid)),
+            label: Some(if self.identity.agent_label == "codex" {
+                format!("Codex ({})", self.pid)
+            } else {
+                format!("Claude Code ({})", self.pid)
+            }),
             session: Some(SessionObservation {
                 window_rebind_verified: false,
                 id: self.identity.binding.clone(),
@@ -61,8 +66,14 @@ impl Route {
     }
 
     async fn verify_peer(&self) -> Result<(), NativeRouteRejection> {
+        if self.identity.agent_label == "codex" {
+            return crate::native_input::codex_only_loaded(&self.socket(), &self.identity.id)
+                .await
+                .then_some(())
+                .ok_or(NativeRouteRejection::CodexThreadMissing);
+        }
         let uid = worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
-        connect_claude_peer(&self.path, self.conversation.pid, uid)
+        connect_claude_peer(&self.path, self.pid, uid)
             .await?
             .map(|_| ())
             .ok_or(NativeRouteRejection::SocketMissing)
@@ -71,13 +82,25 @@ impl Route {
     fn socket(&self) -> NativeSocket {
         NativeSocket {
             path: self.path.clone(),
-            process_id: self.conversation.pid,
+            process_id: self.pid,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            process_generation: self.conversation.generation,
+            process_generation: self.start,
             #[cfg(target_os = "macos")]
             identity: self.identity.clone(),
         }
     }
+}
+
+fn codex_route(launch: super::native_codex::Route) -> Option<Route> {
+    Some(Route {
+        claude: None,
+        config: launch.socket.path.parent()?.to_owned(),
+        path: launch.socket.path,
+        pid: launch.socket.process_id,
+        start: launch.socket.process_generation,
+        identity: launch.identity,
+        socket_file: (0, 0),
+    })
 }
 
 fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
@@ -88,7 +111,7 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let (path, socket_file) = registered.required_socket().ok()?;
 
     Some(Route {
-        window,
+        claude: Some((window, registered.conversation.clone())),
         identity: NativeSessionIdentity {
             binding: SessionId(target.0.clone()),
             agent_label: "claude".into(),
@@ -97,7 +120,8 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
         },
         config: config.to_owned(),
         path: path.to_owned(),
-        conversation: registered.conversation,
+        pid,
+        start,
         socket_file,
     })
 }
@@ -237,13 +261,17 @@ impl PlainClaude {
                         }
                         std::collections::hash_map::Entry::Occupied(entry) => {
                             let existing: &Route = entry.get();
-                            if existing.conversation.pid != route.conversation.pid
-                                || existing.conversation.generation != route.conversation.generation
-                            {
+                            if existing.pid != route.pid || existing.start != route.start {
                                 ambiguous.insert(entry.key().clone());
                             }
                         }
                     }
+                }
+            }
+            for codex in super::native_codex::routes().filter_map(codex_route) {
+                let target = codex.identity.target.clone();
+                if routes.insert(target.clone(), codex).is_some() {
+                    ambiguous.insert(target);
                 }
             }
             if !missing.is_empty() {
@@ -268,7 +296,9 @@ impl PlainClaude {
         let candidates = self.routes().await?;
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, route) in candidates {
-            if previous.get(&target) == Some(&route) || route.verify_peer().await.is_ok() {
+            if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
+                || route.verify_peer().await.is_ok()
+            {
                 verified.insert(target, route);
             }
         }
@@ -303,7 +333,8 @@ impl PlainClaude {
     ) -> Option<(super::window_pins::Leader, ProcessConversation)> {
         let routes = self.current.lock().expect("Claude routes");
         let route = routes.get(target)?;
-        Some((route.window.leader(), route.conversation.clone()))
+        let (window, conversation) = route.claude.as_ref()?;
+        Some((window.leader(), conversation.clone()))
     }
 
     pub(super) fn identities(&self) -> Vec<NativeSessionIdentity> {
@@ -330,11 +361,13 @@ impl PlainClaude {
             .ok_or(Rejection::SocketMissing)?;
         let current = tokio::task::spawn_blocking(move || {
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let current = route(&known.config, known.conversation.pid, uid)
-                .ok_or(Rejection::ForegroundChanged)?;
-            if current.conversation.generation != known.conversation.generation
-                || current.identity.target != known.identity.target
-            {
+            let current = if known.identity.agent_label == "codex" {
+                super::native_codex::at(&known.config).and_then(codex_route)
+            } else {
+                route(&known.config, known.pid, uid)
+            }
+            .ok_or(Rejection::ForegroundChanged)?;
+            if current.start != known.start || current.identity.target != known.identity.target {
                 return Err(Rejection::ForegroundChanged);
             }
             Ok(current)
@@ -354,7 +387,7 @@ struct Updates {
 impl ObservationUpdates for Updates {
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
         let route = self.routes.get(target)?;
-        Some((route.conversation.pid, route.conversation.generation))
+        route.claude.as_ref().map(|_| (route.pid, route.start))
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {

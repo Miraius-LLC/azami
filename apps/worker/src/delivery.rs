@@ -1126,7 +1126,18 @@ pub mod native_input {
             match caller {
                 ReceiptHookCaller::Claude(true) => return Ok(request),
                 ReceiptHookCaller::Claude(false) => return Err(SessionMismatch),
-                ReceiptHookCaller::Codex => Some("codex"),
+                ReceiptHookCaller::Codex => {
+                    if until(
+                        deadline,
+                        crate::claude::native_codex_receipt(peer, &evidence.session_id),
+                    )
+                    .await
+                        == Some(true)
+                    {
+                        return Ok(request);
+                    }
+                    Some("codex")
+                }
                 ReceiptHookCaller::Unknown => None,
             }
         } else {
@@ -2572,7 +2583,7 @@ pub mod native_input {
     ) -> Result<CodexQueue, NativeRouteRejection> {
         // The queue also accepts names. Use only native thread UUIDs so an
         // alias cannot redirect input to another session.
-        if !uuid_shape(session) {
+        if !codex_thread_id(session) {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
         let executable = resolve_codex_executable(None, None, deadline).await?;
@@ -2643,7 +2654,7 @@ pub mod native_input {
             .ok_or(unavailable)
     }
 
-    fn uuid_shape(id: &str) -> bool {
+    pub(crate) fn codex_thread_id(id: &str) -> bool {
         id.len() == 36
             && id.bytes().enumerate().all(|(index, byte)| {
                 if matches!(index, 8 | 13 | 18 | 23) {
@@ -2797,6 +2808,58 @@ pub mod native_input {
         })
         .await
         .flatten()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn codex_only_loaded(socket: &NativeSocket, thread: &str) -> bool {
+        until(Instant::now() + Duration::from_millis(150), async {
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
+                    .await
+                    .ok()?;
+            connection.initialize().await?;
+            connection
+                .send(r#"{"id":2,"method":"thread/loaded/list","params":{"limit":4}}"#)
+                .await?;
+            let response = connection.reply(2).await?;
+            let result = response.get("result")?;
+            let ids = result.get("data")?.as_array()?;
+            if !result
+                .get("nextCursor")
+                .is_none_or(serde_json::Value::is_null)
+                || ids.iter().filter(|id| id.as_str() == Some(thread)).count() != 1
+            {
+                return Some(false);
+            }
+            for (offset, id) in ids
+                .iter()
+                .filter(|id| id.as_str() != Some(thread))
+                .enumerate()
+            {
+                let id = id.as_str().filter(|id| codex_thread_id(id))?;
+                let request_id = 3 + offset as u64;
+                connection
+                    .send(
+                        &serde_json::json!({
+                            "id":request_id, "method":"thread/read",
+                            "params":{"threadId":id,"includeTurns":false}
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                let reply = connection.reply(request_id).await?;
+                let other = &reply["result"]["thread"];
+                // Codex can load a helper thread to generate the conversation title.
+                // Refuse an additional conversation a TUI could have selected.
+                if other["id"].as_str() != Some(id) || other["threadSource"] != "thread_title" {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        })
+        .await
+        .flatten()
+        .unwrap_or(false)
     }
 
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
