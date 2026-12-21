@@ -25,6 +25,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {
+            window_rebind_verified: false,
             session_id: seat.session_id.clone(),
             agent_runtime_id: None,
             activity: None,
