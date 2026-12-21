@@ -1243,9 +1243,9 @@ mod tests {
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_report_upgrade_preserves_direct_delivery_evidence() {
         let database = crate::PostgresDatabase::create().await.unwrap();
-        let url = database.url().to_owned();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().unwrap();
-        let setup = super::connect(&url).await.unwrap();
+        let setup = super::connect(url).await.unwrap();
         let schema = "azami_direct_report_upgrade";
         sqlx::query("CREATE SCHEMA azami_direct_report_upgrade")
             .execute(&setup)
@@ -1255,7 +1255,7 @@ mod tests {
         let previous = Migrator {
             migrations: MIGRATIONS
                 .iter()
-                .filter(|migration| migration.version <= 18)
+                .filter(|migration| migration.version <= 20)
                 .cloned()
                 .collect::<Vec<_>>()
                 .into(),
@@ -1287,7 +1287,7 @@ mod tests {
             .migrations
             .to_mut()
             .iter_mut()
-            .find(|migration| migration.version == 19)
+            .find(|migration| migration.version == 21)
             .unwrap();
         report_migration.sql = sqlx::SqlStr::from_static(concat!(
             include_str!("../migrations/postgres/0021_direct_report_delivery.sql"),
@@ -1302,7 +1302,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(before, 18);
+        assert_eq!(before, 20);
 
         let started = Instant::now();
         migrate(&pool, None).await.unwrap();
@@ -1315,7 +1315,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, 22);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM azami_pending_window_notices")
                 .fetch_one(&pool)
@@ -1588,7 +1588,12 @@ mod tests {
             assert_eq!(&latest[..applied.len()], applied);
             assert_eq!(latest.last().unwrap().0, 20);
             assert_eq!(events().await.unwrap(), original);
-            migrate(&pool, startup()).await.unwrap();
+            assert_eq!(
+                migrate(&pool, startup()).await,
+                Err(MigrationFailure::RequiresMigration)
+            );
+            assert_eq!(history().await.unwrap(), latest);
+            assert_eq!(events().await.unwrap(), original);
         }
     }
 
@@ -1638,7 +1643,9 @@ mod tests {
                 .into(),
             ..Migrator::DEFAULT
         };
-        migrate(&fresh, startup()).await.unwrap();
+        migrate_with(&fresh, &HISTORICAL_MIGRATIONS, startup())
+            .await
+            .unwrap();
         migrate_with(&upgrade, &formation, startup()).await.unwrap();
         assert_eq!(
             migrate(&upgrade, startup()).await,
@@ -1775,7 +1782,9 @@ mod tests {
             migrate(&upgrade, startup()).await,
             Err(MigrationFailure::RequiresMigration)
         );
-        migrate(&upgrade, None).await.unwrap();
+        migrate_with(&upgrade, &HISTORICAL_MIGRATIONS, None)
+            .await
+            .unwrap();
         let seats = HISTORICAL_MIGRATIONS
             .iter()
             .find(|migration| migration.version == 16)
@@ -1877,7 +1886,11 @@ mod tests {
             assert_eq!(tables.len(), 5);
         }
 
-        migrate(&upgrade, None).await.unwrap();
+        assert_eq!(
+            migrate(&upgrade, None).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        assert_eq!(history().await.unwrap(), expected);
         let registration: (String, Vec<u8>, bool) = sqlx::query_as(
             "SELECT origin, worker_digest, revoked FROM azami_worker_registrations
              WHERE node_id = 'node-before-upgrade'",
