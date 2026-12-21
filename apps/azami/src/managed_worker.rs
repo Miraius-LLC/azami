@@ -554,15 +554,12 @@ fn fingerprint_file(file: &mut std::fs::File) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    fingerprint_reader(file)
+}
+
+fn fingerprint_reader(mut input: impl io::Read) -> io::Result<String> {
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
+    io::copy(&mut input, &mut digest)?;
     Ok(digest
         .finalize()
         .iter()
@@ -1272,8 +1269,12 @@ fn installer_present(installer: &UnixStream) -> bool {
     let mut byte = [0];
     // The installer sends exactly one frame and then waits for a reply.
     // Peek at the socket itself even if the reactor has yet to report EOF.
+    installer_waiting(|| recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT))
+}
+
+fn installer_waiting(peek: impl FnMut() -> rustix::io::Result<(usize, usize)>) -> bool {
     matches!(
-        recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        rustix::io::retry_on_intr(peek),
         Err(rustix::io::Errno::AGAIN)
     )
 }

@@ -10,6 +10,41 @@ use std::os::unix::process::CommandExt as _;
 const ORIGIN: &str = "http://127.0.0.1:1234";
 const RECEIPT_SENDER_PATH: &str = "AZAMI_TEST_RECEIPT_SENDER_PATH";
 
+#[test]
+fn interrupted_fingerprint_read_keeps_hashing_the_same_image() {
+    struct InterruptedOnce(bool);
+
+    impl io::Read for InterruptedOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.0, false) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+
+    let tail = io::Read::chain(InterruptedOnce(true), &b"image"[..]);
+    let image = io::Read::chain(&b"worker "[..], tail);
+    assert_eq!(
+        fingerprint_reader(image).unwrap(),
+        fingerprint_reader(&b"worker image"[..]).unwrap()
+    );
+}
+
+#[test]
+fn interrupted_installer_probe_uses_the_next_socket_state() {
+    use rustix::io::Errno;
+
+    for (result, waiting) in [
+        (Err(Errno::AGAIN), true),
+        (Ok((0, 0)), false),
+        (Ok((1, 1)), false),
+    ] {
+        let mut peeks = [Err(Errno::INTR), result].into_iter();
+        assert_eq!(installer_waiting(|| peeks.next().unwrap()), waiting);
+    }
+}
+
 #[tokio::test]
 async fn send_fixture_receipt() {
     let Some(path) = std::env::var_os(RECEIPT_SENDER_PATH) else {
