@@ -694,7 +694,7 @@ mod tests {
         for _ in 0..2 {
             let windows = Windows::persistent(root.path().join("pins"), true);
             windows.pins.as_ref().unwrap().prepare().unwrap();
-            let result = windows.merge(&native, &Panes::new(), |_| None).unwrap();
+            let result = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| None);
             assert_eq!(result, native);
             assert!(windows.alias(&target).is_none());
         }

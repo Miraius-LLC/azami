@@ -1445,7 +1445,7 @@ mod tests {
                 Box::pin(std::future::pending())
             }
 
-            fn foreground_claude_launch(
+            fn qualified_foreground_process(
                 &self,
                 target: &TargetId,
             ) -> Option<(u32, std::num::NonZeroU64)> {
@@ -1470,6 +1470,7 @@ mod tests {
                     .copied()
                     .map(|id| PaneObservation {
                         target: TargetId(id.into()),
+                        workspace_id: None,
                         window_id: Some(
                             if id == REUSED_TARGET && self.reused.is_some() {
                                 REUSED_WINDOW
