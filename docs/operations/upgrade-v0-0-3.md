@@ -275,6 +275,11 @@ read on that deployment to verify the CLI before resuming agent commands.
 ## Replace a development build
 
 Verify that the new build is approved to reuse the Ledger before switching.
+A retained-history build refuses a Ledger initialized by the fresh-baseline
+build at revision `451bfe41`. Point the replacement at an approved Ledger
+with matching migration versions and checksums. See
+[ADR 0013](../adr/0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover).
+
 If no decision exists or the Ledger is incompatible, follow the
 [backup procedure](#back-up-the-ledger-for-every-cutover-or-replacement)
 and select a separate empty database as in step 4. Keep the prior
