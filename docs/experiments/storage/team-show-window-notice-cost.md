@@ -42,8 +42,9 @@ absolute A/A difference. Stop on a changed fixture, unexpected
 response or exit, or dropped sample. Retain partial cohorts and report
 any competing work rather than removing slow calls.
 
-Separately capture actual SQL in both arms with one warmed CLI call per
-stratum. Report the statement and its execution count. Capture the plan
+Separately capture actual SQL in both arms with 20 warmed CLI calls per
+stratum. Record the per-call statement counts and PostgreSQL execution
+time of the notice query. Capture the plan
 for the candidate notice statement on the same populated input if the
 increase clears the variation threshold or the diagnostic shows
 substantial row work. Attribute whole-command differences to the full
