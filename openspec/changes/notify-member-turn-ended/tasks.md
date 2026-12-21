@@ -45,7 +45,13 @@ original Command range and one waiting Message. A confirmed Codex
 queue admission before turn start keeps its old recipient and input
 reference across Role rotation. The original Member can still read
 the sent Message and its body after that rotation, and the Server
-fixture reads the original author's Report body through Task history.
+fixture reads the original author's Report body through Task history. A named Team read retains
+its notice set when a Task cancellation commits during the read.
+The shared fixture replays that cancellation, seats a new Member,
+and records a notice for new work before ending the Team. The legacy
+path rejects an offer with a different window, reports an admitted
+notice as unconfirmed until a Receipt exists, and shows it as handed
+off after its body expires.
 
 ## 2. Unanswered published Task recovery check
 

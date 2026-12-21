@@ -85,10 +85,16 @@ unresolved attempt. Apply the same predicate on replay and after
 reconnect. A successor can see the existing outcome in Team status.
 [Role retargeting](../../../packages/storage/src/ledger/messages/direct.rs#L435-L480).
 
+Keep the reason observed when an incident could not be addressed.
+Later seating can make the incident eligible for delivery without
+rewriting that original reason. Use the existing legacy Message
+admission and Receipt evidence even after notice body expiry.
+
 Read the authoritative Delivery or the supplemental fact through
 `azami team show --team <TEAM>` as the current coordinator and through
 `azami team show --operator --team <TEAM>` as the authorized Team
-Operator, including after Team end where applicable. Keep the views
+Operator, including after Team end where applicable. Read authorization,
+Team state, and notice evidence from the same Ledger snapshot. Keep the views
 limited to notice facts. Authors still use the existing result and
 history views for their own Reports and Messages. Preserve that
 private content's existing recipient rules.

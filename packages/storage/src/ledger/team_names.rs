@@ -12,7 +12,7 @@ pub struct TeamRename<'a> {
     pub member: Option<(&'a SeatBinding, &'a str)>,
 }
 
-fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
+pub(super) fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     let history: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }

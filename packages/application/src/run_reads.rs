@@ -6,7 +6,9 @@ use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
     Report, RoleId, Run, RunId, RunTransition, SeatBinding, SeatingChange, TaskId,
 };
-use azami_storage::{HistoryEvents, LedgerError, LedgerEvent, MemberReadScope};
+use azami_storage::{
+    HistoryEvents, LedgerError, LedgerEvent, MemberReadScope, StatusHistoryTarget,
+};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -312,20 +314,10 @@ impl RunLifecycle {
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<RunStatus, ReadRunError> {
-        let (status, show_notices, has_coordinator) = self
-            .inspect_read_projection(principal, id, RunIntent::Status, entry, |run, events| {
-                let coordinator = &run.start_facts().definition.coordinator;
-                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
-                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
-                Ok((
-                    self.project_status(principal, run, events)?,
-                    show_notices,
-                    run.occupant(coordinator).is_some(),
-                ))
-            })
-            .await?;
-        self.include_window_notices(status, show_notices, has_coordinator)
-            .await
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        self.read_status_history(principal, StatusHistoryTarget::Team(id, entry))
+            .await?
+            .ok_or(ReadRunError::NotFound)
     }
 
     /// Read the current Message recipient seats for a verified Member.
@@ -373,37 +365,38 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         name: &azami_formation::TeamName,
     ) -> Result<RunStatus, ReadRunError> {
-        let (run, events) = self
-            .load_operator_named_team(principal, name)
-            .await?
-            .ok_or(ReadRunError::TeamNameNotFound)?;
-        let status = self.project_status(principal, &run, HistoryEvents::from_slice(&events))?;
-        let has_coordinator = run
-            .occupant(&run.start_facts().definition.coordinator)
-            .is_some();
-        self.include_window_notices(status, true, has_coordinator)
-            .await
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
+        };
+        self.read_status_history(
+            principal,
+            StatusHistoryTarget::OperatorName(operator_id, name),
+        )
+        .await?
+        .ok_or(ReadRunError::TeamNameNotFound)
     }
 
-    async fn include_window_notices(
+    async fn read_status_history(
         &self,
-        mut status: RunStatus,
-        show: bool,
-        has_coordinator: bool,
-    ) -> Result<RunStatus, ReadRunError> {
-        if show {
-            status.window_notices = self
-                .storage
-                .window_notice_status(
-                    &status.run,
-                    status.ledger_sequence,
-                    status.ended,
-                    has_coordinator,
-                )
-                .await
-                .map_err(LoadRunError::from)?;
-        }
-        Ok(status)
+        principal: &RunPrincipal,
+        target: StatusHistoryTarget<'_>,
+    ) -> Result<Option<RunStatus>, ReadRunError> {
+        let snapshot = self
+            .storage
+            .with_status_history(target, |run, events| {
+                Self::authorize_read_projection(principal, RunIntent::Status, run)?;
+                let coordinator = &run.start_facts().definition.coordinator;
+                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
+                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
+            })
+            .await
+            .map_err(LoadRunError::from)?
+            .transpose()?;
+        Ok(snapshot.map(|(mut status, notices)| {
+            status.window_notices = notices;
+            status
+        }))
     }
 
     fn project_status(

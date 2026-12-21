@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod waiting_tests;
 mod window_notices;
+pub(in crate::ledger) use window_notices::read_window_notice_status;
 pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
 
 #[derive(sqlx::FromRow)]

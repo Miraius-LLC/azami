@@ -202,11 +202,16 @@ impl Storage {
                         recipients.push(recipient);
                     }
                 } else {
+                    let reason = if run.occupant(&run.start_facts().definition.coordinator).is_some() {
+                        "waiting_for_placement"
+                    } else {
+                        "waiting_for_coordinator"
+                    };
                     execute!(&mut tx, |conn| {
                         sqlx::query(
                             "INSERT INTO azami_pending_window_notices
-                            (command_id, team_id, member_id, observed_ms, task_count, task_ids)
-                            VALUES ($1, $2, $3, $4, $5, $6)",
+                            (command_id, team_id, member_id, observed_ms, task_count, task_ids, reason)
+                            VALUES ($1, $2, $3, $4, $5, $6, $7)",
                         )
                         .bind(&notice.command_id)
                         .bind(&team.0)
@@ -214,6 +219,7 @@ impl Storage {
                         .bind(notice.observed_ms)
                         .bind(notice.task_count)
                         .bind(&notice.task_ids)
+                        .bind(reason)
                         .execute(conn)
                     })?;
                 }
@@ -317,90 +323,85 @@ fn seated_coordinator(run: &Run) -> Option<&MemberId> {
     (!binding.awaiting_session()).then_some(coordinator)
 }
 
-impl Storage {
-    /// Read notice facts at the same Event watermark as the authorized Team status.
-    ///
-    /// # Errors
-    /// Returns an error if the notice evidence cannot be read or decoded.
-    pub async fn window_notice_status(
-        &self,
-        team: &RunId,
-        sequence: i64,
-        ended: bool,
-        has_coordinator: bool,
-    ) -> Result<Vec<WindowNoticeStatus>, LedgerError> {
-        type Row = (
-            String,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-            String,
-            i64,
-        );
-        let mut read = self.begin_ledger_read().await?;
-        let result = async {
-            let rows = query!(&mut read, |conn| {
-                sqlx::query_as::<_, Row>(
-                    "WITH notices AS (
-                        SELECT n.command_id AS id, n.member_id, n.task_count, n.task_ids,
-                            CASE WHEN $3 THEN 'team_ended'
-                                 WHEN n.observed_ms <= $4 THEN 'expired_before_address'
-                                 WHEN $5 THEN 'waiting_for_placement'
-                                 ELSE 'waiting_for_coordinator' END AS state,
-                            n.observed_ms AS observed
-                        FROM azami_pending_window_notices n WHERE n.team_id = $1
-                        UNION ALL
-                        SELECT m.command_id, NULL, NULL, NULL,
-                            CASE WHEN d.started_ms IS NOT NULL OR d.state = 'handed_off' THEN 'handed_off'
-                                 WHEN d.input_unknown = 1 OR (d.offer_route = 'direct' AND d.input_unknown = 0
-                                    AND (d.outcome_ms IS NOT NULL OR m.expires_ms <= $4 + $6))
-                                    THEN 'input_outcome_unknown'
-                                 WHEN m.expires_ms <= $4 + $6 THEN 'expired_before_input'
-                                 WHEN d.offer_route = 'direct' AND d.input_unknown = 0 AND d.outcome_ms IS NULL THEN 'in_flight'
-                                 WHEN d.reason IS NOT NULL THEN 'unavailable'
-                                 ELSE 'waiting_for_route' END,
-                            COALESCE(e.source_at, m.accepted_ms)
-                        FROM azami_messages m
-                        JOIN azami_ledger_events e ON e.sequence = m.sequence
-                        JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence
-                        WHERE m.recipient_team = $1 AND m.command_id LIKE 'window-task-notice:%'
-                            AND d.kind = 'message'
-                    )
-                    SELECT id, member_id, task_count, task_ids, state, observed FROM notices
-                    WHERE $2 = (SELECT COALESCE(MAX(sequence), 0) FROM azami_ledger_events WHERE run_id = $1)
-                    ORDER BY observed DESC, id LIMIT 50",
-                )
-                .bind(&team.0)
-                .bind(sequence)
-                .bind(ended)
-                .bind(crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Read)?)
-                .bind(has_coordinator)
-                .bind(BODY_MS)
-                .fetch_all(conn)
-            })
-            .map_err(|_| LedgerError::Read)?;
-            rows.into_iter()
-                .map(|(notice_id, member_id, count, task_ids, state, observed_ms)| {
-                    let task_ids = task_ids
-                        .map(|ids| serde_json::from_str(&ids))
+/// Read notice facts using the transaction that supplied the authorized Team.
+pub(in crate::ledger) async fn read_window_notice_status(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    ended: bool,
+) -> Result<Vec<WindowNoticeStatus>, LedgerError> {
+    type Row = (
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        String,
+        i64,
+    );
+    let postgres = matches!(tx.connection(), LedgerConnection::Postgres(_));
+    let legacy_evidence = super::super::sent::legacy_message_evidence_joins(postgres);
+    let legacy_admitted = super::super::sent::LEGACY_INPUT_ADMITTED;
+    let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Read)?;
+    let sql = format!(
+        "WITH notices AS (
+            SELECT n.command_id AS id, n.member_id, n.task_count, n.task_ids,
+                CASE WHEN $2 THEN 'team_ended'
+                     WHEN n.observed_ms <= $3 THEN 'expired_before_address'
+                     ELSE n.reason END AS state,
+                n.observed_ms AS observed
+            FROM azami_pending_window_notices n WHERE n.team_id = $1
+            UNION ALL
+            SELECT m.command_id, NULL, NULL, NULL,
+                CASE WHEN d.started_ms IS NOT NULL OR d.state = 'handed_off'
+                           OR e.occurred_at IS NOT NULL THEN 'handed_off'
+                     WHEN {legacy_admitted}
+                           OR d.input_unknown = 1
+                           OR (d.offer_route = 'direct' AND d.input_unknown = 0
+                               AND (d.outcome_ms IS NOT NULL OR m.expires_ms <= $4))
+                           THEN 'input_outcome_unknown'
+                     WHEN m.expires_ms <= $4 THEN 'expired_before_input'
+                     WHEN d.offer_route = 'direct' AND d.input_unknown = 0 AND d.outcome_ms IS NULL THEN 'in_flight'
+                     WHEN d.reason IS NOT NULL THEN 'unavailable'
+                     ELSE 'waiting_for_route' END,
+                COALESCE(incident.source_at, m.accepted_ms)
+            FROM azami_messages m
+            JOIN azami_ledger_events incident ON incident.sequence = m.sequence
+            JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence
+            {legacy_evidence}
+            WHERE m.recipient_team = $1 AND m.command_id LIKE 'window-task-notice:%'
+                AND d.kind = 'message'
+        )
+        SELECT id, member_id, task_count, task_ids, state, observed FROM notices
+        ORDER BY observed DESC, id LIMIT 50"
+    );
+    let rows = query!(tx, |conn| {
+        sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&team.0)
+            .bind(ended)
+            .bind(cutoff)
+            .bind(cutoff + BODY_MS)
+            .fetch_all(conn)
+    })
+    .map_err(|_| LedgerError::Read)?;
+    rows.into_iter()
+        .map(
+            |(notice_id, member_id, count, task_ids, state, observed_ms)| {
+                let task_ids = task_ids
+                    .map(|ids| serde_json::from_str(&ids))
+                    .transpose()
+                    .map_err(|_| LedgerError::InvalidEvent)?
+                    .unwrap_or_default();
+                Ok(WindowNoticeStatus {
+                    notice_id,
+                    member_id,
+                    task_count: count
+                        .map(u64::try_from)
                         .transpose()
-                        .map_err(|_| LedgerError::InvalidEvent)?
-                        .unwrap_or_default();
-                    Ok(WindowNoticeStatus {
-                        notice_id,
-                        member_id,
-                        task_count: count
-                            .map(u64::try_from)
-                            .transpose()
-                            .map_err(|_| LedgerError::InvalidEvent)?,
-                        task_ids,
-                        state,
-                        observed_ms,
-                    })
+                        .map_err(|_| LedgerError::InvalidEvent)?,
+                    task_ids,
+                    state,
+                    observed_ms,
                 })
-                .collect()
-        }
-        .await;
-        read.finish(result).await
-    }
+            },
+        )
+        .collect()
 }

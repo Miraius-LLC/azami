@@ -6715,10 +6715,11 @@ async fn idle_message_notice_replays(url: &str) {
 #[tokio::test]
 async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
     let directory = tempfile::tempdir().unwrap();
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("ledger.sqlite").display()
-    );
+    let database = directory.path().join("ledger.sqlite");
+    crate::test_fixtures::create_concurrent_sqlite_fixture(&database)
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}?mode=rwc", database.display());
     window_loss_waits_for_a_coordinator(&url).await;
 }
 
@@ -6741,7 +6742,16 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "window-loss-storage";
     worker(&storage, node, 18).await;
-    let [lead, assignee] = seed_team(&storage, "run:window-loss-storage", "owner", node, 18).await;
+    let name = TeamName::parse("window-loss-storage").unwrap();
+    let [lead, assignee] = seed_team_with_name(
+        &storage,
+        "run:window-loss-storage",
+        "owner",
+        node,
+        18,
+        Some(name.clone()),
+    )
+    .await;
     let run = lead.team();
     let owner = SeatingActor::Operator {
         operator_id: "owner".into(),
@@ -6905,18 +6915,24 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 .is_empty()
         );
     }
-    let status = async |has_coordinator| {
-        let through = storage
-            .read_run_latest_sequence(&run)
+    use crate::StatusHistoryTarget;
+    let read_status = async |storage: &Storage, target| {
+        storage
+            .with_status_history(target, |run, events| {
+                assert_eq!(run.operator_id(), Some("owner"));
+                Ok::<_, LedgerError>((events.iter().next_back().unwrap().sequence, true))
+            })
             .await
             .unwrap()
-            .unwrap();
-        storage
-            .window_notice_status(&run, through, false, has_coordinator)
-            .await
+            .unwrap()
             .unwrap()
     };
-    let waiting = status(true).await;
+    let status = async || {
+        read_status(&storage, StatusHistoryTarget::Team(&run, None))
+            .await
+            .1
+    };
+    let waiting = status().await;
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].state, "waiting_for_placement");
     assert_eq!(waiting[0].task_ids, ["task:lost-storage-work"]);
@@ -6928,6 +6944,11 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         "later-session",
     ))
     .await;
+    assert_eq!(
+        status().await,
+        waiting,
+        "recovery does not rewrite the pending reason"
+    );
     let recovered = Storage::connect(url).await.unwrap();
     for _ in 0..2 {
         recovered
@@ -6935,7 +6956,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .await
             .unwrap();
     }
-    let addressed = status(true).await;
+    let addressed = status().await;
     assert_eq!(addressed.len(), 1);
     assert_eq!(addressed[0].notice_id, waiting[0].notice_id);
     assert_eq!(addressed[0].observed_ms, waiting[0].observed_ms);
@@ -7002,7 +7023,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     #[cfg(not(feature = "test-fixtures"))]
     assert_eq!(publication.unwrap().len(), 1);
 
-    let committed = status(true).await;
+    let committed = status().await;
     let admitted = committed
         .iter()
         .find(|notice| notice.state == "waiting_for_route")
@@ -7031,7 +7052,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         }]
     );
     assert_eq!(committed_range(&reopened).await, before_retry);
-    assert_eq!(status(true).await, committed);
+    assert_eq!(status().await, committed);
     let admitted_delivery = format!("delivery:message:{}", admitted.notice_id);
     let offers = reopened
         .waiting_direct_messages(node, Some("later-pane"))
@@ -7121,7 +7142,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         .await
         .unwrap()
         .receipt;
-    let waiting = status(true).await;
+    let waiting = status().await;
     let proven = waiting
         .iter()
         .find(|notice| notice.state == "waiting_for_route")
@@ -7171,19 +7192,13 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         }),
     );
     apply_seating(seating_plan(rotate)).await;
-    let final_status = status(true).await;
+    let final_status = status().await;
     assert_eq!(final_status.len(), 3);
     let restarted = Storage::connect(url).await.unwrap();
-    let through = restarted
-        .read_run_latest_sequence(&run)
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
-        restarted
-            .window_notice_status(&run, through, false, true)
+        read_status(&restarted, StatusHistoryTarget::Team(&run, None))
             .await
-            .unwrap(),
+            .1,
         final_status
     );
     let mut read = restarted.begin_ledger_read().await.unwrap();
@@ -7279,7 +7294,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
-    assert!(status(true).await.iter().any(|notice| {
+    assert!(status().await.iter().any(|notice| {
         notice.notice_id == addressed[0].notice_id && notice.state == "input_outcome_unknown"
     }));
 
@@ -7298,6 +7313,151 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .is_none()
     );
 
+    let legacy_window_binding =
+        move_worker("move-loss-worker-for-legacy", author, "fourth-loss-worker").await;
+    let legacy_window = legacy_window_binding.window_id.as_deref().unwrap();
+    assert_eq!(
+        storage
+            .record_window_task_notices(node, legacy_window, std::future::ready(Some(())), render)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let legacy = status()
+        .await
+        .into_iter()
+        .find(|notice| notice.state == "waiting_for_route")
+        .unwrap()
+        .notice_id;
+    let legacy_delivery = azami_formation::DeliveryId(format!("delivery:message:{legacy}"));
+    storage
+        .resume_legacy_message_notices(node, (ORIGIN, &lead.digest))
+        .await
+        .unwrap();
+    assert!(
+        status()
+            .await
+            .iter()
+            .any(|notice| { notice.notice_id == legacy && notice.state == "waiting_for_route" })
+    );
+    let mut offer = storage
+        .message_notice_candidates(node, "legacy-generation")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|offer| offer.delivery == legacy_delivery)
+        .unwrap();
+    let original_window = offer.destination.window_id.replace("another-window".into());
+    assert!(
+        !storage
+            .reserve_message_notice(&offer, "legacy-generation", (ORIGIN, &lead.digest), || Ok(
+                ()
+            ))
+            .await
+            .unwrap()
+    );
+    offer.destination.window_id = original_window;
+    assert!(
+        storage
+            .reserve_message_notice(&offer, "legacy-generation", (ORIGIN, &lead.digest), || Ok(
+                ()
+            ))
+            .await
+            .unwrap()
+    );
+    let legacy_event = |id: &str, transition| NewLedgerEvent {
+        node_id: Some(node.into()),
+        causation_id: Some(legacy_delivery.0.clone()),
+        ..event(id, transition)
+    };
+    let evidence = azami_formation::DeliveryHookEvidence {
+        session_id: "next-session".into(),
+        token_digest: [29; 32],
+    };
+    let bind = legacy_event(
+        &format!(
+            "worker-bind:{}:legacy-generation:{}",
+            legacy_delivery.0, offer.attempt
+        ),
+        RunTransition::BindDeliverySession {
+            delivery: legacy_delivery.clone(),
+            evidence: azami_formation::DeliveryBindEvidence::native(
+                evidence.clone(),
+                Some("legacy-native-session".into()),
+            ),
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("legacy-generation"), || Ok(()))
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .append_delivery_input_admission(
+                &legacy_delivery,
+                node,
+                azami_formation::DeliveryInputBinding {
+                    generation: "legacy-generation",
+                    expected_session_id: "next-session",
+                    bind_event_id: &bind.event_id,
+                },
+                (1_000, 0),
+                || Ok(())
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        status().await.iter().any(|notice| {
+            notice.notice_id == legacy && notice.state == "input_outcome_unknown"
+        })
+    );
+    let receipt_id = format!("delivery-command:hook-turn-started:{}", legacy_delivery.0);
+    let receipt = legacy_event(
+        &receipt_id,
+        RunTransition::RecordDeliveryReceipt {
+            delivery: legacy_delivery.clone(),
+            receipt: azami_formation::DeliveryReceiptRecord {
+                event_id: receipt_id.clone(),
+                occurred_at: 2,
+                source_at: None,
+                stage: azami_formation::DeliveryReceiptStage::TurnStarted,
+                source: azami_formation::DeliveryReceiptSource::AgentHook,
+                after_run_end: false,
+            },
+            owned_evidence: None,
+            hook_evidence: Some(azami_formation::DeliveryHookEvidence {
+                session_id: "legacy-native-session".into(),
+                ..evidence
+            }),
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&receipt, Some("legacy-generation"), || Ok(()))
+        .await
+        .unwrap();
+    let legacy_received = async || {
+        assert!(
+            status()
+                .await
+                .iter()
+                .any(|notice| { notice.notice_id == legacy && notice.state == "handed_off" })
+        );
+    };
+    legacy_received().await;
+    let mut write = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut write, |conn| {
+        sqlx::query("UPDATE azami_messages SET expires_ms = 0 WHERE command_id = $1")
+            .bind(&legacy)
+            .execute(conn)
+    })
+    .unwrap();
+    write.finish(Ok(())).await.unwrap();
+    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    legacy_received().await;
+
     let expired = "window-task-notice:expired-pending";
     let will_end = "window-task-notice:ended-pending";
     let insert_pending = async |command: &str, age: i64| {
@@ -7306,8 +7466,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         execute!(&mut tx, |conn| {
             sqlx::query(
                 "INSERT INTO azami_pending_window_notices
-                 (command_id, team_id, member_id, observed_ms, task_count, task_ids)
-                 VALUES ($1, $2, 'second-loss-worker', $3, 1, $4)",
+                 (command_id, team_id, member_id, observed_ms, task_count, task_ids, reason)
+                 VALUES ($1, $2, 'second-loss-worker', $3, 1, $4, 'waiting_for_coordinator')",
             )
             .bind(command)
             .bind(&run.0)
@@ -7324,62 +7484,156 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         .await
         .unwrap();
     assert!(
-        status(true).await.iter().any(|notice| {
+        status().await.iter().any(|notice| {
             notice.notice_id == expired && notice.state == "expired_before_address"
         })
     );
     insert_pending(will_end, 0).await;
 
-    let task = TaskId("task:lost-storage-work".into());
-    let result = NewLedgerEvent {
+    let before = read_status(&storage, StatusHistoryTarget::Team(&run, None)).await;
+    assert!(
+        before.1.iter().any(|notice| {
+            notice.notice_id == will_end && notice.state == "waiting_for_coordinator"
+        }),
+        "a present coordinator does not rewrite the reason observed at the time of loss"
+    );
+    let (read_ready, wait_read) = tokio::sync::oneshot::channel();
+    let (resume_read, wait_commit) = tokio::sync::oneshot::channel();
+    let concurrent_read = crate::ledger::member_entry::STATUS_NOTICE_READ.scope(
+        std::cell::RefCell::new(Some((read_ready, wait_commit))),
+        read_status(&storage, StatusHistoryTarget::OperatorName("owner", &name)),
+    );
+    let (snapshot, cancellation) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(concurrent_read, async {
+            wait_read.await.unwrap();
+            let result = storage
+                .append_task_cancellation(
+                    &event(
+                        "cancel-work-after-window-loss",
+                        RunTransition::CancelTask {
+                            task: TaskId("task:lost-storage-work".into()),
+                            reason: "The work is stopped".into(),
+                        },
+                    ),
+                    &owner,
+                    None,
+                )
+                .await;
+            let _ = resume_read.send(());
+            result.unwrap()
+        })
+    })
+    .await
+    .expect("the cancellation can commit while the status snapshot is open");
+    assert_eq!(
+        snapshot, before,
+        "a committed Event does not make an existing notice disappear"
+    );
+    let current = read_status(&storage, StatusHistoryTarget::Team(&run, None)).await;
+    assert_eq!(current.0, *cancellation.sequences.last().unwrap());
+    assert_eq!(current.1, before.1);
+    let after_cancel = legacy_window_binding.clone();
+    apply_seating(seating_plan(event(
+        "reseat-after-cancellation",
+        RunTransition::ChangeSeat(SeatingChange::Transfer {
+            role: assignee_role,
+            outgoing: MemberId("fourth-loss-worker".into()),
+            successor: MemberId("after-cancel-worker".into()),
+            tasks: vec![],
+            binding: SeatBinding {
+                pane_id: "after-cancel-pane".into(),
+                session_id: "after-cancel-session".into(),
+                window_id: Some("after-cancel-window".into()),
+                ..after_cancel.clone()
+            },
+        }),
+    )))
+    .await;
+    assert!(
+        storage
+            .record_window_task_notices(
+                node,
+                "after-cancel-window",
+                std::future::ready(Some(())),
+                render
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(status().await, before.1);
+    let next_task = TaskId("task:work-after-reseat".into());
+    let coordinator = MemberId("window-loss-next".into());
+    let issue = NewLedgerEvent {
         actor: LedgerActor {
-            member: Some(author.clone()),
-            role: Some(assignee_role),
-            session_id: Some(worker_binding.session_id.clone()),
+            member: Some(coordinator.clone()),
+            role: Some(RoleId("lead".into())),
+            session_id: Some("next-session".into()),
             ..LedgerActor::default()
         },
         ..event(
-            "result-after-window-loss",
-            RunTransition::RecordReport {
-                task: task.clone(),
-                report: azami_formation::Report {
-                    id: azami_formation::ReportId("result-after-window-loss".into()),
-                    kind: azami_formation::ReportKind::Result,
-                    by: author,
+            "issue-work-after-reseat",
+            RunTransition::IssueTask {
+                by: coordinator,
+                task: Task {
+                    id: next_task.clone(),
+                    member: MemberId("after-cancel-worker".into()),
+                    summary: "New work after reseating".into(),
+                    touching: vec![],
+                    acceptance: vec!["Report the result".into()],
                 },
             },
         )
     };
     storage
-        .append_bound_member_report(&result, &worker_binding, "Work finished")
-        .await
-        .unwrap();
-    let coordinator = MemberId("window-loss-next".into());
-    let coordinator_binding = SeatBinding {
-        window_id: Some("next-window".into()),
-        pane_id: "next-pane".into(),
-        session_id: "next-session".into(),
-        node_id: node.into(),
-    };
-    let close = NewLedgerEvent {
-        actor: LedgerActor {
-            member: Some(coordinator.clone()),
-            role: Some(RoleId("lead".into())),
-            session_id: Some(coordinator_binding.session_id.clone()),
-            ..LedgerActor::default()
-        },
-        ..event(
-            "close-work-after-window-loss",
-            RunTransition::CloseTask {
-                by: coordinator,
-                task,
+        .append_bound_member_command(
+            &issue,
+            &SeatBinding {
+                node_id: node.into(),
+                pane_id: "next-pane".into(),
+                session_id: "next-session".into(),
+                window_id: Some("next-window".into()),
             },
         )
-    };
-    storage
-        .append_bound_member_command(&close, &coordinator_binding)
         .await
         .unwrap();
+    assert_eq!(
+        storage
+            .record_window_task_notices(
+                node,
+                "after-cancel-window",
+                std::future::ready(Some(())),
+                render,
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let waiting = storage
+        .waiting_direct_messages(node, Some("next-pane"))
+        .await
+        .unwrap();
+    assert!(
+        waiting
+            .iter()
+            .any(|offer| offer.body == "after-cancel-worker task:work-after-reseat")
+    );
+    storage
+        .append_task_cancellation(
+            &event(
+                "cancel-work-after-reseat",
+                RunTransition::CancelTask {
+                    task: next_task,
+                    reason: "The Team is closing".into(),
+                },
+            ),
+            &owner,
+            None,
+        )
+        .await
+        .unwrap();
+
     let ended = storage
         .append_run_end(
             &event("end-after-window-loss", RunTransition::End),
@@ -7393,18 +7647,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         .address_pending_window_notices(node, Some("next-pane"), render)
         .await
         .unwrap();
-    let through = storage
-        .read_run_latest_sequence(&run)
-        .await
-        .unwrap()
-        .unwrap();
-    let history = storage
-        .window_notice_status(&run, through, true, true)
-        .await
-        .unwrap();
+    let (_, history) = read_status(&storage, StatusHistoryTarget::Team(&run, None)).await;
     assert_eq!(
         history.len(),
-        5,
+        7,
         "failure, expiry and Team end create no extra notices"
     );
     let pending = history
