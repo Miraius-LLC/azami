@@ -7899,24 +7899,24 @@ mod worker_connection {
                         result["result"]["lookup_command"]
                     );
 
-                    if operator_sender {
-                        let assert_operator_receipt = |result: &serde_json::Value, received| {
-                            assert_eq!(result["recorded"], 1);
-                            assert_eq!(result["skipped_unseated_teams"], serde_json::json!([run]));
-                            let [row] = result["recipients"].as_array().unwrap().as_slice() else {
-                                panic!("expected only the active recipient: {result}");
-                            };
-                            assert_eq!(row["team_id"], target);
-                            let (code, status, stage) = if received {
-                                ("received", "delivered", "handed_off")
-                            } else {
-                                ("pending", "pending", "waiting")
-                            };
-                            assert_eq!(row["notice_state"], code);
-                            assert_eq!(row["notice_status"], status);
-                            assert_eq!(row["delivery_stage"], stage);
-                            assert!(result.get("notice_next").is_none());
+                    let assert_operator_receipt = |result: &serde_json::Value, received| {
+                        assert_eq!(result["recorded"], 1);
+                        assert_eq!(result["skipped_unseated_teams"], serde_json::json!([run]));
+                        let [row] = result["recipients"].as_array().unwrap().as_slice() else {
+                            panic!("expected only the active recipient: {result}");
                         };
+                        assert_eq!(row["team_id"], target);
+                        let (code, status, stage) = if received {
+                            ("received", "delivered", "handed_off")
+                        } else {
+                            ("pending", "pending", "waiting")
+                        };
+                        assert_eq!(row["notice_state"], code);
+                        assert_eq!(row["notice_status"], status);
+                        assert_eq!(row["delivery_stage"], stage);
+                        assert!(result.get("notice_next").is_none());
+                    };
+                    if operator_sender {
                         assert_operator_receipt(&result["result"], false);
                     }
                     finish_receipt(announcement_receipt).await;
