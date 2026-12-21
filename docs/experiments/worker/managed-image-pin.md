@@ -3,8 +3,8 @@ date = "2026-12-21"
 topic = "worker"
 trial_kind = "latency"
 title = "Measure managed Worker image pinning on Linux"
-status = "Adopted"
-reason = "Keep the existing supervisor ordering and run the pinning tests in separate processes. Source review found no overlapping process launch in the managed supervisor."
+status = "On hold"
+reason = "The Linux cohort ran during a reserved host window. Its results are excluded pending a repeat in an available window."
 revisit_when = "Repeat with the same image size, filesystem, and pin entry point if a process launch can overlap the managed host's pin."
 +++
 
@@ -78,6 +78,11 @@ launch in a supervisor background task would reopen that question.
 
 ## Results
 
+**Excluded Linux cohort.** The run started during a reserved host window.
+The samples and original observations remain available for audit. They
+are excluded from release verification and the pin cost decision. Repeat
+the preregistered cohorts in an available window.
+
 All 20 A/A and 40 A/B pairs completed. All pins verified the same source
 digest and negotiated protocol 3. The host's one-minute load changed
 from 7.64 to 6.86 during the cohort. Another shared-queue job was active.
@@ -104,8 +109,10 @@ can miss short peaks.
 
 ## Decision
 
-Keep the in-process production copy. The managed supervisor already
-orders startup, replacement, probe, and child launch. An additional
+The candidate keeps the in-process production copy. This choice rests
+on source review pending valid Linux measurements and verification. The
+managed supervisor already orders startup, replacement, probe, and child
+launch. An additional
 lock would repeat that ordering on the known entry points. Extending
 a lock across all hypothetical future spawn sites would create a new
 constraint with no current caller to protect. Keep the Linux test
@@ -116,11 +123,12 @@ everyday branch.
 
 ## Verification
 
-The release change `264a082f2` passed 18 managed Worker unit tests and
-the Worker installer-disconnect replacement integration test on Linux.
-The everyday change `3c1008591` passed 14 unit tests and the same
-integration test. macOS passed the same unit-test counts and the
-`azami` all-target Clippy check with warnings denied on both branches.
+On macOS, release `264a082f2` passed 18 managed Worker unit tests
+and everyday `3c1008591` passed 14. Both passed `azami` all-target Clippy
+with warnings denied. The Linux runs reported the same unit-test counts
+and a passing installer-disconnect replacement integration test on each
+branch. Those Linux runs were in the reserved window and are excluded
+from verification. Repeat them at default parallelism.
 
 ## Revisit conditions
 
