@@ -747,11 +747,12 @@ creation.
 | Verified lead descendant | `azami task read "$TASK_ID" --team first-review` and verify the Result body. |
 | Verified lead descendant | `azami task close "$TASK_ID" --team first-review` and verify the Task is closed. |
 
-Before successful creation, while both targets are still vacant, submit
-the same creation shape from a separate shell without caller proof.
-Use a fresh Team name and Command ID with the observed target
-references. Require a typed caller-proof refusal with no Team, seats,
-Events or Command range created. Also reject a different coordinator target or
+Before successful creation, while both targets are still vacant, invoke
+the same CLI command from a separate shell outside the owned launch.
+Verify that the invocation fails and leaves the Ledger unchanged. This
+exercises local caller discovery. The Server trusts the enrolled Worker
+credential within the OS-user boundary in [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md)
+and checks the live observation, placement and revision. Also reject a different coordinator target or
 an occupied participant in initial seating. A stale launch, another
 Team or placement, and an MCP attempt to act as coordinator each fail
 without a new Ledger effect.

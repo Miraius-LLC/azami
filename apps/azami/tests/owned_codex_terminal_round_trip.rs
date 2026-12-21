@@ -533,9 +533,10 @@ async fn owned_codex_terminal_round_trip() {
         .await
         .unwrap();
     let before = fixture_ledger_write_counts(&storage).await.unwrap();
+    // Exercise local CLI discovery outside the owned launch.
     assert!(
         !fixture.cli(&create, None).await.status.success(),
-        "a caller outside Codex created a Team"
+        "the CLI shell outside the owned launch created a Team"
     );
     assert_eq!(fixture_ledger_write_counts(&storage).await.unwrap(), before);
     let team = fixture.step(&mut lead, "TEAM", &create, None).await;
