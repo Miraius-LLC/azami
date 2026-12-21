@@ -210,15 +210,6 @@ impl VerifiedReconnect {
         let Some(foreground_launch) = crate::host::foreground_launch(destination.claude) else {
             return Reply::CallerUnverified;
         };
-        let destination_window_id = match timeout(
-            REQUEST_BUDGET,
-            azami_plugin::WorkerHost::window_id_at(provider, &destination.identity.target),
-        )
-        .await
-        {
-            Ok(Ok(window)) => window,
-            _ => return Reply::CallerUnverified,
-        };
         if !matches!(
             timeout(
                 REQUEST_BUDGET,
@@ -235,7 +226,6 @@ impl VerifiedReconnect {
                 team_id: self.team.unwrap_or_default(),
                 lookup: self.lookup,
                 foreground_launch,
-                destination_window_id,
                 destination: ContinuationBinding {
                     pane_id: destination.identity.target.0,
                     session_id: destination.identity.binding.0,

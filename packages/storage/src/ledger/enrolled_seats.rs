@@ -438,6 +438,34 @@ pub(super) async fn current_seats_at(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn reconnect_source_seats(
+    tx: &mut LedgerTransaction,
+    node: &str,
+    session: &str,
+    team: Option<&RunId>,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats!(
+        "seat.node_id = $1 AND seat.session_id = $2 AND seat.window_id IS NOT NULL
+        AND (CAST($3 AS TEXT) IS NULL OR seat.team_id = $3)
+        ORDER BY seat.team_id, seat.member_id"
+    );
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as(SQL)
+                .bind(node)
+                .bind(session)
+                .bind(team.map(|team| team.0.as_str()))
+                .fetch_all($conn)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
 pub(super) async fn seats_before_window_change(
     tx: &mut LedgerTransaction,
     destination: &SeatBinding,

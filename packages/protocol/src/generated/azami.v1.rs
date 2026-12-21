@@ -10763,10 +10763,6 @@ pub struct ReconnectMemberSeatRequest {
     pub sources: ::buffa::alloc::vec::Vec<reconnect_member_seat_request::Source>,
     /// Field 7: `lookup`
     pub lookup: bool,
-    /// The Worker-verified address, distinct from the terminal and session IDs.
-    ///
-    /// Field 8: `destination_window_id`
-    pub destination_window_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10780,7 +10776,6 @@ impl ::core::fmt::Debug for ReconnectMemberSeatRequest {
             .field("foreground_launch", &self.foreground_launch)
             .field("sources", &self.sources)
             .field("lookup", &self.lookup)
-            .field("destination_window_id", &self.destination_window_id)
             .finish()
     }
 }
@@ -10790,18 +10785,6 @@ impl ReconnectMemberSeatRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReconnectMemberSeatRequest";
-}
-impl ReconnectMemberSeatRequest {
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::destination_window_id`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_destination_window_id(
-        mut self,
-        value: impl Into<::buffa::alloc::string::String>,
-    ) -> Self {
-        self.destination_window_id = Some(value.into());
-        self
-    }
 }
 ::buffa::impl_default_instance!(ReconnectMemberSeatRequest);
 impl ::buffa::MessageName for ReconnectMemberSeatRequest {
@@ -10859,9 +10842,6 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         if self.lookup {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
-        if let Some(ref v) = self.destination_window_id {
-            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10902,9 +10882,6 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         }
         if self.lookup {
             ::buffa::types::put_bool_field(7u32, self.lookup, buf);
-        }
-        if let Some(ref v) = self.destination_window_id {
-            ::buffa::types::put_string_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10977,18 +10954,6 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
                 )?;
                 self.lookup = ::buffa::types::decode_bool(buf)?;
             }
-            8u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(
-                    self
-                        .destination_window_id
-                        .get_or_insert_with(::buffa::alloc::string::String::new),
-                    buf,
-                )?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11004,7 +10969,6 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         self.foreground_launch.clear();
         self.sources.clear();
         self.lookup = false;
-        self.destination_window_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53253,10 +53217,6 @@ pub mod __buffa {
             >,
             /// Field 7: `lookup`
             pub lookup: bool,
-            /// The Worker-verified address, distinct from the terminal and session IDs.
-            ///
-            /// Field 8: `destination_window_id`
-            pub destination_window_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReconnectMemberSeatRequestView<'a> {
@@ -53357,15 +53317,6 @@ pub mod __buffa {
                         )?;
                         view.lookup = ::buffa::types::decode_bool(&mut cur)?;
                     }
-                    8u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.destination_window_id = Some(
-                            ::buffa::types::borrow_str(&mut cur)?,
-                        );
-                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -53434,9 +53385,6 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     lookup: self.lookup,
-                    destination_window_id: self
-                        .destination_window_id
-                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53494,9 +53442,6 @@ pub mod __buffa {
                 if self.lookup {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
-                if let Some(ref v) = self.destination_window_id {
-                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53542,9 +53487,6 @@ pub mod __buffa {
                 }
                 if self.lookup {
                     ::buffa::types::put_bool_field(7u32, self.lookup, buf);
-                }
-                if let Some(ref v) = self.destination_window_id {
-                    ::buffa::types::put_string_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53690,13 +53632,6 @@ pub mod __buffa {
             #[must_use]
             pub fn lookup(&self) -> bool {
                 self.0.reborrow().lookup
-            }
-            /// The Worker-verified address, distinct from the terminal and session IDs.
-            ///
-            /// Field 8: `destination_window_id`
-            #[must_use]
-            pub fn destination_window_id(&self) -> ::core::option::Option<&'_ str> {
-                self.0.reborrow().destination_window_id
             }
         }
         impl ::core::convert::From<

@@ -8,6 +8,7 @@ use crate::MemberRebind;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SourceState {
     Ended,
+    SameConversation,
     DifferentHerdr,
     Unknown,
     Alive,
@@ -37,7 +38,7 @@ impl Storage {
         &self,
         credential: (&str, &[u8; 32]),
         request: ReconnectWrite<'_>,
-        confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
+        confirm: impl AsyncFnOnce(Option<String>) -> (G, Result<(), LedgerError>),
     ) -> Result<ReconnectOutcome, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -49,6 +50,33 @@ impl Storage {
                 return Err(LedgerError::CommandConflict);
             }
             let mut eligible = Vec::new();
+            let continuity = request.sources.iter().find_map(|(session, state)| {
+                (*state == SourceState::SameConversation).then_some(session)
+            });
+            if let Some(session) = continuity {
+                let window = request.destination.window_id.as_deref();
+                if request.sources.len() != 1 || window.is_none() {
+                    return Err(LedgerError::TargetSessionIneligible);
+                }
+                for seat in enrolled_seats::reconnect_source_seats(
+                    &mut tx.0,
+                    &request.destination.node_id,
+                    session,
+                    request.team,
+                )
+                .await?
+                {
+                    if seat.window_id.as_deref() != window {
+                        eligible.push((
+                            RunId(seat.team_id),
+                            MemberId(seat.member_id),
+                            seat.placement_event_id,
+                            seat.window_id,
+                        ));
+                    }
+                }
+            }
+
             let mut blocked = None;
             let mut missing = false;
             let inspect = |rows: &mut Vec<LedgerEvent>| {
@@ -77,6 +105,7 @@ impl Storage {
                             member_entry::placement_event_id(rows, member)
                                 .ok_or(LedgerError::InvalidEvent)?
                                 .to_owned(),
+                            None,
                         )),
                         Some(state) => blocked = blocked.max(Some(*state)),
                         None => missing = true,
@@ -84,16 +113,18 @@ impl Storage {
                 }
                 Ok(())
             };
-            visit_member_histories(
-                tx.connection(),
-                request.destination,
-                request.team,
-                None,
-                false,
-                inspect,
-            )
-            .await?;
-            let [(team, member, previous)] = eligible.as_slice() else {
+            if continuity.is_none() {
+                visit_member_histories(
+                    tx.connection(),
+                    request.destination,
+                    request.team,
+                    None,
+                    false,
+                    inspect,
+                )
+                .await?;
+            }
+            let [(team, member, previous, old_window)] = eligible.as_slice() else {
                 let outcome = if eligible.is_empty() {
                     blocked.map_or(
                         if missing {
@@ -106,7 +137,7 @@ impl Storage {
                 } else {
                     let teams = eligible
                         .into_iter()
-                        .map(|(team, _, _)| team.0)
+                        .map(|(team, _, _, _)| team.0)
                         .collect::<BTreeSet<_>>();
                     ReconnectOutcome::Ambiguous(teams.into_iter().map(RunId).collect())
                 };
@@ -121,8 +152,16 @@ impl Storage {
             if run.is_ended()
                 || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
-                || old.pane_id != request.destination.pane_id
-                || request.sources.get(&old.session_id) != Some(&SourceState::Ended)
+                || if let Some(session) = continuity {
+                    &old.session_id != session
+                        || old
+                            .window_id
+                            .as_ref()
+                            .is_some_and(|window| Some(window) != old_window.as_ref())
+                } else {
+                    old.pane_id != request.destination.pane_id
+                        || request.sources.get(&old.session_id) != Some(&SourceState::Ended)
+                }
             {
                 return Err(LedgerError::SeatBindingChanged);
             }
@@ -175,7 +214,16 @@ impl Storage {
                 ),
             )
             .await?;
-            let (guard, checked) = confirm().await;
+            if continuity.is_some() {
+                messages::direct::record_moved_message_notices(
+                    &mut tx,
+                    team,
+                    Some(member),
+                    request.destination.window_id.as_deref(),
+                )
+                .await?;
+            }
+            let (guard, checked) = confirm(old_window.clone()).await;
             Ok((
                 checked.map(|()| ReconnectOutcome::Moved {
                     team: team.clone(),

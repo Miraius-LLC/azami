@@ -30,17 +30,13 @@ impl WorkerTransport {
             node_id: node,
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
-            window_id: request.destination_window_id,
+            window_id: None,
         };
         let generation = &request.connection_generation;
         if !bounded(generation)
             || !bounded(&request.command_id)
             || !bounded(&destination.pane_id)
             || !bounded(&destination.session_id)
-            || destination
-                .window_id
-                .as_deref()
-                .is_some_and(|window| !bounded(window))
             || request.foreground_launch.len() != 64
             || !request
                 .foreground_launch
@@ -67,19 +63,6 @@ impl WorkerTransport {
                     };
                     if pane.observation.foreground_launch()
                         != Some(request.foreground_launch.as_str())
-                    {
-                        return None;
-                    }
-                    if let Some(window) = &destination.window_id
-                        && (pane.observation.window_id.as_ref() != Some(window)
-                            || observations
-                                .panes()
-                                .filter(|candidate| {
-                                    candidate.observation.window_id.as_ref() == Some(window)
-                                })
-                                .take(2)
-                                .count()
-                                != 1)
                     {
                         return None;
                     }
@@ -141,7 +124,7 @@ impl WorkerTransport {
                     sources: &sources,
                     occurred_at: now_ms()?,
                 },
-                async || {
+                async |_| {
                     let guard = self
                         .connections
                         .create_observations
@@ -195,7 +178,9 @@ fn outcome(result: ReconnectOutcome) -> ReconnectMemberSeatResponse {
         ReconnectOutcome::NoPlacement => response(Outcome::NoPlacement),
         ReconnectOutcome::MissingHistory => response(Outcome::MissingHistory),
         ReconnectOutcome::Source(state) => response(match state {
-            SourceState::Ended | SourceState::Unknown => Outcome::SourceUnknown,
+            SourceState::Ended | SourceState::SameConversation | SourceState::Unknown => {
+                Outcome::SourceUnknown
+            }
             SourceState::Alive => Outcome::SourceAlive,
             SourceState::DifferentHerdr => Outcome::DifferentHerdr,
         }),
