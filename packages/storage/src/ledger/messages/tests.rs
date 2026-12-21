@@ -6773,6 +6773,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         },
     };
     let member = assignee.placement.seat.member.clone();
+    let assignee_role = assignee.placement.seat.role.clone();
     let mut tx = storage.begin_ledger_write().await.unwrap();
     append(
         tx.connection(),
@@ -7125,4 +7126,149 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap()
             .is_none()
     );
+
+    let expired = "window-task-notice:expired-pending";
+    let will_end = "window-task-notice:ended-pending";
+    let insert_pending = async |command: &str, age: i64| {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let observed = database_time_ms(&mut tx).await.unwrap() - age;
+        execute!(&mut tx, |conn| {
+            sqlx::query(
+                "INSERT INTO azami_pending_window_notices
+                 (command_id, team_id, member_id, observed_ms, task_count, task_ids)
+                 VALUES ($1, $2, 'second-loss-worker', $3, 1, $4)",
+            )
+            .bind(command)
+            .bind(&run.0)
+            .bind(observed)
+            .bind(r#"["task:lost-storage-work"]"#)
+            .execute(conn)
+        })
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    };
+    insert_pending(expired, BODY_MS + 1_000).await;
+    storage
+        .address_pending_window_notices(node, Some("next-pane"), render)
+        .await
+        .unwrap();
+    assert!(
+        status(true).await.iter().any(|notice| {
+            notice.notice_id == expired && notice.state == "expired_before_address"
+        })
+    );
+    insert_pending(will_end, 0).await;
+
+    let task = TaskId("task:lost-storage-work".into());
+    let assignee = MemberId("second-loss-worker".into());
+    let worker_binding = SeatBinding {
+        window_id: Some(next_lost_window.into()),
+        pane_id: "second-loss-pane".into(),
+        session_id: "second-loss-session".into(),
+        node_id: node.into(),
+    };
+    let result = NewLedgerEvent {
+        actor: LedgerActor {
+            member: Some(assignee.clone()),
+            role: Some(assignee_role),
+            session_id: Some(worker_binding.session_id.clone()),
+            ..LedgerActor::default()
+        },
+        ..event(
+            "result-after-window-loss",
+            RunTransition::RecordReport {
+                task: task.clone(),
+                report: azami_formation::Report {
+                    id: azami_formation::ReportId("result-after-window-loss".into()),
+                    kind: azami_formation::ReportKind::Result,
+                    by: assignee,
+                },
+            },
+        )
+    };
+    storage
+        .append_bound_member_report(&result, &worker_binding, "Work finished")
+        .await
+        .unwrap();
+    let coordinator = MemberId("window-loss-next".into());
+    let coordinator_binding = SeatBinding {
+        window_id: Some("next-window".into()),
+        pane_id: "next-pane".into(),
+        session_id: "next-session".into(),
+        node_id: node.into(),
+    };
+    let close = NewLedgerEvent {
+        actor: LedgerActor {
+            member: Some(coordinator.clone()),
+            role: Some(RoleId("lead".into())),
+            session_id: Some(coordinator_binding.session_id.clone()),
+            ..LedgerActor::default()
+        },
+        ..event(
+            "close-work-after-window-loss",
+            RunTransition::CloseTask {
+                by: coordinator,
+                task,
+            },
+        )
+    };
+    storage
+        .append_bound_member_command(&close, &coordinator_binding)
+        .await
+        .unwrap();
+    let ended = storage
+        .append_run_end(
+            &event("end-after-window-loss", RunTransition::End),
+            &owner,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(ended.projection.is_ended());
+    storage
+        .address_pending_window_notices(node, Some("next-pane"), render)
+        .await
+        .unwrap();
+    let through = storage
+        .read_run_latest_sequence(&run)
+        .await
+        .unwrap()
+        .unwrap();
+    let history = storage
+        .window_notice_status(&run, through, true, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        history.len(),
+        4,
+        "failure, expiry and Team end create no extra notices"
+    );
+    let pending = history
+        .iter()
+        .find(|notice| notice.notice_id == will_end)
+        .unwrap();
+    assert_eq!(pending.state, "team_ended");
+    assert_eq!(pending.task_ids, ["task:lost-storage-work"]);
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let produced = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM azami_messages WHERE command_id IN ($1, $2)",
+        )
+        .bind(expired)
+        .bind(will_end)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    let recursive_notices = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM azami_direct_deliveries WHERE delivery_id IN ($1, $2)",
+        )
+        .bind(format!("{}{delivery}", direct::NON_DELIVERY_PREFIX))
+        .bind(format!("{}{proven_delivery}", direct::NON_DELIVERY_PREFIX))
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(produced, 0);
+    assert_eq!(recursive_notices, 0);
 }

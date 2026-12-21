@@ -36,9 +36,12 @@ cases. The SQLite and PostgreSQL 19 fixture covers duplicate
 observation, pending placement, reopening the Ledger, promotion to one
 Message, body sweep, retargeting after verified non-submission, and
 preservation of the previous recipient and input reference on unknown
-outcome. The Server fixture compares the coordinator and Operator
-status views. The remaining acceptance cases in 1.4 and 1.5 still
-require dedicated verification.
+outcome. It also covers expiry before addressing, Team closure with a
+pending fact, and absence of a second notice about an unsuccessful
+notice. The Server fixture compares the coordinator and Operator status
+views. A fault injected immediately after COMMIT, a distinct admitted
+input case, and the original author history view still require
+dedicated verification.
 
 ## 2. Unanswered published Task recovery check
 
