@@ -6242,6 +6242,7 @@ mod worker_connection {
         rpcs: usize,
         decoded_rows: u64,
         worker_name_lookups: usize,
+        window_notice_reads: usize,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -6276,6 +6277,7 @@ mod worker_connection {
                 rpcs: 0,
                 decoded_rows: 0,
                 worker_name_lookups: 0,
+                window_notice_reads: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -6333,6 +6335,10 @@ mod worker_connection {
                     "member show" | "team show" | "team show --operator"
                 ));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
+                // Team status reads notice evidence in the same authorized snapshot.
+                let notice_reads =
+                    usize::from(matches!(command, "team show" | "team show --operator"));
+                assert_eq!(count.window_notice_reads, notice_reads, "{command}");
                 let history_refreshes = if command == "task write" {
                     // Execute reuses its admission history, and records the direct Report.
                     assert_eq!(count.body.history_ranges, 1, "{command}");
@@ -6370,7 +6376,7 @@ mod worker_connection {
                 };
                 actual.push((
                     count.command.as_str(),
-                    actual_statements - name_lookups - history_refreshes,
+                    actual_statements - name_lookups - notice_reads - history_refreshes,
                     actual_commits,
                 ));
             }
@@ -6440,6 +6446,9 @@ mod worker_connection {
                 if fields.worker_name_lookup {
                     command.worker_name_lookups += 1;
                 }
+                if fields.window_notice_read {
+                    command.window_notice_reads += 1;
+                }
                 let counts = if request_entry || member_auth {
                     &mut command.entry
                 } else {
@@ -6488,6 +6497,7 @@ mod worker_connection {
         history_range: bool,
         direct_report_insert: bool,
         worker_name_lookup: bool,
+        window_notice_read: bool,
     }
 
     #[cfg(unix)]
@@ -6513,6 +6523,8 @@ mod worker_connection {
                 self.worker_name_lookup = value
                     .trim_start()
                     .starts_with("SELECT node_id, display_name FROM azami_worker_registrations");
+                self.window_notice_read = value.trim_start().starts_with("WITH notices AS (")
+                    && value.contains("FROM azami_pending_window_notices");
                 self.history_range = value.contains("FROM azami_ledger_events")
                     && value.contains("AND sequence >= $2 AND sequence <= $3");
                 self.direct_report_insert = value
