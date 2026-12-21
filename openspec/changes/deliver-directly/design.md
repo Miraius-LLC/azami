@@ -256,8 +256,10 @@ conversation in a separate App Server while the shared daemon reports it
 as unloaded. When the Worker verifies that foreground conversation, it
 can use the shared queue and still waits for pickup evidence. If the
 conversation is ready, the Server claims a fresh offer in ledger order
-before the Worker attempts input. If the conversation is still unavailable,
-the Server records the existing sender notice once.
+before the Worker attempts input. If the check confirms that the
+conversation is still unloaded, the Server records the existing sender
+notice once. An inconclusive check leaves the Message on hold for the
+next heartbeat without issuing the notice.
 The Worker leaves thread resumption to the recipient's Codex client. The
 loaded-socket requirement survives reoffers and definitive pre-input failures.
 The existing Message sweep registers any missing sender notice when a held

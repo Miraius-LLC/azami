@@ -761,7 +761,10 @@ mod tests {
             ),
             ("other-launcher", vec![]),
             ("missing", vec![]),
-            ("held-missing", vec![]),
+            (
+                "held-missing",
+                vec!["initialize", "initialized", "thread/read"],
+            ),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
@@ -874,7 +877,7 @@ mod tests {
                         None,
                         (
                             shared || case == "held-missing",
-                            std::future::ready(case == "shared-foreground"),
+                            std::future::ready(Ok(case == "shared-foreground")),
                         ),
                     ),
                 )
@@ -890,16 +893,27 @@ mod tests {
                         change_session: false,
                         observations: AtomicUsize::new(0),
                     };
-                    assert_eq!(
+                    let catalog = AgentCatalog::bundled().unwrap();
+                    let check = || {
                         super::super::check_codex_delivery(
                             &host,
-                            &AgentCatalog::bundled().unwrap(),
+                            &catalog,
                             ("pane", WINDOW, SESSION),
                         )
-                        .await,
-                        Some(false),
-                        "a vanished socket after a hold produces a notice result"
+                    };
+                    assert_eq!(
+                        check().await,
+                        None,
+                        "a missing socket leaves the hold eligible for another check"
                     );
+                    let available = tokio::net::UnixListener::bind(&host.socket.path).unwrap();
+                    let fixture = tokio::spawn(serve_codex_fixture(
+                        available,
+                        directory.path().join("socket-requests"),
+                        "active".into(),
+                    ));
+                    assert_eq!(check().await, Some(true));
+                    until(budget, fixture).await.unwrap().unwrap();
                 } else {
                     assert_eq!(result, Err(NonSubmissionReason::RejectedBeforeInput));
                 }
@@ -936,17 +950,25 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_codex_listener_fixture() {
-        use futures_util::{SinkExt as _, StreamExt as _};
-        use serde_json::{Value, json};
-        use std::io::Write as _;
-        use tokio_tungstenite::tungstenite::Message;
-
         let Some(directory) = std::env::var_os("AZAMI_CODEX_FIXTURE_DIRECTORY").map(PathBuf::from)
         else {
             return;
         };
         let case = std::env::var("AZAMI_CODEX_FIXTURE_CASE").unwrap();
         let listener = tokio::net::UnixListener::bind(directory.join("app.sock")).unwrap();
+        serve_codex_fixture(listener, directory.join("socket-requests"), case).await;
+    }
+
+    async fn serve_codex_fixture(
+        listener: tokio::net::UnixListener,
+        log_path: PathBuf,
+        case: String,
+    ) {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use serde_json::{Value, json};
+        use std::io::Write as _;
+        use tokio_tungstenite::tungstenite::Message;
+
         let (mut stream, _) = tokio::time::timeout(Duration::from_secs(4), listener.accept())
             .await
             .unwrap()
@@ -957,7 +979,7 @@ mod tests {
             return;
         }
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let mut log = std::fs::File::create(directory.join("socket-requests")).unwrap();
+        let mut log = std::fs::File::create(log_path).unwrap();
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             writeln!(log, "{text}").unwrap();
             let request: Value = serde_json::from_str(&text).unwrap();

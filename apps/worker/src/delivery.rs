@@ -2481,34 +2481,26 @@ pub mod native_input {
             {
                 return None;
             }
-            let loaded = async {
-                let dedicated = host
-                    .native_socket_for_window(&identity, window)
+            let dedicated = host
+                .native_socket_for_window(&identity, window)
+                .await
+                .ok()?;
+            let path = match &dedicated {
+                Some(socket) => socket.path.clone(),
+                None => codex_daemon_socket().await.ok().flatten()?,
+            };
+            let mut connection =
+                CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
                     .await
                     .ok()?;
-                let path = match &dedicated {
-                    Some(socket) => socket.path.clone(),
-                    None => codex_daemon_socket().await.ok().flatten()?,
-                };
-                let mut connection =
-                    CodexConnection::connect_socket_with_window(&path, dedicated.as_ref())
-                        .await
-                        .ok()?;
-                connection.initialize().await?;
-                let status = codex::thread_status(&mut connection, &identity.id).await?;
-                Some(
-                    status.is_loaded()
-                        || (dedicated.is_none()
-                            && status == codex::ThreadStatus::NotLoaded
-                            && host.native_session_is_foreground(&identity).await
-                            && host.window_id_at(&target).await.ok().flatten().as_deref()
-                                == Some(window)),
-                )
+            connection.initialize().await?;
+            let status = codex::thread_status(&mut connection, &identity.id).await?;
+            if status.is_loaded() || dedicated.is_some() {
+                return Some(status.is_loaded());
             }
-            .await;
-            // The live conversation still matches the held Message. A missing
-            // endpoint also warrants the existing unverified-conversation notice.
-            Some(loaded.unwrap_or(false))
+            let foreground = host.native_session_is_foreground(&identity).await.ok()?;
+            (host.window_id_at(&target).await.ok().flatten().as_deref() == Some(window))
+                .then_some(foreground)
         })
         .await
         .flatten()
@@ -2739,7 +2731,7 @@ pub mod native_input {
                 permit_expired,
                 async || Ok(()),
                 None,
-                (false, std::future::ready(false)),
+                (false, std::future::ready(Ok(false))),
             ),
         )
         .await
@@ -2760,7 +2752,10 @@ pub mod native_input {
             impl Fn() -> bool,
             impl Fn() -> F,
             Option<&str>,
-            (bool, impl Future<Output = bool> + Send),
+            (
+                bool,
+                impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
+            ),
         ),
     ) -> Result<codex::QueueReply, E> {
         let before_input = || {
@@ -2932,7 +2927,8 @@ pub mod native_input {
             && status == Some(codex::ThreadStatus::NotLoaded)
         {
             if endpoint.window.is_none() && delivery_id.starts_with("delivery:message:") {
-                shared_foreground = until(request.deadline, foreground).await == Some(true);
+                shared_foreground =
+                    matches!(until(request.deadline, foreground).await, Some(Ok(true)));
             }
             verify_window().await?;
             if Instant::now() >= request.deadline || permit_expired() {
@@ -4345,7 +4341,7 @@ done
                         Err(DirectQueueError::Window(DirectWindowError::Changed))
                     },
                     None,
-                    (false, std::future::ready(false)),
+                    (false, std::future::ready(Ok(false))),
                 ),
             )
             .await;
@@ -4441,7 +4437,7 @@ done
                             || false,
                             async || Ok(()),
                             Some(reference),
-                            (false, std::future::ready(false)),
+                            (false, std::future::ready(Ok(false))),
                         ),
                     )
                 };
@@ -4702,7 +4698,7 @@ done
                             || false,
                             async || Ok(()),
                             reconciliation,
-                            (false, std::future::ready(false)),
+                            (false, std::future::ready(Ok(false))),
                         ),
                     )
                     .await;
