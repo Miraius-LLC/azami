@@ -121,9 +121,12 @@ authority to move the seat. A Codex process can retain several open rollouts
 after an in-process conversation switch. Those files alone do not establish
 which conversation is active, so the placement stays in place until the
 foreground identity can be verified.
-The Claude observation carries the process generation and registered session
-together, for both the native terminal and Herdr paths. The window check
-rereads that same registration before accepting the observation.
+Both native terminals and terminal adapters use the same local Claude
+registration, socket and peer checks. The adapter supplies the foreground
+processes and its existing binding format. The CLI uses the Worker's Member
+binding lookup. The terminal observation can preserve an existing placement
+while a missing listener prevents input. The window check rereads the process
+generation and registration before accepting the observation.
 
 Rebind registers a successor when the predecessor was deferred before input
 admission or has exact non-submission evidence after admission. A fenced offer

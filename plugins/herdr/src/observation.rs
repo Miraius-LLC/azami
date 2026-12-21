@@ -935,7 +935,7 @@ pub(crate) async fn session_at(
 pub(crate) fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity {
     NativeSessionIdentity {
         target: target.clone(),
-        binding: session_binding("herdr:claude", "claude", &session),
+        binding: claude_binding(&session),
         agent_label: "claude".into(),
         id: session,
     }
@@ -1268,11 +1268,7 @@ fn native_identities(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Debug, Deserialize, Eq, PartialEq)]
-pub(crate) struct ForegroundProcess {
-    pub(crate) name: String,
-    pub(crate) pid: u32,
-}
+use azami_plugin::claude_process::ForegroundProcess;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn foreground_processes(
@@ -1406,8 +1402,12 @@ impl AgentSession {
     }
 }
 
+pub(crate) fn claude_binding(session: &str) -> SessionId {
+    session_binding("herdr:claude", "claude", session)
+}
+
 pub(crate) fn matches_claude_session(binding: &SessionId, session: &str) -> bool {
-    !session.is_empty() && *binding == session_binding("herdr:claude", "claude", session)
+    !session.is_empty() && *binding == claude_binding(session)
 }
 
 fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {

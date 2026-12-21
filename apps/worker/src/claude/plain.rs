@@ -17,13 +17,13 @@ use azami_plugin::{
         ObservationUpdates,
     },
 };
-use tokio::{net::UnixStream, sync::Notify};
+use tokio::sync::Notify;
 
 use super::terminal::TerminalWindow;
 use azami_plugin::claude_process::{
-    ProcessConversation, claude_process_config, claude_process_config_in_home, parent_process,
-    process_ids, process_stamp, read_claude_registration, verify_claude_peer,
-    verify_registered_socket, worker_effective_uid,
+    ProcessConversation, RegisteredConversation, claude_process_config,
+    claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
+    worker_effective_uid,
 };
 
 #[derive(Clone, Default)]
@@ -61,11 +61,11 @@ impl Route {
     }
 
     async fn verify_peer(&self) -> Result<(), NativeRouteRejection> {
-        let peer = UnixStream::connect(&self.path)
-            .await
-            .map_err(|_| NativeRouteRejection::SocketConnectFailed)?;
         let uid = worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
-        verify_claude_peer(&peer, self.conversation.pid, uid)
+        connect_claude_peer(&self.path, self.conversation.pid, uid)
+            .await?
+            .map(|_| ())
+            .ok_or(NativeRouteRejection::SocketMissing)
     }
 
     fn socket(&self) -> NativeSocket {
@@ -84,24 +84,20 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let start = process_stamp(pid, uid)?.0;
     let window = TerminalWindow::foreground(pid, uid)?;
     let target = TargetId(window.id());
-    let (registration, modified) = read_claude_registration(config, pid, uid).ok()?;
-    let path = registration.messaging_socket_path.as_ref()?;
-    let socket_file = verify_registered_socket(&registration, modified, path, uid).ok()?;
-    if process_stamp(pid, uid)?.0 != start {
-        return None;
-    }
+    let registered = RegisteredConversation::read(config, pid, start, None, uid).ok()?;
+    let (path, socket_file) = registered.required_socket().ok()?;
 
     Some(Route {
         window,
         identity: NativeSessionIdentity {
             binding: SessionId(target.0.clone()),
             agent_label: "claude".into(),
-            id: registration.session_id.clone(),
+            id: registered.conversation.session_id.clone(),
             target,
         },
         config: config.to_owned(),
-        path: path.clone(),
-        conversation: registration.conversation(start),
+        path: path.to_owned(),
+        conversation: registered.conversation,
         socket_file,
     })
 }
@@ -181,10 +177,11 @@ impl PlainClaude {
                     .filter(|pid| TerminalWindow::attached(*pid, uid))
                     .filter_map(|pid| {
                         let config = claude_process_config_in_home(pid, &home)?;
-                        let (registration, modified) =
-                            read_claude_registration(&config, pid, uid).ok()?;
-                        let path = registration.messaging_socket_path.as_deref()?;
-                        verify_registered_socket(&registration, modified, path, uid).ok()?;
+                        let (generation, _) = process_stamp(pid, uid)?;
+                        RegisteredConversation::read(&config, pid, generation, None, uid)
+                            .ok()?
+                            .required_socket()
+                            .ok()?;
                         Some(config)
                     })
                     .collect::<HashSet<_>>(),

@@ -2729,44 +2729,62 @@ async fn observe_member_connection(
         not(any(target_os = "macos", target_os = "linux"))
     ))]
     let local = false;
+    #[cfg(all(
+        not(feature = "bundled-herdr"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let local = true;
     #[cfg(feature = "bundled-herdr")]
     let plugin = if local {
         None
     } else {
-        Some(member_host(settings)?)
+        Some(std::sync::Arc::new(member_host(settings)?) as std::sync::Arc<dyn WorkerHost>)
     };
+    #[cfg(all(
+        not(feature = "bundled-herdr"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let plugin = None;
+    #[cfg(any(feature = "bundled-herdr", target_os = "macos", target_os = "linux"))]
+    let caller = configuration
+        .claude_session
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str);
+    #[cfg(feature = "bundled-herdr")]
+    let expected = caller
+        .filter(|_| !local)
+        .map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let host: std::sync::Arc<dyn WorkerHost> =
+        std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(plugin));
+    #[cfg(all(
+        feature = "bundled-herdr",
+        not(any(target_os = "macos", target_os = "linux"))
+    ))]
+    let host = plugin.expect("terminal provider");
     let observation = async {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let caller = configuration
-                .claude_session
-                .as_deref()
-                .and_then(std::ffi::OsStr::to_str);
+            if local {
+                return match caller {
+                    Some(caller) => {
+                        azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await
+                    }
+                    None => Ok(None),
+                };
+            }
             #[cfg(feature = "bundled-herdr")]
-            if let Some(plugin) = &plugin {
-                return plugin.member_session(pane, caller).await;
-            }
-            if let Some(caller) = caller {
-                return azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await;
-            }
-            Ok(None)
+            return host.member_binding_at(pane, expected.as_ref()).await;
         }
         #[cfg(all(
             feature = "bundled-herdr",
             not(any(target_os = "linux", target_os = "macos"))
         ))]
         {
-            let observation = plugin
-                .as_ref()
-                .expect("terminal provider")
-                .observe()
-                .await?;
+            let observation = host.observe().await?;
             Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
         }
-        #[cfg(all(
-            not(feature = "bundled-herdr"),
-            not(any(target_os = "macos", target_os = "linux"))
-        ))]
+        #[cfg(not(feature = "bundled-herdr"))]
         Ok::<Option<SessionId>, azami_plugin::HostUnavailable>(None)
     };
     let session = tokio::time::timeout_at(deadline, observation)
@@ -2783,12 +2801,7 @@ async fn observe_member_connection(
         })?
         .ok_or_else(no_observation)?;
     #[cfg(feature = "bundled-herdr")]
-    if let Some(caller) = &configuration.claude_session
-        && !local
-        && !caller.to_str().is_some_and(|caller| {
-            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(&session, caller)
-        })
-    {
+    if configuration.claude_session.is_some() && !local && expected.as_ref() != Some(&session) {
         return Err(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::CallerSessionMismatch,
         )));
@@ -2803,19 +2816,6 @@ async fn observe_member_connection(
         pane: pane.clone(),
         session: session.clone(),
     };
-    #[cfg(feature = "bundled-herdr")]
-    let host: std::sync::Arc<dyn WorkerHost> = match plugin {
-        Some(plugin) => std::sync::Arc::new(plugin),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        None => std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None)),
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        None => unreachable!("native terminals are disabled on this platform"),
-    };
-    #[cfg(all(
-        not(feature = "bundled-herdr"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let host = std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
     #[cfg(any(
         feature = "bundled-herdr",
         any(target_os = "macos", target_os = "linux")

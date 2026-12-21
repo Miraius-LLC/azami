@@ -1,9 +1,7 @@
-#[cfg(target_os = "macos")]
-use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
     ProcessConversation, claude_process_config, process_arguments, process_stamp,
-    read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
+    qualify_foreground, worker_effective_uid,
 };
 use std::{
     env,
@@ -210,23 +208,9 @@ impl HerdrWorkerHost {
         selected
     }
 
-    /// Resolve one selected target for a Member command.
-    ///
-    /// # Errors
-    /// Returns an error if the provider observation cannot be read.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub async fn member_session(
-        &self,
-        target: &azami_plugin::TargetId,
-        caller: Option<&str>,
-    ) -> Result<Option<azami_plugin::SessionId>, HostUnavailable> {
-        let caller =
-            caller.map(|id| crate::observation::claude_identity(target, id.to_owned()).binding);
-        self.member_binding_at(target, caller.as_ref()).await
-    }
-    /// Compare a Claude Code caller session with a Herdr observation binding.
-    pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
-        crate::observation::matches_claude_session(binding, session)
+    /// Translate a caller's native conversation to the existing Herdr binding.
+    pub fn claude_member_binding(session: &str) -> azami_plugin::SessionId {
+        crate::observation::claude_binding(session)
     }
 }
 
@@ -576,49 +560,6 @@ impl WorkerHost for HerdrWorkerHost {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn claude_socket(process_id: u32) -> Option<PathBuf> {
-    use std::{collections::BTreeSet, fs, os::unix::fs::FileTypeExt};
-
-    let descriptors = fs::read_dir(format!("/proc/{process_id}/fd")).ok()?;
-    let inodes: BTreeSet<_> = descriptors
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|link| {
-            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
-            inode.parse::<u64>().ok()
-        })
-        .collect();
-    let sockets = fs::read_to_string("/proc/net/unix").ok()?;
-    let candidates: BTreeSet<_> = sockets
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let inode = fields.nth(6)?.parse().ok()?;
-            let path = Path::new(fields.next()?);
-            if fields.next().is_some() || !inodes.contains(&inode) || !path.is_absolute() {
-                return None;
-            }
-            let directory = path.parent()?.file_name()?.to_str()?;
-            let name = path.file_stem()?.to_str()?;
-            let numeric =
-                |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-            if !(directory == "cc-socks"
-                || directory.strip_prefix("cc-socks-").is_some_and(numeric))
-                || path.extension()?.to_str()? != "sock"
-                || name.parse::<u32>().ok()? != process_id
-                || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
-            {
-                return None;
-            }
-            Some(path.to_path_buf())
-        })
-        .collect();
-    if candidates.len() != 1 {
-        return None;
-    }
-    candidates.into_iter().next()
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
     let prefix = window_id.get(..32)?;
@@ -747,6 +688,7 @@ fn verify_claude_registry(
     socket: &Path,
     expected_session: &str,
 ) -> Result<(), NativeRouteRejection> {
+    use azami_plugin::claude_process::{read_claude_registration, verify_registered_socket};
     use std::os::unix::fs::MetadataExt as _;
     let uid = std::fs::symlink_metadata(socket)
         .map_err(|_| NativeRouteRejection::ObservationUnavailable)?
@@ -816,232 +758,24 @@ async fn resolve_claude_at(
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-    use tokio::net::UnixStream;
-
-    #[cfg(target_os = "macos")]
-    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-    #[cfg(target_os = "linux")]
-    let uid = UnixStream::pair()
-        .and_then(|(stream, _)| stream.peer_cred())
-        .map_err(|_| Rejection::WorkerIdentityUnavailable)?
-        .uid();
-
-    let mut observed = claude_foreground(herdr, target, root, uid).await?;
-    let pid = observed.pid;
-    let (config, registration, modified) = tokio::task::spawn_blocking(move || {
-        let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
-        let (registration, modified) = read_claude_registration(&config, pid, uid)?;
-        Ok::<_, Rejection>((config, registration, modified))
-    })
-    .await
-    .map_err(|_| Rejection::ObservationUnavailable)??;
-    let path = observed.path.clone().or_else(|| {
-        registration
-            .messaging_socket_path
-            .clone()
-            .filter(|path| std::fs::symlink_metadata(path).is_ok())
-    });
-    let mut socket_file = None;
-    let peer = if let Some(path) = &path {
-        socket_file = Some(verify_registered_socket(
-            &registration,
-            modified,
-            path,
-            uid,
-        )?);
-        match UnixStream::connect(path).await {
-            Ok(stream) => {
-                verify_claude_peer(&stream, pid, uid)?;
-                Some(stream)
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                ) =>
-            {
-                None
-            }
-            Err(_) => return Err(Rejection::SocketConnectFailed),
-        }
-    } else {
-        None
-    };
-    if claude_foreground(herdr, target, root, uid).await? != observed {
-        return Err(Rejection::ForegroundChanged);
-    }
-    observed.path.clone_from(&path);
-    let confirmed = tokio::task::spawn_blocking(move || {
-        let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
-        if confirmed != registration {
-            return Err(Rejection::ForegroundChanged);
-        }
-        if let Some(path) = path.as_deref()
-            && Some(verify_registered_socket(&confirmed, modified, path, uid)?) != socket_file
-        {
-            return Err(Rejection::SocketChanged);
-        }
-        Ok(confirmed)
-    })
-    .await
-    .map_err(|_| Rejection::ObservationUnavailable)??;
-    if let Some(stream) = &peer {
-        verify_claude_peer(stream, pid, uid)?;
-    }
+    let observed = qualify_foreground(
+        || crate::observation::foreground_processes(herdr, target),
+        root,
+        process_config,
+    )
+    .await?;
+    let registered = observed.registered;
+    let conversation = registered.conversation;
     Ok(ClaudeObservation {
-        conversation: confirmed.conversation(observed.generation),
-        identity: crate::observation::claude_identity(target, confirmed.session_id),
-        foreground: observed,
-        continuity_only: peer.is_none(),
+        identity: crate::observation::claude_identity(target, conversation.session_id.clone()),
+        foreground: ClaudeForeground {
+            pid: conversation.pid,
+            generation: conversation.generation,
+            path: registered.socket,
+        },
+        conversation,
+        continuity_only: observed.continuity_only,
     })
-}
-
-#[cfg(target_os = "linux")]
-async fn claude_foreground(
-    herdr: &Path,
-    target: &azami_plugin::TargetId,
-    _root: &Path,
-    uid: u32,
-) -> Result<ClaudeForeground, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-    use std::os::unix::fs::MetadataExt as _;
-    let mut candidates = crate::observation::foreground_processes(herdr, target)
-        .await?
-        .into_iter()
-        .filter(|process| process.name == "claude" && process.pid != 0);
-    let pid = candidates
-        .next()
-        .ok_or(Rejection::ForegroundIdentityMismatch)?
-        .pid;
-    if candidates.next().is_some() {
-        return Err(Rejection::ForegroundMultiple);
-    }
-    let dir = PathBuf::from(format!("/proc/{pid}"));
-    if std::fs::metadata(&dir)
-        .map_err(|_| Rejection::ProcessUnavailable)?
-        .uid()
-        != uid
-    {
-        return Err(Rejection::ProcessUidMismatch);
-    }
-    let (generation, _) = process_stamp(pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-    Ok(ClaudeForeground {
-        pid,
-        generation,
-        path: claude_socket(pid),
-    })
-}
-
-#[cfg(target_os = "macos")]
-async fn claude_foreground(
-    herdr: &Path,
-    target: &azami_plugin::TargetId,
-    root: &Path,
-    uid: u32,
-) -> Result<ClaudeForeground, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-
-    let processes = crate::observation::foreground_processes(herdr, target).await?;
-    if processes.is_empty() {
-        return Err(Rejection::ForegroundEmpty);
-    }
-    let mut candidate = None;
-    for agent in processes.into_iter().filter(|process| process.pid != 0) {
-        let path = match private_macos_socket_path(root, agent.pid, uid) {
-            Ok(path) => Some(path),
-            Err(Rejection::SocketMissing)
-                if agent.name == "claude"
-                    || claude_process_config(agent.pid).is_some_and(|config| {
-                        read_claude_registration(&config, agent.pid, uid).is_ok()
-                    }) =>
-            {
-                None
-            }
-            Err(Rejection::SocketMissing) => continue,
-            Err(error) => return Err(error),
-        };
-        if candidate.replace((agent, path)).is_some() {
-            return Err(Rejection::ForegroundMultiple);
-        }
-    }
-    let (agent, path) = candidate.ok_or(Rejection::SocketMissing)?;
-    let generation = macos_process_identity(agent.pid, &agent.name, uid)?;
-    Ok(ClaudeForeground {
-        pid: agent.pid,
-        generation,
-        path,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
-    let bytes = name.map(|byte| byte.to_ne_bytes()[0]);
-    std::ffi::CStr::from_bytes_until_nul(&bytes)
-        .ok()?
-        .to_str()
-        .ok()
-        .map(str::to_owned)
-}
-
-#[cfg(target_os = "macos")]
-fn macos_process_identity(
-    pid: u32,
-    name: &str,
-    uid: u32,
-) -> Result<std::num::NonZeroU64, NativeRouteRejection> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-
-    let unavailable = NativeRouteRejection::ProcessUnavailable;
-    if pid == 0 || i32::try_from(pid).is_err() {
-        return Err(unavailable);
-    }
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid))
-        .map_err(|_| unavailable)?
-        .ok_or(unavailable)?;
-    if name.is_empty()
-        || info.pbi_pid.0 != pid
-        || bsd_process_name(&info.pbi_comm).as_deref() != Some(name)
-    {
-        return Err(NativeRouteRejection::ForegroundIdentityMismatch);
-    }
-    if info.pbi_uid != uid {
-        return Err(NativeRouteRejection::ProcessUidMismatch);
-    }
-    macos_process_generation(&info).ok_or(unavailable)
-}
-
-#[cfg(target_os = "macos")]
-fn private_macos_socket_path(
-    root: &Path,
-    pid: u32,
-    uid: u32,
-) -> Result<PathBuf, NativeRouteRejection> {
-    use std::{
-        fs,
-        io::ErrorKind,
-        os::unix::fs::{FileTypeExt, MetadataExt},
-    };
-
-    if pid == 0 {
-        return Err(NativeRouteRejection::ProcessUnavailable);
-    }
-    let metadata = |path: &Path| {
-        fs::symlink_metadata(path).map_err(|err| match err.kind() {
-            ErrorKind::NotFound => NativeRouteRejection::SocketMissing,
-            _ => NativeRouteRejection::SocketMetadataUnavailable,
-        })
-    };
-    let directory = metadata(root)?;
-    if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0 {
-        return Err(NativeRouteRejection::SocketPermissions);
-    }
-    let path = root.join(format!("{pid}.sock"));
-    let entry = metadata(&path)?;
-    if !entry.file_type().is_socket() || entry.uid() != uid || entry.mode() & 0o077 != 0 {
-        return Err(NativeRouteRejection::SocketPermissions);
-    }
-    Ok(path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1103,7 +837,9 @@ mod tests {
     use std::{num::NonZeroU64, time::Duration};
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
+    use azami_plugin::claude_process::{
+        ReceiptHookCaller, read_claude_registration, receipt_hook_caller,
+    };
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
@@ -1429,7 +1165,7 @@ mod tests {
                         };
                         observations += 1;
                         let mut processes = vec![serde_json::json!({
-                            "pid": pid, "name": bsd_process_name(&agent_info.pbi_comm).unwrap()
+                            "pid": pid, "name": std::ffi::CStr::from_bytes_until_nul(&agent_info.pbi_comm.map(|byte| byte.to_ne_bytes()[0])).unwrap().to_str().unwrap()
                         })];
                         processes.extend(helpers.iter().enumerate().map(|(index, name)| {
                             serde_json::json!({"pid": extra_pid + u32::try_from(index).unwrap(), "name": name})
@@ -1521,80 +1257,6 @@ mod tests {
         assert_eq!(selected.process_id, pid);
         assert_eq!(selected.path, path);
         Ok(selected)
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_socket_requires_private_owned_directory_and_socket() {
-        use std::{
-            fs,
-            os::unix::{fs::PermissionsExt, net::UnixListener},
-        };
-
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("cc-socks");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let pid = std::process::id();
-        let uid = worker_effective_uid().unwrap();
-        let path = root.join(format!("{pid}.sock"));
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketMissing)
-        );
-        let listener = UnixListener::bind(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(private_macos_socket_path(&root, pid, uid), Ok(path.clone()));
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid ^ 1),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-        assert_eq!(
-            private_macos_socket_path(&root, 0, uid),
-            Err(NativeRouteRejection::ProcessUnavailable)
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        drop(listener);
-        fs::remove_file(&path).unwrap();
-        let decoy = temp.path().join("decoy.sock");
-        let _decoy = UnixListener::bind(&decoy).unwrap();
-        std::os::unix::fs::symlink(&decoy, &path).unwrap();
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_generation_comes_from_the_named_process_owned_by_the_worker() {
-        use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
-
-        let info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
-        let pid = std::process::id();
-        let name = bsd_process_name(&info.pbi_comm).unwrap();
-        let generation = macos_process_identity(pid, &name, info.pbi_uid).unwrap();
-        assert_eq!(
-            macos_process_identity(pid, &name, info.pbi_uid),
-            Ok(generation)
-        );
-        assert_eq!(
-            macos_process_identity(pid, &name, info.pbi_uid ^ 1),
-            Err(NativeRouteRejection::ProcessUidMismatch)
-        );
-        assert_eq!(
-            macos_process_identity(pid, "different-name", info.pbi_uid),
-            Err(NativeRouteRejection::ForegroundIdentityMismatch)
-        );
-        assert_eq!(
-            macos_process_identity(0, &name, info.pbi_uid),
-            Err(NativeRouteRejection::ProcessUnavailable)
-        );
     }
 
     #[test]
