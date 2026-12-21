@@ -1707,7 +1707,7 @@ mod tests {
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             let mut output = BufReader::new(process.stdout.take().unwrap()).lines();
             let pid = tokio::time::timeout_at(deadline, async {
                 while let Some(line) = output.next_line().await.unwrap() {
