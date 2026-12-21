@@ -20,16 +20,18 @@ registrations using the same paths. The runtime Receipt socket, Worker
 credential directory and normalized Server origin select one private
 registration directory. Launches, observation, Member commands and
 Receipt hooks share that scope. A launch without a resolved Worker
-origin runs without publishing a native seat target. Relaunch any
-ordinary terminal that used the earlier UID-only registration.
+origin runs without publishing a native seat target.
 
 Use the same endpoint for the active-turn query and steer. Keep the
 existing input-unknown recovery and queue rules. Ordinary HandOff also
 uses the dedicated listener when a verified window owns one. If
-revalidation fails, defer the attempt without opening the shared
-App Server for that input. Record pickup from a
-verified hook for the original thread. Never replay queued bodies to a
-different listener. No wire or Ledger changes are needed.
+revalidation fails, defer the attempt without sending input to the shared
+App Server. Herdr distinguishes ordinary and dedicated Codex launches
+from foreground process arguments before checking the dedicated socket.
+A missing path cannot turn a dedicated launch into an ordinary one.
+Record pickup from a verified hook for the original thread. Never
+replay queued bodies to a different listener. No wire or Ledger changes
+are needed.
 
 A launch-only migration applies when a window is idle and has no draft.
 It must prove both conditions at the terminal host. Unsupported or

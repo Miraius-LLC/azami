@@ -348,44 +348,68 @@ impl WorkerHost for HerdrWorkerHost {
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
         Box::pin(async move {
             use NativeRouteRejection as Rejection;
-            let Some(directory) = codex_launch_directory(window_id) else {
-                return Ok(None);
-            };
-            match tokio::fs::symlink_metadata(&directory).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Ok(metadata) if metadata.is_dir() => {}
-                _ => return Err(Rejection::SocketPermissions),
-            }
-            let path = directory.join("app.sock");
+            let expected =
+                codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
             let processes =
                 crate::observation::foreground_processes(&self.socket_path(), &identity.target)
                     .await?;
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let expected_address = format!("unix://{}", path.display());
+            let mut ordinary = false;
             let mut client = None;
             let mut listener = None;
             for process in processes.iter().filter(|process| process.name == "codex") {
                 let (stamp, parent) =
                     process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-                let args = process_arguments(process.pid).ok_or(Rejection::ProcessUnavailable)?;
-                let candidate = (process.pid, stamp, parent);
-                let matched = if dedicated_codex_socket(&args).as_deref() == Some(path.as_path()) {
-                    &mut client
-                } else if args.get(1).is_some_and(|arg| arg == "app-server")
-                    && args.get(2).is_some_and(|arg| arg == "--listen")
-                    && args
-                        .get(3)
-                        .is_some_and(|arg| arg == expected_address.as_str())
-                {
-                    &mut listener
-                } else {
-                    continue;
-                };
-                if matched.replace(candidate).is_some() {
-                    return Err(Rejection::ForegroundMultiple);
-                }
+                let args = process_arguments(process.pid)
+                    .filter(|args| args.first().is_some_and(|name| !name.is_empty()))
+                    .ok_or(Rejection::ProcessUnavailable)?;
                 if process_stamp(process.pid, uid) != Some((stamp, parent)) {
                     return Err(Rejection::ProcessGenerationMismatch);
+                }
+                let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
+                    let path = args
+                        .get(2)
+                        .filter(|arg| *arg == "--listen")
+                        .and_then(|_| args.get(3)?.to_str())
+                        .and_then(dedicated_codex_address);
+                    (path, &mut listener)
+                } else {
+                    let path = dedicated_codex_socket(&args);
+                    ordinary |= path.is_none();
+                    (path, &mut client)
+                };
+                let Some(path) = path else {
+                    continue;
+                };
+                if Some(path) != expected.as_deref() {
+                    return Err(Rejection::ForegroundMismatch);
+                }
+                if matched.replace((process.pid, stamp, parent)).is_some() {
+                    return Err(Rejection::ForegroundMultiple);
+                }
+            }
+            if client.is_none() && listener.is_none() {
+                return if ordinary {
+                    Ok(None)
+                } else {
+                    Err(Rejection::ForegroundEmpty)
+                };
+            }
+            let path = expected.ok_or(Rejection::ForegroundMismatch)?;
+            let directory = path.parent().ok_or(Rejection::ForegroundMismatch)?;
+            for (candidate, is_directory) in [(directory, true), (path.as_path(), false)] {
+                let metadata = if is_directory {
+                    tokio::fs::symlink_metadata(candidate).await
+                } else {
+                    tokio::fs::metadata(candidate).await
+                };
+                match metadata {
+                    Ok(metadata) if is_directory && metadata.is_dir() => {}
+                    Ok(metadata) if !is_directory && metadata.file_type().is_socket() => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(Rejection::SocketMissing);
+                    }
+                    _ => return Err(Rejection::SocketPermissions),
                 }
             }
             let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
@@ -393,7 +417,7 @@ impl WorkerHost for HerdrWorkerHost {
             else {
                 return Err(Rejection::ForegroundMismatch);
             };
-            if parent != listener_parent || process_stamp(parent, uid).is_none() {
+            if ordinary || parent != listener_parent || process_stamp(parent, uid).is_none() {
                 return Err(Rejection::ForegroundMismatch);
             }
             Ok(Some(NativeSocket {
@@ -580,7 +604,7 @@ pub async fn codex_launch_directory_at(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
+fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<&Path> {
     let args = arguments.get(1..)?;
     let args = args.split(|arg| arg == "--").next()?;
     let path = args
@@ -590,7 +614,12 @@ fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
             args.iter()
                 .find_map(|arg| arg.to_str()?.strip_prefix("--remote="))
         })?;
-    let path = Path::new(path.strip_prefix("unix://")?);
+    dedicated_codex_address(path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dedicated_codex_address(address: &str) -> Option<&Path> {
+    let path = Path::new(address.strip_prefix("unix://")?);
     (path.is_absolute()
         && path.file_name()? == "app.sock"
         && path
@@ -598,27 +627,27 @@ fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
             .file_name()?
             .to_str()?
             .starts_with("azami-codex-"))
-    .then(|| path.to_owned())
+    .then_some(path)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[tokio::test]
-async fn an_ordinary_codex_window_does_not_ask_for_foreground_processes() {
+async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     use sha2::{Digest, Sha256};
+    use std::{os::unix::fs::DirBuilderExt as _, process::Stdio};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let socket = fixture.path().join("herdr.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let herdr = tokio::net::UnixListener::bind(&socket).unwrap();
     let host = HerdrWorkerHost {
         socket: Mutex::new(Arc::new(socket)),
         default_socket: None,
         refresh: Arc::default(),
         owned: Default::default(),
     };
-    let target = azami_plugin::TargetId("pane".into());
     let identity = NativeSessionIdentity {
-        target,
+        target: azami_plugin::TargetId("pane".into()),
         binding: azami_plugin::SessionId("binding".into()),
         agent_label: "codex".into(),
         id: "session".into(),
@@ -626,21 +655,97 @@ async fn an_ordinary_codex_window_does_not_ask_for_foreground_processes() {
     let window = hex::encode(Sha256::digest(
         fixture.path().as_os_str().as_encoded_bytes(),
     ));
-    assert!(!codex_launch_directory(&window).unwrap().exists());
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            host.native_socket_for_window(&identity, &window)
-        )
+    let directory = codex_launch_directory(&window).unwrap();
+    let path = directory.join("app.sock");
+    let address = format!("unix://{}", path.display());
+
+    // Use live child arguments and process generations, as a Herdr pane would.
+    std::fs::write(fixture.path().join("app-server"), "read -r unused\n").unwrap();
+    let client = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "read -r unused", "codex", "--remote", &address])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let listener = tokio::process::Command::new("/bin/sh")
+        .current_dir(fixture.path())
+        .args(["app-server", "--listen", &address])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let inspect = |pids: Vec<u32>| {
+        let (herdr, host, identity, window) = (&herdr, &host, &identity, &window);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let response = async {
+                    let (stream, _) = herdr.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    stream.read_line(&mut request).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    assert_eq!(request["method"], "pane.process_info");
+                    let processes = pids.iter()
+                        .map(|pid| json!({"pid": pid, "name": "codex"}))
+                        .collect::<Vec<_>>();
+                    let reply = json!({
+                        "id": request["id"], "result": {"type": "pane_process_info", "process_info": {
+                            "pane_id": "pane", "foreground_processes": processes
+                        }}
+                    });
+                    stream.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                };
+                let observed = host.native_socket_for_window(identity, window);
+                tokio::pin!(observed);
+                let result = tokio::select! {
+                    result = &mut observed => result,
+                    () = response => observed.await,
+                };
+                // Process arguments can be temporarily unavailable on macOS.
+                if result != Err(NativeRouteRejection::ProcessUnavailable) {
+                    return result;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
         .await
         .unwrap()
-        .unwrap()
-        .is_none()
-    );
+        }
+    };
+
+    use NativeRouteRejection as Rejection;
+    let dedicated = [client.id().unwrap(), listener.id().unwrap()];
     assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
+        inspect(dedicated.to_vec()).await,
+        Err(Rejection::SocketMissing)
     );
+    assert_eq!(inspect(vec![std::process::id()]).await, Ok(None));
+
+    struct RemoveDirectory(PathBuf);
+    impl Drop for RemoveDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("app.sock"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let cleanup = RemoveDirectory(directory);
+    let server = tokio::net::UnixListener::bind(&path).unwrap();
+    let selected = inspect(dedicated.to_vec()).await.unwrap().unwrap();
+    assert_eq!(selected.path, path);
+    assert_eq!(selected.process_id, dedicated[1]);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        inspect(dedicated.to_vec()).await,
+        Err(Rejection::SocketMissing)
+    );
+    let reopened = tokio::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(inspect(dedicated.to_vec()).await, Ok(Some(selected)));
+    drop((server, reopened, cleanup));
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -653,6 +758,7 @@ fn codex_dedicated_socket_requires_the_launcher_path() {
                 .map(std::ffi::OsString::from)
                 .collect::<Vec<_>>(),
         )
+        .map(Path::to_owned)
     };
     assert_eq!(
         parse(&[

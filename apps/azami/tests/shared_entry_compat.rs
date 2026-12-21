@@ -1386,6 +1386,13 @@ fn start_fake_herdr_with_reviewer_and_process(
                         serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":REVIEW_PANE,
                             "foreground_processes": [{"pid":process.pid,"name":process.name}]}})
                     }
+                    Some("pane.process_info") if session_source != "herdr:claude" => {
+                        // This fixture has an ordinary Codex in the foreground.
+                        serde_json::json!({"type":"pane_process_info","process_info":{
+                            "pane_id": request["params"]["pane_id"],
+                            "foreground_processes": [{"pid":std::process::id(),"name":"codex"}]
+                        }})
+                    }
                     _ => return, // No native session is attached to the fake panes.
                 };
                 let reply = format!(

@@ -4274,7 +4274,7 @@ pub mod native_input {
             }
         }
 
-        fn offer() -> Delivery {
+        pub(super) fn offer() -> Delivery {
             let mut offer = Delivery {
                 action: DeliveryAction::FencedHandOff.into(),
                 delivery_id: "delivery".into(),
@@ -5511,7 +5511,7 @@ done
 
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
 
-        fn bind_ack() -> Response {
+        pub(super) fn bind_ack() -> Response {
             (
                 "/azami.v1.WorkerService/BindDeliverySession",
                 "200 OK",
@@ -5520,7 +5520,7 @@ done
             )
         }
 
-        fn admit() -> Response {
+        pub(super) fn admit() -> Response {
             admit_with_validity(5_000)
         }
 
@@ -6121,7 +6121,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             }
         }
 
-        fn delivery_deferral_request(detail: &[u8]) -> Vec<u8> {
+        pub(super) fn delivery_deferral_request(detail: &[u8]) -> Vec<u8> {
             let mut request = Vec::new();
             append_fixture_field(&mut request, 0x0a, b"worker-deferred:delivery");
             append_fixture_field(&mut request, 0x12, b"delivery");
@@ -6130,7 +6130,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             request
         }
 
-        fn deferral_ack() -> Response {
+        pub(super) fn deferral_ack() -> Response {
             (
                 "/azami.v1.WorkerService/ReportDeliveryDeferral",
                 "200 OK",

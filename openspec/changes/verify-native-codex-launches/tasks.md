@@ -6,3 +6,4 @@
 - [x] Record launcher memory and the idle, draft-free migration procedure.
 - [x] Verify two active Worker and Server configurations under one OS account and keep native launches isolated.
 - [x] Verify that ordinary HandOff submits only to the dedicated listener when both listeners have the same thread loaded.
+- [x] Verify recovery when the dedicated socket is missing at selection or disappears before input.
