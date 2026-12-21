@@ -42,3 +42,23 @@ native route to that conversation.
 - **THEN** the Worker SHALL submit only through the dedicated listener
 - **AND** when its ownership can no longer be verified, the Worker SHALL
   defer input without using the shared App Server
+
+#### Scenario: The first Task reaches a fresh dedicated Codex window
+
+- **WHEN** the terminal plugin identifies the foreground TUI and its dedicated
+  App Server as children of the same Azami launcher
+- **AND** the Worker verifies the listener peer, process generation and a
+  single loaded conversation in that window before its first turn
+- **THEN** the Worker SHALL publish the conversation on the existing target
+  so that the Server can deliver the first Task through that listener
+- **AND** the Worker SHALL check on the input connection, immediately before
+  sending, that the expected thread is still the only selectable conversation
+- **AND** the Worker SHALL NOT use terminal input or the shared App Server
+  for that delivery
+
+#### Scenario: The dedicated conversation cannot be established
+
+- **WHEN** a dedicated window has a previous plugin report and the current
+  listener probe times out or cannot establish a unique conversation
+- **THEN** the Worker SHALL report the window without a verified conversation
+  so a pending seat cannot attach to the previous report

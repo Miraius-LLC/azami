@@ -79,6 +79,8 @@ impl HerdrWorkerProvider {
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             owned: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            codex_thread: None,
         })
     }
 }
@@ -185,6 +187,9 @@ fn connect_socket(path: &Path) -> rustix::io::Result<()> {
     connect(&stream, &address)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type CodexThreadProbe = for<'a> fn(&'a NativeSocket) -> HostFuture<'a, Option<String>>;
+
 /// A local Herdr host observing its selected session.
 pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
@@ -192,9 +197,19 @@ pub struct HerdrWorkerHost {
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    codex_thread: Option<CodexThreadProbe>,
 }
 
 impl HerdrWorkerHost {
+    /// Supply the application's native App Server probe for dedicated windows.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[must_use]
+    pub fn with_codex_thread_probe(mut self, probe: CodexThreadProbe) -> Self {
+        self.codex_thread = Some(probe);
+        self
+    }
+
     pub(crate) fn socket_path(&self) -> Arc<PathBuf> {
         self.socket.lock().expect("Herdr socket path").clone()
     }
@@ -368,90 +383,10 @@ impl WorkerHost for HerdrWorkerHost {
         identity: &'a NativeSessionIdentity,
         window_id: &'a str,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
-        Box::pin(async move {
-            use NativeRouteRejection as Rejection;
-            let expected =
-                codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
-            let processes =
-                crate::observation::foreground_processes(&self.socket_path(), &identity.target)
-                    .await?;
-            let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let mut ordinary = false;
-            let mut client = None;
-            let mut listener = None;
-            for process in processes.iter().filter(|process| process.name == "codex") {
-                let (stamp, parent) =
-                    process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-                let args = process_arguments(process.pid)
-                    .filter(|args| args.first().is_some_and(|name| !name.is_empty()))
-                    .ok_or(Rejection::ProcessUnavailable)?;
-                if process_stamp(process.pid, uid) != Some((stamp, parent)) {
-                    return Err(Rejection::ProcessGenerationMismatch);
-                }
-                let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
-                    let path = args
-                        .get(2)
-                        .filter(|arg| *arg == "--listen")
-                        .and_then(|_| args.get(3)?.to_str())
-                        .and_then(dedicated_codex_address);
-                    (path, &mut listener)
-                } else {
-                    let path = codex_remote_socket(&args)?;
-                    ordinary |= path.is_none();
-                    (path, &mut client)
-                };
-                let Some(path) = path else {
-                    continue;
-                };
-                if Some(path) != expected.as_deref() {
-                    return Err(Rejection::ForegroundMismatch);
-                }
-                if matched.replace((process.pid, stamp, parent)).is_some() {
-                    return Err(Rejection::ForegroundMultiple);
-                }
-            }
-            if client.is_none() && listener.is_none() {
-                return if ordinary {
-                    Ok(None)
-                } else {
-                    Err(Rejection::ForegroundEmpty)
-                };
-            }
-            let path = expected.ok_or(Rejection::ForegroundMismatch)?;
-            let directory = path.parent().ok_or(Rejection::ForegroundMismatch)?;
-            for (candidate, is_directory) in [(directory, true), (path.as_path(), false)] {
-                let metadata = if is_directory {
-                    tokio::fs::symlink_metadata(candidate).await
-                } else {
-                    tokio::fs::metadata(candidate).await
-                };
-                match metadata {
-                    Ok(metadata) if is_directory && metadata.is_dir() => {}
-                    Ok(metadata) if !is_directory && metadata.file_type().is_socket() => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(Rejection::SocketMissing);
-                    }
-                    _ => return Err(Rejection::SocketPermissions),
-                }
-            }
-            let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
-                (client, listener)
-            else {
-                return Err(Rejection::ForegroundMismatch);
-            };
-            if ordinary || parent != listener_parent || process_stamp(parent, uid).is_none() {
-                return Err(Rejection::ForegroundMismatch);
-            }
-            Ok(Some(NativeSocket {
-                path,
-                process_id,
-                process_generation,
-                #[cfg(target_os = "macos")]
-                identity: identity.clone(),
-            }))
-        })
+        Box::pin(async move { window_codex_socket(&self.socket_path(), identity, window_id).await })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
@@ -607,7 +542,132 @@ impl WorkerHost for HerdrWorkerHost {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
+async fn window_codex_socket(
+    socket: &Path,
+    identity: &NativeSessionIdentity,
+    window_id: &str,
+) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+    let expected = codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
+    let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
+    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    let mut ordinary = false;
+    let mut client = None;
+    let mut listener = None;
+    for process in processes.iter().filter(|process| process.name == "codex") {
+        let (stamp, parent) =
+            process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
+        let args = process_arguments(process.pid)
+            .filter(|args| args.first().is_some_and(|name| !name.is_empty()))
+            .ok_or(Rejection::ProcessUnavailable)?;
+        if process_stamp(process.pid, uid) != Some((stamp, parent)) {
+            return Err(Rejection::ProcessGenerationMismatch);
+        }
+        let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
+            let path = args
+                .get(2)
+                .filter(|arg| *arg == "--listen")
+                .and_then(|_| args.get(3)?.to_str())
+                .and_then(dedicated_codex_address);
+            (path, &mut listener)
+        } else {
+            let path = codex_remote_socket(&args)?;
+            ordinary |= path.is_none();
+            (path, &mut client)
+        };
+        let Some(path) = path else {
+            continue;
+        };
+        if Some(path) != expected.as_deref() {
+            return Err(Rejection::ForegroundMismatch);
+        }
+        if matched.replace((process.pid, stamp, parent)).is_some() {
+            return Err(Rejection::ForegroundMultiple);
+        }
+    }
+    if client.is_none() && listener.is_none() {
+        return if ordinary {
+            Ok(None)
+        } else {
+            Err(Rejection::ForegroundEmpty)
+        };
+    }
+    let path = expected.ok_or(Rejection::ForegroundMismatch)?;
+    let directory = path.parent().ok_or(Rejection::ForegroundMismatch)?;
+    for (candidate, is_directory) in [(directory, true), (path.as_path(), false)] {
+        let metadata = if is_directory {
+            tokio::fs::symlink_metadata(candidate).await
+        } else {
+            tokio::fs::metadata(candidate).await
+        };
+        match metadata {
+            Ok(metadata) if is_directory && metadata.is_dir() => {}
+            Ok(metadata) if !is_directory && metadata.file_type().is_socket() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Rejection::SocketMissing);
+            }
+            _ => return Err(Rejection::SocketPermissions),
+        }
+    }
+    let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
+        (client, listener)
+    else {
+        return Err(Rejection::ForegroundMismatch);
+    };
+    if ordinary || parent != listener_parent || process_stamp(parent, uid).is_none() {
+        return Err(Rejection::ForegroundMismatch);
+    }
+    Ok(Some(NativeSocket {
+        path,
+        process_id,
+        process_generation,
+        #[cfg(target_os = "macos")]
+        identity: identity.clone(),
+    }))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn dedicated_codex_socket(
+    terminal_socket: &Path,
+    target: &TargetId,
+    window_id: &str,
+) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+
+    let Some(directory) = codex_launch_directory(window_id) else {
+        return Ok(None);
+    };
+    match tokio::fs::symlink_metadata(&directory).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(Rejection::SocketPermissions),
+    }
+    let identity = NativeSessionIdentity {
+        target: target.clone(),
+        binding: azami_plugin::SessionId(String::new()),
+        agent_label: "codex".into(),
+        id: String::new(),
+    };
+    let Some(socket) = window_codex_socket(terminal_socket, &identity, window_id).await? else {
+        return Err(Rejection::ForegroundMismatch);
+    };
+    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    let (generation, guardian) =
+        process_stamp(socket.process_id, uid).ok_or(Rejection::ProcessUnavailable)?;
+    let guardian_args = process_arguments(guardian).ok_or(Rejection::ProcessUnavailable)?;
+    if generation != socket.process_generation
+        || guardian_args
+            .get(1)
+            .is_none_or(|arg| arg != "--azami-codex-guardian")
+        || guardian_args.get(2).map(Path::new) != Some(directory.as_path())
+    {
+        return Err(Rejection::ForegroundMismatch);
+    }
+    Ok(Some(socket))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
     let prefix = window_id.get(..32)?;
     (window_id.len() == 64 && window_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| Path::new("/tmp").join(format!("azami-codex-{prefix}")))
@@ -968,7 +1028,7 @@ impl TerminalHost for HerdrWorkerHost {
         Box::pin(crate::observation::observe_qualified(
             self.observation_socket(),
             Arc::clone(&self.refresh),
-            (qualifier, self.owned.get().cloned()),
+            (qualifier, self.owned.get().cloned(), self.codex_thread),
         ))
     }
 
@@ -976,14 +1036,29 @@ impl TerminalHost for HerdrWorkerHost {
         &'a self,
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>> {
-        Box::pin(async move { crate::observation::raw_pane_at(&self.socket_path(), target).await })
+        Box::pin(async move {
+            let socket = self.socket_path();
+            let mut pane = crate::observation::raw_pane_at(&socket, target).await?;
+            if let Some(pane) = &mut pane {
+                crate::observation::qualify_dedicated_codex(
+                    &socket,
+                    pane,
+                    self.codex_thread,
+                    crate::observation::snapshot_deadline(),
+                )
+                .await;
+            }
+            Ok(pane)
+        })
     }
 
     fn inventory<'a>(
         &'a self,
         target: Option<&'a TargetId>,
     ) -> HostFuture<'a, Result<TerminalInventory, HostUnavailable>> {
-        Box::pin(async move { crate::observation::inventory(&self.socket_path(), target).await })
+        Box::pin(async move {
+            crate::observation::inventory(&self.socket_path(), target, self.codex_thread).await
+        })
     }
 
     fn stamped_foreground<'a>(

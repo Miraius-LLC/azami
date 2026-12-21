@@ -10,7 +10,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io,
-    os::unix::{fs::symlink, process::CommandExt as _},
+    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -26,7 +26,7 @@ use pairing_terminal::Terminal;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream, UnixStream},
     process::Command as AsyncCommand,
     time::{sleep, timeout},
@@ -54,7 +54,7 @@ async fn response(State(steps): State<Steps>, Json(body): Json<Value>) -> Respon
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .find_map(|text| {
-            commands.remove(if text.contains(TASK_PROMPT) {
+            commands.remove(if text.contains(TASK) {
                 TASK_PROMPT
             } else {
                 text
@@ -151,7 +151,7 @@ struct Fixture {
     profile: PathBuf,
     azami: PathBuf,
     sandbox: PathBuf,
-    environment: [(&'static str, OsString); 15],
+    environment: Vec<(&'static str, OsString)>,
     steps: Steps,
 }
 
@@ -169,7 +169,7 @@ impl Fixture {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_azami").into());
         fs::hard_link(source, &azami).unwrap();
         fs::hard_link(std::env::current_exe().unwrap(), bin.join("terminal-entry")).unwrap();
-        symlink(codex, bin.join("codex")).unwrap();
+        fs::hard_link(codex, bin.join("codex")).unwrap();
         let sandbox = root.join("sandbox.sb");
         let actual_home = json!(std::env::var("HOME").unwrap());
         let codex = json!(codex.to_str().unwrap());
@@ -185,7 +185,7 @@ impl Fixture {
 (deny file-write* (subpath {actual_home}))
 (deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
 "#)).unwrap();
-        let work_key = json!(work.to_str().unwrap());
+        let work_key = json!(work.canonicalize().unwrap());
         fs::write(
             profile.join("config.toml"),
             format!(
@@ -218,7 +218,7 @@ supports_websockets = false
             r#"{"OPENAI_API_KEY":"local-fixture"}"#,
         )
         .unwrap();
-        let environment = [
+        let environment = vec![
             (
                 "PATH",
                 std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
@@ -262,7 +262,16 @@ supports_websockets = false
     }
 
     async fn cli(&self, args: &[&str], input: Option<&str>) -> std::process::Output {
-        let mut child = AsyncCommand::from(self.command(&self.azami))
+        self.cli_from(self.command(&self.azami), args, input).await
+    }
+
+    async fn cli_from(
+        &self,
+        command: Command,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> std::process::Output {
+        let mut child = AsyncCommand::from(command)
             .arg("--json")
             .args(args)
             .stdin(Stdio::piped())
@@ -363,6 +372,168 @@ supports_websockets = false
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
+struct HerdrFixture {
+    executable: PathBuf,
+    _server: Process,
+}
+
+#[cfg(feature = "bundled-herdr")]
+impl HerdrFixture {
+    async fn start(fixture: &Fixture, path: &Path) -> Self {
+        let executable = fixture.root.join("bin/herdr");
+        fs::hard_link(path.canonicalize().unwrap(), &executable).unwrap();
+        let log = File::create(fixture.root.join("herdr.log")).unwrap();
+        let server = Process(
+            fixture
+                .command(&executable)
+                .args(["--session", "fresh-codex-fixture", "server"])
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+        let herdr = Self {
+            executable,
+            _server: server,
+        };
+        until("isolated Herdr ready", async || {
+            herdr
+                .command(fixture, &["pane", "list"])
+                .await
+                .status
+                .success()
+                .then_some(())
+        })
+        .await;
+        herdr
+    }
+
+    async fn command(&self, fixture: &Fixture, args: &[&str]) -> std::process::Output {
+        timeout(
+            TIMEOUT,
+            AsyncCommand::from(fixture.command(&self.executable))
+                .args(["--session", "fresh-codex-fixture"])
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    async fn empty_pane(&self, fixture: &Fixture) -> String {
+        let created = self
+            .command(
+                fixture,
+                &[
+                    "workspace",
+                    "create",
+                    "--cwd",
+                    fixture.work.to_str().unwrap(),
+                ],
+            )
+            .await;
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+        let pane = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+        check(
+            self.command(fixture, &["pane", "rename", pane, "fixture-reviewer"])
+                .await,
+        );
+        pane.to_owned()
+    }
+
+    async fn run_codex(&self, fixture: &Fixture, pane: &str) {
+        check(
+            self.command(
+                fixture,
+                &[
+                    "pane",
+                    "run",
+                    pane,
+                    fixture.azami.to_str().unwrap(),
+                    "--lang",
+                    "en",
+                    "agent",
+                    "run",
+                    "codex",
+                ],
+            )
+            .await,
+        );
+    }
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn trust_fixture_hooks(fixture: &Fixture) {
+    let mut server = AsyncCommand::from(fixture.command(&fixture.root.join("bin/codex")))
+        .args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let requests = [
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"fixture","version":"1"},"capabilities":{"experimentalApi":true}}}),
+        json!({"method":"initialized"}),
+        json!({"id":2,"method":"hooks/list","params":{"cwds":[fixture.work.canonicalize().unwrap()]}}),
+    ];
+    for request in requests {
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let Some(id) = request.get("id") else {
+            continue;
+        };
+        let reply = timeout(TIMEOUT, async {
+            loop {
+                let line = lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("Codex fixture response");
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                if reply["id"] == *id {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        if id == 2 {
+            use std::io::Write as _;
+            let [hook] = reply["result"]["data"][0]["hooks"]
+                .as_array()
+                .unwrap()
+                .as_slice()
+            else {
+                panic!("Expected a single fixture hook: {reply}")
+            };
+            let mut config = fs::OpenOptions::new()
+                .append(true)
+                .open(fixture.profile.join("config.toml"))
+                .unwrap();
+            writeln!(
+                config,
+                "\n[hooks.state.{}]\ntrusted_hash = {}",
+                hook["key"], hook["currentHash"]
+            )
+            .unwrap();
+        }
+    }
+    server.kill().await.unwrap();
+}
+
 #[test]
 fn fixture_terminal_entry() {
     if let Some(binary) = std::env::var_os("AZAMI_TEST_PTY_BINARY") {
@@ -424,6 +595,20 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
+    terminal_round_trip(None).await;
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the macOS sandbox and native binaries in AZAMI_TEST_CODEX and AZAMI_TEST_HERDR"]
+async fn dedicated_codex_terminal_receives_the_first_task() {
+    terminal_round_trip(Some(PathBuf::from(
+        std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
+    )))
+    .await;
+}
+
+async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
     let codex =
         fs::canonicalize(std::env::var_os("AZAMI_TEST_CODEX").expect("native Codex binary"))
             .unwrap();
@@ -432,7 +617,12 @@ async fn owned_codex_terminal_round_trip() {
         .tempdir_in("/tmp")
         .unwrap();
     let model = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = Fixture::new(root.path(), &codex, model.local_addr().unwrap().port());
+    let mut fixture = Fixture::new(root.path(), &codex, model.local_addr().unwrap().port());
+    if herdr_binary.is_some() {
+        fixture
+            .environment
+            .push(("HERDR_SESSION", "fresh-codex-fixture".into()));
+    }
     let app = Router::new()
         .route("/v1/responses", axum::routing::post(response))
         .route(
@@ -471,8 +661,14 @@ async fn owned_codex_terminal_round_trip() {
             .cli(&["setup", "--yes", "--agent", "codex"], None)
             .await,
     );
+    #[cfg(feature = "bundled-herdr")]
+    let herdr = if let Some(path) = &herdr_binary {
+        trust_fixture_hooks(&fixture).await;
+        Some(HerdrFixture::start(&fixture, path).await)
+    } else {
+        None
+    };
     let pairing = pair(port, &token).await;
-    drop(token);
     check(
         fixture
             .cli(&["worker", "join", &origin], Some(&format!("{pairing}\n")))
@@ -498,39 +694,80 @@ async fn owned_codex_terminal_round_trip() {
     .await;
 
     let mut lead = fixture.launch().await;
-    let mut reviewer = fixture.launch().await;
-    let first = fixture
-        .step(&mut lead, "LEAD-TARGET", &["target", "list"], None)
+    let mut reviewer = if herdr_binary.is_none() {
+        Some(fixture.launch().await)
+    } else {
+        None
+    };
+    #[cfg(feature = "bundled-herdr")]
+    let target_listing = if let Some(herdr) = &herdr {
+        let reviewer = herdr.empty_pane(&fixture).await;
+        let lead = until("coordinator and empty recipient window", async || {
+            let mut operator = fixture.command(&fixture.azami);
+            operator
+                .env("AZAMI_TOKEN", &token)
+                .env("AZAMI_SERVER_URL", &origin);
+            let output = fixture
+                .cli_from(operator, &["pane", "list", "--operator"], None)
+                .await;
+            let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
+            let panes = listing["result"]["panes"].as_array()?;
+            panes
+                .iter()
+                .any(|pane| pane["pane_id"] == reviewer && pane["binding_revision"].is_string())
+                .then(|| {
+                    panes.iter().find(|pane| {
+                        pane["pane_id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("tty:"))
+                            && pane["seating"]["status"] == "ready"
+                    })
+                })??["pane_id"]
+                .as_str()
+                .map(str::to_owned)
+        })
         .await;
-    let targets = first["result"]["targets"].as_array().unwrap();
-    let [lead_target] = targets
-        .iter()
-        .filter(|row| row["is_self"] == true)
-        .map(|row| row["target_id"].as_str().unwrap())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
-    let [reviewer_target] = targets
-        .iter()
-        .filter(|row| row["is_self"] == false)
-        .map(|row| row["target_id"].as_str().unwrap())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
+        Some((lead, reviewer))
+    } else {
+        None
+    };
+    #[cfg(not(feature = "bundled-herdr"))]
+    let target_listing = None;
+    let (lead_target, reviewer_target) = match target_listing {
+        Some(targets) => targets,
+        None => {
+            let first = fixture
+                .step(&mut lead, "LEAD-TARGET", &["target", "list"], None)
+                .await;
+            let targets = first["result"]["targets"].as_array().unwrap();
+            let target = |is_self| {
+                let [row] = targets
+                    .iter()
+                    .filter(|row| row["is_self"] == is_self)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap();
+                row["target_id"].as_str().unwrap().to_owned()
+            };
+            (target(true), target(false))
+        }
+    };
     assert_ne!(lead_target, reviewer_target);
-    let reviewer_inventory = fixture
-        .step(&mut reviewer, "REVIEWER-TARGET", &["target", "list"], None)
-        .await;
-    let [own_target] = reviewer_inventory["result"]["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["is_self"] == true)
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
-    assert_eq!(own_target["target_id"], reviewer_target);
-    assert!(reviewer_inventory["result"].get("panes").is_none());
+    if let Some(reviewer) = &mut reviewer {
+        let reviewer_inventory = fixture
+            .step(reviewer, "REVIEWER-TARGET", &["target", "list"], None)
+            .await;
+        let [own_target] = reviewer_inventory["result"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["is_self"] == true)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(own_target["target_id"], reviewer_target);
+        assert!(reviewer_inventory["result"].get("panes").is_none());
+    }
     let formation = fixture.work.join("formation.toml");
     fs::write(&formation, "version=1\nid='fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n[[roles]]\nid='reviewer'\n").unwrap();
     let create = [
@@ -542,7 +779,14 @@ async fn owned_codex_terminal_round_trip() {
         "--seat",
         &format!("lead=lead@{lead_target}"),
         "--seat",
-        &format!("reviewer=reviewer@{reviewer_target}"),
+        &format!(
+            "reviewer=reviewer@{}",
+            if herdr_binary.is_some() {
+                "fixture-reviewer"
+            } else {
+                &reviewer_target
+            }
+        ),
     ];
     let storage = Storage::open_ledger(&database_url, MigrationMode::Explicit)
         .await
@@ -556,7 +800,7 @@ async fn owned_codex_terminal_round_trip() {
     assert_eq!(fixture_ledger_write_counts(&storage).await.unwrap(), before);
     let team = fixture.step(&mut lead, "TEAM", &create, None).await;
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
-    check_seat(&fixture, &mut lead, "lead", lead_target).await;
+    check_seat(&fixture, &mut lead, "lead", &lead_target).await;
     let pane_inventory = fixture
         .step(&mut lead, "LEGACY-PANES", &["pane", "list"], None)
         .await;
@@ -601,7 +845,17 @@ async fn owned_codex_terminal_round_trip() {
         )
         .await;
     assert_eq!(task["result"]["task_id"], TASK);
-    assert_ne!(task["result"]["delivery"]["status"], "deferred", "{task}");
+    if herdr_binary.is_none() {
+        assert_ne!(task["result"]["delivery"]["status"], "deferred", "{task}");
+    }
+    #[cfg(feature = "bundled-herdr")]
+    if let Some(herdr) = &herdr {
+        assert_eq!(
+            task["result"]["delivery"]["reason_code"], "awaiting_first_turn",
+            "{task}"
+        );
+        herdr.run_codex(&fixture, &reviewer_target).await;
+    }
     let inbox: Value = until("Task body without recipient input", async || {
         serde_json::from_slice(&fs::read(&inbox).ok()?).ok()
     })
@@ -626,55 +880,64 @@ async fn owned_codex_terminal_round_trip() {
     };
     assert_eq!(delivery.0, format!("delivery:{COMMAND_ID}"));
     assert_eq!(receipt.stage, DeliveryReceiptStage::TurnStarted);
-    assert_eq!(receipt.source, DeliveryReceiptSource::OwnedProvider);
+    assert_eq!(
+        receipt.source,
+        if herdr_binary.is_none() {
+            DeliveryReceiptSource::OwnedProvider
+        } else {
+            DeliveryReceiptSource::AgentHook
+        }
+    );
     eprintln!("FIRST-TASK-NATIVE");
 
-    check_seat(&fixture, &mut reviewer, "reviewer", reviewer_target).await;
-    fixture
-        .step(
-            &mut reviewer,
-            "REPORT",
-            &[
-                "task", "write", "--team", TEAM, "--task", TASK, "--kind", "result",
-            ],
-            Some("The sum is 4."),
-        )
-        .await;
-    let report = fixture
-        .step(
-            &mut lead,
-            "REPORT-READ",
-            &["task", "read", TASK, "--team", TEAM],
-            None,
-        )
-        .await;
-    assert!(report.to_string().contains("The sum is 4."));
-    fixture
-        .step(
-            &mut lead,
-            "CLOSE",
-            &["task", "close", TASK, "--team", TEAM],
-            None,
-        )
-        .await;
-    let message = "Native owned Codex checked the result.";
-    fixture
-        .step(
-            &mut reviewer,
-            "MESSAGE",
-            &["message", "write", "member", "lead", "--team", TEAM],
-            Some(message),
-        )
-        .await;
-    let messages = fixture
-        .step(
-            &mut lead,
-            "MESSAGE-READ",
-            &["message", "read", "--team", TEAM],
-            None,
-        )
-        .await;
-    assert!(messages.to_string().contains(message));
+    if let Some(reviewer) = &mut reviewer {
+        check_seat(&fixture, reviewer, "reviewer", &reviewer_target).await;
+        fixture
+            .step(
+                reviewer,
+                "REPORT",
+                &[
+                    "task", "write", "--team", TEAM, "--task", TASK, "--kind", "result",
+                ],
+                Some("The sum is 4."),
+            )
+            .await;
+        let report = fixture
+            .step(
+                &mut lead,
+                "REPORT-READ",
+                &["task", "read", TASK, "--team", TEAM],
+                None,
+            )
+            .await;
+        assert!(report.to_string().contains("The sum is 4."));
+        fixture
+            .step(
+                &mut lead,
+                "CLOSE",
+                &["task", "close", TASK, "--team", TEAM],
+                None,
+            )
+            .await;
+        let message = "Native owned Codex checked the result.";
+        fixture
+            .step(
+                reviewer,
+                "MESSAGE",
+                &["message", "write", "member", "lead", "--team", TEAM],
+                Some(message),
+            )
+            .await;
+        let messages = fixture
+            .step(
+                &mut lead,
+                "MESSAGE-READ",
+                &["message", "read", "--team", TEAM],
+                None,
+            )
+            .await;
+        assert!(messages.to_string().contains(message));
+    }
     assert_eq!(receipts(&storage, &team_id).await, first_receipts);
 
     fn count_task_turns(directory: &Path) -> usize {
@@ -699,7 +962,7 @@ async fn owned_codex_terminal_round_trip() {
                                 .any(|part| {
                                     part["text"]
                                         .as_str()
-                                        .is_some_and(|text| text.contains(TASK_PROMPT))
+                                        .is_some_and(|text| text.contains(TASK))
                                 })
                     })
                     .count()

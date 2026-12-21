@@ -10,6 +10,8 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::worker::{CodexThreadProbe, codex_launch_directory, dedicated_codex_socket};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::ProcessConversation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
@@ -110,7 +112,7 @@ pub(crate) async fn observe_terminal(
         socket,
         refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        (None, None),
+        (None, None, None),
     )
     .await
     .map(Updates::into_subscription)
@@ -122,6 +124,7 @@ pub(crate) type PaneLaunches = BTreeMap<String, azami_plugin::worker::OwnedLaunc
 type ObservationSources = (
     Option<Box<dyn PaneQualifier>>,
     Option<tokio::sync::watch::Receiver<PaneLaunches>>,
+    Option<CodexThreadProbe>,
 );
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -139,7 +142,7 @@ async fn subscribe(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    (mut qualifier, mut owned): ObservationSources,
+    (mut qualifier, mut owned, codex_thread): ObservationSources,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -170,13 +173,22 @@ async fn subscribe(
         (claude, continuity_only)
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    verify_window_rebinds(&socket, &mut current, &claude.evidence, deadline).await;
+    verify_window_rebinds(
+        &socket,
+        &mut current,
+        &claude.evidence,
+        deadline,
+        codex_thread,
+    )
+    .await;
 
     Ok(Updates {
         socket,
         refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         qualifier,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        codex_thread,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_owned: owned
             .as_mut()
@@ -210,9 +222,13 @@ async fn verify_window_rebinds(
     current: &mut Panes,
     claude: &BTreeMap<String, ClaudeEvidence>,
     deadline: Instant,
+    codex_thread: Option<CodexThreadProbe>,
 ) {
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
+        if qualify_dedicated_codex(socket, pane, codex_thread, limit).await {
+            continue;
+        }
         if let Some(owner) = prove_window_session(socket, pane, claude.get(id), limit).await
             && let Some(session) = &mut pane.session
         {
@@ -220,6 +236,61 @@ async fn verify_window_rebinds(
             session.id = owner;
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn snapshot_deadline() -> Instant {
+    Instant::now() + OBSERVATION_SNAPSHOT_BUDGET
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn qualify_dedicated_codex(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    probe: Option<CodexThreadProbe>,
+    deadline: Instant,
+) -> bool {
+    let Some(probe) = probe else { return false };
+    let Some(window) = pane.window_id.as_deref() else {
+        return false;
+    };
+    let Some(directory) = codex_launch_directory(window) else {
+        return false;
+    };
+    if pane
+        .session
+        .as_ref()
+        .is_some_and(|session| session.agent_label.as_deref() != Some("codex"))
+        || std::fs::symlink_metadata(directory)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+
+    // A dedicated launch can be unready even when Herdr has an earlier ID.
+    // Clear that report before waiting for the listener and its thread.
+    let activity = pane.session.take().and_then(|session| session.activity);
+    if Instant::now() >= deadline {
+        return true;
+    }
+    let discover = || dedicated_codex_socket(socket, &pane.target, window);
+    if let Ok(Some(id)) = tokio::time::timeout_at(deadline, async {
+        let endpoint = discover().await.ok()??;
+        let id = probe(&endpoint).await?;
+        (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+            && discover().await.ok()?.as_ref() == Some(&endpoint))
+        .then_some(id)
+    })
+    .await
+    {
+        pane.session = Some(SessionObservation {
+            window_rebind_verified: false,
+            id: session_binding("herdr:codex", "codex", &id),
+            agent_label: Some("codex".into()),
+            activity,
+        });
+    }
+    true
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -478,6 +549,8 @@ struct Updates {
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     qualifier: Option<Box<dyn PaneQualifier>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    codex_thread: Option<CodexThreadProbe>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -545,6 +618,7 @@ impl Updates {
                 &mut refreshed,
                 &self.claude.evidence,
                 deadline,
+                self.codex_thread,
             )
             .await;
             self.pending = differences(&self.current, &refreshed);
@@ -1222,10 +1296,40 @@ pub(crate) async fn native_sessions_at(
 pub(crate) async fn inventory(
     socket: &Path,
     target: Option<&TargetId>,
+    codex_thread: Option<CodexThreadProbe>,
 ) -> Result<TerminalInventory, HostUnavailable> {
+    let namespace = if target.and(codex_thread).is_some() {
+        Some(window_namespace(socket).ok_or(HostUnavailable)?)
+    } else {
+        None
+    };
     let mut snapshot: SessionSnapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(target) = target {
         snapshot.panes.retain(|pane| pane.pane_id == target.0);
+    }
+    if let (Some(namespace), [raw]) = (namespace, snapshot.panes.as_mut_slice()) {
+        if window_namespace(socket) != Some(namespace) {
+            return Err(HostUnavailable);
+        }
+        let mut pane = raw
+            .clone()
+            .into_observation()
+            .map_err(|_| HostUnavailable)?;
+        pane.window_id = pane
+            .window_id
+            .map(|terminal| window_identity(&namespace, &terminal));
+        if qualify_dedicated_codex(socket, &mut pane, codex_thread, snapshot_deadline()).await {
+            raw.agent_session = pane.session.and_then(|session| {
+                let [source, agent, value] =
+                    serde_json::from_str::<[String; 3]>(&session.id.0).ok()?;
+                Some(AgentSession {
+                    source,
+                    agent,
+                    value,
+                    kind: "id".into(),
+                })
+            });
+        }
     }
     let candidates = snapshot
         .panes
@@ -2313,6 +2417,38 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn dedicated_lookup_deadline_withholds_a_previously_reported_session() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = hex::encode(Sha256::digest(
+            fixture.path().as_os_str().as_encoded_bytes(),
+        ));
+        let directory = codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let mut pane = PaneObservation {
+            target: TargetId("pane".into()),
+            window_id: Some(window),
+            label: None,
+            session: Some(SessionObservation {
+                window_rebind_verified: false,
+                id: session_binding("herdr:codex", "codex", "previous"),
+                agent_label: Some("codex".into()),
+                activity: None,
+            }),
+        };
+        let qualified = qualify_dedicated_codex(
+            &fixture.path().join("herdr.sock"),
+            &mut pane,
+            Some(|_| Box::pin(std::future::pending())),
+            Instant::now(),
+        )
+        .await;
+        std::fs::remove_dir(directory).unwrap();
+        assert!(qualified);
+        assert!(pane.session.is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
         use std::process::Stdio;
 
@@ -2387,6 +2523,7 @@ mod tests {
                 &mut panes,
                 &BTreeMap::new(),
                 Instant::now() + Duration::from_secs(2),
+                None,
             )
             .await;
             let observed = panes.remove(&target.0).unwrap().session.unwrap();

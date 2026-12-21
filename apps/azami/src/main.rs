@@ -2980,13 +2980,8 @@ async fn observe_member_connection(
     let plugin = if local {
         None
     } else {
-        Some(std::sync::Arc::new(member_host(settings)?) as std::sync::Arc<dyn WorkerHost>)
+        Some(member_host(settings)?)
     };
-    #[cfg(all(
-        not(feature = "bundled-herdr"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let plugin = None;
     #[cfg(any(feature = "bundled-herdr", target_os = "macos", target_os = "linux"))]
     let caller = configuration
         .claude_session
@@ -2996,9 +2991,27 @@ async fn observe_member_connection(
     let expected = caller
         .filter(|_| !local)
         .map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let host: std::sync::Arc<dyn WorkerHost> = std::sync::Arc::new(match plugin {
+        Some(plugin) => {
+            azami_worker::claude::ClaudeHost::with_terminal(std::sync::Arc::new(plugin))
+        }
+        None => azami_worker::claude::ClaudeHost::new(None),
+    });
+    #[cfg(all(
+        not(feature = "bundled-herdr"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     let host: std::sync::Arc<dyn WorkerHost> =
-        std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(plugin));
+        std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
+    #[cfg(all(
+        feature = "bundled-herdr",
+        not(any(target_os = "linux", target_os = "macos"))
+    ))]
+    let plugin = plugin.map(|plugin| std::sync::Arc::new(plugin) as std::sync::Arc<dyn WorkerHost>);
     #[cfg(all(
         feature = "bundled-herdr",
         not(any(target_os = "macos", target_os = "linux"))
@@ -3120,7 +3133,17 @@ fn member_host(
                 .as_ref()
                 .map(|socket| socket.value.as_path()),
         )
+        .map(configure_herdr_host)
         .map_err(formation_configuration_failure)
+}
+
+#[cfg(all(feature = "bundled-herdr", unix))]
+fn configure_herdr_host(
+    host: azami_plugin_herdr::HerdrWorkerHost,
+) -> azami_plugin_herdr::HerdrWorkerHost {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let host = host.with_codex_thread_probe(azami_worker::native_input::codex_loaded_conversation);
+    host
 }
 
 #[cfg(not(unix))]
@@ -3551,6 +3574,7 @@ async fn run_worker(
                 .map(|path| {
                     azami_plugin_herdr::HerdrWorkerProvider::new(path.clone())
                         .host(None)
+                        .map(configure_herdr_host)
                         .map(std::sync::Arc::new)
                         .map_err(|error| Failure::InvalidConfiguration {
                             diagnostic: error.to_string(),

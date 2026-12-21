@@ -2877,32 +2877,56 @@ pub mod native_input {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) async fn codex_only_loaded(socket: &NativeSocket, thread: &str) -> bool {
-        until(Instant::now() + Duration::from_millis(150), async {
-            let mut connection =
-                CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
-                    .await
-                    .ok()?;
-            connection.initialize().await?;
-            connection
-                .send(r#"{"id":2,"method":"thread/loaded/list","params":{"limit":4}}"#)
-                .await?;
-            let response = connection.reply(2).await?;
-            let result = response.get("result")?;
-            let ids = result.get("data")?.as_array()?;
-            if !result
-                .get("nextCursor")
-                .is_none_or(serde_json::Value::is_null)
-                || ids.iter().filter(|id| id.as_str() == Some(thread)).count() != 1
-            {
-                return Some(false);
-            }
-            for (offset, id) in ids
-                .iter()
-                .filter(|id| id.as_str() != Some(thread))
-                .enumerate()
-            {
-                let id = id.as_str().filter(|id| codex_thread_id(id))?;
-                let request_id = 3 + offset as u64;
+        until(
+            Instant::now() + Duration::from_millis(150),
+            loaded_codex_conversation(socket, Some(thread)),
+        )
+        .await
+        .flatten()
+        .as_deref()
+            == Some(thread)
+    }
+
+    /// Resolve the unique selectable conversation on an authenticated native listener.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn codex_loaded_conversation(socket: &NativeSocket) -> HostFuture<'_, Option<String>> {
+        Box::pin(loaded_codex_conversation(socket, None))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn loaded_codex_conversation(
+        socket: &NativeSocket,
+        expected: Option<&str>,
+    ) -> Option<String> {
+        let mut connection =
+            CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
+                .await
+                .ok()?;
+        connection.initialize().await?;
+        selectable_codex_conversation(&mut connection, expected).await
+    }
+
+    async fn selectable_codex_conversation(
+        connection: &mut CodexConnection,
+        expected: Option<&str>,
+    ) -> Option<String> {
+        connection
+            .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
+            .await?;
+        let response = connection.reply(20).await?;
+        let result = response.get("result")?;
+        if !result
+            .get("nextCursor")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            return None;
+        }
+        let ids = result.get("data")?.as_array()?;
+        let mut conversation = None;
+        for (offset, id) in ids.iter().enumerate() {
+            let id = id.as_str().filter(|id| codex_thread_id(id))?;
+            if expected != Some(id) {
+                let request_id = 21 + offset as u64;
                 connection
                     .send(
                         &serde_json::json!({
@@ -2913,18 +2937,20 @@ pub mod native_input {
                     )
                     .await?;
                 let reply = connection.reply(request_id).await?;
-                let other = &reply["result"]["thread"];
-                // Codex can load a helper thread to generate the conversation title.
-                // Refuse an additional conversation a TUI could have selected.
-                if other["id"].as_str() != Some(id) || other["threadSource"] != "thread_title" {
-                    return Some(false);
+                let thread = &reply["result"]["thread"];
+                if thread["id"].as_str() != Some(id) {
+                    return None;
+                }
+                // A title-generation helper is not a selectable conversation.
+                if thread["threadSource"] == "thread_title" {
+                    continue;
                 }
             }
-            Some(true)
-        })
-        .await
-        .flatten()
-        .unwrap_or(false)
+            if conversation.replace(id).is_some() {
+                return None;
+            }
+        }
+        conversation.map(str::to_owned)
     }
 
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
@@ -3191,6 +3217,17 @@ pub mod native_input {
         ),
         mut stage: Option<&mut DeadlineStage>,
     ) -> Result<codex::QueueReply, E> {
+        let verify_conversation = async |connection: &mut CodexConnection| {
+            endpoint.window.is_none()
+                || until(
+                    request.deadline,
+                    selectable_codex_conversation(connection, None),
+                )
+                .await
+                .flatten()
+                .as_deref()
+                    == Some(session)
+        };
         let before_input = || {
             if Instant::now() >= request.deadline || permit_expired() {
                 NonSubmissionReason::DeadlineExpired
@@ -3331,7 +3368,10 @@ pub mod native_input {
                 };
             if let Some(turn) = active_turn {
                 verify_window().await?;
-                if Instant::now() >= request.deadline || permit_expired() {
+                if !verify_conversation(&mut connection).await
+                    || Instant::now() >= request.deadline
+                    || permit_expired()
+                {
                     return Err(before_input().into());
                 }
                 let steer = serde_json::json!({
@@ -3405,7 +3445,10 @@ pub mod native_input {
         })
         .to_string();
         verify_window().await?;
-        if Instant::now() >= request.deadline || permit_expired() {
+        if !verify_conversation(&mut connection).await
+            || Instant::now() >= request.deadline
+            || permit_expired()
+        {
             return Err(before_input().into());
         }
         let reply = until(request.deadline, async {

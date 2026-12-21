@@ -760,6 +760,8 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                     "turn/steer",
                 ],
             ),
@@ -791,6 +793,7 @@ mod tests {
                 ],
             ),
             ("other-launcher", vec![]),
+            ("wrong-generation", vec![]),
             ("missing", vec![]),
             (
                 "held-missing",
@@ -843,7 +846,10 @@ mod tests {
                     .and_then(tokio::process::Child::id)
                     .unwrap_or(std::process::id())
             };
-            let (process_generation, _) = process_stamp(process_id, uid).unwrap();
+            let (mut process_generation, _) = process_stamp(process_id, uid).unwrap();
+            if case == "wrong-generation" {
+                process_generation = process_generation.saturating_add(1);
+            }
             let fallback = directory.path().join("fallback");
             std::fs::write(
                 &fallback,
@@ -1078,6 +1084,21 @@ mod tests {
             assert_eq!(after_selection[2], delivery_deferral_request(&detail));
             assert!(!dedicated_path.exists());
 
+            for case in ["legacy-second-conversation", "legacy-lost-probe"] {
+                let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
+                let log = directory.path().join(case);
+                let (requests, ()) = tokio::join!(
+                    run(offer(), vec![bind_ack(), admit(), deferral_ack()]),
+                    serve_codex_fixture(dedicated, log.clone(), case.into()),
+                );
+                assert_eq!(requests.len(), 3, "{case} must not record a Receipt");
+                assert!(requests[2].starts_with(&delivery_deferral_request(b"")));
+                let requests = std::fs::read_to_string(log).unwrap();
+                assert!(requests.contains("thread/loaded/list"));
+                assert!(!requests.contains("thread/queue/add"));
+                std::fs::remove_file(&dedicated_path).unwrap();
+            }
+
             let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
             let mut check = offer();
             check.action = DeliveryAction::CheckRecovery.into();
@@ -1171,7 +1192,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        if case == "other-launcher" {
+        if matches!(case.as_str(), "other-launcher" | "wrong-generation") {
             use tokio::io::AsyncReadExt as _;
             assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             return;
@@ -1184,12 +1205,19 @@ mod tests {
             let result = match request["method"].as_str().unwrap() {
                 "initialize" => json!({}),
                 "initialized" => continue,
+                "thread/loaded/list" => match case.as_str() {
+                    "legacy-lost-probe" => return,
+                    "legacy-second-conversation" => {
+                        json!({"data":[SESSION,"01234567-89ab-cdef-0123-456789abcdef"]})
+                    }
+                    _ => json!({"data":[SESSION]}),
+                },
                 "thread/read" => {
                     if case == "legacy-lost" {
                         std::fs::remove_file(log_path.with_file_name("dedicated.sock")).unwrap();
                     }
                     json!({"thread": {
-                        "id": if case == "other-thread" { "other" } else { SESSION },
+                        "id": if case == "other-thread" { json!("other") } else { request["params"]["threadId"].clone() },
                         "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
                     }})
                 }
