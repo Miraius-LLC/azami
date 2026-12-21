@@ -188,8 +188,8 @@ impl Fixture {
 }
 
 async fn seed_worker(database_url: &str, origin: &str, digest: &[u8; 32]) {
-    const INSERT: &str = "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
-        VALUES ('node', $1, $2, 0)";
+    const INSERT: &str = "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest)
+        VALUES ('node', $1, $2)";
     if database_url.starts_with("sqlite:") {
         let mut connection = SqliteConnection::connect(database_url).await.unwrap();
         sqlx::query(INSERT)
@@ -806,13 +806,6 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
     }
 }
 
-// The old migrator recorded this generation floor alongside the SQLx history.
-const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
-        singleton BIGINT PRIMARY KEY NOT NULL CHECK (singleton = 1),
-        minimum_generation BIGINT NOT NULL CHECK (minimum_generation > 0)
-    );
-    INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
-
 const PRE_NAMING_ASSIGNMENT: &str = r#"
     INSERT INTO azami_ledger_events
         (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
@@ -826,7 +819,7 @@ const PRE_NAMING_ASSIGNMENT: &str = r#"
     SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
 "#;
 
-async fn resume_active_team_from_develop_ledger(url: &str) {
+async fn resume_active_team_after_release_suffix(url: &str) {
     let previous = Storage::connect(url).await.unwrap();
     let f = Fixture::with_run(
         tempfile::tempdir().unwrap(),
@@ -835,8 +828,7 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    // Seed the keyed Event with the previous writer's envelope before the
-    // restart table exists. The current writer requires the migrated schema.
+    // Seed a keyed Task Event from before the naming transition.
     if url.starts_with("sqlite:") {
         let mut old = SqliteConnection::connect(url).await.unwrap();
         sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
@@ -909,7 +901,7 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
         .task_delivery_reference(&run, &task, &MemberId("worker".into()), &worker_binding)
         .await
         .unwrap()
-        .expect("the existing Task is immediately available through the new index");
+        .expect("the existing Task is immediately available after the suffix");
     assert_eq!(reference.to_string(), "1a2b3c4d");
     let reader = replacement.register_ledger_reader().await.unwrap();
     assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
@@ -970,7 +962,7 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
 }
 
 #[tokio::test]
-async fn sqlite_admission_resumes_active_team_from_develop_ledger() {
+async fn sqlite_admission_resumes_active_team_after_release_suffix() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -978,20 +970,16 @@ async fn sqlite_admission_resumes_active_team_from_develop_ledger() {
     );
     let mut connection = SqliteConnection::connect(&url).await.unwrap();
     sqlx::migrate!("./migrations/sqlite")
-        .run_to(7, &mut connection)
-        .await
-        .unwrap();
-    sqlx::raw_sql(PRE_NAMING_GENERATION)
-        .execute(&mut connection)
+        .run_to(25, &mut connection)
         .await
         .unwrap();
     connection.close().await.unwrap();
-    resume_active_team_from_develop_ledger(&url).await;
+    resume_active_team_after_release_suffix(&url).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_admission_resumes_active_team_from_baseline() {
+async fn postgres_admission_resumes_active_team_after_release_suffix() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     let mut control = PgConnection::connect(&url).await.unwrap();
@@ -1005,15 +993,11 @@ async fn postgres_admission_resumes_active_team_from_baseline() {
         .append_pair("options", "-csearch_path=azami_admission_team_contract");
     let mut connection = PgConnection::connect(isolated.as_str()).await.unwrap();
     sqlx::migrate!("./migrations/postgres")
-        .run_to(3, &mut connection)
-        .await
-        .unwrap();
-    sqlx::raw_sql(PRE_NAMING_GENERATION)
-        .execute(&mut connection)
+        .run_to(21, &mut connection)
         .await
         .unwrap();
     connection.close().await.unwrap();
-    resume_active_team_from_develop_ledger(isolated.as_str()).await;
+    resume_active_team_after_release_suffix(isolated.as_str()).await;
     sqlx::query("DROP SCHEMA azami_admission_team_contract CASCADE")
         .execute(&mut control)
         .await

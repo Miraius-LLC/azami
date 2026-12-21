@@ -30,13 +30,11 @@ Users install one executable, `azami`. Run the central server with
 `azami server start` and the Worker with `azami worker start`. The central server
 will also serve the planned web UI.
 
-Provide a JSON output mode. Keep secrets out of argv. Operator Team commands
-use the explicitly supplied `AZAMI_TOKEN` or, with terminal standard input,
-the saved Client token for the configured origin. `azami operator save` reads the token from standard input,
-and `azami operator forget` removes it from local storage. Member commands use
-a Member token obtained through the local Worker. Worker enrollment and
-administration use the standard-input forms described under
-[Setup and remote access](#setup-and-remote-access).
+Provide a JSON output mode. Keep secrets out of argv. Operators use
+`azami login SERVER` to save a Client credential for that origin, and
+`azami operator forget` to remove it from local storage. Member commands obtain
+their Member credentials through the local Worker. See
+[Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
 A verified unseated agent pane on an enrolled machine can run
 `azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
@@ -121,10 +119,6 @@ no local credential, ask the Operator to perform it from their configured termin
 agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
-For `azami worker pairing`, remote rejection identifies the Operator token
-supplied on standard input and points to pairing help. An unresolved 1Password
-reference fails local token format validation before the request. Resolve it
-before supplying the token value on standard input.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
@@ -194,8 +188,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
-| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Do not reuse the pairing input. Verify any prior saved credential with `azami worker recover SERVER`. Before joining again, have the Operator revoke the Node from the pairing output and issue fresh input. |
-| `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. If none was displayed, run `azami worker pairing` again for fresh input. Unseen input expires on the server. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami worker recover SERVER` before starting a new join. |
 | `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
@@ -462,82 +455,20 @@ Code enrollment and private CA trust use the exact HTTPS origin, including
 any nondefault port. Import an updated trusted CA export and restart the
 Worker to apply a CA change with the existing credential and Node ID.
 
-### Legacy Worker pairing
+### Worker registration and recovery
 
-Use legacy pairing for HTTP loopback, older compatible deployments,
-scripts that supply a one-time pairing input on standard input, or a
-Worker moving to a different origin.
-A failed code enrollment or TLS check does not switch to this path.
+Run `azami worker join SERVER` from an interactive terminal. Ask an
+enrolled Operator to approve the Worker request. To keep the current
+Node while repairing its saved origin, run `azami worker recover SERVER`
+with the original registration origin. To rotate an active Worker
+credential at the same origin, use `azami worker join SERVER --replace`.
+An interrupted approval-code registration resumes with its original
+command. Keep its local pending state when the completion result is unknown.
 
-Run `azami worker pairing SERVER` as a deployment Operator. Keep standard
-output attached to a terminal and use the default output mode. The
-one-time input appears alone below `Pairing input:` on stdout with the
-Node ID shown separately. The join command for the canonical origin
-appears on stderr. Supply only the one-time input to
-`azami worker join SERVER` (without `--code`). Pairing and revocation read
-the deployment Operator token from standard input.
-
-On terminal stdin, pairing, join and revoke hide the input and prompt on
-standard error. Wait for the prompt, then enter the Operator token for
-pairing or revoke, or the one-time pairing input for join. Pipes and redirected files supply
-only the first line without a prompt. If pairing cannot hide terminal
-input, use a private token file as redirected stdin and keep standard
-output attached to the terminal. With `--json`, join and revoke still hide
-terminal input and suppress the prompt. Pairing requires terminal output in the
-default output mode.
-
-On an enrolled machine, join shows the previous server and, when it can
-verify them, the previous Node and its active Team seats. Settle any Tasks
-and arrange for an authorized user to vacate the affected seats first.
-Use `azami worker recover SERVER` to keep the existing identity. To
-intentionally replace it, confirm at the terminal or pass `--replace`.
-JSON and redirected input or diagnostics require the flag. Join stops
-before consuming the pairing input without approval, including when
-inspection leaves the impact unknown.
-
-After a replacement, stop using the previous Worker. During a
-[coordinated cutover](../operations/upgrade-v0-0-3.md#5-start-the-server-then-clients),
-defer revoking the old Node until the rollback window closes. For other
-replacements, have the Operator revoke the old Node after the replacement.
-Run `azami worker revoke SERVER NODE` against the old Server with the
-Operator token on standard input. Seat moves require a separate operation.
-
-During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
-request is sent. Terminal settings and file flags are restored while the
-terminal still exists. After Enter, these signals also interrupt the network
-wait. If pairing is interrupted or its reply is lost, the server may
-have issued an input. If none was displayed, request a new one. Any unseen
-input expires on the server. If revocation is interrupted or its reply is
-lost, verify the original server and Node ID. Repeating revocation for
-that same server and Node is safe.
-
-If join reports `worker_enrollment_interrupted` or `client_outcome_unknown`,
-the server may already have enrolled the Node. No new credential was saved.
-Do not reuse the pairing input. `azami worker recover SERVER` verifies a
-previously saved credential only. Before joining again, ask the Operator to
-revoke the Node identified in the original pairing output with
-`azami worker revoke SERVER NODE`, then issue fresh pairing input. Do not
-expose credentials in arguments.
-
-When the terminal disappears, restoration cannot be guaranteed or verified;
-the input error or SIGHUP is handled where possible. SIGKILL cannot be caught
-and cannot run restoration. Restore a surviving terminal's settings from its
-shell if needed. These limits do not justify falling back to visible input.
-
-If `azami worker join SERVER` reports `worker_credential_save_failed`, the
-reported Node was enrolled and the pairing input was consumed. Fix the
-local credential store. Have the Operator run the displayed revoke command
-with their token on standard input before issuing fresh pairing input.
-
-If join reports `worker_origin_save_failed`, the reported Node’s credential
-was saved. Fix the configuration directory and run `azami worker recover SERVER` with the
-original origin. Recovery verifies the saved Worker credential before
-writing the origin. The current Worker connection generation stays valid.
-If a pairing input expired or there is no saved credential, have the
-Operator issue a new pairing input.
-
-Automated Tailscale address selection is planned. See the
-[private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).
+An enrolled Operator can revoke a Worker at the Operator's saved HTTPS
+origin with `azami worker revoke SERVER NODE`. Following an unconfirmed
+response, verify the original origin and Node before repeating the
+revocation for that same Node.
 
 ## Installation and updates
 

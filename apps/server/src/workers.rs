@@ -43,11 +43,11 @@ use azami_formation::{
     DeliveryInputBinding, MemberId, RoleId, Run, RunId,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER,
-    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
-    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
-    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER,
+    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
         BindDeliverySessionResponse, ExchangeMemberCredentialRequest,
@@ -689,7 +689,6 @@ fn worker_peer(
     delivery_receipts_supported: bool,
 ) -> PeerCompatibility {
     let mut capabilities = vec![
-        ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.to_owned(),
@@ -765,12 +764,10 @@ impl HandshakeService for WorkerTransport {
                     || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
-            } else if !offered.capabilities.iter().any(|capability| {
-                matches!(
-                    capability.as_str(),
-                    ENROLLMENT_CAPABILITY | azami_protocol::CODE_ENROLLMENT_CAPABILITY
-                )
-            }) && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+            } else if !offered
+                .capabilities
+                .iter()
+                .any(|capability| capability == azami_protocol::CODE_ENROLLMENT_CAPABILITY)
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.

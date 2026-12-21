@@ -73,29 +73,52 @@ or preference save already failed, setup returns that failure's exit status.
 
 ## Try a local SQLite server
 
-Use this path on one machine if you do not have an HTTPS deployment. The
-loopback HTTP server uses the legacy one-time pairing input. Use a fresh OS
-account if you need to keep an existing Worker registration untouched.
+Before starting this trial, check `azami worker status` and stop any Worker
+already running under the same OS account.
+
+Use a disposable HTTPS origin and a fresh local profile to keep existing
+Client, Worker, and pending enrollment state separate. On Linux or macOS,
+open a shell outside any Git checkout. Pick a free localhost API port that
+you have never used for Azami in this OS account. Credentials in an OS
+keyring are keyed by origin, including the port. Choose a different free
+port for the loopback health listener. Set `trial_port` and `health_port`
+in the Server terminal before running the commands below.
 
 ### Start a local server
 
-Have OpenSSL on your PATH. From a working directory outside any Git
-checkout, create a private directory and keep the server running in it.
+Have OpenSSL on your PATH. Create a private runtime directory and a
+localhost certificate, then leave the Server running in this terminal.
 
 ```sh
 (
   set -e
   umask 077
+  : "${trial_port:?Choose a new API port}" "${health_port:?Choose a separate health port}"
   mkdir azami-preview
   cd azami-preview
-  openssl rand -hex 32 > operator-token
-  operator_token=$(cat operator-token)
-  token_digest=$(printf '%s' "$operator_token" | openssl dgst -sha256 -r | cut -d ' ' -f 1)
+  mkdir admin
+  printf 'https://localhost:%s\n' "$trial_port" > origin
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Azami-local-CA \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -keyout ca-key.pem -out ca.pem
+  openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+    -keyout key.pem -out localhost.csr
+  printf '%s\n' 'subjectAltName=DNS:localhost' 'basicConstraints=critical,CA:FALSE' \
+    'extendedKeyUsage=serverAuth' > localhost.ext
+  openssl x509 -req -in localhost.csr -CA ca.pem -CAkey ca-key.pem \
+    -CAcreateserial -days 1 -extfile localhost.ext -out cert.pem
+  bootstrap=$(openssl rand -hex 32)
   cat > server.toml <<TOML
-listen = "127.0.0.1:7420"
-health_port = 7421
+listen = "127.0.0.1:$trial_port"
+health_port = $health_port
 database_url = "sqlite://azami.db?mode=rwc"
-client_token_sha256 = "$token_digest"
+tls_cert = "$PWD/cert.pem"
+tls_key = "$PWD/key.pem"
+tls_ca = "$PWD/ca.pem"
+[enrollment_admin]
+runtime_directory = "$PWD/admin"
+https_origin = "https://localhost:$trial_port"
+bootstrap_sha256 = "$bootstrap"
 TOML
   azami server start --config server.toml
 )
@@ -103,49 +126,63 @@ TOML
 
 <a id="enroll-and-start-a-worker"></a>
 
-### Pair and join
+### Register and start a Worker
 
-Open another terminal and change to the `azami-preview` directory you just
-created. Check readiness and request the one-time pairing input in this
-terminal. Keep both credentials private. Leave stdout attached to the
-terminal so the pairing command can display the one-time input.
+In the requesting terminal, change to `azami-preview`, select an isolated
+configuration and data directory, and import the trial certificate. Use
+the following environment in every trial terminal, including the approval,
+Herdr and Worker terminals. Keep any previous launch environment for rollback.
+
+```sh
+unset AZAMI_TOKEN HERDR_SOCKET_PATH
+export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data"
+export HERDR_SESSION=azami-preview
+export AZAMI_SERVER_URL="$(cat origin)"
+```
+
+In the requesting terminal, register the Operator.
 
 ```sh
 azami server check-ready --config server.toml &&
-  azami worker pairing http://127.0.0.1:7420 < operator-token
+  azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
+  azami worker trust-import trust.json &&
+  azami login "$AZAMI_SERVER_URL"
 ```
 
-Copy the value under `Pairing input:` (`ペアリング入力:` in Japanese). Run join,
-paste only that value at the hidden prompt, and press Enter.
+From a second terminal in the same directory, run
+`azami server admin approve --config server.toml`. Enter the request code,
+review the effects, enter the phrase displayed by the requester, and
+confirm. After the requester finishes, check that the effective origin and
+credential source match this trial before making an authenticated read:
 
 ```sh
-azami worker join http://127.0.0.1:7420
-azami setup
+azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
+  .result as $r | $r.settings.server_url.value == $origin and
+  ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
+' &&
+  azami --json team list --operator </dev/null
 ```
 
-Select your agent's skills and receipt hooks. Leave the Worker service
-unselected for this trial. At the Server URL prompt, type `-` and press
-Enter to skip registration. Start the Worker in this terminal and leave it
-running.
+Now run `azami worker join "$AZAMI_SERVER_URL" --code` in the requesting
+terminal. Export the same configuration, data and origin in the second
+terminal and run `azami approve "$AZAMI_SERVER_URL"` to approve this
+Worker-only request. After registration, run `azami setup` in the requester.
+
+Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
+Worker service unselected for this trial. At the Server URL prompt, type
+`-` and press Enter to skip registration. In a separate trial terminal,
+start `herdr --session "$HERDR_SESSION"` with the same profile environment
+and leave it open. Then start the Worker in the requesting terminal
+using that Herdr session's socket.
 
 ```sh
-azami worker start
+herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
+  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
 ```
 
-Once the Worker reports that it is connected, open another terminal in
-`azami-preview` and read Teams with the trial's Server URL and Operator
-credential.
-
-```sh
-AZAMI_SERVER_URL=http://127.0.0.1:7420 AZAMI_TOKEN="$(cat operator-token)" \
-  azami team list --operator
-```
-
-<a id="seat-the-panes"></a>
-<a id="create-a-team"></a>
-<a id="start-a-formation-run"></a>
-<a id="send-one-task-and-read-the-result"></a>
-<a id="create-write-read-and-close-a-task"></a>
+When it reports `Worker connected and running.`, open a new terminal in
+`azami-preview` for the remaining steps. Apply the trial environment there
+as well so the workspace commands reach the same Herdr session.
 
 ## Start a Team with Herdr
 

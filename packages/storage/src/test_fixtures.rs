@@ -700,16 +700,11 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
                 && checksum.as_slice() == migration.checksum.as_ref()
         })
     }) && migrations.next().is_none();
-    let (minimum, schema): (i64, i64) = sqlx::query_as(
-        "SELECT minimum_generation,
-            (SELECT COUNT(*) FROM sqlite_schema
-             WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers'))
-         FROM azami_ledger_compatibility WHERE singleton = 1",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|_| LedgerError::Read)?;
-    Ok(complete && minimum == 1 && schema == 2)
+    let schema: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema
+         WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers', 'azami_report_content')",
+    ).fetch_one(pool).await.map_err(|_| LedgerError::Read)?;
+    Ok(complete && schema == 3)
 }
 
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.

@@ -27,7 +27,7 @@ use support::ServerListeners;
 
 #[cfg(unix)]
 #[tokio::test]
-async fn claude_session_start_only_forwards_a_hook_with_a_target() {
+async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     use azami_worker::hook_receipts::{Listener, LocalHookReport, acknowledge_use};
     use tokio::io::AsyncWriteExt as _;
 
@@ -59,25 +59,16 @@ async fn claude_session_start_only_forwards_a_hook_with_a_target() {
                 .write_all(input.as_bytes())
                 .await
                 .unwrap();
-            if let Some(target) = expected {
-                let (report, mut peer) =
-                    listener.receive_hook(Duration::from_secs(3)).await.unwrap();
-                let LocalHookReport::Use(report) = report else {
-                    panic!("expected an observation hint");
-                };
-                assert_eq!(report.session_start_hint(&peer), Some((target, session)));
-                acknowledge_use(&mut peer).await;
-                assert!(hook.wait().await.unwrap().success());
-            } else {
-                tokio::select! {
-                    biased;
-                    report = listener.receive_hook(Duration::from_secs(3)) => {
-                        drop(report);
-                        panic!("a hook outside a target must not contact the listener");
-                    }
-                    status = hook.wait() => assert!(status.unwrap().success()),
-                }
-            }
+            let (report, mut peer) = listener.receive_hook(Duration::from_secs(3)).await.unwrap();
+            let LocalHookReport::Use(report) = report else {
+                panic!("expected a Claude startup observation");
+            };
+            assert_eq!(
+                report.session_start_hint(&peer),
+                expected.map(|target| (target, session))
+            );
+            acknowledge_use(&mut peer).await;
+            assert!(hook.wait().await.unwrap().success());
         }
     })
     .await
@@ -541,13 +532,12 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     let database_url = receipt_database_url(ledger.path(), None).await;
     let config = server_config(root.join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let client = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = client.grant_worker_pairing().await.unwrap();
+    fixture_operator::FixtureOperator::register(&database_url, &origin, "test-operator").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    CredentialStore::new(Some(root.join(".local/share/azami/credentials")), OsKeyring)
+        .save_enrollment(&target, Ok(enrollment.credential))
+        .unwrap();
     let cli = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
@@ -558,22 +548,13 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
             .kill_on_drop(true);
         command
     };
-    let mut join = cli()
-        .args(["worker", "join", &origin])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    join.stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{}\n", pairing.pairing_input.expose_secret()).as_bytes())
-        .await
-        .unwrap();
-    let joined = timeout(Duration::from_secs(10), join.wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
+    let joined = timeout(
+        Duration::from_secs(10),
+        cli().args(["worker", "recover", &origin]).output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(joined.status.success(), "{joined:?}");
     let log = std::fs::File::create(root.join("worker.log")).unwrap();
     let mut worker = cli()
@@ -2002,7 +1983,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .grant_worker_pairing()
+                .enrolled_client_id()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
@@ -2458,17 +2439,7 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
             for (slot, binary) in binaries.into_iter().enumerate() {
                 let server = ReceiptServerProcess::start(binary, &config).await;
                 let stream = if hold {
-                    let operator = Client::new(
-                        &origin,
-                        RPC_DEADLINE_MS,
-                        Credential::Client("test-operator".into()),
-                    )
-                    .unwrap();
-                    let pairing = operator.grant_worker_pairing().await.unwrap();
-                    let enrollment =
-                        Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-                            .await
-                            .unwrap();
+                    let enrollment = seed_receipt_worker(&database_url, &origin).await;
                     let client = Client::new(
                         &origin,
                         RPC_DEADLINE_MS,

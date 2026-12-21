@@ -4090,7 +4090,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
 }
 
 #[tokio::test]
-async fn legacy_pairing_routes_reject_unregistered_callers() {
+async fn legacy_pairing_routes_are_unavailable() {
     let storage = Arc::new(
         Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
             .await
@@ -4139,17 +4139,7 @@ async fn legacy_pairing_routes_reject_unregistered_callers() {
                 .headers()
                 .contains_key("azami-enrollment-credential")
         );
-        if path == "/worker/pairing" {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        } else {
-            assert_eq!(response.status(), StatusCode::OK);
-            let reply: azami_protocol::azami::v1::EnrollResponse =
-                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-            assert!(matches!(
-                reply.outcome,
-                Some(azami_protocol::azami::v1::enroll_response::Outcome::Rejection(_))
-            ));
-        }
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
     assert_eq!(
         storage
@@ -5834,6 +5824,16 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let _subscription = connect_commit_recovery_fixture(&transport, &binding, "generation");
     let expected = discovery_revision(&transport.connections, &binding).unwrap();
 
+    let operator = [119; 32];
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &transport.storage,
+        "revoking-client",
+        origin,
+        &operator,
+    )
+    .await
+    .unwrap();
+
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     let writer = tokio::spawn({
@@ -5906,15 +5906,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .await
         .unwrap()
         .unwrap();
-    let operator = [119; 32];
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &transport.storage,
-        "revoking-client",
-        origin,
-        &operator,
-    )
-    .await
-    .unwrap();
     let revoker = tokio::spawn({
         let transport = Arc::clone(&transport);
         let origin = origin.to_owned();

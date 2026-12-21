@@ -389,11 +389,9 @@ mod tests {
             .unwrap()
             .credential_lifetimes();
         assert_eq!(defaults.member_credential().as_secs(), 30 * 60);
-        assert_eq!(defaults.worker_pairing_link().as_secs(), 20 * 60);
 
         let file = ServerFileConfig {
             member_credential_ttl_ms: Some(1000),
-            worker_pairing_link_ttl_ms: Some(2000),
             ..ServerFileConfig::default()
         };
         let config = Config::resolve(file, None, None, |_| Ok(None)).unwrap();
@@ -403,13 +401,6 @@ mod tests {
                 .member_credential()
                 .as_millis(),
             1000
-        );
-        assert_eq!(
-            config
-                .credential_lifetimes()
-                .worker_pairing_link()
-                .as_millis(),
-            2000
         );
 
         for file in [
@@ -448,6 +439,37 @@ mod tests {
     }
 
     #[test]
+    fn static_credentials_are_rejected_without_exposing_their_values() {
+        for name in ["AZAMI_CLIENT_TOKEN_SHA256", "AZAMI_WORKER_TOKEN_SHA256"] {
+            for value in ["", "fixture-private-value"] {
+                let result = Config::resolve(ServerFileConfig::default(), None, None, |key| {
+                    Ok((key == name).then(|| value.to_owned()))
+                });
+                let error = result.err().expect("retired settings must fail");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert!(error.get_ref().unwrap().is::<RetiredStaticCredentials>());
+                assert!(!error.to_string().contains("fixture-private-value"));
+            }
+        }
+        for file in [
+            ServerFileConfig {
+                client_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+            ServerFileConfig {
+                worker_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+        ] {
+            let error = Config::resolve(file, None, None, |_| Ok(None))
+                .err()
+                .unwrap();
+            assert!(error.get_ref().unwrap().is::<RetiredStaticCredentials>());
+            assert!(!error.to_string().contains("fixture-private-value"));
+        }
+    }
+
+    #[test]
     fn server_settings_preserve_file_layers_and_environment_overrides() {
         let directory =
             std::env::temp_dir().join(format!("azami-server-config-layers-{}", std::process::id()));
@@ -455,14 +477,7 @@ mod tests {
         let system = directory.join("system.toml");
         let user = directory.join("user.toml");
         let deployment = directory.join("deployment.toml");
-        let token = "ab".repeat(32);
-        std::fs::write(
-            &system,
-            format!(
-                "listen = 'localhost:7100'\nhealth_port = 7101\nclient_token_sha256 = '{token}'"
-            ),
-        )
-        .unwrap();
+        std::fs::write(&system, "listen = 'localhost:7100'\nhealth_port = 7101").unwrap();
         std::fs::write(
             &user,
             "version = 1\nlang = 'ja'\n[server]\nlisten = '127.0.0.1:7200'",
@@ -487,7 +502,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.listen, "localhost:7400");
         assert_eq!(config.health_port, 7101);
-        assert_eq!(config.token_hashes.client, Some([0xab; 32]));
         assert_eq!(
             config
                 .credential_lifetimes()
