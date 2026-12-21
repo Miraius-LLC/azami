@@ -153,8 +153,6 @@ the candidate explicitly approves for reuse.
 Keep the coverage mapping with the removal change. The public cutover
 still starts with a fresh Ledger.
 
-### Checks for each slice
-
 ### Evidence from the separate cleanup branch
 
 The v0.0.2 capture and its two tests ran alongside the replacements on

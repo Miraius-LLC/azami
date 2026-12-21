@@ -172,8 +172,6 @@ new `member add` mode. Review ADR 0011 and the tasks before enabling writes.
 The following preserves the rationale and evidence for the earlier public
 interface. Use the Team CLI command table for executable syntax and retry rules.
 
-### Context and evidence
-
 ### Verified source baseline
 
 At `cdc3d4a`, explicit seated Run commands and add-only `member add` are
@@ -205,8 +203,6 @@ retry, binding and concurrency checks.
 **Non-Goals:** Distributing Operator tokens, implicit actor fallback, automatic
 pane/agent spawning, ordinary-Member seating writes, Task migration between
 Runs, or rewriting Formation files/recorded start facts. Creating Roles with initial seats builds on the ability to fill existing vacant Roles. Each operation is useful on its own.
-
-### Decisions
 
 ### Command and authority matrix
 
