@@ -11,6 +11,10 @@ mise exec -- lefthook install
 mise run check
 ```
 
+If mise reports that the project configuration is untrusted, review
+`.config/mise.toml` and `.config/mise.lock`. If you trust the configuration,
+run `mise trust` from the checkout root and then run the commands above.
+
 mise installs the tools declared by the project, including Bun for OpenSpec.
 rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
 second command installs the Git hooks in this checkout. Lefthook reads
