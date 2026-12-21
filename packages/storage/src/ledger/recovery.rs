@@ -179,6 +179,7 @@ pub(super) async fn other_team_capacity_waits(
     before: Option<&DeliveryId>,
     check_registration: bool,
     generation: Option<&str>,
+    histories: &mut HashMap<RunId, Option<Run>>,
 ) -> Result<bool, LedgerError> {
     const SQL: &str = "SELECT gate.active, peers.team_id
         FROM (SELECT NOT $6 OR EXISTS (
@@ -233,9 +234,13 @@ pub(super) async fn other_team_capacity_waits(
     let mut skipped = HashSet::new();
     let mut before_sequence = None;
     for team in teams {
-        let Some((projection, _, _)) =
-            scan_delivery_history(connection.reborrow(), &RunId(team), i64::MAX, &mut skipped)
-                .await?
+        let Some(projection) = restore_delivery_scan_team(
+            histories,
+            connection.reborrow(),
+            &RunId(team),
+            &mut skipped,
+        )
+        .await?
         else {
             continue;
         };
@@ -303,28 +308,31 @@ impl Storage {
             for (registration_sequence, run, delivery) in rows {
                 let run = RunId(run);
                 let Some(projection) =
-                    restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
+                    restore_delivery_scan_team(&mut teams, tx.connection(), &run, skipped).await?
                 else { continue };
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     let root = projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone();
-                    let waiting_for_earlier_work =
-                        projection.has_earlier_capacity_waiter(destination, Some(&delivery), Some(generation))
-                        || other_team_capacity_waits(
-                            tx.connection(), &run, destination,
-                            Some(&root), false, Some(generation),
-                        ).await?;
-                    candidates.push(DeliveryRecoveryCandidate {
+                    let mut candidate = DeliveryRecoveryCandidate {
                         registration_sequence,
-                        waiting_for_earlier_work,
+                        waiting_for_earlier_work: projection.has_earlier_capacity_waiter(
+                            destination, Some(&delivery), Some(generation),
+                        ),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
                         run, root,
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,
-                    });
+                    };
+                    if !candidate.waiting_for_earlier_work {
+                        candidate.waiting_for_earlier_work = other_team_capacity_waits(
+                            tx.connection(), &candidate.run, &candidate.destination,
+                            Some(&candidate.root), false, Some(generation), &mut teams,
+                        ).await?;
+                    }
+                    candidates.push(candidate);
                 }
             }
             Ok((cursor, candidates))
@@ -381,6 +389,7 @@ impl Storage {
                     Some(&candidate.root),
                     false,
                     Some(generation),
+                    &mut HashMap::new(),
                 )
                 .await?
             {

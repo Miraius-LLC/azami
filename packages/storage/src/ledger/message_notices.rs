@@ -1072,7 +1072,7 @@ impl Storage {
                     Some(scan) => scan,
                     None => {
                         let Some(run) =
-                            restore_delivery_scan_team(&mut teams, &mut tx, &team, skipped).await?
+                            restore_delivery_scan_team(&mut teams, tx.connection(), &team, skipped).await?
                         else {
                             continue;
                         };

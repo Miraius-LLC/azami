@@ -4985,12 +4985,11 @@ async fn deferred_capacity_burst(
     completion: RecoveryCompletion,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
-    use azami_protocol::azami::v1::DeliveryAction;
-
     use azami_formation::{
         DeliveryRecoveryOutcome, FormationDefinition, RoleId, RunStart, RunTransition, SeatBinding,
         SeatingActor, SeatingChange, Task, TaskId,
     };
+    use azami_protocol::azami::v1::DeliveryAction;
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
@@ -5028,6 +5027,12 @@ async fn deferred_capacity_burst(
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
+    let other_member = MemberId("other-member".into());
+    let other_binding = SeatBinding {
+        pane_id: "other-pane".into(),
+        session_id: "other-session".into(),
+        ..binding.clone()
+    };
     let operator = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
@@ -5048,6 +5053,8 @@ id = 'team'
 coordinator = 'lead'
 [[roles]]
 id = 'lead'
+[[roles]]
+id = 'other'
 ",
                     )
                     .unwrap(),
@@ -5059,11 +5066,18 @@ id = 'lead'
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
-                seats: vec![SeatingChange::Add {
-                    role: role.clone(),
-                    member: member.clone(),
-                    binding: binding.clone(),
-                }],
+                seats: vec![
+                    SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    },
+                    SeatingChange::Add {
+                        role: RoleId("other".into()),
+                        member: other_member.clone(),
+                        binding: other_binding.clone(),
+                    },
+                ],
             },
             |_| true,
         )
@@ -5098,15 +5112,26 @@ id = 'lead'
                     sequence: 1,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         azami_protocol::azami::v1::ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "pane".into(),
-                                session: ObservedSession {
-                                    session_id: "session".into(),
+                            panes: vec![
+                                ObservedPane {
+                                    pane_id: "pane".into(),
+                                    session: ObservedSession {
+                                        session_id: "session".into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
                                     ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
+                                },
+                                ObservedPane {
+                                    pane_id: other_binding.pane_id.clone(),
+                                    session: ObservedSession {
+                                        session_id: other_binding.session_id.clone(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                },
+                            ],
                             ..Default::default()
                         },
                     ))),
@@ -5694,7 +5719,7 @@ id = 'lead'
                 },
                 Task {
                     id: TaskId("task:original-reoffer".into()),
-                    member: member.clone(),
+                    member: other_member,
                     summary: "Original offer".into(),
                     touching: vec![],
                     acceptance: vec!["delivered".into()],
@@ -5767,7 +5792,11 @@ id = 'lead'
             .unwrap()
             .unwrap();
         assert_eq!(original.delivery_id, "delivery:original-reoffer");
-        assert_eq!(original.expected_session_id, binding.session_id);
+        assert_eq!(
+            original.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(original.expected_session_id, other_binding.session_id);
         before
             .lifecycle
             .record_delivery_receipt(

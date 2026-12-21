@@ -4845,6 +4845,7 @@ async fn reoffer_unadmitted_delivery(
             projection.delivery_root(&delivery),
             false,
             None,
+            &mut HashMap::new(),
         )
         .await?
     {
@@ -5789,15 +5790,14 @@ fn delivery_scan_result<T>(
 // Keep each result, including unreadable Teams, only for this scan page.
 async fn restore_delivery_scan_team<'a>(
     teams: &'a mut HashMap<RunId, Option<Run>>,
-    transaction: &mut LedgerReadTx,
+    connection: LedgerConnection<'_>,
     run: &RunId,
     skipped: &mut HashSet<RunId>,
 ) -> Result<Option<&'a Run>, LedgerError> {
     let projection = match teams.entry(run.clone()) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let projection =
-                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped).await?;
+            let projection = scan_delivery_history(connection, run, i64::MAX, skipped).await?;
             entry.insert(projection)
         }
     };

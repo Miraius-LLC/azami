@@ -1,13 +1,13 @@
 //! Prepare Task delivery and cancellation Events inside the command transaction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use azami_formation::{DeliveryDeferralReason, DeliveryId, Run, RunEvent, RunTransition};
 
 use super::{
     DeliveryReservation, FENCED_OFFER_VERSION, GatedEventKind, LedgerActor, LedgerError,
     LedgerWriteTx, NewLedgerEvent, SCHEMA_VERSION, cancellation, compatible_deferral_reason,
-    is_gated, require_active, transition_fields, transition_schema_version,
+    is_gated, recovery, require_active, transition_fields, transition_schema_version,
 };
 
 pub(super) async fn prepare_task_delivery(
@@ -48,6 +48,7 @@ pub(super) async fn prepare_task_delivery(
         None,
         kinds.insert((GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION)),
         None,
+        &mut HashMap::new(),
     )
     .await?;
     let reservation =
